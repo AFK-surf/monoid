@@ -17,6 +17,7 @@ import "plugin_proto" as proto
 pub let HTTP_DEADLINE_MS : Int64 = 15000L
 pub let MAX_REDIRECTS : Int = 5
 let DNS_MS : Int = 3000
+let MAX_INTERIM : Int = 8
 
 /// A connection the host dialed: what is written, what is read ("" at its end), each within `ms`.
 pub struct Conn {
@@ -116,10 +117,11 @@ pub fn fetch(
     for h in headers {
       hs.push(h)
     }
+    let mut ready : () -> Bool = fn() { true }
     if secret_ref != "" {
       let plan = proto::plan_secret(m, secret_ref, u)?
       let s = match held {
-        Some(s) => if (s.active)() { s } else { return Err(proto::policy_err("secret_unavailable", "the secret's use ended")) }
+        Some(s) => s
         None => {
           let s = secret(plan.secret_key, u.host)?
           proto::check_secret_value(s.value)?
@@ -129,8 +131,9 @@ pub fn fetch(
         }
       }
       hs.push(proto::Header::{ name: plan.header, value: plan.prefix + s.value })
+      ready = s.active
     }
-    let (status, rh, rb) = exchange(net, ips, u, method, hs, body, deadline, stop)?
+    let (status, rh, rb) = exchange(net, ips, u, method, hs, body, ready, deadline, stop)?
     if status == 301 || status == 302 || status == 303 || status == 307 || status == 308 {
       let mut loc = ""
       for h in rh {
@@ -154,7 +157,9 @@ pub fn fetch(
   Err(proto::policy_err("unreachable", ""))
 }
 
-fn exchange(net : Net, ips : Array[String], u : proto::ParsedUrl, method : String, hs : Array[proto::Header], body : String, deadline : Int64, stop : host_runtime::CancelToken) -> Result[(Int, Array[proto::Header], String), proto::PolicyError] {
+// `ready`: whether the secret the request carries is still in force, asked once the connection is made and before a
+// byte of the request goes.
+fn exchange(net : Net, ips : Array[String], u : proto::ParsedUrl, method : String, hs : Array[proto::Header], body : String, ready : () -> Bool, deadline : Int64, stop : host_runtime::CancelToken) -> Result[(Int, Array[proto::Header], String), proto::PolicyError] {
   let mut conn : Option[Conn] = None
   let mut why = "cannot connect to " + u.host
   for ip in ips {
@@ -172,7 +177,7 @@ fn exchange(net : Net, ips : Array[String], u : proto::ParsedUrl, method : Strin
   }
   let sb = StringBuilder::new()
   sb.write_string(method + " " + u.path + (if u.query != "" { "?" + u.query } else { "" }) + " HTTP/1.1\r\n")
-  sb.write_string("host: " + u.host + (if u.port != 443 { ":" + u.port.to_string() } else { "" }) + "\r\n")
+  sb.write_string("host: " + (if u.host.contains(":") { "[" + u.host + "]" } else { u.host }) + (if u.port != 443 { ":" + u.port.to_string() } else { "" }) + "\r\n")
   sb.write_string("user-agent: monoid-plugin\r\naccept-encoding: identity\r\nconnection: close\r\n")
   if body != "" || method == "POST" || method == "PUT" || method == "PATCH" {
     sb.write_string("content-length: " + body.to_bytes().length().to_string() + "\r\n")
@@ -183,6 +188,7 @@ fn exchange(net : Net, ips : Array[String], u : proto::ParsedUrl, method : Strin
   sb.write_string("\r\n" + body)
   // (once made, the connection is closed whatever happens)
   let out = match left(deadline, stop) {
+    Ok(_) if !ready() => Err(proto::policy_err("secret_unavailable", "the secret's use ended"))
     Ok(ms) =>
     match (c.write)(sb.to_string().to_bytes(), ms) {
       Ok(_) => read_answer(c, method == "HEAD", deadline, stop)
@@ -221,24 +227,32 @@ fn read_answer(c : Conn, head_only : Bool, deadline : Int64, stop : host_runtime
     }
     parts.push(piece)
   }
-  let mut all = Bytes::new(n)
+  let all = Bytes::new(n)
   let mut at = 0
   for p in parts {
     p.blit_to(all, 0, at, p.length())
     at = at + p.length()
   }
+  // (interim answers passed over by where the next starts, at most `MAX_INTERIM`)
+  let mut start = 0
+  let mut interim = 0
   while true {
-    let (res, used) = match http1::parse_response(all) {
-      Ok(http1::ParseStatus::Complete(r, used)) => (r, used)
+    let _ = left(deadline, stop)?
+    let (res, used) = match http1::parse_response_at(all, start, n, http1::Limits::default()) {
+      Ok(http1::ParseStatus::Complete(r, k)) => (r, start + k)
       Ok(http1::ParseStatus::Partial) => return Err(net_err("the answer ended early"))
       Err(e) => return Err(net_err(http1::http_error_string(e)))
     }
-    let rest = Bytes::new(all.length() - used)
-    all.blit_to(rest, used, 0, rest.length())
     if res.status >= 100 && res.status < 200 {
-      all = rest
+      interim = interim + 1
+      if interim > MAX_INTERIM {
+        return Err(net_err("more than " + MAX_INTERIM.to_string() + " interim answers"))
+      }
+      start = used
       continue
     }
+    let rest = Bytes::new(n - used)
+    all.blit_to(rest, used, 0, n - used)
     let hs : Array[proto::Header] = []
     for h in res.headers {
       if proto::ascii_lower(h.name) == "content-encoding" && proto::ascii_lower(h.value.trim()) != "identity" {

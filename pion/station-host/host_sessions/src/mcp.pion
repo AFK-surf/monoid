@@ -164,6 +164,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
   let id = match req.id { Some(v) => v; None => return Some(reply(202,"")) }
   // (a CMFT `mcp_only` session is told none of the host's chat tools, and its own servers' tools beside: cmft_state.pion)
   let isolated = cmft_host_isolated(db,session)
+  let no_plugins = isolated || cmft_plugins_refused(db,session)
   let params = req.params.unwrap_or(base_codec::json_obj([]))
   let result = match req.method {
     "ping" => base_codec::json_obj([])
@@ -185,7 +186,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
       match owner.mcp {
         // (what other stations of the chat's workspace share is asked for off the actor: agents.ts `dynamicTools`)
         Some(m) => {
-          if cmft_tools.length() == 0 && m.list_later(waits, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), runtime, visible, id, done, plugins_too=!isolated) { return None }
+          if cmft_tools.length() == 0 && m.list_later(waits, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), runtime, visible, id, done, plugins_too=!no_plugins) { return None }
           for d in m.managed.exposed() { visible.push(d) }
         }
         None => ()
@@ -207,9 +208,9 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
           if target == "" { return Some(failure(id, -32602, "station_tool requires name")) }
           // (a third-party server's tool, this station's or another's: reached as the station's own)
           match (owner.mcp, base_codec::json_get(call_args, "arguments")) {
-            (Some(m), Some(Obj(fs))) if !isolated && find_tool_decl(target).is_none() && host_plugins::is_tool_name(target) && m.plugins.is_some() =>
+            (Some(m), Some(Obj(fs))) if !no_plugins && find_tool_decl(target).is_none() && host_plugins::is_tool_name(target) && m.plugins.is_some() =>
             return m.plugin_call(w, grants, vault, token, workspace, owner.data, target, Some(base_codec::json_obj(fs)), id, done)
-            (Some(m), None) | (Some(m), Some(Null)) if !isolated && find_tool_decl(target).is_none() && host_plugins::is_tool_name(target) && m.plugins.is_some() =>
+            (Some(m), None) | (Some(m), Some(Null)) if !no_plugins && find_tool_decl(target).is_none() && host_plugins::is_tool_name(target) && m.plugins.is_some() =>
             return m.plugin_call(w, grants, vault, token, workspace, owner.data, target, None, id, done)
             (Some(m), Some(Obj(fs))) if find_tool_decl(target).is_none() && target.contains("__") => {
               if m.call_later(grants, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), target, base_codec::json_obj(fs), id, done) { return None }
@@ -237,7 +238,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
         let decl = match find_tool_decl(call_name) {
           Some(d) => d
           None => match owner.mcp {
-            Some(m) if !isolated && host_plugins::is_tool_name(call_name) && m.plugins.is_some() =>
+            Some(m) if !no_plugins && host_plugins::is_tool_name(call_name) && m.plugins.is_some() =>
             return m.plugin_call(w, grants, vault, token, workspace, owner.data, call_name, Some(call_args), id, done)
             Some(m) if call_name.contains("__") => {
               if m.call_later(grants, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), call_name, call_args, id, done) { return None }

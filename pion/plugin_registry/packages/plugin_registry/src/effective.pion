@@ -52,7 +52,14 @@ pub fn effective_manifest(m : proto::Manifest, granted : Array[String]) -> proto
   }
   let views : Array[proto::ViewContrib] = []
   for v in c.views {
-    if has("ui.view:" + v.slot + ":" + v.title) {
+    // (two views of one slot and title cannot be told apart by a grant: neither is given)
+    let mut same = 0
+    for x in c.views {
+      if x.slot == v.slot && x.title == v.title {
+        same = same + 1
+      }
+    }
+    if same == 1 && has("ui.view:" + v.slot + ":" + v.title) {
       views.push(v)
     }
   }

@@ -85,7 +85,22 @@ struct Named {
   name : String
 }
 
-// Every granted tool of the registry under its name, the first in the registry's order owning a name (no module read).
+// Tool `name` of entry `e` as its grants leave it.
+fn tool_of(e : reg::InstalledPlugin, name : String) -> Option[Named] {
+  let m = match (proto::parse_manifest(e.manifest_json), reg::granted_keys(e.granted_caps)) {
+    (Ok(m), Ok(keys)) => reg::effective_manifest(m, keys)
+    _ => return None
+  }
+  for t in m.contributes.tools {
+    if tool_name(e.id, t.name) == name {
+      return Some(Named::{ entry: e, m, tool: t, name })
+    }
+  }
+  None
+}
+
+// Every granted tool of the registry under its name, the first in the registry's order owning a name (no module read):
+// which plugin a name is; what it is comes from the entry `load_plugin` checked (`tool_of`), never from here.
 fn named(data : String, ws : String) -> Array[Named] {
   let out : Array[Named] = []
   let r = match load_registry(data, ws) {
@@ -112,21 +127,24 @@ fn named(data : String, ws : String) -> Array[Named] {
 /// The tools a chat of workspace `ws` is shown, but for names `taken` by the station's own or other servers' tools.
 pub fn PluginTools::list(self : PluginTools, ws : String, policy : reg::SafeModePolicy, taken : (String) -> Bool) -> Array[PluginTool] {
   let out : Array[PluginTool] = []
-  let loads : Map[String, Bool] = Map::new()
+  let loads : Map[String, Option[reg::InstalledPlugin]] = Map::new()
   for n in named(self.data, ws) {
     if taken(n.name) {
       continue
     }
-    let ok = match loads.get(n.entry.id) {
-      Some(b) => b
-      None => {
-        let b = load_plugin(self.data, ws, n.entry.id, policy).is_ok()
-        loads.set(n.entry.id, b)
-        b
-      }
+    if !loads.contains(n.entry.id) {
+      loads.set(n.entry.id, match load_plugin(self.data, ws, n.entry.id, policy) {
+        Ok((e, _)) => Some(e)
+        Err(_) => None
+      })
     }
-    if ok {
-      out.push(PluginTool::{ name: n.name, description: n.tool.description + " (plugin " + n.entry.id + ")", input_schema: proto::json_text(n.tool.input_schema) })
+    match loads.get(n.entry.id) {
+      Some(Some(e)) =>
+      match tool_of(e, n.name) {
+        Some(v) => out.push(PluginTool::{ name: v.name, description: v.tool.description + " (plugin " + e.id + ")", input_schema: proto::json_text(v.tool.input_schema) })
+        None => ()
+      }
+      _ => ()
     }
   }
   out
@@ -139,8 +157,18 @@ pub struct ToolAnswer {
 }
 
 fn said(text : String, is_error : Bool) -> ToolAnswer {
-  let t = if text.length() > MAX_TOOL_TEXT { text.slice(0, MAX_TOOL_TEXT) + "\n[cut at " + MAX_TOOL_TEXT.to_string() + " bytes]" } else { text }
-  ToolAnswer::{ text: t, is_error }
+  let b = text.to_bytes()
+  if b.length() <= MAX_TOOL_TEXT {
+    return ToolAnswer::{ text, is_error }
+  }
+  // (cut at a character's start, so what is left is UTF-8)
+  let mut n = MAX_TOOL_TEXT
+  while n > 0 && (b[n].to_int() & 0xC0) == 0x80 {
+    n = n - 1
+  }
+  let head = Bytes::new(n)
+  b.blit_to(head, 0, 0, n)
+  ToolAnswer::{ text: head.to_string() + "\n[cut at " + MAX_TOOL_TEXT.to_string() + " bytes]", is_error }
 }
 
 /// What one call runs with: the vault's word on a plugin's secret `(plugin, key, host)`, the network, the station's
@@ -161,13 +189,17 @@ pub fn PluginTools::call(self : PluginTools, ws : String, policy : reg::SafeMode
       break
     }
   }
-  let n = match found {
-    Some(n) => n
+  let (n, wasm) = match found {
+    Some(f) =>
+    match load_plugin(self.data, ws, f.entry.id, policy) {
+      Ok((e, b)) =>
+      match tool_of(e, name) {
+        Some(n) => (n, b)
+        None => return said("unknown tool: " + name, true)
+      }
+      Err(_) => return said("unknown tool: " + name, true)
+    }
     None => return said("unknown tool: " + name, true)
-  }
-  let wasm = match load_plugin(self.data, ws, n.entry.id, policy) {
-    Ok((e, b)) if e.manifest_sha256 == n.entry.manifest_sha256 && e.granted_caps == n.entry.granted_caps => b
-    _ => return said("unknown tool: " + name, true)
   }
   let a = match proto::parse_json_limited(if args == "" { "{}" } else { args }, proto::JSON_MAX_NODES) {
     Ok(j) => j

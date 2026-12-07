@@ -23,5 +23,10 @@ test "effective: only what was granted is left of the manifest" {
   ck(net_only.capabilities.http.outbound.length() == 1 && !net_only.capabilities.http.allow_private_ip, "public network only")
   let one_view = effective_manifest(m, ["ui.view:message_card:B"]).contributes.views
   ck(one_view.length() == 1 && one_view[0].title == "B" && all.contains("ui.view:message_card:A"), "a view by its slot and title alone")
+  let twins = match proto::parse_manifest(TOOLS_MANIFEST.replace("\"title\":\"B\"", "\"title\":\"A\"")) {
+    Ok(t) => t
+    Err(_) => panic("twins")
+  }
+  ck(effective_manifest(twins, ["ui.view:message_card:A"]).contributes.views.length() == 0, "two views of one slot and title: neither")
   ck(granted_keys("{}") is Err(_), "a granted_caps that is no array is refused")
 }

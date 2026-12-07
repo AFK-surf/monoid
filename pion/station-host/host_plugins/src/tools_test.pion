@@ -135,7 +135,7 @@ test "tools: the committed module is the build its manifest names" {
   ck(linear_manifest().contains("\"sha256\": \"" + sha + "\""), "testdata/tool_linear_demo.wasm is stale: copy the example's build")
 }
 
-test "tools: listed by their names, called through KV, HTTPS with the host's secret, and KV again" {
+test "tools: listed by their names, called over HTTPS with the host's secret, each from the entry checked" {
   let (data, tools) = tools_here("tools-e2e", fn(_k) { true })
   let get = tool_name("monoid.example.tool-linear", "linear_get_issue")
   let listed = tools.list(WS, locked(), fn(_n) { false })
@@ -147,16 +147,20 @@ test "tools: listed by their names, called through KV, HTTPS with the host's sec
   let secrets = Map::new()
   secrets.set("api_token", TOKEN)
   let a = call(tools, locked(), get, "{\"id\":\"ENG-1\"}", vault(secrets), fake.net(), 1000L)
-  ck(!a.is_error && a.text.contains("Fix login") && a.text.contains("\"cached\":false"), "answered: " + a.text)
+  ck(!a.is_error && a.text.contains("Fix login"), "answered: " + a.text)
   ck(fake.dials == ["93.184.216.34:443 api.linear.app"], "one dial to the checked address, TLS for the name")
   ck(fake.sent[0].starts_with("GET /v1/issues/ENG-1 HTTP/1.1\r\n") && fake.sent[0].contains("Authorization: Bearer " + TOKEN), "the host added the secret")
   ck(!a.text.contains(TOKEN), "the secret never reached the plugin's answer")
   let again = call(tools, locked(), get, "{\"id\":\"ENG-1\"}", vault(secrets), fake.net(), 2000L)
-  ck(!again.is_error && again.text.contains("\"cached\":true") && fake.dials.length() == 1, "the second call is the KV's: no request")
+  ck(!again.is_error && fake.dials.length() == 2, "the second call asks again: nothing is kept")
   fake.serve = fn(_r) { "HTTP/1.1 201 Created\r\ncontent-length: 2\r\n\r\n{}" }
   let c = call(tools, locked(), tool_name("monoid.example.tool-linear", "linear_comment"), "{\"id\":\"ENG-1\",\"body\":\"Done\"}", vault(secrets), fake.net(), 3000L)
-  ck(!c.is_error && c.text.contains("ENG-1") && fake.sent[1].starts_with("POST /v1/issues/ENG-1/comments "), "commented: " + c.text)
+  ck(!c.is_error && c.text.contains("ENG-1") && fake.sent[2].starts_with("POST /v1/issues/ENG-1/comments "), "commented: " + c.text)
   ck(call(tools, reg::SafeModePolicy::Locked([]), get, "{\"id\":\"ENG-1\"}", vault(secrets), fake.net(), 4000L).is_error, "no owner key in force: nothing runs")
+  // (a new version granting one tool alone: what is listed and called is that checked entry's)
+  install_tools(data, linear_manifest().replace("\"version\": \"0.1.0\"", "\"version\": \"0.2.0\""), linear_wasm(), fn(k) { k != "tool:linear_get_issue" })
+  ck(names(tools.list(WS, locked(), fn(_n) { false })) == [tool_name("monoid.example.tool-linear", "linear_comment")], "the new version's tools alone")
+  ck(call(tools, locked(), get, "{\"id\":\"ENG-1\"}", vault(secrets), fake.net(), 5000L).text.contains("unknown tool"), "the tool it no longer grants is not called")
   remove_tree(data)
 }
 
@@ -264,17 +268,23 @@ test "tools: a used lease, the station stopping, a broken or coded answer, and n
   let get = tool_name("monoid.example.tool-linear", "linear_get_issue")
   let secrets = Map::new()
   secrets.set("api_token", TOKEN)
-  // (the lease ended between a redirect's hops: the next hop is not made)
+  // (the lease ends while the connection is made: no byte goes, the connection is closed once; and while a redirect
+  // is followed: its next hop is not sent)
   let asked : Array[String] = []
+  let checks : Array[Bool] = []
   let ending = fn(_p : String, _k : String, _h : String) -> Result[Secret, proto::PolicyError] {
     asked.push("x")
-    Ok(Secret::{ value: TOKEN, active: fn() { false } })
+    Ok(Secret::{ value: TOKEN, active: fn() { checks.length() > 0 && checks.pop() == Some(true) } })
   }
   let f0 = FakeNet::new()
-  f0.serve = fn(_r) { "HTTP/1.1 302 Found\r\nlocation: /v1/issues/ENG-9x\r\ncontent-length: 0\r\n\r\n" }
   let stop = host_runtime::CancelToken::new()
   let a0 = tools.call(WS, locked(), get, "{\"id\":\"ENG-9\"}", CallEnv::{ secret: ending, net: f0.net(), stop, now_ms: 1L })
-  ck(a0.is_error && a0.text.contains("secret_unavailable") && f0.sent.length() == 1 && asked.length() == 1, "no hop on an ended lease: " + a0.text)
+  ck(a0.is_error && a0.text.contains("secret_unavailable") && f0.dials.length() == 1 && f0.sent.length() == 0 && f0.closes.length() == 1, "ended while connecting: " + a0.text)
+  let f9 = FakeNet::new()
+  f9.serve = fn(_r) { "HTTP/1.1 302 Found\r\nlocation: /v1/issues/ENG-9x\r\ncontent-length: 0\r\n\r\n" }
+  checks.push(true)
+  let a9 = tools.call(WS, locked(), get, "{\"id\":\"ENG-9\"}", CallEnv::{ secret: ending, net: f9.net(), stop: host_runtime::CancelToken::new(), now_ms: 1L })
+  ck(a9.is_error && a9.text.contains("secret_unavailable") && f9.sent.length() == 1 && f9.closes.length() == 2 && asked.length() == 2, "no next hop on an ended lease: " + a9.text)
   host_runtime::cancel(stop)
   let f1 = FakeNet::new()
   let a1 = tools.call(WS, locked(), get, "{\"id\":\"ENG-9\"}", CallEnv::{ secret: ending, net: f1.net(), stop, now_ms: 1L })
@@ -287,23 +297,29 @@ test "tools: a used lease, the station stopping, a broken or coded answer, and n
   f3.serve = fn(_r) { "HTTP/1.1 100 Continue\r\n\r\n" + ok_json("{\"title\":\"After 100\"}") }
   let a3 = call(tools, locked(), get, "{\"id\":\"ENG-11\"}", vault(secrets), f3.net(), 1L)
   ck(!a3.is_error && a3.text.contains("After 100") && f3.closes.length() == 1, "an interim answer is passed over: " + a3.text)
+  let f6 = FakeNet::new()
+  let interim = "HTTP/1.1 103 Early Hints\r\nlink: </x>\r\n\r\n"
+  f6.serve = fn(_r) { interim + interim + interim + interim + interim + interim + interim + interim + interim + ok_json("{}") }
+  let a6 = call(tools, locked(), get, "{\"id\":\"ENG-13\"}", vault(secrets), f6.net(), 1L)
+  ck(a6.is_error && a6.text.contains("interim"), "more than 8 interim answers are refused: " + a6.text)
   let f4 = FakeNet::new()
   f4.serve = fn(_r) { "HTTP/1.1 200 OK\r\ncontent-encoding: gzip\r\ncontent-length: 2\r\n\r\n{}" }
   let a4 = call(tools, locked(), get, "{\"id\":\"ENG-12\"}", vault(secrets), f4.net(), 1L)
   ck(a4.is_error && a4.text.contains("http_encoding"), "a coded answer is refused: " + a4.text)
   remove_tree(data)
-  // (no continuation allowed: the KV lookup is never made)
+  // (no continuation allowed: the request is never made)
   let d2 = temp_data("tools-steps")
   install_tools(d2, linear_manifest().replace("\"maxAsyncSteps\": 4", "\"maxAsyncSteps\": 0"), linear_wasm(), fn(_k) { true })
   let t2 = PluginTools::new(d2, SyncBox::new())
-  let a5 = call(t2, locked(), get, "{\"id\":\"ENG-1\"}", vault(secrets), FakeNet::new().net(), 1L)
-  ck(a5.is_error && a5.text.contains("max_async_steps") && station_sys::read_dir(d2 + "/workspaces/" + WS + "/plugin-kv") is None, "no step, no effect: " + a5.text)
+  let f5 = FakeNet::new()
+  let a5 = call(t2, locked(), get, "{\"id\":\"ENG-1\"}", vault(secrets), f5.net(), 1L)
+  ck(a5.is_error && a5.text.contains("max_async_steps") && f5.dials.length() == 0, "no step, no effect: " + a5.text)
   remove_tree(d2)
 }
 
 test "kv: a store this station could not read back is never written, and the one there stays usable" {
   let data = temp_data("kv-quota")
-  let m = match proto::parse_manifest(linear_manifest().replace("\"maxBytes\": 65536", "\"maxBytes\": 16777216")) {
+  let m = match proto::parse_manifest(linear_manifest().replace("\"capabilities\": {", "\"capabilities\": { \"kv\": { \"scope\": \"workspace\", \"maxBytes\": 16777216 },")) {
     Ok(m) => m
     Err(_) => panic("manifest")
   }
@@ -324,4 +340,15 @@ test "kv: a store this station could not read back is never written, and the one
   ck(kv_effect(lock, data, WS, m, proto::Effect::KvGet(2L, "a")) is proto::AsyncResult::KvValue(_, Some("kept")), "the store is as it was")
   ck(kv_effect(lock, data, WS, m, proto::Effect::KvDel(3L, "a")) is proto::AsyncResult::Ack(_), "and still takes a delete")
   remove_tree(data)
+}
+
+test "tools: an answer past 256 KiB is cut at a character's start" {
+  let sb = StringBuilder::new()
+  for _ in 0..<100000 {
+    sb.write_string("中")
+  }
+  let a = said(sb.to_string(), false)
+  let b = a.text.to_bytes()
+  ck(b.length() < 300000 && a.text.contains("[cut at 262144 bytes]"), "cut")
+  ck(proto::is_valid_utf8(a.text), "still UTF-8")
 }
