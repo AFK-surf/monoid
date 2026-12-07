@@ -549,6 +549,23 @@ pub fn codex_usage_of(body : base_codec::Json, words : host_upkeep::Words, now :
   base_codec::json_obj(fs)
 }
 
+/// Pure dispatch pre-check for `check_quota_full`: handles non-networked unsupported/static cases
+/// (including unmatched runtime-less subscriptions, which must return `unsupported` without calling codex).
+fn check_quota_static_dispatch(kind : String, runtime : String, service : String, words : host_upkeep::Words, now : Int64) -> Option[base_codec::Json] {
+  if kind == "anthropic-api" { return Some(base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.payAsYouGo", [])), now))) }
+  if kind == "env" { return Some(base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.envUnsupported", [])), now))) }
+  if kind == "service" && service != "colab" { return Some(base_codec::json_obj(make_quota("unsupported", [], None, now))) }
+  if kind == "subscription" {
+    match runtime {
+      "cursor" => return Some(base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.cursorUnsupported", [])), now)))
+      "devin" => return Some(base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.devinUnsupported", [])), now)))
+      "agy" | "kiro" | "grok" | "copilot" | "claude" | "codex" => return None
+      _ => return Some(base_codec::json_obj(make_quota("unsupported", [], None, now)))
+    }
+  }
+  None
+}
+
 /// Runs the live quota probe for any profile across all runtimes (`station/src/accounts/quota.ts` `checkQuota`).
 pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json) -> base_codec::Json {
   let words = host_upkeep::config_lang(w, data)
@@ -611,8 +628,10 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
     return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.payAsYouGo", [])), now))
   }
 
-  if kind == "anthropic-api" { return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.payAsYouGo", [])), now)) }
-  if kind == "env" { return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.envUnsupported", [])), now)) }
+  match check_quota_static_dispatch(kind, runtime, field(access, "service"), words, now) {
+    Some(ans) => return ans
+    None => ()
+  }
   if kind == "service" {
     if field(access, "service") == "colab" {
       let urls = colab_urls_for(w)

@@ -322,6 +322,10 @@ fn pending_batches_read(
   db.savepoint_swallow_err(
     "pending_batches_read",
     fn(sp_db : sql_db::Db) -> Result[(Array[InputBatch], Bool), sql_db::SqlError] {
+      if on_said.is_none() && notices.pending.length() == 0 {
+        let pending_keys = station_store::sessions_with_pending_db(sp_db)?
+        if pending_keys.length() == 0 { return Ok(([], false)) }
+      }
       let edits_ready = match builders_legacy::merged_read_ready(sp_db) {
         Ok(b) => b
         Err(builders_core::StepError::Sql(e)) => return Err(e)

@@ -285,3 +285,53 @@ fn handle_workspace_back(
     match deliver_pending(w, s, engine, db, owner, only_keys=Some(kicked_keys)) { Err(e) => io_eprintln(w, e); _ => () }
   }
 }
+
+// Leaving a workspace (`hub.ts` `leftWorkspace`): inspects ONLY live active sessions and waiting deadlines,
+// never scanning `sessions`, asking `session_ws(key)` at most once per unique key.
+fn handle_workspace_left_with(
+  owner : TurnOwner,
+  ws : String,
+  session_ws : (String) -> Option[String],
+  on_suspend : (String) -> Unit,
+) -> Unit {
+  let keys : Array[String] = []
+  for k in owner.active.keys() {
+    if !keys.contains(k) { keys.push(k) }
+  }
+  for k in owner.waiting.keys() {
+    if !keys.contains(k) { keys.push(k) }
+  }
+  for k in keys {
+    if session_ws(k) != Some(ws) { continue }
+    if owner.active.contains(k) {
+      on_suspend(k)
+    }
+    let _ = owner.waiting.remove(k)
+  }
+}
+
+fn handle_workspace_left(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  ws : String,
+) -> Unit {
+  handle_workspace_left_with(
+    owner,
+    ws,
+    fn(key : String) -> Option[String] {
+      match db.first("SELECT ws FROM sessions WHERE key = ?1", [base_codec::json_str(key)]) {
+        Ok(Some(r)) => match sql_db::row_val(r, "ws") {
+          Str(s) if s != "" => Some(s)
+          _ => None
+        }
+        _ => None
+      }
+    },
+    fn(key : String) -> Unit {
+      match owner.active.get(key) {
+        Some(run) => host_runtime::cancel(run.stop)
+        None => ()
+      }
+    },
+  )
+}

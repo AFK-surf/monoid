@@ -770,6 +770,27 @@ fn flush_pending_workspace_back(
   }
 }
 
+fn flush_pending_workspace_left(
+  pending : Array[String],
+  box : Option[host_runtime::Mailbox[Request]],
+) -> Array[String] {
+  if pending.length() == 0 { return pending }
+  match box {
+    None => []
+    Some(b) => {
+      let remaining : Array[String] = []
+      for ws in pending {
+        if b.try_send(Request::WorkspaceLeft(ws)) {
+          wake()
+        } else {
+          remaining.push(ws)
+        }
+      }
+      remaining
+    }
+  }
+}
+
 fn submit_tell_fixed(box : Option[host_runtime::Mailbox[Request]]) -> Unit {
   match box {
     Some(b) => if b.try_send(Request::TellFixed) { wake() }
@@ -822,6 +843,7 @@ fn run_catalog_and_feed_watcher(
   }
   let mut last_joined = joined_workspaces_in_json(rig_watch.last_cloud)
   let mut pending_back : Array[String] = []
+  let mut pending_left : Array[String] = []
   while !host_runtime::cancelled(stop) {
     let batch = match plane_said {
       Some(latch) => latch.wait_timeout(150L)
@@ -877,12 +899,25 @@ fn run_catalog_and_feed_watcher(
           kept_pending.push(ws)
         }
       }
+      let kept_left : Array[String] = []
+      for ws in pending_left {
+        if !now_joined.contains(ws) { kept_left.push(ws) }
+      }
+      for ws in last_joined {
+        if !now_joined.contains(ws) && !kept_left.contains(ws) {
+          kept_left.push(ws)
+        }
+      }
       pending_back = kept_pending
+      pending_left = kept_left
       last_joined = now_joined
       let _ = on_change.send(true)
     }
     if pending_back.length() > 0 {
       pending_back = flush_pending_workspace_back(pending_back, box)
+    }
+    if pending_left.length() > 0 {
+      pending_left = flush_pending_workspace_left(pending_left, box)
     }
     let ch = current_update_channel(w, data)
     if ch != last_channel {

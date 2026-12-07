@@ -155,3 +155,45 @@ test "memory-edit parity: editable_path, memory_path, private_mode, is_empty_mem
   debug_assert(is_link_or_not_dir(dir + "/workspaces/ws2"), "symlinked joined workspace dir refused")
   debug_assert(sha_hex("hello".to_bytes()) == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", "sha_hex matches NIST SHA-256 vector")
 }
+
+test "parity(hub-sync): Memory::level_failed_on retries cas_mismatch immediately without MEMORY_RETRY_MS backoff while real errors back off" {
+  let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
+  let peer = "__hub__"
+  let key = ws + "|" + peer
+  let dir = "/tmp/sf-hub-sync-cas-" + station_sys::random_hex(6).unwrap_or("x")
+  debug_assert(station_sys::mkdir_p(dir + "/agent"), "mkdir agent")
+  let prog = MemoryProgram::new("/nonexistent", dir + "/share/memory")
+  let mem = Memory::{
+    data: dir,
+    program: prog,
+    ask_program: fn(_ : String, _ : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] { Ok(base_codec::json_obj([])) },
+    kept: Map::new(),
+    mended_clean: Map::new(),
+    dirty: Map::new(),
+    projects_changed: [],
+  }
+  let levels = mw_new_levels()
+
+  // 1) Simulate an in-flight Hub memory.put failing with `cas_mismatch`:
+  //    must clear retries (ZERO MEMORY_RETRY_MS backoff), release going/runs, and NOT emit an error log.
+  let run1 = LevelRun::{ ws: ws, peer: peer, phase: "put", supports: true, theirs: Map::new(), wanted: [], wi: 0, given: Map::new(), give: [], gi: 0, synced: "" }
+  levels.going.set(key, 1L)
+  levels.runs.set(1L, run1)
+  levels.retries.set(key, Retry::{ wait: MEMORY_RETRY_MS, due: 100L })
+  let mut errs = 0
+  mem.level_failed_on(levels, 1L, "cas_mismatch: expectedSeq 0 != currentSeq 1", false, fn(_ : String) -> Unit { errs += 1 })
+  debug_assert(errs == 0, "cas_mismatch must not log failure error")
+  debug_assert(!levels.going.contains(key) && !levels.runs.contains(1L), "in-flight state released for immediate re-level")
+  debug_assert(!levels.retries.contains(key), "cas_mismatch clears retry entry without waiting MEMORY_RETRY_MS")
+
+  // 2) Contrast with a real transport error: MUST schedule MEMORY_RETRY_MS backoff and log error.
+  let run2 = LevelRun::{ ws: ws, peer: peer, phase: "put", supports: true, theirs: Map::new(), wanted: [], wi: 0, given: Map::new(), give: [], gi: 0, synced: "" }
+  levels.going.set(key, 1L)
+  levels.runs.set(2L, run2)
+  mem.level_failed_on(levels, 2L, "hub disconnected", false, fn(_ : String) -> Unit { errs += 1 })
+  debug_assert(errs == 1, "transport error logs once")
+  match levels.retries.get(key) {
+    Some(r) => debug_assert(r.wait == MEMORY_RETRY_MS, "transport error schedules MEMORY_RETRY_MS backoff")
+    None => panic("expected retry backoff on transport error")
+  }
+}

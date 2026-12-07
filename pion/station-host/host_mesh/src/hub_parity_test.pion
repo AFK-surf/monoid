@@ -623,3 +623,71 @@ test "parity(hub-configuration): Hub welcome/disconnect bidirectionally switches
 
   st_dir.dir.db.close()
 }
+
+test "parity(hub-serverless-sleep): external waker callback automatically spawns later epoch B2 on mailbox tell" {
+  let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
+  let id_a = hss_hex_id(61)
+  let id_b = hss_hex_id(62)
+  let peers_json = "[{\"id\":\"" + id_a + "\",\"name\":\"a\"},{\"id\":\"" + id_b + "\",\"name\":\"b\"}]"
+  let fs_a = MemFs::{ files: Map::new() }
+  let fs_b = MemFs::{ files: Map::new() }
+  let root_b = "/hub-sleep-waker-b"
+  let cursor_path = root_b + "/mesh/hub-cursor.json"
+
+  let a = hp_make_plane(id_a, ws, peers_json, fs_a, "/hub-sleep-waker-a", "serverless", false, true)
+  let b1 = hp_make_plane(id_b, ws, peers_json, fs_b, root_b, "serverless", false, true, on_sleep=Some(fn() -> Bool { true }))
+  b1.hub.cursor_path = cursor_path
+  b1.hub.sleep = hub_sleeping_of("serverless", 1000L)
+  b1.inbox.busy_sessions(0, 0, false)
+  let old_epoch = b1.hub.machine.cursor.epoch
+
+  // B1 sleeps cleanly and persists its cursor.
+  b1.hub_answers_tick(1000L, 1000L)
+  b1.hub_answers_tick(2100L, 1001L)
+  let b1_out = hp_drain_outbox(b1)
+  let mut req_id = ""
+  for f in b1_out { if hub_text(f, "type") == "sleep.req" { req_id = hub_text(f, "id") } }
+  hp_must(req_id != "", "B1 emitted sleep.req")
+  b1.hub_peer_frame(base_codec::json_obj([("type", base_codec::json_str("sleep.ok")), ("id", base_codec::json_str(req_id)), ("sleepSeq", base_codec::json_int(0))]), 2105L, 1001L)
+  hp_must(b1.hub.sleep_committed && b1.hub.handle.is_none() && b1.hub.save_cursor(), "B1 slept and saved cursor")
+
+  // External waker callback (mirroring hub-serverless-sleep.test.ts:110 `hub.waker = () => { ... }`):
+  // invoked automatically by the mock hub when A's mailbox `tell` arrives for asleep B.
+  let woke_planes : Array[Plane] = []
+  let woke_sinks : Array[PeerQueue] = []
+  let mut waker_calls = 0
+  let waker = fn() -> Unit {
+    waker_calls += 1
+    let saved = match fs_b.files.get(cursor_path) { Some(t) => t; None => panic("missing persisted cursor") }
+    let mut c2 = station_mesh::hub_cursor_parse(saved)
+    c2.epoch = station_mesh::hub_cursor_next_epoch(c2, 0L)
+    let b2 = hp_make_plane(id_b, ws, peers_json, fs_b, root_b, "serverless", false, true)
+    b2.hub.cursor_path = cursor_path
+    b2.hub.machine = station_mesh::HubLinkMachine::new(c2)
+    b2.hub.machine.welcomed = true
+    let sink = hp_add_sink(b2, "session.message")
+    woke_planes.push(b2)
+    woke_sinks.push(sink)
+  }
+
+  let rq_a = ReplyQueue::new(4)
+  let msg_req = base_codec::json_obj([("method", base_codec::json_str("session.message")), ("workspace", base_codec::json_str(ws)), ("text", base_codec::json_str("wake via waker"))])
+  hp_must(a.hub_ask(Some(ws), id_b, msg_req, None, Reply::{ queue: rq_a, token: 1L, wake: 0L }, 2200L, 1002L), "A asked B")
+  let ask_f = hp_drain_outbox(a)[0]
+  a.hub_peer_frame(base_codec::json_obj([("type", base_codec::json_str("ask.err")), ("id", base_codec::json_str(hub_text(ask_f, "id"))), ("code", base_codec::json_str("sleeping")), ("error", base_codec::json_str("asleep"))]), 2205L, 1002L)
+  let tell_f = hp_drain_outbox(a)[0]
+  hp_must(hub_text(tell_f, "type") == "tell", "A fell back to mailbox tell")
+  let msg_id = hub_text(tell_f, "msgId")
+  // Mock hub receives tell for asleep B -> replies tell.ok(waking=true), invokes waker(), and delivers inbox.msg to spawned B2.
+  a.hub_peer_frame(base_codec::json_obj([("type", base_codec::json_str("tell.ok")), ("id", base_codec::json_str(hub_text(tell_f, "id"))), ("seq", base_codec::json_int(1)), ("waking", base_codec::json_bool(true))]), 2210L, 1002L)
+  waker()
+  hp_must(waker_calls == 1 && woke_planes.length() == 1, "external waker spawned B2 exactly once")
+  let b2 = woke_planes[0]
+  hp_must(b2.hub.machine.cursor.epoch == old_epoch + 1L, "spawned B2 epoch == old + 1")
+  b2.hub_peer_frame(base_codec::json_obj([("type", base_codec::json_str("inbox.msg")), ("seq", base_codec::json_int(1)), ("msgId", base_codec::json_str(msg_id)), ("workspace", base_codec::json_str(ws)), ("from", base_codec::json_str(id_a)), ("request", msg_req)]), 2220L, 1003L)
+  let got = match woke_sinks[0].try_take() { Some(r) => r; None => panic("B2 did not receive wake-up message") }
+  hp_must(hub_text(decoded(got.request), "text") == "wake via waker", "B2 received wake-up payload")
+  hp_must(b2.hub_peer_answer(got.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)), 1003L), "B2 answered wake-up")
+  let acks = hp_drain_outbox(b2)
+  hp_must(acks.length() == 1 && hub_text(acks[0], "type") == "inbox.ack" && hub_number(acks[0], "seq") == 1L, "B2 acked seq 1")
+}

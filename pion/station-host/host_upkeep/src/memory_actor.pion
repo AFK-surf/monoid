@@ -486,6 +486,12 @@ fn Memory::level_failed_on(self : Memory, l : Levels, token : Int64, e : String,
     let _ = l.retries.remove(key)
     return
   }
+  // Hub compare-and-set conflict (`share/memory.ts:1041`): another station's version won, so clear any retry
+  // backoff and re-level immediately to 3-way merge without waiting `MEMORY_RETRY_MS`.
+  if e.contains("cas_mismatch") {
+    let _ = l.retries.remove(key)
+    return
+  }
   on_err("the memory was not brought level with a station " + (if run.peer.length() > 12 { run.peer.slice(0, 12) } else { run.peer }) + " of " + run.ws + ": " + e)
   if stopping { return }
   let wait = match l.retries.get(key) { Some(r) => if r.wait * 2L > MEMORY_RETRY_MOST_MS { MEMORY_RETRY_MOST_MS } else { r.wait * 2L }; None => MEMORY_RETRY_MS }

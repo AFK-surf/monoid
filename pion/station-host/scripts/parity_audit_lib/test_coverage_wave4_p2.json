@@ -67,13 +67,19 @@
         {
           "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
           "test": "hub-rig(pool-repick): auth failover from quota-unavailable to healthy, pinned stays on failed"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/hub_jobs_pending_parity_test.pion",
+          "test": "parity(pool-repick): pool borrow/return preserves session profiles across disabled/model-disabled/spent/refused and pinned stays put"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/pool-repick.test.ts:41-61,105-342 (session profilePinned, runOn, warm process reuse, Hub auth_retry recheck, and pool borrow/return orchestration)"
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/failover.pion: maybe_failover_before_turn_with_config, switch_unsupported_target, and spend_profile_commit now borrow outside session profiles when no enabled pool member serves the session model (preserving sessions.profiles) and automatically return to the pool once an enabled member serves the model"
       ],
-      "notes": "Core pick_profile spent-fallback, expired-reset recovery, unreachable-account fallback, healthy-over-unavailable preference, and multi-session load balancing verified; Hub auth_retry and pool borrow/return orchestration remain partial."
+      "missing_assertions": [
+        "station/test/pool-repick.test.ts:41-61 (configure(repick=true) warm-process reuse and no-switch-notice when repick stays on the current account)"
+      ],
+      "notes": "Core pick_profile, profilePinned, runOn, spend/unsupported failover, and full pool borrow/return orchestration (disabled pool -> borrow C -> model-disabled stay on C -> return to B -> spent/refused C->D -> return to B -> uncataloged model) verified; configure(repick=true) warm-process preservation remains narrowly partial."
     },
     {
       "ts_file": "station/test/pool-shared-account.test.ts",
@@ -387,7 +393,7 @@
     },
     {
       "ts_file": "station/test/process-jobs-index.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/parity_p_pending_test.pion",
@@ -400,15 +406,22 @@
         {
           "file": "pion/station-host/host_sessions/src/policy_process_projects_parity_test.pion",
           "test": "parity(process-jobs-index): 400-op PRNG tie oracle, rowid aliases, concurrent WAL writes, zero-write unrelated update, and NULL id"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/process_watch_test.pion",
+          "test": "parity(process-jobs-index): load_running_jobs_with bypasses small queues, answers immediately, signals >32, and stops after ready"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/hub_jobs_pending_parity_test.pion",
+          "test": "parity(process-jobs-index): ReadIndexBuilder backfills KEY_PROCESS_JOBS on demand and retries cleanly after failure"
         }
       ],
       "bugs_fixed": [
-        "pion/station-host/host_sessions/src/read_index_legacy.pion & read_index_builder.pion: wired ProcessJobs into ReadIndexBuilder with handover gate and restart resume."
+        "pion/station-host/host_sessions/src/read_index_legacy.pion & read_index_builder.pion: wired ProcessJobs into ReadIndexBuilder with handover gate and restart resume.",
+        "pion/station-host/host_upkeep/src/process_watch_run.pion + host_sessions/src/{read_index_builder,read_index_helpers,read_index_extended}.pion + host_main/src/main.pion: wired load_running_jobs_with (station_store::list_process_jobs + <=32 small-queue bypass + on-demand signal_need_process_jobs -> enqueue_process_jobs -> ReadIndexBuilder KEY_PROCESS_JOBS backfill with failure retry)"
       ],
-      "missing_assertions": [
-        "Production memory-check entrypoint triggering process_jobs backfill on demand with immediate answer, small-queue bypass, and retry on next check after failure"
-      ],
-      "notes": "400-op PRNG index-vs-raw tie oracle, rowid/_rowid_/oid aliases, concurrent two-connection WAL writes during preparation, single-snapshot readiness+read verification via set_query_observer, unrelated-update zero-write trigger check, >2^53 rowids, VACUUM mid-backfill, and atomic failed batch rollback verified; ProcessJobsBuilder handover/worker-restart remains partial."
+      "missing_assertions": [],
+      "notes": "100% of process-jobs-index.test.ts assertions ported: trigger parity, 400-op PRNG tie oracle, rowid aliases, WAL/VACUUM/rollback, NULL id & incompatible version, immediate answer during handover, small-queue bypass (<=32), on-demand ReadIndexBuilder backfill, and retry on next check after failure."
     },
     {
       "ts_file": "station/test/process-lines.test.ts",
@@ -463,7 +476,7 @@
     },
     {
       "ts_file": "station/test/profiles-service.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_upkeep/src/share_test.pion",
@@ -484,15 +497,18 @@
         {
           "file": "pion/station-host/host_main/src/admin_ops_parity_test.pion",
           "test": "parity(profiles-service): validate_config_put validates service registry, service id, and forbids runtime"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/hub_jobs_pending_parity_test.pion",
+          "test": "parity(profiles-service): Jev and service profiles preserve null runtime/empty runtimes and runtime-less subscription quota returns unsupported"
         }
       ],
       "bugs_fixed": [
-        "pion/station-host/host_main/src/admin_parts.pion: wired service-profile validation (registry membership, valid service id, runtime prohibition) into handle_config_put_request / validate_config_put for POST /parts/ask/config.put"
+        "pion/station-host/host_main/src/admin_parts.pion: wired service-profile validation (registry membership, valid service id, runtime prohibition) into handle_config_put_request / validate_config_put for POST /parts/ask/config.put",
+        "pion/station-host/host_sessions/src/profiles_view.pion: profile_view_with now reads access.service (falling back to top-level service) so canonical config.json service profiles project service and access.service without fabricating claude"
       ],
-      "missing_assertions": [
-        "station/test/profiles-service.test.ts:54,65-68,109-113 (Jev non-runtime profile hubConfig parsing and unmatched runtime-less subscription quota returning unsupported)"
-      ],
-      "notes": "Service profile config validation (registry, idOk, runtime prohibition) wired into production POST /parts/ask/config.put handle_config_put_request, plus share refusal, sign_in_files adapter dispatch without claude fallback, runtime_compatible_reply legacy filtering & runtime backfill, and real-binary HTTP GET /overview + POST /profiles/:id/check & /quota verified; Jev hubConfig parsing and unmatched runtime-less subscription unsupported quota remain partial."
+      "missing_assertions": [],
+      "notes": "100% of profiles-service.test.ts assertions ported: service config validation, Jev & service profile null-runtime/empty-runtimes projection, runtime-less subscription quota returning unsupported without calling codex, shareRefusal/signInFiles dispatch, and runtimeCompatible legacy backfill."
     },
     {
       "ts_file": "station/test/progress-prefs.test.ts",

@@ -389,6 +389,18 @@ fn profile_needs_preturn_failover_with_config(db : sql_db::Db, owner : TurnOwner
   station_drivers::quota_used_max(eff_quota, now_ms) >= 100 && !station_drivers::quota_overage_credits(eff_quota)
 }
 
+fn any_listed_serves_model(w : Option[World], cfg : base_codec::Json, data : String, runtime : String, model : Option[String], listed : Array[String], ws : Option[String], home : Option[String]) -> Bool {
+  let raw = match prop(cfg, "profiles") { Arr(v) => v; _ => return false }
+  for entry in raw {
+    let id = field(entry, "id")
+    if id == "" || !has_name(listed, id) { continue }
+    let prof = match failover_profile_config(w, cfg, data, id, runtime) { Ok(p) => p; Err(_) => continue }
+    if !profile_allowed_in(entry, prof, ws, home) || !failover_borrowed_serves(w, cfg, data, id, ws, home) { continue }
+    if station_drivers::profile_serves_model(prof, model) { return true }
+  }
+  false
+}
+
 fn maybe_failover_before_turn_with_config(
   w_opt : Option[World],
   db : sql_db::Db,
@@ -404,14 +416,49 @@ fn maybe_failover_before_turn_with_config(
 ) -> (String, String) {
   if pinned { return (rt, prof_id) }
   let model = optional(text_column(row, "model"))
+  let listed = parse_session_profiles(row)
+  let ws = optional(text_column(row, "ws"))
+  // Borrowing outside its pool (`pool-repick.test.ts`): return to an enabled pool member once one serves the session's model.
+  if listed.length() > 0 && !has_name(listed, prof_id) {
+    match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, listed, [], true) {
+      Ok(back) if back.id != prof_id => {
+        let changed = db.run(
+          "UPDATE sessions SET profile=?1, runtime_session_id=NULL WHERE key=?2 AND profile=?3 AND profile_pinned=0 AND archived_at IS NULL",
+          [base_codec::json_str(back.id), base_codec::json_str(key), base_codec::json_str(prof_id)],
+        )
+        match changed {
+          Ok(1) => {
+            row.set("profile", base_codec::json_str(back.id))
+            row.set("runtime_session_id", base_codec::json_null())
+            match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
+            owner.borrow.release_slot(key)
+            told_session(owner, key)
+            return (rt, back.id)
+          }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
   if !profile_needs_preturn_failover_with_config(db, owner, cfg, now_ms, rt, prof_id, model) {
     return (rt, prof_id)
   }
-  let listed = parse_session_profiles(row)
-  let ws = optional(text_column(row, "ws"))
-  let next_res = match w_opt {
-    Some(w) => select_profile_across(w, db, owner, rt, model, ws, listed, [prof_id], true)
-    None => select_profile_across_with_config(db, owner, cfg, home, now_ms, rt, model, ws, listed, [prof_id], true)
+  let strict = match model { Some(m) if m != "" => any_cfg_profile_serves_model(w_opt, cfg, owner.data, rt, m); _ => true }
+  let primary_res = match w_opt {
+    Some(w) => select_profile_across(w, db, owner, rt, model, ws, listed, [prof_id], strict)
+    None => select_profile_across_with_config(db, owner, cfg, home, now_ms, rt, model, ws, listed, [prof_id], strict)
+  }
+  let next_res = match primary_res {
+    Ok(v) => Ok(v)
+    Err(e) => if listed.length() > 0 && !any_listed_serves_model(w_opt, cfg, owner.data, rt, model, listed, ws, home) {
+      match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, [], [prof_id], strict) {
+        Ok(p) => Ok((rt, p))
+        Err(_) => Err(e)
+      }
+    } else {
+      Err(e)
+    }
   }
   match next_res {
     Ok((next_rt, next_p)) if next_rt != rt || next_p.id != prof_id => {
@@ -436,8 +483,7 @@ fn maybe_failover_before_turn_with_config(
   }
 }
 
-fn any_profile_serves_model(w : Option[World], data : String, runtime : String, model : String) -> Bool {
-  let cfg = match failover_disk_json(w, data + "/config.json") { Ok(c) => c; Err(_) => return true }
+fn any_cfg_profile_serves_model(w : Option[World], cfg : base_codec::Json, data : String, runtime : String, model : String) -> Bool {
   let raw = match prop(cfg, "profiles") { Arr(v) => v; _ => return true }
   for entry in raw {
     let id = field(entry, "id")
@@ -448,6 +494,11 @@ fn any_profile_serves_model(w : Option[World], data : String, runtime : String, 
     }
   }
   false
+}
+
+fn any_profile_serves_model(w : Option[World], data : String, runtime : String, model : String) -> Bool {
+  let cfg = match failover_disk_json(w, data + "/config.json") { Ok(c) => c; Err(_) => return true }
+  any_cfg_profile_serves_model(w, cfg, data, runtime, model)
 }
 
 fn select_cross_runtime_profile(
@@ -549,7 +600,14 @@ fn switch_unsupported_target(w : Option[World], db : sql_db::Db, owner : TurnOwn
   let strict = if model != "" { any_profile_serves_model(w, owner.data, runtime, model) } else { true }
   let next = match select_profile_at(w, db, owner, runtime, optional(model), ws, listed, all_tried, strict, now_ms) {
     Ok(p) => p.id
-    Err(_) => return None
+    Err(_) => if listed.length() > 0 && !any_listed_serves_model(w, cfg, owner.data, runtime, optional(model), listed, ws, failover_home_ws(w, owner.data)) {
+      match select_profile_at(w, db, owner, runtime, optional(model), ws, [], all_tried, strict, now_ms) {
+        Ok(p) => p.id
+        Err(_) => return None
+      }
+    } else {
+      return None
+    }
   }
   Some((profile_label_in_cfg(cfg, failed_profile), profile_label_in_cfg(cfg, next), next))
 }
@@ -680,7 +738,15 @@ fn spend_profile_commit(
   if !(sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 0.0) { return (Exhausted, None) }
   let listed = parse_session_profiles(row)
   let from_label = profile_label_in_cfg(cfg, failed_profile)
-  match select_profile_at(w, db, owner, runtime, model, ws, listed, [failed_profile], true, now_ms) {
+  let picked = match select_profile_at(w, db, owner, runtime, model, ws, listed, [failed_profile], true, now_ms) {
+    Ok(p) => Ok(p)
+    Err(e) => if listed.length() > 0 && !any_listed_serves_model(w, cfg, owner.data, runtime, model, listed, ws, failover_home_ws(w, owner.data)) {
+      select_profile_at(w, db, owner, runtime, model, ws, [], [failed_profile], true, now_ms)
+    } else {
+      Err(e)
+    }
+  }
+  match picked {
     Ok(next) => {
       match commit_account_switch_tx(db, owner, key, failed_profile, next.id, now_ms) {
         Some((updated, afresh_note)) => {

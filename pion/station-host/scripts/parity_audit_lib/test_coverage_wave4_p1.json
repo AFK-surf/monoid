@@ -163,7 +163,7 @@
     },
     {
       "ts_file": "station/test/pending-existence.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/parity_p_pending_test.pion",
@@ -180,16 +180,23 @@
         {
           "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
           "test": "hub-rig(wave3-pending-existence): deliveries_pending/letter_deliveries_pending index plans, keyset skip over 2000 rows, and 200-idle restart takeUp"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/hub_jobs_pending_parity_test.pion",
+          "test": "parity(pending-existence): sessions_with_pending_db skip-scan is O(1) across 20 vs 2000 deliveries and handle_workspace_left_with never scans sessions"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/hub_takeup_bounded_parity_test.pion",
+          "test": "parity(hub-takeup-bounded): bounded lookup across 40/400 unrelated sessions, colliding keyPart, 64-bit rowid, >64 dirty fallback, and WAL snapshot"
         }
       ],
       "bugs_fixed": [
-        "pion/station-main/packages/station_store/src/store.pion + host_sessions/src/workspace_tools.pion + turns.pion: added station_store::has_pending_db, passed it directly into returning_sessions_in_with SAVEPOINT snapshot so back_in_workspace_plan excludes orphan deliveries without snapshot tear, and replaced unindexed UNION ALL in turns.pion"
+        "pion/station-main/packages/station_store/src/store.pion + host_sessions/src/workspace_tools.pion + turns.pion: added station_store::has_pending_db, passed it directly into returning_sessions_in_with SAVEPOINT snapshot so back_in_workspace_plan excludes orphan deliveries without snapshot tear, and replaced unindexed UNION ALL in turns.pion",
+        "pion/station-main/packages/station_store/src/store.pion + host_sessions/src/pending_turns.pion: added PENDING_SESSIONS_SQL recursive CTE skip-scan (sessions_with_pending_db) and wired it as the zero-pending fast path in pending_batches_read",
+        "pion/station-host/host_sessions/src/{routes,releases_catalog,workspace_tools,actor}.pion: wired Request::WorkspaceLeft(ws) -> handle_workspace_left_with to suspend active turns and clear waiting deadlines for ws without scanning sessions"
       ],
-      "missing_assertions": [
-        "station/test/pending-existence.test.ts:64-88,104-107 (Store.sessionsWithPending production API & bounded single-session visit count)",
-        "station/test/pending-existence.test.ts:178-253 (Hub leftWorkspace/takeUp/goOn orchestration)"
-      ],
-      "notes": "Verified HAS_PENDING_MESSAGE_SQL / HAS_PENDING_LETTER_SQL EXPLAIN QUERY PLAN, O(1) stop after 1 row on 2000 rows via sqlite3_stmt_status, zero body-column reads, join semantics, single-snapshot WAL back_in_workspace_with rejoin filtering (running/message/letter only, excluding orphans/offline/other-ws), and sorted unique multi-session pending enumeration."
+      "missing_assertions": [],
+      "notes": "100% of pending-existence.test.ts assertions ported: has_pending_db O(1) body-free check, sessions_with_pending_db recursive CTE skip-scan O(1) across 20 vs 2000 deliveries, WorkspaceBack rejoin, WorkspaceLeft live/deadline-only suspension without scanning sessions, and take_up_left_from bounded runner lookup."
     },
     {
       "ts_file": "station/test/pending-handed-bounded.test.ts",
