@@ -693,3 +693,23 @@ test "大屏: a workspace taken back before its window drew comes to the first a
   if main.0 != incoming || !t.windows_beside().is_empty() { panic("setup: pending window did not merge") }
   if main.1[0] == sfbase::Page::Files { panic("incoming window had never shown Files but inherited outgoing workspace's Files root") }
 }
+
+///|
+test "大屏 in a browser's tab (no windows of this run): a workspace's key's menu on the rail offers 在新标签页打开, its address opened; a chat's by its own" {
+  new_run()
+  let src = sffixture::fixture("home")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=4)
+  t.run_for(ui::move_most_ms)
+  let first = ws_seen(t, src, 0).0
+  if first == "" { panic("setup: no workspace in view") }
+  sfdesk::wide.rail_menu.set(Some(("\u{5}" + first, None)))
+  t.run_for(ui::move_most_ms)
+  if wsw_has(t, 0, sf::t("web-pages.screen.window")) { panic("在新窗口打开 offered in a browser's tab") }
+  if !wsw_press(t, 0, sf::t("web-pages.chatWindow.openTab")) { panic("no 在新标签页打开 in its key's menu") }
+  t.run_for(ui::move_most_ms)
+  if !(t.opened() == ["/?workspace=" + first]) { panic("opened \{t.opened().join(" ")}") }
+  sfbase::web_tab_open_chat("ws1/st1", "s-c1")
+  if !(t.opened() == ["/?workspace=" + first, "/o/ws1/st1/s-c1?web=1"]) { panic("a chat's tab: \{t.opened().join(" ")}") }
+  // (the tab goes on showing what it showed)
+  if ws_seen(t, src, 0).0 != first { panic("the tab moved") }
+}

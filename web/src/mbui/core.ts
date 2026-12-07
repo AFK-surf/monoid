@@ -8,7 +8,9 @@ import { BETA } from "../channel.ts";
 import { PREVIEW_ORIGIN } from "../previewOrigin.ts";
 import { takeShare } from "./share.ts";
 import { ErrorGate, isNoise, thrownText } from "./client-error.ts";
-import { planLinkHandoff, STAY_IN_WEB_KEY } from "./link-handoff.ts";
+import { LINK_OPENS_APP, LINK_OPENS_KEY, planLinkHandoff, STAY_IN_WEB_KEY } from "./link-handoff.ts";
+import { PageHistory, placeOf } from "./page-history.ts";
+import { signInFrom } from "../login/return-to.ts";
 import { installWebReports } from "./reports.ts";
 import { CoreWorker } from "./core-worker.ts";
 import { PushSubscriber } from "./push.ts";
@@ -207,9 +209,10 @@ installWebReports(String(BUILT_AT));
   send,
   stop,
   // Signing in is the web's sign-in page (web/src/login, no core: `url`, the core's own way there, is not taken), which
-  // brings it back here (mbui/core's js.mbt `auth_return_to`) with the account for this page's core (handOver).
+  // brings it back here (mbui/core's js.mbt `auth_return_to`) with the account for this page's core (handOver): to
+  // the address whole, its fragment too (an invitation's token).
   signIn: (_url: string) => {
-    location.assign(`/login?return_to=${encodeURIComponent(location.pathname + location.search)}`);
+    location.assign(signInFrom(location));
     return true;
   },
 };
@@ -344,20 +347,22 @@ navigator.serviceWorker?.addEventListener("message", (event: MessageEvent) => {
   h.noticeTapped(opens);
 });
 
-/// The page's address as a link the app was opened with (mbui's system channel, `{"link": url}`: a chat's
-/// /w/…/chats/… or /o/… page, or /w/…/login/…, as the app takes one the system opens it with), as it loads and as the
-/// browser goes back or forward to another; the app's own page names nothing. On initial load in a desktop browser,
-/// also hands the link to the desktop app via its URL scheme (`stillfail://…`, `stillfail-beta://…`) so a link clicked
-/// in Slack or another app opens the matching desktop app channel (`still.fail` vs `youdid.wtf`), unless the link was
-/// explicitly opened in the browser from the app (`web=1`).
-function tellLink(initial = false): void {
-  let storedStay: string | null = null;
+/// The channel the app hears the page on (pion/app's sfbase web_history.pion `web_page_channel`): the tab's own back
+/// and forward, and the desktop app a link can open in.
+const PAGE_CHANNEL = "stillfail.page";
+const tellApp = (said: unknown) => host()?.post(PAGE_CHANNEL, JSON.stringify(said));
+
+const kept = (storage: () => Storage, key: string): string | null => {
   try {
-    storedStay = sessionStorage.getItem(STAY_IN_WEB_KEY);
+    return storage().getItem(key);
   } catch {
-    storedStay = null;
+    return null;
   }
-  const plan = planLinkHandoff({
+};
+
+/// The page's address as the app takes it and as the desktop app would (link-handoff.ts); `initial`: as it loads.
+function planHere(initial: boolean, revisit: boolean) {
+  return planLinkHandoff({
     href: location.href,
     hostname: location.hostname,
     pathname: location.pathname,
@@ -367,8 +372,66 @@ function tellLink(initial = false): void {
     initial,
     webdriver: Boolean(navigator.webdriver),
     userAgent: navigator.userAgent,
-    storedStay,
+    storedStay: kept(() => sessionStorage, STAY_IN_WEB_KEY),
+    linkOpens: kept(() => localStorage, LINK_OPENS_KEY),
+    revisit,
   });
+}
+
+/// The tab's history and address, the same as the app's (page-history.ts): the app says where it is
+/// (`stillfail.page.place`), the person's own back and forward are told to it.
+const pageHistory = new PageHistory(
+  {
+    state: () => history.state as unknown,
+    here: () => location.pathname + location.search + location.hash,
+    push: (state, to) => history.pushState(state, "", to),
+    replace: (state, to) => history.replaceState(state, "", to),
+    go: (by) => history.go(by),
+  },
+  (went) => tellApp(went),
+  () => planHere(false, true).appLink ?? "",
+);
+
+/// The desktop app's address for the link the page loaded on, where it is only offered (link-handoff.ts).
+let desktopOffer: string | null = null;
+
+/// What the app tells the page by name (hostapi's app_tell, past the host's own `invar.page.*`).
+(host() as { appCalls?: unknown } | undefined)!.appCalls = {
+  tell(name: string, arg: string): void {
+    if (name === "stillfail.page.place") {
+      const place = placeOf(arg);
+      if (place !== null) {
+        try {
+          pageHistory.place(place);
+        } catch {
+          // An address the page may not set (a browser's limit on how often): the next one puts it right.
+        }
+      }
+      return;
+    }
+    if (name !== "stillfail.page.handoff") return;
+    // The offer taken: this browser hands its links to the desktop app from now on; or let go of again.
+    try {
+      if (arg === "open") localStorage.setItem(LINK_OPENS_KEY, LINK_OPENS_APP);
+      else localStorage.removeItem(LINK_OPENS_KEY);
+    } catch {
+      // Storage refused: opened this once, not remembered.
+    }
+    if (arg === "open" && desktopOffer !== null) location.assign(desktopOffer);
+  },
+};
+
+/// The page's address as a link the app was opened with (mbui's system channel, `{"link": url}`: a chat's
+/// /w/…/chats/… or /o/… page, or /w/…/login/…, as the app takes one the system opens it with), as it loads; the app's
+/// own page names nothing. The link takes the place of where the app starts (`led`: no entry added for it, so a page
+/// loaded again does not grow the tab's history). A link opened from another app in a desktop browser can also open
+/// in the desktop app (`stillfail://…`, `stillfail-beta://…`, the channel matching `still.fail` vs `youdid.wtf`): the
+/// app offers it, and hands it over at once only where the person chose so before (link-handoff.ts), unless the link
+/// was explicitly opened in the browser from the app (`web=1`).
+function tellLink(): void {
+  const navigation = performance.getEntriesByType?.("navigation")[0] as PerformanceNavigationTiming | undefined;
+  const revisit = pageHistory.known || (navigation !== undefined && navigation.type !== "navigate");
+  const plan = planHere(true, revisit);
   if (plan.appLink === null) return;
   if (plan.saveStay !== null) {
     try {
@@ -384,10 +447,15 @@ function tellLink(initial = false): void {
       // Address replacement refused: continue with the normalized link.
     }
   }
+  tellApp({ led: true });
   host()?.post("system", JSON.stringify({ link: plan.appLink }));
   if (plan.desktopUrl !== null) {
+    tellApp({ handoff: "opened" });
     location.assign(plan.desktopUrl);
+  } else if (plan.offerUrl !== null) {
+    desktopOffer = plan.offerUrl;
+    tellApp({ handoff: "offer" });
   }
 }
-tellLink(true);
-addEventListener("popstate", () => tellLink(false));
+tellLink();
+addEventListener("popstate", () => pageHistory.popped());
