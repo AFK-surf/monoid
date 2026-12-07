@@ -704,6 +704,7 @@ pub fn drag_ghost_node(v : view::View) -> Unit {
     |> ignore
     g.box(fn(chip) {
       sf::style_node(chip, fn() { fdrag_ghost_chip }, loc="src/sfpages/files_drag.mbt:789:7-789:54@stillfail")
+      chip.max_width(.Is(Some(fdrag_ghost_max_w)), loc="src/sfpages/files_drag.pion:ghost_max_w@stillfail") |> ignore
       sf::glass_capsule_node(chip, sharing=false, panel=true) |> ignore
       sf::icon_node(chip, "", drag_icon, .By(fn() { sf::theme().p.muted }), name_now=fn() {
         match item() {
@@ -712,7 +713,9 @@ pub fn drag_ghost_node(v : view::View) -> Unit {
         }
       }, loc="src/sfpages/files_drag.mbt:791:7-796:9@stillfail")
       |> ignore
-      sf::words_node(chip, fn() { collections::opt_map(item(), fn(i) { i.name }).unwrap_or("") }, fn() { drag_chip_words }, loc="src/sfpages/files_drag.mbt:798:7-798:106@stillfail") |> ignore
+      sf::words_node(chip, fn() { collections::opt_map(item(), fn(i) { i.name }).unwrap_or("") }, fn() { drag_chip_words }, loc="src/sfpages/files_drag.mbt:798:7-798:106@stillfail")
+      .cut_middle(.Is(true))
+      |> ignore
     }, loc="src/sfpages/files_drag.mbt:788:5-799:7@stillfail")
     |> ignore
   }, loc="src/sfpages/files_drag.mbt:778:3-801:5@stillfail")
