@@ -1566,7 +1566,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     // lock (chat-rig-web: a web page; chat-rig-outside: a device its trusted devices have not approved yet)
     // the workspace's rigs (its stations that only run tasks) as a request's card for one goes by: on an app whose device is on its person's own
     // lock (chat-rig-web: a web page; chat-rig-outside: a device its trusted devices have not approved yet)
-    "workspace" | "plugins" if plugin_mode(f.mode) && fixture_plugin_topic(f.mode, name) is Some(_) => fixture_plugin_topic(f.mode, name)
+    "workspace" | "plugins" if plugin_mode(f.mode) && (name == "plugins" || fixture_plugin_ask_topic(f.mode, name) is Some(_)) => fixture_plugin_ask_topic(f.mode, name)
     "rigs" if f.mode.starts_with("chat-rig") =>
     Some(codec::Json::Object(collections::ordered_map_from_array([("locked", codec::Json::False), ("app", (if (f.mode != "chat-rig-web") { codec::Json::True } else { codec::Json::False })), ("personal", if f.mode == "chat-rig-outside" { codec::Json::String("outside") } else { codec::Json::String("member") }), ("rigs", codec::Json::Array([]))])))
     // the workspace's own plugins on its station (plugins_fixture.pion)
@@ -2235,7 +2235,7 @@ fn fixture_experimental_items_json(test_channel : Bool, on : collections::Ordere
 fn fixture_experimental(mode : String) -> collections::OrderedMap[String, Bool] {
   if board_mode(mode) {
     ({ let pairs : Array[(String, Bool)] = [("board", true)]; collections::ordered_map_from_array(pairs) })
-  } else if fix_plugins_on(mode) {
+  } else if fix_plugins_on(mode) || (plugin_mode(mode) && mode != "chat-plugin-off") {
     // (the workspace's plugins' pages: their switch on, but where settings-plugins-off shows them as they are by default)
     ({ let pairs : Array[(String, Bool)] = [("plugins", true)]; collections::ordered_map_from_array(pairs) })
   } else {

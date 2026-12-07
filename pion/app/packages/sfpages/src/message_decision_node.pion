@@ -47,7 +47,7 @@ fn decision_asks(m : sfbase::Message) -> Asks {
     Option::Some(at2) if (match at2.signin { Some(_) => true, _ => false }) => card_asks(m)
     Option::Some(at3) if (match at3.rig { Some(_) => true, _ => false }) => card_asks(m)
     Option::Some(at4) if (match at4.password { Some(_) => true, _ => false }) => card_asks(m)
-    Option::Some(at6) if (match at6.plugin { Some(_) => true, _ => false }) => card_asks(m)
+    Option::Some(at6) if (match at6.plugin { Some(_) => true, _ => false }) && sfbase::plugins_feature.get() => card_asks(m)
     Option::Some(at5) if at5.kind == "text" && at5.vault == "" => Asks::Text
     _ => .Options
   }

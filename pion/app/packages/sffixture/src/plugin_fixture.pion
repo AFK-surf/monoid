@@ -10,7 +10,7 @@ import "settings"
 // -reading (its read never answered), -reapprove (one installed, approved again with the grants it has),
 // -few (three grants: nothing to look at first), -locked (safe mode, on a device that does not sign for an owner),
 // -member (the viewer manages nothing), -checking (the station's plugins not read yet), -unchecked (they could not be
-// read), -open (its first approval leaves its ask open), -tampered (the core refused what the station sent), -mismatch (the core's answer names another version than
+// read), -off (实验性功能 › 插件 off, as by default: no card, nothing read), -open (its first approval leaves its ask open), -tampered (the core refused what the station sent), -mismatch (the core's answer names another version than
 // the card), and -approved, -rejected, -expired, -withdrawn (ended before it is seen).
 
 ///|
@@ -99,7 +99,7 @@ pub fn plugin_post(mode : String) -> codec::Json {
 ///|
 /// The core's topics a plugin ask's card reads, by `mode`: the workspace's (-member: the viewer is a member) and its
 /// station's plugins (-locked: safe mode, this device not signing for an owner).
-pub fn fixture_plugin_topic(mode : String, name : String) -> Option[codec::Json] {
+pub fn fixture_plugin_ask_topic(mode : String, name : String) -> Option[codec::Json] {
   match name {
     "workspace" if mode == "chat-plugin-member" =>
     Some(settings::obj([("id", settings::str("ws1")), ("name", settings::str("星火工作室")), ("role", settings::str("member"))]))
@@ -132,6 +132,7 @@ pub fn fix_plugin_call(f : Fixture, name : String, params : codec::Json, done : 
   let (id, version, _, size, manifest, module) = fix_plugin_of(f.mode)
   match name {
     "plugin.inspectAsk" => {
+      fix_plugin_reads.v += 1
       if f.mode == "chat-plugin-reading" {
         return true
       }

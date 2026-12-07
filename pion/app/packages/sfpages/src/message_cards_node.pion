@@ -40,7 +40,8 @@ fn in_place_of(m : sfbase::Message) -> InPlace {
     Option::Some(p) if (match p.signin { Some(_) => true, _ => false }) => InPlace::SignIn
     Option::Some(at2) if (match at2.rig { Some(_) => true, _ => false }) => .Rig
     Option::Some(at3) if (match at3.password { Some(_) => true, _ => false }) => .Password
-    Option::Some(at4) if (match at4.plugin { Some(_) => true, _ => false }) => .Plugin
+    // (an agent's ask to install a plugin: its card only while 实验性功能 › 插件 is on, else the post's words as before)
+    Option::Some(at4) if (match at4.plugin { Some(_) => true, _ => false }) && sfbase::plugins_feature.get() => .Plugin
     _ => InPlace::Words
   }
 }

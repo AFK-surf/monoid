@@ -285,3 +285,16 @@ test "plugin ask: installed with its ask left open, read again and seen whole ag
   pa_ck(sffixture::fix_plugin_asked.length() == 2, "the approval again closes it")
   pa_ck(pa_shows(t, "已允许安装插件「Issue 同步」"), "a line in its place")
 }
+
+///|
+test "plugin ask: with 实验性功能 › 插件 off, as by default, no card and nothing read" {
+  settings::reset()
+  let t = sfapptest::chat_tester("chat-plugin-off")
+  pa_ck(!pa_shows(t, "安装插件「Issue 同步」？"), "no card")
+  pa_ck(pa_shows(t, "申请安装插件「Issue 同步」"), "the post's words as before")
+  pa_ck(t.query(.Button, label="允许") is Option::None, "nothing to press")
+  pa_ck(sffixture::fix_plugin_reads.v == 0, "nothing read")
+  settings::reset()
+  let t = sfapptest::chat_tester("chat-plugin")
+  pa_ck(pa_shows(t, "安装插件「Issue 同步」？") && sffixture::fix_plugin_reads.v == 1, "on: its card, read once")
+}
