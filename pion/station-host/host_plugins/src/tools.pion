@@ -168,28 +168,29 @@ pub fn wall_clock() -> Int64 {
 }
 
 // Tool `name` of workspace `ws` and its module, from one reckoning: the registry read once, the module of the plugin
-// owning the name alone read and checked (`load_entry`).
-fn PluginTools::found(self : PluginTools, ws : String, policy : reg::SafeModePolicy, name : String) -> Option[(Named, Bytes)] {
+// owning the name alone read and checked (`load_entry`). A name no plugin has is `unknown tool`; one whose plugin may
+// not run here says why (needing approval, disabled, quarantined, its module missing or changed).
+fn PluginTools::found(self : PluginTools, ws : String, policy : reg::SafeModePolicy, name : String) -> Result[(Named, Bytes), String] {
   let rk = match reckon(self.data, ws, policy, tally=Some(self.tally)) {
     Ok(rk) => rk
-    Err(_) => return None
+    Err(why) => return Err("the workspace's plugins cannot be read here: " + why)
   }
   for n in named(rk.registry) {
     if n.name == name {
       return match load_entry(self.data, rk, n.entry.id) {
-        Ok((_, b)) => Some((n, b))
-        Err(_) => None
+        Ok((_, b)) => Ok((n, b))
+        Err(why) => Err("the plugin " + n.entry.id + " cannot run here: " + why)
       }
     }
   }
-  None
+  Err("unknown tool: " + name)
 }
 
 /// Calls tool `name` of workspace `ws` with `args` (JSON text).
 pub fn PluginTools::call(self : PluginTools, ws : String, policy : reg::SafeModePolicy, name : String, args : String, env : CallEnv) -> ToolAnswer {
   let (n, wasm) = match self.found(ws, policy, name) {
-    Some(f) => f
-    None => return said("unknown tool: " + name, true)
+    Ok(f) => f
+    Err(why) => return said(why, true)
   }
   let a = match proto::parse_json_limited(if args == "" { "{}" } else { args }, proto::JSON_MAX_NODES) {
     Ok(j) => j

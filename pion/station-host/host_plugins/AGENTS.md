@@ -14,8 +14,9 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   module was written, the modules the registry on disk does not name are removed (and as the station starts).
 - A file read here is never trusted for having been written here: the registry is parsed strictly, a module served
   only while it hashes to its name (`BlobCache`, keyed by what `lstat` says), and handed to be loaded only by
-  `load_plugin` (`verify_install` on the bytes it just read). A registry that cannot be read is an error, never taken
-  for empty, so it is never written over. Nothing is written larger than it may be read back.
+  `load_entry` (`verify_install` on the bytes it just read; `load_plugin` is it from a reckoning of its own). A
+  registry that cannot be read is an error, never taken for empty, so it is never written over. Nothing is written
+  larger than it may be read back.
 - Safe mode's approving keys come from the lock in force here (`policy_of`), never from a request or the cloud; a
   workspace said to be locked whose lock this station cannot read approves nothing.
 - `plugin.*` is answered for the request's workspace's full stations alone: the plane keeps rigs and stations of other
@@ -37,6 +38,7 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
 - `echoes_secret` is an exact substring match of the secret's bytes: a result holding it anywhere (status, a header's
   name or value, a body, an error's words) is withheld whole, but a secret split, re-encoded or cased otherwise is not
   seen, so a secret is never handed to anything that could transform it before it reaches a plugin.
-- Each export a call runs starts on a full tank (`fuelPerCall`, held to `HOST_FUEL_MOST`): the ABI check, init, the
-  call and each continuation, so a call may burn `(3 + steps) × fuelPerCall` (19 × under the host's 16 steps). The
-  bound on a call's work is that product and its deadline, never `fuelPerCall` alone.
+- A call's instance runs its start function on the sandbox's `initial_fuel` (10M for 4 MiB, 50M for 16 MiB), then
+  each export it calls on a full tank of `min(fuelPerCall, HOST_FUEL_MOST)`: the ABI check, init, the call and each
+  continuation. A call may burn `initial_fuel + (3 + steps) × min(fuelPerCall, HOST_FUEL_MOST)` (19 tanks under the
+  host's 16 steps); that and its deadline bound its work, never `fuelPerCall` alone.

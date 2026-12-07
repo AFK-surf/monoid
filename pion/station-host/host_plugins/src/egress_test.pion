@@ -3,7 +3,6 @@
 // carry the secret elsewhere or in the clear, and every way a secret could come back to the plugin. Each row asserts
 // the request was stopped with nothing dialed, or that no byte handed to the plugin holds the secret.
 
-import "host_native"
 import "host_runtime"
 import "plugin_proto" as proto
 
@@ -174,45 +173,36 @@ test "tools: a call past its 15 s request or 60 s whole deadline ends by the cal
   remove_tree(data)
 }
 
-test "egress: a read blocked on a socket ends at once as the station stops, and no wake runs nothing" {
+test "egress: a read ended by the station's stop is said as stopped, and no wake runs nothing" {
   ck(system_net(-1) is Err(_), "no wake: no network")
-  let (listener, port) = match host_native::sock_listen_local() {
-    Ok(l) => l
-    Err(e) => panic(e)
-  }
-  // (the listener never answers: the request is taken by the kernel, the read would wait its 15 s)
+  // (the stop comes as the answer is read; the read ends as a woken socket does, with nothing; `host_plugins/tests`
+  // does the same on real sockets, woken by the token's wake)
   let stop = host_runtime::CancelToken::new()
-  let wake = host_runtime::subscribe(stop)
-  ck(wake >= 0, "a wake")
+  let reads : Array[Int] = []
   let net = Net::{
     resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
-    dial: fn(_ip, _port, _sni, _ca, ms) {
-      let h = host_native::sock_dial("127.0.0.1", port, wake, ms)?
+    dial: fn(_ip, _port, _sni, _ca, _ms) {
       Ok(Conn::{
-        write: fn(b, ms) {
-          let r = host_native::sock_write(h, b, wake, ms)
-          // (the station is told to stop once the request went)
+        write: fn(_b, _ms) { Ok(()) },
+        read: fn(ms) {
+          reads.push(ms)
           host_runtime::cancel(stop)
-          r
+          Err("socket read failed")
         },
-        read: fn(ms) { host_native::sock_read(h, wake, ms) },
-        close: fn() { host_native::sock_close(h) },
+        close: fn() { () },
       })
     },
   }
-  let t0 = clock_monotonic_us()
   let r = fetch(linear_m(), "GET", "https://api.linear.app/v1/issues/ENG-1", [], "", "", token, net, [], CALL_DEADLINE_MS, stop, fn() { 0L })
-  let took_ms = (clock_monotonic_us() - t0) / 1000L
-  host_native::sock_listen_close(listener)
-  ck(code_of(r) == "stopped" && took_ms < 5000L, "stopped at once: " + code_of(r) + " in " + took_ms.to_string() + " ms")
+  ck(code_of(r) == "stopped" && reads == [15000], "stopped in its one read: " + code_of(r))
 }
 
 /// The calls' bytes the plugin's memory held: the call as `PluginTools::call` runs it, its memory read whole before it
 /// is let go of, and its size after.
 fn run_held(tools : PluginTools, name : String, args : String, env : CallEnv) -> (Ran, Bytes, Int64) {
   let (n, wasm) = match tools.found(WS, locked(), name) {
-    Some(f) => f
-    None => panic("no tool " + name)
+    Ok(f) => f
+    Err(why) => panic(why)
   }
   let run = Run::{ tools, ws: WS, n, env, given: [], deadline: (env.clock)() + CALL_DEADLINE_MS }
   let inst = match run.start(wasm) {

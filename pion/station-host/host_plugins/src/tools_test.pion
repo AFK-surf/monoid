@@ -156,7 +156,8 @@ test "tools: listed by their names, called over HTTPS with the host's secret, ea
   fake.serve = fn(_r) { "HTTP/1.1 201 Created\r\ncontent-length: 2\r\n\r\n{}" }
   let c = call(tools, locked(), tool_name("monoid.example.tool-linear", "linear_comment"), "{\"id\":\"ENG-1\",\"body\":\"Done\"}", vault(secrets), fake.net(), 3000L)
   ck(!c.is_error && c.text.contains("ENG-1") && fake.sent[2].starts_with("POST /v1/issues/ENG-1/comments "), "commented: " + c.text)
-  ck(call(tools, reg::SafeModePolicy::Locked([]), get, "{\"id\":\"ENG-1\"}", vault(secrets), fake.net(), 4000L).is_error, "no owner key in force: nothing runs")
+  let unowned = call(tools, reg::SafeModePolicy::Locked([]), get, "{\"id\":\"ENG-1\"}", vault(secrets), fake.net(), 4000L)
+  ck(unowned.is_error && unowned.text.contains("needs an owner's approval again") && fake.dials.length() == 3, "no owner key in force: nothing runs, and why: " + unowned.text)
   // (a new version granting one tool alone: what is listed and called is that checked entry's)
   install_tools(data, linear_manifest().replace("\"version\": \"0.1.0\"", "\"version\": \"0.2.0\""), linear_wasm(), fn(k) { k != "tool:linear_get_issue" })
   ck(names(tools.list(WS, locked(), fn(_n) { false })) == [tool_name("monoid.example.tool-linear", "linear_comment")], "the new version's tools alone")
@@ -384,7 +385,7 @@ test "tools: listing reads the registry once and no module; a call reads the reg
   }
   ck(tools.list(WS, locked(), fn(_n) { false }).length() == 6 && tallied(tools) == "3 3 1", "listed without a module: " + tallied(tools))
   let gone = call(tools, locked(), get, "{\"key\":\"n\"}", vault(Map::new()), FakeNet::new().net(), 2L)
-  ck(gone.is_error && gone.text.contains("unknown tool") && tallied(tools) == "4 4 2", "the call reads it and is refused: " + gone.text)
+  ck(gone.is_error && gone.text == "the plugin monoid.example.kv-counter cannot run here: monoid.example.kv-counter: its module is not on this station" && tallied(tools) == "4 4 2", "the call reads it and says why: " + gone.text)
   // (a head no owner key takes lists nothing, and reads no module)
   ck(tools.list(WS, reg::SafeModePolicy::Locked([]), fn(_n) { false }).length() == 0 && tallied(tools) == "5 5 2", "no head: nothing")
   remove_tree(data)
