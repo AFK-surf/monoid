@@ -39,7 +39,7 @@ enum Signal {
 
 const USAGE: &str = "usage: stillfail-runner --dir <run/runners> --id <id> [--cwd <dir>] [--pty <cols>x<rows>] -- <program> <args…>
        (Windows) stillfail-runner --job -- <program> <args…>
-       (Windows) stillfail-runner --ps | --suspend <pid> | --resume <pid>";
+       (Windows) stillfail-runner --ps | --suspend <pid>… | --resume <pid>…";
 /// How long a runner whose agent has exited waits for a `done` before it cleans up by itself.
 const LINGER: Duration = Duration::from_secs(24 * 3600);
 /// After the agent exits, how long its output may take to end (something it started can hold the pipes open).
@@ -250,14 +250,16 @@ fn main() {
     }
     // Windows only: the processes for the station's watch over memory, and pausing one (platform/windows.ts).
     #[cfg(windows)]
-    match (raw.first().map(String::as_str), raw.get(1).map(|pid| pid.parse::<u32>())) {
-        (Some("--ps"), None) => std::process::exit(sys::print_processes()),
-        (Some(flag @ ("--suspend" | "--resume")), Some(Ok(pid))) if raw.len() == 2 => std::process::exit(sys::suspend(pid, flag == "--suspend")),
-        (Some("--ps" | "--suspend" | "--resume"), _) => {
-            eprintln!("stillfail-runner: usage: stillfail-runner --ps | --suspend <pid> | --resume <pid>");
-            std::process::exit(2);
+    if let Some(flag @ ("--ps" | "--suspend" | "--resume")) = raw.first().map(String::as_str) {
+        let pids: Option<Vec<u32>> = raw[1..].iter().map(|pid| pid.parse().ok()).collect();
+        match (flag, pids) {
+            ("--ps", Some(pids)) if pids.is_empty() => std::process::exit(sys::print_processes()),
+            ("--suspend" | "--resume", Some(pids)) if !pids.is_empty() => std::process::exit(sys::suspend(&pids, flag == "--suspend")),
+            _ => {
+                eprintln!("stillfail-runner: usage: stillfail-runner --ps | --suspend <pid>… | --resume <pid>…");
+                std::process::exit(2);
+            }
         }
-        _ => {}
     }
     let args = match parse_args(raw) {
         Ok(args) => args,

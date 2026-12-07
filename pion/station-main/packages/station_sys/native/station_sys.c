@@ -1636,6 +1636,9 @@ int64_t sts_proc_spawn(
                    ((flags & STS_PROC_NEW_PGID) ? (CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED) : 0);
     BOOL ok = pipes_ok && CreateProcessW(NULL, wline, NULL, NULL, TRUE, cflags, wenv, wcwd, &siex.StartupInfo, &pi);
     DWORD err = ok ? 0 : GetLastError();
+    /* The memory fence's variable as the child has it (its environment is `wenv` whole, or this process's). */
+    char fence_buf[SF_JOB_MEMORY_ENV_CAP];
+    const char *fence_env = sf_job_memory_env_of(wenv, fence_buf);
 
     if (attr_list != NULL) {
         DeleteProcThreadAttributeList(attr_list);
@@ -1667,7 +1670,7 @@ int64_t sts_proc_spawn(
         h_job = CreateJobObjectW(NULL, NULL);
         /* Its memory fenced (job_memory_fence.h: the Node station's `stillfail-runner --job` the same), the fence
          * left off where the system refuses it. */
-        if (h_job != NULL) sf_job_memory_fence(h_job, 0);
+        if (h_job != NULL) sf_job_memory_fence(h_job, 0, fence_env);
         if (h_job == NULL || !AssignProcessToJobObject(h_job, pi.hProcess)) {
             DWORD jerr = GetLastError();
             TerminateProcess(pi.hProcess, 1);

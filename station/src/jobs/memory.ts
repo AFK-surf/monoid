@@ -29,11 +29,12 @@
 // So that the kernel takes what the agents run before the station itself (Node is the biggest single process of the
 // service, every process of which has the service's oom_score_adj), each look raises its units' processes to
 // OOM_FIRST (`killFirst`); the runtimes and the station keep theirs.
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { freemem, totalmem } from "node:os";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import type { Clock } from "effect";
 import { runnerId } from "../agents/process.ts";
 import { liveRunners, type RunnerInfo } from "../agents/runner.ts";
@@ -352,6 +353,10 @@ export type MemoryOptions = {
   tell(unit: Unit, text: string): void;
   stopJob(id: string): Promise<void>;
   signal(pid: number, signal: NodeJS.Signals): void;
+  /// Pauses (`stop`) or lets go on a unit's processes at once, where signals cannot (Windows: `runnerPause`), done
+  /// when the returned promise settles; one call at a time, in order. Where it is given, stopping a paused unit ends it
+  /// as it is (Windows' SIGTERM is TerminateProcess), never letting it go on first. Elsewhere SIGSTOP and SIGCONT.
+  pause?(pids: number[], stop: boolean): Promise<void>;
   self: number;
   /// Writes down what is paused (the pids), so another station or this one started again lets them go on.
   savePaused?(pids: number[]): Promise<void>;
@@ -384,6 +389,7 @@ export function kmsgKill(record: string): (KernelKill & { usec: number }) | null
   return m ? { usec: Number(m[1]), pid: Number(m[2]), name: m[3]! } : null;
 }
 
+const runFile = promisify(execFile);
 const gib = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
 
 export class MemoryWatch {
@@ -416,6 +422,8 @@ export class MemoryWatch {
   #seenBefore = new Map<number, Unit>();
   #unhear: () => void = () => {};
   #inFlight: Promise<Pressure | null> | null = null;
+  /// The pauses and goings-on asked so far (`pause`), one after another: one asked is done after those before it.
+  #pausing: Promise<void> = Promise.resolve();
   #beforeFirstLook: (() => Promise<void>) | null;
 
   constructor(options: MemoryOptions) {
@@ -453,19 +461,35 @@ export class MemoryWatch {
   }
 
   /// Lets go on what a station before this one paused and wrote down (it ended or restarted meanwhile).
-  resumeSaved(pids: readonly number[]): void {
-    for (const pid of pids) this.#o.signal(pid, "SIGCONT");
+  resumeSaved(pids: readonly number[]): Promise<void> {
+    return this.#pause([...pids], false);
   }
 
-  /// What is paused goes on: nothing is left stopped behind a station that ends.
+  /// What is paused goes on, and is gone on (`pause`) before this ends: nothing is left stopped behind a station that
+  /// ends.
   async close(): Promise<void> {
     this.#unhear();
-    for (const p of this.#paused.values()) for (const pid of p.pids) this.#o.signal(pid, "SIGCONT");
+    const paused = [...new Set([...this.#paused.values()].flatMap((p) => p.pids))];
+    const going = this.#pause(paused, false);
     if (this.#paused.size > 0) {
       this.#paused.clear();
       await this.#save();
     }
+    await going;
     return this.#fibers.close();
+  }
+
+  /// Pauses or lets go on `pids` together: one `pause` (after those asked before it), else a signal each. Never throws.
+  #pause(pids: number[], stop: boolean): Promise<void> {
+    if (pids.length === 0) return this.#pausing;
+    const pause = this.#o.pause;
+    if (pause === undefined) {
+      for (const pid of pids) this.#o.signal(pid, stop ? "SIGSTOP" : "SIGCONT");
+      return Promise.resolve();
+    }
+    return (this.#pausing = this.#pausing.then(() => pause(pids, stop)).catch((error) => {
+      log.warn("memory", stop ? "not paused" : "not let go on", { pids: pids.length, error: (error as Error).message });
+    }));
   }
 
   /// Whether the watch still holds paused commands under memory pressure: new heavy station tasks wait behind them.
@@ -719,7 +743,7 @@ export class MemoryWatch {
     if (waiting.length === 0) return;
     await this.#whose(waiting);
     for (const u of waiting) {
-      for (const pid of u.pids) this.#o.signal(pid, "SIGSTOP");
+      await this.#pause(u.pids, true);
       this.#paused.set(u.key, { pids: u.pids, label: u.label, session: u.session, bytes: u.bytes });
       log.warn("memory", "paused under pressure", { unit: u.key, label: u.label, bytes: u.bytes, session: u.session });
       this.#tell(u, `This station's memory is under pressure, so your ${u.label} (${gib(u.bytes)}) is paused (SIGSTOP) while an earlier command of the agents here runs: what the agents run on this machine queues as other stations' tasks do. It goes on by itself once the memory eases. Stop it if you no longer need it; a build or test suite need not wait, on another station (station_task).`);
@@ -740,7 +764,7 @@ export class MemoryWatch {
     const paused = this.#paused.get(u.key);
     if (paused === undefined) return;
     this.#paused.delete(u.key);
-    for (const pid of new Set([...paused.pids, ...u.pids])) this.#o.signal(pid, "SIGCONT");
+    await this.#pause([...new Set([...paused.pids, ...u.pids])], false);
     log.info("memory", "goes on", { unit: u.key, label: u.label });
     this.#tell(u, `Your ${u.label}, paused while this station's memory was under pressure, goes on now (SIGCONT).`);
     await this.#save();
@@ -764,9 +788,9 @@ export class MemoryWatch {
         return;
       }
       for (const pid of u.pids) this.#o.signal(pid, "SIGTERM");
-      // A paused one hears it only once it goes on.
+      // A paused one hears it only once it goes on (where signals pause it: `pause` ends one as it is).
       if (this.#paused.delete(u.key)) {
-        for (const pid of u.pids) this.#o.signal(pid, "SIGCONT");
+        if (this.#o.pause === undefined) await this.#pause(u.pids, false);
         await this.#save();
       }
       await this.#fibers.sleep(STOP_GRACE_MS);
@@ -887,14 +911,20 @@ export function liveMemory(o: { data: string; store: Store; jobs: Jobs; notify: 
       else if (unit.session !== null) o.notify(unit.session, text);
     },
     stopJob: async (id) => void (await o.jobs.stop(id)),
-    signal: signalOn(platform.os, {
-      kill: (pid, signal) => process.kill(pid, signal),
-      runner: (args) => {
-        const child = spawn(runnerBinary(), args, { stdio: "ignore", windowsHide: true });
-        child.on("error", (error) => log.warn("memory", "the runner did not start", { args, error: error.message }));
-        child.on("exit", (code) => code !== 0 && log.warn("memory", "the runner did not pause or let go on", { args, code }));
-      },
-    }),
+    signal: (pid, signal) => {
+      try {
+        process.kill(pid, signal);
+      } catch {}
+    },
+    ...(platform.os === "windows" ? { pause: runnerPause(async (args) => {
+      try {
+        await runFile(runnerBinary(), args, { windowsHide: true, timeout: PAUSE_WAIT_MS });
+        return 0;
+      } catch (error) {
+        const code = (error as { code?: unknown }).code;
+        return typeof code === "number" ? code : null;
+      }
+    }) } : {}),
     self: process.pid,
     orphanRoots: async () => {
       const realData = await realpath(o.data).catch(() => null);
@@ -920,22 +950,28 @@ export function liveMemory(o: { data: string; store: Store; jobs: Jobs; notify: 
   return watch;
 }
 
-/// How the watch signals a process on `os`. Windows has no SIGSTOP or SIGCONT (Node's `process.kill` with them ends
-/// nothing and pauses nothing): there the runner suspends or resumes every thread of the process (`stillfail-runner
-/// --suspend|--resume <pid>`, NtSuspendProcess), started and left to run; any other signal, or any signal elsewhere, is
-/// `kill`'s. Neither ever throws to the watch: a process gone meanwhile is nothing to do.
-export function signalOn(os: string, o: { kill(pid: number, signal: NodeJS.Signals): void; runner(args: string[]): void }): (pid: number, signal: NodeJS.Signals) => void {
-  return (pid, signal) => {
-    try {
-      if (os === "windows" && (signal === "SIGSTOP" || signal === "SIGCONT")) o.runner([signal === "SIGSTOP" ? "--suspend" : "--resume", String(pid)]);
-      else o.kill(pid, signal);
-    } catch {}
+/// How long one pause or going-on through the runner may take (a station that ends waits for it).
+export const PAUSE_WAIT_MS = 5000;
+/// The most pids one runner call is given: a command line holds 32767 characters on Windows.
+export const PAUSE_PIDS_MOST = 1000;
+
+/// Pausing on Windows, which has no SIGSTOP or SIGCONT (Node's `process.kill` with them pauses nothing): the runner
+/// suspends or resumes every thread of each process (`stillfail-runner --suspend|--resume <pid>…`, NtSuspendProcess),
+/// a unit's processes in one call of `run` (its exit code; null when it did not start or was ended at its deadline),
+/// PAUSE_PIDS_MOST at most a call. A call that fails is said in the log; the others still go.
+export function runnerPause(run: (args: string[]) => Promise<number | null>): (pids: number[], stop: boolean) => Promise<void> {
+  return async (pids, stop) => {
+    for (let at = 0; at < pids.length; at += PAUSE_PIDS_MOST) {
+      const args = [stop ? "--suspend" : "--resume", ...pids.slice(at, at + PAUSE_PIDS_MOST).map(String)];
+      const code = await run(args).catch(() => null);
+      if (code !== 0) log.warn("memory", stop ? "the runner did not pause all" : "the runner did not let all go on", { pids: args.length - 1, code });
+    }
   };
 }
 
 /// Lets go on what a station before this one paused and wrote down in `file` (it ended or restarted before it let
 /// them), then removes the file: before the first look, so it never lets go or removes what this station pauses.
-export async function resumePausedBefore(file: string, resume: (pids: number[]) => void): Promise<void> {
+export async function resumePausedBefore(file: string, resume: (pids: number[]) => void | Promise<void>): Promise<void> {
   let text: string;
   try {
     text = await readFile(file, "utf8");
@@ -944,7 +980,7 @@ export async function resumePausedBefore(file: string, resume: (pids: number[]) 
   }
   try {
     const pids = JSON.parse(text) as unknown;
-    if (Array.isArray(pids)) resume(pids.filter((pid): pid is number => Number.isInteger(pid) && pid > 1));
+    if (Array.isArray(pids)) await resume(pids.filter((pid): pid is number => Number.isInteger(pid) && pid > 1));
   } catch (error) {
     log.warn("memory", "what was paused not read", { error: (error as Error).message });
   }

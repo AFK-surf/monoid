@@ -1,12 +1,12 @@
-//! How much memory one job may commit on Windows (sys/windows.rs `limit_job`: the job object's `JobMemoryLimit`), where
-//! no OOM killer picks the biggest process: when commit runs out, whichever process is asking then fails, the station
-//! as likely as the runaway. The Pion station fences its jobs the same way (pion/station/packages/host_shim/native/
+//! How much memory one job may commit on Windows (sys/windows.rs `limit_job`: the `JobMemoryLimit` of each job object
+//! the runner makes, a job's, an agent's or a terminal's), where no OOM killer picks the biggest process: when commit
+//! runs out, whichever process is asking then fails, the station as likely as the runaway. The Pion station fences its jobs the same way (pion/station/packages/host_shim/native/
 //! job_memory_fence.h), so both engines agree byte for byte.
 //!
 //! The machine keeps max(4 GiB, a quarter) of its memory from any one job, which gets the rest but at least 1 GiB (on a
 //! machine of 2 GiB or less, half of it, at least 512 MiB). `STILLFAIL_JOB_MEMORY_LIMIT_BYTES` sets it instead: `0`
-//! turns the fence off; any other number of bytes is kept below the machine's memory less 1 GiB; what is not a number
-//! is ignored.
+//! turns the fence off; any other number of bytes is kept at most the machine's memory less 1 GiB (or the default,
+//! where that is more: a small machine's half); what is not a number is ignored.
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
@@ -23,10 +23,7 @@ pub fn limit(total: u64, env: Option<&str>) -> Option<u64> {
     }
     match env.map(str::trim).filter(|v| !v.is_empty()).map(str::parse::<u64>) {
         Some(Ok(0)) => None,
-        Some(Ok(asked)) => {
-            let most = total.saturating_sub(GIB);
-            Some(asked.min(if most > 0 { most } else { default(total) }))
-        }
+        Some(Ok(asked)) => Some(asked.min(total.saturating_sub(GIB).max(default(total)))),
         _ => Some(default(total)),
     }
 }
@@ -80,8 +77,11 @@ mod tests {
     fn the_variable_is_kept_below_the_machine_less_1_gib() {
         assert_eq!(limit(16 * GIB, Some(&(64 * GIB).to_string())), Some(15 * GIB));
         assert_eq!(limit(16 * GIB, Some("18446744073709551615")), Some(15 * GIB));
-        // A machine of 1 GiB or less: the default's bound.
+        // A machine of 2 GiB or less: never below the default (more asked never gives less).
         assert_eq!(limit(GIB, Some(&(4 * GIB).to_string())), Some(512 * MIB));
+        assert_eq!(limit(1536 * MIB, Some(&(2 * GIB).to_string())), Some(768 * MIB));
+        assert_eq!(limit(1536 * MIB, Some(&(600 * MIB).to_string())), Some(600 * MIB));
+        assert_eq!(limit(2 * GIB, Some(&(4 * GIB).to_string())), Some(GIB));
     }
 
     #[test]

@@ -597,7 +597,9 @@ int hc_pty_spawn(const char *cmd, const char *cwd, int cols, int rows, int *out_
 
   b->job = CreateJobObjectW(NULL, NULL);
   // Fenced as the station's jobs are (job_memory_fence.h), the fence left off where the system refuses it.
-  if (!b->job || !sf_job_memory_fence(b->job, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)) goto done;
+  char fence_env[SF_JOB_MEMORY_ENV_CAP];
+  if (!b->job || !sf_job_memory_fence(b->job, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, sf_job_memory_env_of(NULL, fence_env)))
+    goto done;
   SIZE_T attr_bytes = 0;
   InitializeProcThreadAttributeList(NULL, 1, 0, &attr_bytes);
   attr = attr_bytes ? malloc(attr_bytes) : NULL;

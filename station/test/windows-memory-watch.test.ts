@@ -1,10 +1,23 @@
 // The memory watch on Windows (jobs/memory.ts, platform/windows.ts): the process table the runner lists
 // (`stillfail-runner --ps`), a job's processes found under its runner as its group, and pausing a command (SIGSTOP,
-// SIGCONT) through the runner's `--suspend` and `--resume`, as Windows has no such signals. Pure: no process is started.
+// SIGCONT) through the runner's `--suspend` and `--resume` (`pause`), as Windows has no such signals: a unit at once,
+// one call after another, waited for as the station ends and before its first look. No process is started.
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { signalOn, unitsOf } from "../src/jobs/memory.ts";
+import { Effect, Exit, Scope } from "effect";
+import { TestClock } from "effect/testing";
+import type { Pressure } from "../src/jobs/admit.ts";
+import { type MemoryOptions, MemoryWatch, PAUSE_PIDS_MOST, STOP_GRACE_MS, resumePausedBefore, runnerPause, unitsOf } from "../src/jobs/memory.ts";
+import type { ProcessInfo } from "../src/platform/index.ts";
 import { runnerProcessTable } from "../src/platform/windows.ts";
+
+const flush = async () => {
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+};
 
 test("the_runner's_table_is_read_each_process_its_own_group", () => {
   const text = JSON.stringify([
@@ -63,35 +76,162 @@ test("a_job's_processes_are_found_under_its_runner_and_named_by_their_program", 
   ]);
 });
 
-test("on_windows_stop_and_continue_go_through_the_runner_other_signals_through_kill", () => {
-  const calls: unknown[] = [];
-  const signal = signalOn("windows", { kill: (pid, s) => calls.push(["kill", pid, s]), runner: (args) => calls.push(["runner", ...args]) });
-  signal(702, "SIGSTOP");
-  signal(702, "SIGCONT");
-  signal(702, "SIGTERM");
-  signal(702, "SIGKILL");
-  assert.deepEqual(calls, [["runner", "--suspend", "702"], ["runner", "--resume", "702"], ["kill", 702, "SIGTERM"], ["kill", 702, "SIGKILL"]]);
+// What a MemoryWatch with `pause` (as on Windows) asks of it: one call a unit, the processes as the table says them.
+const shell = (pid: number, gib: number, program: string): ProcessInfo[] => [
+  { pid, ppid: 21, pgid: pid, bytes: 0.1 * GiB, command: "C:\\Program Files\\Git\\usr\\bin\\bash.exe" },
+  { pid: pid + 1, ppid: pid, pgid: pid + 1, bytes: gib * GiB, command: `C:\\Tools\\${program}` },
+];
+const GiB = 1024 ** 3;
+function windowsWatch(o: { pause: (pids: number[], stop: boolean) => Promise<void>; signals?: [number, string][]; table: () => ProcessInfo[];
+  pressure: () => Pressure; clock?: MemoryOptions["clock"]; beforeFirstLook?: () => Promise<void> }): MemoryWatch {
+  return new MemoryWatch({
+    ...(o.clock ? { clock: o.clock } : {}),
+    pressure: async () => o.pressure(), table: async () => o.table(), totalBytes: () => 64 * GiB,
+    cwds: async () => new Map(), jobs: () => [], agents: async () => [{ pid: 21, session: "s2" }],
+    sessionAt: () => null, tell: () => {}, stopJob: async () => {}, self: 10,
+    signal: (pid, signal) => void o.signals?.push([pid, signal]),
+    pause: o.pause,
+    ...(o.beforeFirstLook ? { beforeFirstLook: o.beforeFirstLook } : {}),
+  });
+}
+
+test("a_unit's_processes_pause_and_go_on_in_one_call_and_never_by_a_signal", async () => {
+  const calls: [string, number[]][] = [];
+  const signals: [number, string][] = [];
+  let pressure: Pressure = "normal";
+  const table = [{ pid: 21, ppid: 20, pgid: 21, bytes: GiB / 2, command: "claude.exe" }, ...shell(30, 6, "lean.exe")];
+  const watch = windowsWatch({ pause: async (pids, stop) => void calls.push([stop ? "stop" : "go", pids]), signals, table: () => table, pressure: () => pressure });
+  await watch.look();
+  table.push(...shell(40, 5, "lean.exe"), ...shell(50, 4, "cargo.exe"));
+  pressure = "high";
+  await watch.look();
+  assert.deepEqual(calls, [["stop", [40, 41]], ["stop", [50, 51]]], "the earliest (pid 30) runs on");
+  // The station ends: what is paused goes on, all in one call.
+  await watch.close();
+  assert.deepEqual(calls.slice(2), [["go", [40, 41, 50, 51]]]);
+  assert.deepEqual(signals, [], "no SIGSTOP or SIGCONT where they do nothing");
 });
 
-test("elsewhere_every_signal_is_kill's", () => {
-  for (const os of ["linux", "macos"]) {
-    const calls: unknown[] = [];
-    const signal = signalOn(os, { kill: (pid, s) => calls.push([pid, s]), runner: () => assert.fail("no runner off Windows") });
-    signal(9, "SIGSTOP");
-    signal(9, "SIGCONT");
-    assert.deepEqual(calls, [[9, "SIGSTOP"], [9, "SIGCONT"]], os);
+test("closing_waits_for_what_is_paused_to_go_on", async () => {
+  let pressure: Pressure = "high";
+  const table = [{ pid: 21, ppid: 20, pgid: 21, bytes: GiB / 2, command: "claude.exe" }, ...shell(30, 6, "lean.exe"), ...shell(40, 5, "lean.exe")];
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const calls: string[] = [];
+  const watch = windowsWatch({
+    pause: async (pids, stop) => {
+      calls.push(`${stop ? "stop" : "go"} ${pids.join(",")}`);
+      if (!stop) await held;
+      calls.push(`done ${pids.join(",")}`);
+    },
+    table: () => table, pressure: () => pressure,
+  });
+  await watch.look();
+  pressure = "normal";
+  let closed = false;
+  const closing = watch.close().then(() => void (closed = true));
+  await flush();
+  assert.deepEqual(calls, ["stop 40,41", "done 40,41", "go 40,41"]);
+  assert.equal(closed, false, "not closed while the going-on is under way");
+  release();
+  await closing;
+  assert.deepEqual(calls.at(-1), "done 40,41");
+});
+
+test("pauses_and_goings_on_are_done_one_after_another_in_their_order", async () => {
+  const calls: string[] = [];
+  const gates: (() => void)[] = [];
+  const watch = windowsWatch({
+    pause: async (pids, stop) => {
+      calls.push(`${stop ? "stop" : "go"} ${pids}`);
+      await new Promise<void>((resolve) => gates.push(resolve));
+      calls.push(`done ${pids}`);
+    },
+    table: () => [], pressure: () => "normal",
+  });
+  const first = watch.resumeSaved([7]);
+  const second = watch.resumeSaved([8]);
+  await flush();
+  assert.deepEqual(calls, ["go 7"], "the second waits for the first");
+  gates.shift()!();
+  await first;
+  await flush();
+  assert.deepEqual(calls, ["go 7", "done 7", "go 8"]);
+  gates.shift()!();
+  await second;
+});
+
+test("what_a_station_before_paused_has_gone_on_before_the_first_look_and_before_its_record_goes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "paused-win-"));
+  try {
+    const file = join(dir, "paused-commands.json");
+    await writeFile(file, JSON.stringify([777, 778]));
+    const events: string[] = [];
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const watch: MemoryWatch = windowsWatch({
+      pause: async (pids, stop) => {
+        events.push(`${stop ? "stop" : "go"} ${pids.join(",")}`);
+        await held;
+        events.push(`file there: ${existsSync(file)}`);
+      },
+      table: () => (events.push("table"), []), pressure: () => "normal",
+      beforeFirstLook: () => resumePausedBefore(file, (pids) => watch.resumeSaved(pids)),
+    });
+    const look = watch.look();
+    await flush();
+    assert.deepEqual(events, ["go 777,778"], "the first look waits for the going-on");
+    release();
+    await look;
+    assert.deepEqual(events, ["go 777,778", "file there: true", "table"]);
+    assert.equal(existsSync(file), false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });
 
-test("a_signal_that_fails_never_reaches_the_watch", () => {
-  const throwing = () => {
-    throw new Error("ESRCH");
-  };
-  const windows = signalOn("windows", { kill: throwing, runner: throwing });
-  const linux = signalOn("linux", { kill: throwing, runner: throwing });
-  assert.doesNotThrow(() => {
-    windows(1, "SIGSTOP");
-    windows(1, "SIGKILL");
-    linux(1, "SIGSTOP");
+test("stopping_a_paused_command_ends_it_as_it_is", async () => {
+  const scope = Effect.runSync(Scope.make());
+  const clock = Effect.runSync(Scope.provide(TestClock.make(), scope));
+  const calls: string[] = [];
+  const signals: [number, string][] = [];
+  let pressure: Pressure = "high";
+  let table = [{ pid: 21, ppid: 20, pgid: 21, bytes: GiB / 2, command: "claude.exe" }, ...shell(30, 3, "python.exe"), ...shell(40, 7, "python.exe")];
+  const watch = windowsWatch({ clock, pause: async (pids, stop) => void calls.push(`${stop ? "stop" : "go"} ${pids}`), signals, table: () => table, pressure: () => pressure });
+  await watch.look();
+  assert.deepEqual(calls, ["stop 40,41"]);
+  table = [{ pid: 21, ppid: 20, pgid: 21, bytes: GiB / 2, command: "claude.exe" }, ...shell(40, 7, "python.exe")];
+  pressure = "critical";
+  const look = watch.look();
+  await flush();
+  await Effect.runPromise(clock.adjust(`${STOP_GRACE_MS} millis`));
+  await look;
+  assert.deepEqual(signals, [[40, "SIGTERM"], [41, "SIGTERM"], [40, "SIGKILL"], [41, "SIGKILL"]]);
+  assert.deepEqual(calls, ["stop 40,41"], "never let go on first: TerminateProcess ends a suspended one");
+  await watch.close();
+  assert.deepEqual(calls, ["stop 40,41"], "nothing left paused to let go on");
+  await Effect.runPromise(Scope.close(scope, Exit.void));
+});
+
+test("the_runner_is_given_a_unit_at_once_its_exit_said_and_never_thrown", async () => {
+  const runs: string[][] = [];
+  const codes: (number | null)[] = [0, 1, null];
+  const pause = runnerPause(async (args) => (runs.push(args), codes.shift() ?? 0));
+  await pause([702, 703], true);
+  await pause([702], false);
+  await pause([9], false);
+  assert.deepEqual(runs, [["--suspend", "702", "703"], ["--resume", "702"], ["--resume", "9"]]);
+  const throwing = runnerPause(async () => {
+    throw new Error("ENOENT");
   });
+  await throwing([1], true);
+});
+
+test("a_long_unit_is_given_in_calls_a_command_line_holds", async () => {
+  const runs: string[][] = [];
+  const pause = runnerPause(async (args) => (runs.push(args), 0));
+  const pids = Array.from({ length: PAUSE_PIDS_MOST + 5 }, (_, i) => 1000 + i);
+  await pause(pids, true);
+  assert.deepEqual(runs.map((r) => [r[0], r.length - 1]), [["--suspend", PAUSE_PIDS_MOST], ["--suspend", 5]]);
+  assert.deepEqual(runs.flatMap((r) => r.slice(1)).map(Number), pids);
 });

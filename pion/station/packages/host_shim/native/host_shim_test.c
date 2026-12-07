@@ -585,6 +585,30 @@ static void test_job_memory_limit(void) {
     const char *not_numbers[] = { "", "  ", "-1", "1.5", "12GiB", "18446744073709551616", "0x10", "+", "?" };
     for (size_t i = 0; i < sizeof(not_numbers) / sizeof(*not_numbers); i++)
         assert(sf_job_memory_limit(16 * GIB, not_numbers[i]) == 12 * GIB);
+    // Never less for more asked: a small machine's default stands above its memory less 1 GiB.
+    snprintf(buf, sizeof(buf), "%llu", (unsigned long long)(2 * GIB));
+    assert(sf_job_memory_limit(1536 * MIB, buf) == 768 * MIB);
+    snprintf(buf, sizeof(buf), "%llu", (unsigned long long)(600 * MIB));
+    assert(sf_job_memory_limit(1536 * MIB, buf) == 600 * MIB);
+    snprintf(buf, sizeof(buf), "%llu", (unsigned long long)(4 * GIB));
+    assert(sf_job_memory_limit(2 * GIB, buf) == GIB);
+
+    // The variable as a child's environment block has it (station_sys.c's `sts_proc_spawn` with an explicit env).
+    char out[SF_JOB_MEMORY_ENV_CAP];
+    assert(sf_job_memory_env_in(L"PATH=C:\\bin\0" L"STILLFAIL_JOB_MEMORY_LIMIT_BYTES=0\0", out) != NULL);
+    assert(strcmp(out, "0") == 0);
+    assert(sf_job_memory_limit(16 * GIB, sf_job_memory_env_in(L"STILLFAIL_JOB_MEMORY_LIMIT_BYTES=0\0", out)) == 0);
+    assert(sf_job_memory_limit(16 * GIB, sf_job_memory_env_in(L"=C:=C:\\\0Stillfail_Job_Memory_Limit_Bytes=1073741824\0", out)) == GIB);
+    // Not there, or only a longer or shorter name: the default.
+    assert(sf_job_memory_env_in(L"PATH=x\0", out) == NULL);
+    assert(sf_job_memory_env_in(L"STILLFAIL_JOB_MEMORY_LIMIT_BYTES_X=0\0STILLFAIL_JOB_MEMORY_LIMIT=0\0", out) == NULL);
+    assert(sf_job_memory_env_in(L"\0", out) == NULL);
+    assert(sf_job_memory_env_in(NULL, out) == NULL);
+    assert(sf_job_memory_limit(16 * GIB, sf_job_memory_env_in(L"PATH=x\0", out)) == 12 * GIB);
+    // What is not ASCII, or too long, is no number.
+    assert(sf_job_memory_limit(16 * GIB, sf_job_memory_env_in(L"STILLFAIL_JOB_MEMORY_LIMIT_BYTES=\x4e00\0", out)) == 12 * GIB);
+    assert(sf_job_memory_limit(16 * GIB, sf_job_memory_env_in(
+        L"STILLFAIL_JOB_MEMORY_LIMIT_BYTES=0000000000000000000000000000000000000000000000000000000000000001\0", out)) == 12 * GIB);
 }
 
 int main(void) {

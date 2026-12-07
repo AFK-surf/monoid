@@ -756,7 +756,9 @@ fn suspended(pid: u32) -> Vec<u32> {
             if entry.th32OwnerProcessID == pid {
                 let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
                 if !thread.is_null() {
-                    counts.push(SuspendThread(thread));
+                    let previous = SuspendThread(thread);
+                    assert_ne!(previous, u32::MAX, "thread {} of {pid} not suspended to look", entry.th32ThreadID);
+                    counts.push(previous);
                     ResumeThread(thread);
                     CloseHandle(thread);
                 }
@@ -768,21 +770,37 @@ fn suspended(pid: u32) -> Vec<u32> {
     counts
 }
 
-/// `--suspend` and `--resume`: every thread of the process held, then let go on (SIGSTOP and SIGCONT elsewhere).
+/// `--suspend` and `--resume`: every thread of each process held, then let go on (SIGSTOP and SIGCONT elsewhere), the
+/// processes of a unit in one call.
 #[test]
 fn suspend_holds_every_thread_and_resume_lets_them_go() {
-    let mut ping = Command::new("ping").args(["-n", "600", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
-    let pid = ping.id();
-    let status = |flag: &str| runner_command().args([flag, &pid.to_string()]).status().unwrap().code();
-    assert_eq!(status("--suspend"), Some(0));
-    let held = suspended(pid);
-    assert!(!held.is_empty() && held.iter().all(|&n| n >= 1), "{held:?}");
-    assert_eq!(status("--resume"), Some(0));
-    let going = suspended(pid);
-    assert!(!going.is_empty() && going.iter().all(|&n| n == 0), "{going:?}");
-    let _ = ping.kill();
-    let _ = ping.wait();
-    // A process that is not there is said to be so.
-    assert_eq!(runner_command().args(["--suspend", &pid.to_string()]).status().unwrap().code(), Some(1));
-    assert_eq!(runner_command().args(["--suspend", "x"]).status().unwrap().code(), Some(2));
+    let start = || Command::new("ping").args(["-n", "600", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
+    let (mut a, mut b) = (start(), start());
+    let pids = [a.id().to_string(), b.id().to_string()];
+    let status = |flag: &str, pids: &[String]| runner_command().arg(flag).args(pids).status().unwrap().code();
+    assert_eq!(status("--suspend", &pids), Some(0));
+    for pid in [a.id(), b.id()] {
+        let held = suspended(pid);
+        assert!(!held.is_empty() && held.iter().all(|&n| n >= 1), "{pid}: {held:?}");
+    }
+    assert_eq!(status("--resume", &pids), Some(0));
+    for pid in [a.id(), b.id()] {
+        let going = suspended(pid);
+        assert!(!going.is_empty() && going.iter().all(|&n| n == 0), "{pid}: {going:?}");
+    }
+    // One not there fails the call, the others still done.
+    let gone = a.id();
+    let _ = a.kill();
+    let _ = a.wait();
+    drop(a);
+    let mixed = [gone.to_string(), b.id().to_string()];
+    assert_eq!(status("--suspend", &mixed), Some(1));
+    assert!(suspended(b.id()).iter().all(|&n| n >= 1));
+    assert_eq!(status("--resume", &[b.id().to_string()]), Some(0));
+    let _ = b.kill();
+    let _ = b.wait();
+    // Never itself nor pid 0; what is not a pid is a usage error.
+    assert_eq!(status("--suspend", &["0".to_string()]), Some(1));
+    assert_eq!(status("--suspend", &["x".to_string()]), Some(2));
+    assert_eq!(status("--suspend", &[]), Some(2));
 }

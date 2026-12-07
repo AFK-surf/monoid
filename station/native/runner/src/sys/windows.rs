@@ -517,6 +517,8 @@ pub fn spawn(
 ) -> io::Result<(Proc, Agent, Option<Box<dyn Write + Send>>, Box<dyn Read + Send>, Box<dyn Read + Send>)> {
     keep_stdio();
     let job = new_job()?;
+    // An agent's own commands (its shell's) fenced as a job's are: most heavy work an agent does runs there.
+    limit_job(&job, 0)?;
     let (mut child, process) = start_in_job(&job, program, args, cwd, true)?;
     let pid = child.id() as i32;
     let stdin = child.stdin.take().map(|s| Box::new(s) as Box<dyn Write + Send>);
@@ -781,14 +783,16 @@ pub fn print_processes() -> i32 {
         let snapshot = OwnedHandle::from_raw_handle(snapshot as RawHandle);
         let mut entry: PROCESSENTRY32W = std::mem::zeroed();
         entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut path = vec![0u16; 32768];
         let mut more = Process32FirstW(snapshot.as_raw_handle() as HANDLE, &mut entry) != 0;
         while more {
             let name_len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
             let mut command = String::from_utf16_lossy(&entry.szExeFile[..name_len]);
             let mut bytes = 0u64;
             let pid = entry.th32ProcessID;
-            let mut process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid);
-            if process.is_null() {
+            // (pid 0, the idle process, is never opened)
+            let mut process = if pid == 0 { null_mut() } else { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid) };
+            if process.is_null() && pid != 0 {
                 process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             }
             if !process.is_null() {
@@ -798,7 +802,6 @@ pub fn print_processes() -> i32 {
                 if told {
                     bytes = if counters.PrivateUsage > 0 { counters.PrivateUsage } else { counters.WorkingSetSize } as u64;
                 }
-                let mut path = vec![0u16; 32768];
                 let mut len = path.len() as u32;
                 if QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut len) != 0 && len > 0 {
                     command = String::from_utf16_lossy(&path[..len as usize]);
@@ -816,13 +819,15 @@ pub fn print_processes() -> i32 {
     }
 }
 
-/// `stillfail-runner --suspend <pid>` / `--resume <pid>`: every thread of the process held, or let go on, at once
+/// `stillfail-runner --suspend <pid>…` / `--resume <pid>…`: every thread of each process held, or let go on, at once
 /// (ntdll's NtSuspendProcess, NtResumeProcess), as SIGSTOP and SIGCONT do elsewhere (jobs/memory.ts pausing a command
-/// under memory pressure). Each suspend counts: a process suspended twice goes on after two resumes.
-pub fn suspend(pid: u32, suspend: bool) -> i32 {
+/// under memory pressure: a unit's processes in one call). Each suspend counts: a process suspended twice goes on after
+/// two resumes. Every pid is tried, one failing or not there said on stderr; 1 when any failed. Never this process or
+/// pid 0.
+pub fn suspend(pids: &[u32], suspend: bool) -> i32 {
     let name: &[u8] = if suspend { b"NtSuspendProcess\0" } else { b"NtResumeProcess\0" };
     let ntdll = wide(OsStr::new("ntdll.dll"));
-    // SAFETY: ntdll is in every process; the function found has the signature ntdll gives it; the handle is ours.
+    // SAFETY: ntdll is in every process; the function found has the signature ntdll gives it; the handles are ours.
     unsafe {
         let module = GetModuleHandleW(ntdll.as_ptr());
         let Some(found) = (if module.is_null() { None } else { GetProcAddress(module, name.as_ptr()) }) else {
@@ -830,19 +835,28 @@ pub fn suspend(pid: u32, suspend: bool) -> i32 {
             return 1;
         };
         let call: unsafe extern "system" fn(HANDLE) -> i32 = std::mem::transmute(found);
-        let process = OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid);
-        if process.is_null() {
-            eprintln!("stillfail-runner: cannot open process {pid}: {}", io::Error::last_os_error());
-            return 1;
+        let mut failed = false;
+        for &pid in pids {
+            if pid == 0 || pid == std::process::id() {
+                eprintln!("stillfail-runner: process {pid} is not one to suspend or resume");
+                failed = true;
+                continue;
+            }
+            let process = OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid);
+            if process.is_null() {
+                eprintln!("stillfail-runner: cannot open process {pid}: {}", io::Error::last_os_error());
+                failed = true;
+                continue;
+            }
+            let status = call(process);
+            CloseHandle(process);
+            if status < 0 {
+                eprintln!("stillfail-runner: process {pid} not {}: NTSTATUS {status:#x}", if suspend { "suspended" } else { "resumed" });
+                failed = true;
+            }
         }
-        let status = call(process);
-        CloseHandle(process);
-        if status < 0 {
-            eprintln!("stillfail-runner: process {pid} not {}: NTSTATUS {status:#x}", if suspend { "suspended" } else { "resumed" });
-            return 1;
-        }
+        i32::from(failed)
     }
-    0
 }
 
 /// Starts `program` in `job`: suspended, and resumed once in it, so nothing it starts escapes it. Its stdio piped, or
