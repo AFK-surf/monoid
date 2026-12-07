@@ -44,7 +44,7 @@ import { sentFrom, sentHead } from "../sent-from.ts";
 export { sentFrom };
 import { archiveHintOf, badgeKindsOf, failsGoneOf, jobsSeenOf, type ArchiveHint } from "../prefs.ts";
 import { stationHasCapability } from "../features.ts";
-import { markdown, markdownHere, mdKey, type MdStore } from "../markdown.ts";
+import { isProvisionalMarkdown, markdown, markdownHere, mdKey, type MdStore } from "../markdown.ts";
 import { heardFiles, type Said } from "../elsewhere.ts";
 import { isImage, near, placeFiles } from "../placed.ts";
 import { type HostCollate, makeCollator, projectDetailView, projectsView, tagsView } from "./projects.ts";
@@ -6886,7 +6886,10 @@ function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) =>
   const keyed = new Map<string, string>();
   if (md?.preload !== undefined) {
     for (const m of arr(view.messages)) {
-      const text = isObject(m) ? mdWords(m) : null;
+      if (!isObject(m)) continue;
+      const was = drawnMade.get(m);
+      if (was !== undefined && (was.tree === null || !isProvisionalMarkdown(was.tree))) continue;
+      const text = mdWords(m);
       if (text !== null && !keyed.has(text) && !markdownHere(text)) keyed.set(text, mdKey(text));
     }
     if (keyed.size > 0) md.preload([...keyed.values()]);
@@ -6910,7 +6913,12 @@ function drawn<V extends Value | undefined>(out: V, uploadOf: (path: unknown) =>
     // Markdown, read here (once: markdown.ts keeps it by the words; read again as its reader changes); still.fail's
     // notice's are too, as its pill says them (noticeOf: a chat it opened is a link to it).
     const words = mdWords(m);
-    const tree = words === null ? null : markdown(words, md, keyed.get(words));
+    const tree =
+      words === null
+        ? null
+        : was !== undefined && was.tree !== null && !isProvisionalMarkdown(was.tree)
+          ? was.tree
+          : markdown(words, md, keyed.get(words));
     // Drawn as before while what it is drawn with is (its files, its links, who it is by, its words as read): the
     // same object.
     if (was !== undefined && ((was.files === files && was.chats === chats && was.by === by && was.tree === tree) || equal([was.files, was.chats, was.by, was.tree], [files, chats, by, tree]))) return was.out;

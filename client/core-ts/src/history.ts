@@ -6,7 +6,7 @@ import { AGY_FILE_INPUT_NAME } from "./agy-file-input.ts";
 import * as format from "./format.ts";
 import * as brand from "./brand.ts";
 import { current, t } from "./i18n.ts";
-import { lineOf, markdown, type MdStore } from "./markdown.ts";
+import { isProvisionalMarkdown, lineOf, markdown, markdownHere, mdKey, type MdStore } from "./markdown.ts";
 import * as present from "./present.ts";
 import { money } from "./views/usage.ts";
 import { isStationAuthor } from "./titles.ts";
@@ -192,7 +192,7 @@ type Shown = {
 const shownKept = new WeakMap<object, Shown>();
 
 /// A page of a history made last: its entries and context, and the items it showed.
-type Page = { held: J[]; from: number; sig: Sig; day: number | null; base: number; shown: J[]; made: Shown[] };
+type Page = { held: readonly J[]; from: number; sig: Sig; day: number | null; base: number; shown: J[]; made: Shown[] };
 const PAGES_KEPT = 8;
 const pages: Page[] = [];
 
@@ -210,7 +210,12 @@ function titlesSame(made: Shown, chatTitle: Context["chatTitle"], agyText: Conte
 }
 
 function mdSame(made: Shown, store: MdStore | undefined): boolean {
-  for (const [text, md] of made.md) if (markdown(text, store) !== md) return false;
+  for (const [text, md] of made.md) {
+    // Provisional older-reading trees only change once `refreshMarkdown` writes the current `MD_READING` tree into
+    // memory or `store`; skipping while neither has it avoids re-parsing the same older JSON on every streaming tick.
+    if (store !== undefined && !markdownHere(text) && !store.has(mdKey(text))) continue;
+    if (markdown(text, store) !== md) return false;
+  }
   return true;
 }
 
@@ -218,8 +223,11 @@ function pageOf(held: J[], from: number, sig: Sig, day: number | null, store: Md
   for (let p = 0; p < pages.length; p++) {
     const page = pages[p];
     if (page.from !== from || page.sig !== sig || page.day !== day || page.held.length !== held.length) continue;
-    let all = true;
-    for (let i = 0; i < held.length && all; i++) all = page.held[i] === held[i];
+    let all = page.held === held;
+    if (!all) {
+      all = true;
+      for (let i = 0; i < held.length && all; i++) all = page.held[i] === held[i];
+    }
     if (!all || !page.made.every((m) => mdSame(m, store) && titlesSame(m, chatTitle, agyText))) continue;
     if (p > 0) pages.unshift(...pages.splice(p, 1));
     return page;
@@ -1128,10 +1136,12 @@ function itemsOf(held: J[], from: number, cx: Context, sig: Sig | null, day: num
 
   const place = (address: string | null, message: string | null = null) => (address === null ? null : format.place(cx.threads, address, cx.offsetMin, cx.workspaces, message));
   const render = (item: Item, first: number, last: number, md: [string, unknown][], names: [0 | 1 | 2 | 3, string, string | undefined][]): J => {
-    // Each tree of Markdown given and each name looked up, to know that the item made of them stands.
+    // Only provisional older-reading Markdown trees can change once background refresh completes; current-reading
+    // trees are pure functions of `text` and must not be re-queried through `markdown()` on every flush (which would
+    // thrash markdown.ts's 2 MB LRU cache and re-read SQLite `md_kept` on long histories).
     const mdOf = (text: string) => {
       const tree = markdown(text, cx.md);
-      md.push([text, tree]);
+      if (isProvisionalMarkdown(tree)) md.push([text, tree]);
       return tree;
     };
     const looked = (which: 0 | 1, map: ReadonlyMap<string, string> | undefined): ReadonlyMap<string, string> | undefined =>
@@ -1332,7 +1342,7 @@ function itemsOf(held: J[], from: number, cx: Context, sig: Sig | null, day: num
     }
     return m.final;
   });
-  return { held: sig !== null ? held.slice() : held, from, sig: sig!, day, base, shown, made: makings };
+  return { held: sig !== null ? (Object.isFrozen(held) ? held : held.slice()) : held, from, sig: sig!, day, base, shown, made: makings };
 }
 
 /// What a session's calls used (views/brief.ts `usageNow`), as its history shows it: label and value rows, and in a
@@ -1816,6 +1826,25 @@ function pushed(live: J, runtime: string): { liveSteps: { id: string; step: stri
   return { liveSteps, phase };
 }
 
+type ActivityKept = {
+  lang: string;
+  stations: [string, string][];
+  call: [string, string, boolean] | null;
+  replying: boolean;
+};
+const activityTimelineKept = new WeakMap<readonly J[], ActivityKept>();
+
+function sameStations(kept: [string, string][], stations: ReadonlyMap<string, string> | undefined): boolean {
+  const size = stations?.size ?? 0;
+  if (kept.length !== size) return false;
+  if (size === 0) return true;
+  for (let i = 0; i < kept.length; i++) {
+    const [k, v] = kept[i]!;
+    if (stations!.get(k) !== v) return false;
+  }
+  return true;
+}
+
 /**
  * The chat's activity: the execution history's latest, in one line. The call it shows running (this turn's, said as
  * its row says it), else what is in flight (thinking, writing, a reply being written), else where the turn stands.
@@ -1824,30 +1853,58 @@ function pushed(live: J, runtime: string): { liveSteps: { id: string; step: stri
 export function activity(live: J, stations?: ReadonlyMap<string, string>): J {
   const timeline: J[] = Array.isArray(live?.timeline) ? live.timeline : [];
   const s = (e: J, k: string): string => (typeof e?.[k] === "string" ? e[k] : "");
-  let turn = -1;
-  timeline.forEach((e, i) => {
-    if (s(e, "kind") === "user") turn = i;
-  });
+  const frozen = Object.isFrozen(timeline);
+  const lang = current();
+  const cached = frozen ? activityTimelineKept.get(timeline) : undefined;
   let call: [string, string, boolean] | null = null;
-  let loading = false;
   let replying = false;
-  const known: Known = { stations, tasks: tasksOf(timeline), agents: agentsOf(timeline) };
-  for (const st of pair(timeline).steps) {
-    const e = timeline[st.call];
-    if (st.unwrapped || st.call < turn || st.result !== null || e?.subagent === true) continue;
-    const name = toolName(s(e, "tool"));
-    if (name === "chat_post") replying = true;
-    else if (name !== "chat_state") {
-      const important = importantCall(s(e, "tool"), s(e, "text"));
-      // Loading tools takes no time: when it waits it waits on a call before it in the same batch (Claude Code runs a
-      // command first and gives their results together), so it never hides that call.
-      const load = name === "ToolSearch" || name === "search_tool";
-      if (load && call !== null) continue;
-      // Of simultaneous steps, keep the most consequential; among equals, show the latest.
-      if (call === null || loading || important || !call[2]) {
-        call = [s(e, "callId") || `call:${st.call}`, doing(s(e, "tool"), s(e, "text"), known), important];
-        loading = load;
+  if (cached !== undefined && (cached.call === null || (cached.lang === lang && sameStations(cached.stations, stations)))) {
+    call = cached.call;
+    replying = cached.replying;
+  } else {
+    let turn = -1;
+    let hasTurnCall = false;
+    for (let i = timeline.length - 1; i >= 0; i--) {
+      const k = s(timeline[i], "kind");
+      if (k === "tool_call" && timeline[i]?.subagent !== true) hasTurnCall = true;
+      else if (k === "user") {
+        turn = i;
+        break;
       }
+    }
+    if (hasTurnCall) {
+      let chosen: { key: string; entry: J; important: boolean } | null = null;
+      let loading = false;
+      for (const st of pair(timeline).steps) {
+        const e = timeline[st.call];
+        if (st.unwrapped || st.call < turn || st.result !== null || e?.subagent === true) continue;
+        const name = toolName(s(e, "tool"));
+        if (name === "chat_post") replying = true;
+        else if (name !== "chat_state") {
+          const important = importantCall(s(e, "tool"), s(e, "text"));
+          // Loading tools takes no time: when it waits it waits on a call before it in the same batch (Claude Code runs a
+          // command first and gives their results together), so it never hides that call.
+          const load = name === "ToolSearch" || name === "search_tool";
+          if (load && chosen !== null) continue;
+          // Of simultaneous steps, keep the most consequential; among equals, show the latest.
+          if (chosen === null || loading || important || !chosen.important) {
+            chosen = { key: s(e, "callId") || `call:${st.call}`, entry: e, important };
+            loading = load;
+          }
+        }
+      }
+      if (chosen !== null && (!replying || chosen.important)) {
+        const known: Known = { stations, tasks: tasksOf(timeline), agents: agentsOf(timeline) };
+        call = [chosen.key, doing(s(chosen.entry, "tool"), s(chosen.entry, "text"), known), chosen.important];
+      }
+    }
+    if (frozen) {
+      activityTimelineKept.set(timeline, {
+        lang,
+        stations: call !== null && stations !== undefined ? [...stations.entries()] : [],
+        call,
+        replying,
+      });
     }
   }
   const { liveSteps, phase } = pushed(live, "");
