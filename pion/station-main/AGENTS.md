@@ -24,7 +24,7 @@ Standalone sibling Pion workspace (`pion.toml`) holding the 23 shared station do
 
 - No file named for a wave, patch or part (`w7_…`, `w17…`, `wave_…`, `…_patch`, `…_part2`, `…_extra.pion`): name it for what it does. Listed ones may only be deleted.
 - No `selftest`, `smoke_`, `in_memory` or `mem_*port` fn in production code; tests and fakes go in `*_test.pion`. Listed counts may only fall.
-- Run `node scripts/pion-station-hygiene.mjs --update-ratchet` to remove obsolete exceptions. The check rejects new exceptions and increases to existing hook counts.
+- Run `node scripts/pion-station-hygiene.mjs --update-ratchet` to remove obsolete exceptions. The check rejects new exceptions (except files git proves were renamed or extracted from a listed one, sharing its budget) and increases to existing hook counts.
 
 Review and PR rules:
 
