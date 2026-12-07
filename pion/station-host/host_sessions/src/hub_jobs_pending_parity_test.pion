@@ -1,104 +1,9 @@
-// Batch 1 Wave 6 parity tests:
-// - jobs-main-thread: admin_get_job_async (outputAt / shown) off-actor WaitPool offloading + saturation 503
-// - profiles-service: Jev non-runtime profile projection, service access.service projection, runtime-less subscription quota unsupported
+// Wave 6 Track 3 parity tests:
+// - profiles-service: Jev & service profile null-runtime/empty-runtimes/access.service projection
 // - process-jobs-index: ReadIndexBuilder on-demand KEY_PROCESS_JOBS backfill + retry after failure
-// - pending-existence: Store::sessions_with_pending O(1) per-session skip-scan, WorkspaceLeft no-scan suspension/deadline cancel, take_up_left_from bounded lookup
+// - pool-repick: fits_model pool borrow/return across disabled/model-disabled/spent/unsupported/default-model/uncataloged-model & pinned
 
-test "parity(jobs-main-thread): admin_get_job_async offloads outputAt stat to WaitPool and rejects when saturated" {
-  let dir = scratch("jobs-main-thread-get")
-  let st = jno_open_mem()
-  let db = st.db
-  jp_add_session(db, "s1", None)
-  let jobs = station_jobs::JobManager::new(
-    dir,
-    station_jobs::sys_fs(),
-    station_jobs::real_proc_backend(),
-    "http://127.0.0.1:0/jobs/notify",
-    fn(_ : String, _ : String) -> Unit {},
-    fn(_ : station_jobs::JobRecord) -> Unit {},
-  )
-  let log1 = jobs.jobs_dir + "/logs/j1.log"
-  let missing_log = jobs.jobs_dir + "/logs/missing.log"
-  let _ = station_sys::mkdir_p(jobs.jobs_dir + "/logs")
-  debug_assert(station_sys::write_file_atomic(log1, "one\ntwo\n".to_bytes()), "write log1")
-  let make_rec = fn(id : String, lp : String) -> station_jobs::JobRecord {
-    station_jobs::JobRecord::{
-      id: id,
-      session: "s1",
-      name: id,
-      command: "true",
-      cwd: dir,
-      port: None,
-      token: id,
-      state: station_jobs::JobState::Exited,
-      pgid: None,
-      exit_code: Some(0),
-      started_at: 1L,
-      ended_at: Some(2L),
-      restarts: 0,
-      log_path: lp,
-      watch: false,
-      start_time_ms: None,
-      queued: false,
-      screen: false,
-      small: false,
-      ran_at: None,
-      notices: [],
-      next_restart_at: None,
-      stop_deadline_at: None,
-    }
-  }
-  jobs.jobs.set("j1", make_rec("j1", log1))
-  jobs.jobs.set("j2", make_rec("j2", missing_log))
-
-  // Saturated WaitPool returns 503 synchronously without doing FS stat on actor thread.
-  let wp_full = WaitPool::new(1, 0)
-  let done_sat : Channel[host_http::Reply] = Channel::new(1)
-  match admin_get_job_async_at(1000L, db, jobs, wp_full, "j1", host_http::Pending::waiting(done_sat)) {
-    Some(rep) => debug_assert(rep.status == 503, "saturated WaitPool returns 503")
-    None => panic("expected immediate 503 when WaitPool saturated")
-  }
-  wp_full.stop()
-
-  // Available WaitPool defers AdminJobStatJob off-actor; worker produces numeric outputAt for j1 and null for missing j2.
-  let wp = WaitPool::new(1, 4)
-  let done1 : Channel[host_http::Reply] = Channel::new(1)
-  debug_assert(admin_get_job_async_at(1000L, db, jobs, wp, "j1", host_http::Pending::waiting(done1)).is_none(), "j1 deferred to WaitPool")
-  match wp.queue.try_recv() {
-    Ok(Some(Job::AdminJobStat(sj))) => sj.run_with(fn(_ : Int) -> Bool { false })
-    _ => panic("expected queued Job::AdminJobStat for j1")
-  }
-  match done1.try_recv() {
-    Ok(Some(rep)) => {
-      debug_assert(rep.status == 200, "j1 status 200")
-      let parsed = match base_codec::json_parse(rep.body) { Ok(j) => j; Err(e) => panic(e) }
-      debug_assert(field(parsed, "id") == "j1", "j1 id matches")
-      debug_assert(match prop(parsed, "outputAt") { Num(_, _) => true; _ => false }, "j1 outputAt is numeric: " + rep.body)
-    }
-    _ => panic("expected reply for j1")
-  }
-
-  let done2 : Channel[host_http::Reply] = Channel::new(1)
-  debug_assert(admin_get_job_async_at(1000L, db, jobs, wp, "j2", host_http::Pending::waiting(done2)).is_none(), "j2 deferred to WaitPool")
-  match wp.queue.try_recv() {
-    Ok(Some(Job::AdminJobStat(sj))) => sj.run_with(fn(_ : Int) -> Bool { false })
-    _ => panic("expected queued Job::AdminJobStat for j2")
-  }
-  match done2.try_recv() {
-    Ok(Some(rep)) => {
-      debug_assert(rep.status == 200, "j2 status 200")
-      let parsed = match base_codec::json_parse(rep.body) { Ok(j) => j; Err(e) => panic(e) }
-      debug_assert(prop(parsed, "outputAt") is Null, "missing log outputAt is null: " + rep.body)
-    }
-    _ => panic("expected reply for j2")
-  }
-
-  wp.stop()
-  st.close()
-  jno_rm_dir(dir)
-}
-
-test "parity(profiles-service): Jev and service profiles preserve null runtime/empty runtimes and runtime-less subscription quota returns unsupported" {
+test "parity(profiles-service): Jev and service profiles preserve null runtime/empty runtimes and access.service projection" {
   let no_read = fn(_ : String) -> Result[base_codec::Json, String] { Err("enoent") }
   let no_exists = fn(_ : String) -> Bool { false }
   let empty = base_codec::json_null()
@@ -124,14 +29,6 @@ test "parity(profiles-service): Jev and service profiles preserve null runtime/e
   debug_assert(prop(jev_view, "runtime") is Null, "Jev profile runtime must be null (no claude fabrication)")
   debug_assert(string_items(prop(jev_view, "runtimes")).length() == 0, "Jev profile runtimes must be empty")
   debug_assert(prop(jev_view, "service") is Null, "Jev profile service must be null")
-
-  // 3) Unmatched runtime-less subscription quota returns unsupported without calling codex
-  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("zh")), product: station_ops::stillfail_product() }
-  match check_quota_static_dispatch("subscription", "", "", words, 1000L) {
-    Some(q) => debug_assert(field(q, "state") == "unsupported", "runtime-less subscription quota must be unsupported: " + base_codec::json_stringify(q))
-    None => panic("runtime-less subscription must not fall through to codex probe")
-  }
-  debug_assert(check_quota_static_dispatch("subscription", "codex", "", words, 1000L).is_none(), "codex subscription still dispatches live probe")
 }
 
 test "parity(process-jobs-index): ReadIndexBuilder backfills KEY_PROCESS_JOBS on demand and retries cleanly after failure" {
@@ -188,83 +85,7 @@ test "parity(process-jobs-index): ReadIndexBuilder backfills KEY_PROCESS_JOBS on
   jno_rm_dir(dir)
 }
 
-test "parity(pending-existence): sessions_with_pending_db skip-scan is O(1) across 20 vs 2000 deliveries and handle_workspace_left_with never scans sessions" {
-  // 1) Store::sessions_with_pending skip-scan bound: vm_steps for 20 vs 2000 pending deliveries of 's' is identical.
-  let measure_vm = fn(n_rows : Int) -> (Array[String], Int) {
-    let st = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
-    let db = st.db
-    jp_add_session(db, "s", None)
-    jno_must_run(db, "INSERT INTO threads(id, surface, channel, thread_ts, created_at) VALUES(1,'chat','c','t1',1)", [])
-    let tid = 1L
-    jno_must_run(db, "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(?1, 's', 'ember', 1)", [base_codec::json_int64(tid)])
-    let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      for i in 1..=n_rows {
-        t.run("INSERT INTO deliveries(thread, n, session) VALUES(?1, ?2, 's')", [base_codec::json_int64(tid), base_codec::json_int(i)])?
-      }
-      Ok(())
-    })
-    let mut vm = 0
-    db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], vm_steps : Int, _fullscans : Int) -> Unit {
-      if sql.contains("deliveries_pending") { vm += vm_steps }
-    }))
-    let got = match station_store::sessions_with_pending_db(db) { Ok(xs) => xs; Err(e) => panic(e.message) }
-    db.set_query_observer(None)
-    st.close()
-    (got, vm)
-  }
-  let (got20, vm20) = measure_vm(20)
-  let (got2000, vm2000) = measure_vm(2000)
-  debug_assert(got20 == ["s"] && got2000 == ["s"], "sessions_with_pending returns ['s']")
-  debug_assert(vm20 > 0 && vm2000 <= vm20 + 20, "skip-scan vm_steps invariant across 20 vs 2000 rows: vm20=" + vm20.to_string() + " vm2000=" + vm2000.to_string())
-
-  // 2) handle_workspace_left_with suspends active W2 sessions and cancels W2 waiting deadlines (including deadline-only),
-  // leaves W1 untouched, and calls session_ws at most once per unique live/deadline key without scanning sessions.
-  let owner = wt_test_owner("")
-  let make_active = fn(_k : String) -> Running {
-    let mb_res : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
-    let inp = match mb_res { Ok(m) => m; Err(e) => panic(e) }
-    Running::{
-      progress_post: false,
-      pending: None,
-      tried: [],
-      profile: "cc",
-      prompt: "",
-      steerable: false,
-      stop: host_runtime::CancelToken::new(),
-      turn: "t-1",
-      input: inp,
-      unread: false,
-      held: Map::new(),
-      next_held: 0,
-      thread_id: 1L,
-      trigger_ts: "",
-    }
-  }
-  owner.active.set("here", make_active("here"))
-  owner.active.set("elsewhere", make_active("elsewhere"))
-  let wt = WaitingTimer::{ due_mono_ms: 999999L, seconds: 60L }
-  owner.waiting.set("here", wt)
-  owner.waiting.set("elsewhere", wt)
-  owner.waiting.set("timer-here", wt)
-  owner.waiting.set("timer-elsewhere", wt)
-  let checked : Array[String] = []
-  let suspended : Array[String] = []
-  handle_workspace_left_with(
-    owner,
-    "W2",
-    fn(key : String) -> Option[String] {
-      checked.push(key)
-      if key == "here" || key == "timer-here" { Some("W2") } else { Some("W1") }
-    },
-    fn(key : String) -> Unit { suspended.push(key) },
-  )
-  debug_assert(suspended == ["here"], "only W2 active session suspended")
-  debug_assert(!owner.waiting.contains("here") && !owner.waiting.contains("timer-here"), "W2 waiting deadlines removed")
-  debug_assert(owner.waiting.contains("elsewhere") && owner.waiting.contains("timer-elsewhere"), "W1 waiting deadlines preserved")
-  debug_assert(checked.length() == 4, "each unique live/deadline key checked exactly once (no duplicate lookup, no full sessions scan): " + checked.length().to_string())
-}
-
-test "parity(pool-repick): pool borrow/return preserves session profiles across disabled/model-disabled/spent/refused and pinned stays put" {
+test "parity(pool-repick): fits_model pool borrow/return preserves session profiles across disabled/model-disabled/spent/unsupported/default/uncataloged and pinned stays put" {
   let dir = scratch("pool-repick-borrow")
   let st = jno_open_mem()
   let db = st.db
@@ -311,27 +132,24 @@ test "parity(pool-repick): pool borrow/return preserves session profiles across 
 
   // 1) A and B off -> borrows C while keeping profiles=['A','B'].
   let cfg1 = write_cfg(["C"], ["opus", "sonnet"], [], false)
-  let row1 = read_row("s1")
-  let (_, p1) = maybe_failover_before_turn_with_config(None, db, owner, cfg1, None, now, row1, "s1", "claude", "A", false)
+  let (_, p1) = maybe_failover_before_turn_with_config(None, db, owner, cfg1, None, now, read_row("s1"), "s1", "claude", "A", false)
   debug_assert(p1 == "C", "borrowed C when A & B disabled, got " + p1)
   debug_assert(parse_session_profiles(read_row("s1")) == ["A", "B"], "profiles pool kept while borrowing C")
 
   // 2) B back with sonnet disabled -> stays on C, pool kept.
   let cfg2 = write_cfg(["B", "C"], ["opus"], ["sonnet"], false)
-  let row2 = read_row("s1")
-  let (_, p2) = maybe_failover_before_turn_with_config(None, db, owner, cfg2, None, now + 10L, row2, "s1", "claude", "C", false)
+  let (_, p2) = maybe_failover_before_turn_with_config(None, db, owner, cfg2, None, now + 10L, read_row("s1"), "s1", "claude", "C", false)
   debug_assert(p2 == "C", "stays on C when B disables sonnet, got " + p2)
   debug_assert(parse_session_profiles(read_row("s1")) == ["A", "B"], "profiles pool kept")
 
   // 3) B enables sonnet -> returns to B, keeping model='sonnet' and pool=['A','B'].
   let cfg3 = write_cfg(["B", "C"], ["opus", "sonnet"], [], false)
-  let row3 = read_row("s1")
-  let (_, p3) = maybe_failover_before_turn_with_config(None, db, owner, cfg3, None, now + 20L, row3, "s1", "claude", "C", false)
+  let (_, p3) = maybe_failover_before_turn_with_config(None, db, owner, cfg3, None, now + 20L, read_row("s1"), "s1", "claude", "C", false)
   debug_assert(p3 == "B", "returned to B once B serves sonnet, got " + p3)
   let r3 = read_row("s1")
   debug_assert(text_column(r3, "model") == "sonnet" && parse_session_profiles(r3) == ["A", "B"], "model & pool preserved on return")
 
-  // 4) Borrowing C moved on to D when C is spent or model-refused, keeping pool=['A','B'], then back to B once B runs.
+  // 4) Borrowing C moved on to D when C is spent, keeping pool=['A','B'], then back to B once B runs.
   let cfg4 = write_cfg(["C", "D"], ["opus", "sonnet"], [], false)
   let (_, p4) = maybe_failover_before_turn_with_config(None, db, owner, cfg4, None, now + 30L, read_row("s1"), "s1", "claude", "B", false)
   debug_assert(p4 == "C", "borrowed C again, got " + p4)
@@ -344,12 +162,47 @@ test "parity(pool-repick): pool borrow/return preserves session profiles across 
   let (_, p5) = maybe_failover_before_turn_with_config(None, db, owner, cfg5, None, now + 50L, read_row("s1"), "s1", "claude", "D", false)
   debug_assert(p5 == "B", "returned to B from D once B online, got " + p5)
 
-  // 5) Uncataloged model 'haiku' borrowing C stays on C when B disables 'haiku'; pinned profile stays on failed profile.
+  // 5) switch_unsupported_plan while borrowing C moves to D keeping pool=['A','B'], then returns to B.
+  let owner_u = wt_test_owner(dir)
+  jno_must_run(db, "UPDATE sessions SET profile='C', model='sonnet' WHERE key='s1'", [])
+  let _ = write_cfg(["C", "D"], ["opus", "sonnet"], [], false)
+  match switch_unsupported_plan(None, db, owner_u, "s1", "C", [], now + 55L) {
+    Some(_) => {
+      let ru = read_row("s1")
+      debug_assert(text_column(ru, "profile") == "D" && parse_session_profiles(ru) == ["A", "B"], "unsupported C moved to D keeping pool")
+    }
+    None => panic("expected switch_unsupported_plan to move borrowing C to D")
+  }
+  let (_, p5b) = maybe_failover_before_turn_with_config(None, db, owner_u, cfg5, None, now + 58L, read_row("s1"), "s1", "claude", "D", false)
+  debug_assert(p5b == "B", "returned to B from D after unsupported failover, got " + p5b)
+
+  // 6) Default model (model=NULL) borrowing C stays on C while B disables every model, then returns to B once B re-enables.
+  jno_must_run(db, "UPDATE sessions SET model=NULL, profile='C' WHERE key='s1'", [])
+  let cfg_def_off = write_cfg(["B", "C"], ["opus", "sonnet"], ["opus", "sonnet"], false)
+  let (_, p_def1) = maybe_failover_before_turn_with_config(None, db, owner_u, cfg_def_off, None, now + 60L, read_row("s1"), "s1", "claude", "C", false)
+  debug_assert(p_def1 == "C", "default model stays on C while B disables all models, got " + p_def1)
+  let cfg_def_on = write_cfg(["B", "C"], ["opus", "sonnet"], [], false)
+  let (_, p_def2) = maybe_failover_before_turn_with_config(None, db, owner_u, cfg_def_on, None, now + 62L, read_row("s1"), "s1", "claude", "C", false)
+  debug_assert(p_def2 == "B", "default model returns to B once B re-enables models, got " + p_def2)
+
+  // 7) Uncataloged model 'haiku' (no profile lists models):
+  //    (a) B disables 'haiku' -> borrowing C stays on C.
+  //    (b) B enables 'haiku' (not refusing) -> returns to B; if B is merely spent (still fits_model), MUST NOT borrow C!
   jno_must_run(db, "UPDATE sessions SET model='haiku', profile='C' WHERE key='s1'", [])
   let cfg6 = write_cfg(["B", "C"], [], ["haiku"], true)
-  let (_, p6) = maybe_failover_before_turn_with_config(None, db, owner, cfg6, None, now + 60L, read_row("s1"), "s1", "claude", "C", false)
+  let (_, p6) = maybe_failover_before_turn_with_config(None, db, owner_u, cfg6, None, now + 70L, read_row("s1"), "s1", "claude", "C", false)
   debug_assert(p6 == "C", "uncataloged haiku stays on C when B disabled haiku, got " + p6)
-  let (_, p_pin) = maybe_failover_before_turn_with_config(None, db, owner, cfg1, None, now + 70L, read_row("s1"), "s1", "claude", "A", true)
+  let cfg7 = write_cfg(["B", "C"], [], [], true)
+  let (_, p7) = maybe_failover_before_turn_with_config(None, db, owner_u, cfg7, None, now + 72L, read_row("s1"), "s1", "claude", "C", false)
+  debug_assert(p7 == "B", "uncataloged haiku returns to B once B no longer refuses haiku, got " + p7)
+  // Mark B spent -> because B still satisfies fits_model(candidates, B, 'haiku'), poolFor stays in ['A','B'] and does NOT borrow C.
+  match spend_profile_plan(None, db, owner_u, "s1", "B", "rate_limit", now + 74L) {
+    Exhausted => debug_assert(text_column(read_row("s1"), "profile") == "B", "spent B in fitting pool must NOT borrow C")
+    _ => panic("spent B when B fits uncataloged haiku must NOT borrow outside pool")
+  }
+
+  // 8) Pinned profile stays on chosen profile even when disabled.
+  let (_, p_pin) = maybe_failover_before_turn_with_config(None, db, owner_u, cfg1, None, now + 80L, read_row("s1"), "s1", "claude", "A", true)
   debug_assert(p_pin == "A", "pinned session never leaves its chosen profile even when disabled")
 
   st.close()

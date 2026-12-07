@@ -1050,7 +1050,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(EvictAllIdle(ch)) => { let _ = ch.send(evict_all_idle(w, owner)) }
               Some(IsSessionRunning(key,ch)) => { let _ = ch.send(owner.active.contains(key)) }
               Some(WorkspaceBack(ws)) => handle_workspace_back(w, s, engine, db, owner, connects, awaiting_workspace_activity, ws)
-              Some(WorkspaceLeft(ws)) => handle_workspace_left(db, owner, ws)
               Some(WorkspaceActivityReady) => {
                 let _ = take_undelivered_workspace_activity_ready(data + "/stillfail.db")
                 let waiting_ws : Array[String] = []

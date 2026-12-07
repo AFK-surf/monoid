@@ -633,17 +633,12 @@ pub fn check_quota_full(w : World, stop : host_runtime::CancelToken, data : Stri
     None => ()
   }
   if kind == "service" {
-    if field(access, "service") == "colab" {
-      let urls = colab_urls_for(w)
-      return colab_quota_with(w, stop, home, urls, words, now)
-    }
-    return base_codec::json_obj(make_quota("unsupported", [], None, now))
+    let urls = colab_urls_for(w)
+    return colab_quota_with(w, stop, home, urls, words, now)
   }
 
   if kind == "subscription" {
     match runtime {
-      "cursor" => return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.cursorUnsupported", [])), now))
-      "devin" => return base_codec::json_obj(make_quota("unsupported", [], Some(words.tr("station.quota.devinUnsupported", [])), now))
       "agy" => return agy_quota_probe(w, stop, home, prop(profile, "directQuota") is Bool(true), words, now)
       "kiro" => return kiro_quota_probe(w, stop, data, home, profile, words, now)
       "grok" => return grok_quota_probe(w, stop, home, words, now)

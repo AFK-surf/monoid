@@ -35,7 +35,7 @@ struct AdminJobStatJob {
   done : host_http::Pending
 }
 
-fn AdminJobStatJob::run_with(self : AdminJobStatJob, probe_ready : (Int) -> Bool) -> Unit {
+fn AdminJobStatJob::run(self : AdminJobStatJob, w : World) -> Unit {
   let out_at = job_log_output_at(self.log_path)
   let fields = match base_codec::json_parse(self.base_json) {
     Ok(Obj(fs)) => fs
@@ -43,7 +43,7 @@ fn AdminJobStatJob::run_with(self : AdminJobStatJob, probe_ready : (Int) -> Bool
   }
   match self.port {
     Some(p) => {
-      let ready = self.is_up && probe_ready(p)
+      let ready = self.is_up && probe_port_ready(w, p)
       base_codec::json_obj_set(fields, "ready", base_codec::json_bool(ready))
       match station_sys::read_file_strict(self.data_dir + "/mesh/cloud.json") {
         Ok(b) => match base_codec::json_parse(b.to_string()) {
@@ -68,11 +68,7 @@ fn AdminJobStatJob::run_with(self : AdminJobStatJob, probe_ready : (Int) -> Bool
   let _ = self.done.send(reply(200, base_codec::json_stringify(base_codec::json_obj(fields))))
 }
 
-fn AdminJobStatJob::run(self : AdminJobStatJob, w : World) -> Unit {
-  self.run_with(fn(p : Int) -> Bool { probe_port_ready(w, p) })
-}
-
-fn admin_get_job_async_at(now_ms : Int64, db : sql_db::Db, jobs : station_jobs::JobManager, waits : WaitPool, id : String, done : host_http::Pending) -> Option[host_http::Reply] {
+fn admin_get_job_async(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, waits : WaitPool, id : String, done : host_http::Pending) -> Option[host_http::Reply] {
   let job = match jobs.get(id) {
     Some(j) => j
     None => return Some(reply(404, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("unknown job"))]))))
@@ -103,7 +99,7 @@ fn admin_get_job_async_at(now_ms : Int64, db : sql_db::Db, jobs : station_jobs::
     is_up: station_jobs::job_state_is_up(job.state),
     log_path: job.log_path,
     started_at: job.started_at,
-    now_ms: now_ms,
+    now_ms: clock_now_ms(w),
     base_json: base_codec::json_stringify(base_codec::json_obj(fields)),
     done: done,
   }
@@ -111,10 +107,6 @@ fn admin_get_job_async_at(now_ms : Int64, db : sql_db::Db, jobs : station_jobs::
     return None
   }
   Some(reply(503, "{\"error\":\"station is busy\"}"))
-}
-
-fn admin_get_job_async(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, waits : WaitPool, id : String, done : host_http::Pending) -> Option[host_http::Reply] {
-  admin_get_job_async_at(clock_now_ms(w), db, jobs, waits, id, done)
 }
 
 fn admin_job_log_async(jobs : station_jobs::JobManager, waits : WaitPool, id : String, lines : Int, done : host_http::Pending) -> Option[host_http::Reply] {

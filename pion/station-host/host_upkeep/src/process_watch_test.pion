@@ -248,6 +248,26 @@ test "parity(process-jobs-index): load_running_jobs_with bypasses small queues, 
   }
   debug_assert(ready_jobs.length() == 1 && ready_jobs[0].1 == 101, "post-backfill answer matches")
   debug_assert(triggered == 1, "no re-signal once process_job_meta is ready")
+
+  // 4) Fail-open fallback: incompatible process_job_meta version (99) or missing meta row still returns running jobs
+  //    from fallback scan (even when process_job_rows is empty/stale) without dropping them or re-signaling backfill.
+  let _ = db.run("DELETE FROM process_job_rows", [])
+  let _ = db.run("UPDATE process_job_meta SET version = 99 WHERE id = 1", [])
+  let (incompat_jobs, _) = match load_running_jobs_with(db, fn() -> Unit { triggered += 1 }) {
+    Ok(v) => v
+    Err(e) => panic("incompatible process_job_meta must fail open: " + e.message)
+  }
+  debug_assert(incompat_jobs.length() == 1 && incompat_jobs[0].1 == 101, "incompatible version fail-open returns j1 from fallback scan")
+  debug_assert(triggered == 1, "incompatible version must not spin backfill")
+
+  let _ = db.run("DELETE FROM process_job_meta", [])
+  let (empty_meta_jobs, _) = match load_running_jobs_with(db, fn() -> Unit { triggered += 1 }) {
+    Ok(v) => v
+    Err(e) => panic("missing process_job_meta row must fail open: " + e.message)
+  }
+  debug_assert(empty_meta_jobs.length() == 1 && empty_meta_jobs[0].1 == 101, "missing meta row fail-open returns j1 from fallback scan")
+  debug_assert(triggered == 1, "missing meta row must not spin backfill")
+
   h.stop()
   debug_assert(!h.next_need_process_jobs(), "closed need_pj channel returns false after stop")
   db.close()

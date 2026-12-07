@@ -1719,44 +1719,6 @@ pub let PENDING_HANDED_LETTERS_SQL : String =
 "JOIN thread_sessions ts ON ts.thread = t.id AND ts.session = d.session " +
 "WHERE d.session = ?1 AND d.delivered_at IS NULL ORDER BY d.rowid LIMIT ?2"
 
-/// Mirrors `station/src/store/store.ts` `PENDING_SESSIONS`: skips remaining deliveries per session via recursive CTE.
-pub let PENDING_SESSIONS_SQL : String =
-"WITH RECURSIVE " +
-"said(session) AS (" +
-"VALUES ((SELECT session FROM deliveries INDEXED BY deliveries_pending WHERE delivered_at IS NULL ORDER BY session LIMIT 1)) " +
-"UNION ALL " +
-"SELECT (SELECT session FROM deliveries INDEXED BY deliveries_pending WHERE delivered_at IS NULL AND session > said.session ORDER BY session LIMIT 1) " +
-"FROM said WHERE said.session IS NOT NULL" +
-"), " +
-"letters_pending(session) AS (" +
-"VALUES ((SELECT session FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE delivered_at IS NULL ORDER BY session LIMIT 1)) " +
-"UNION ALL " +
-"SELECT (SELECT session FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE delivered_at IS NULL AND session > letters_pending.session ORDER BY session LIMIT 1) " +
-"FROM letters_pending WHERE letters_pending.session IS NOT NULL" +
-") " +
-"SELECT session FROM said WHERE session IS NOT NULL " +
-"UNION SELECT session FROM letters_pending WHERE session IS NOT NULL"
-
-pub fn sessions_with_pending_db(db : sql_db::Db) -> Result[Array[String], sql_db::SqlError] {
-  let has_msg = db.has_schema("index", "deliveries_pending")?
-  let has_let = db.has_schema("index", "letter_deliveries_pending")?
-  let sql = if has_msg && has_let {
-    PENDING_SESSIONS_SQL
-  } else if db.has_schema("table", "letter_deliveries")? {
-    "SELECT DISTINCT session FROM deliveries WHERE delivered_at IS NULL " +
-    "UNION SELECT DISTINCT session FROM letter_deliveries WHERE delivered_at IS NULL"
-  } else {
-    "SELECT DISTINCT session FROM deliveries WHERE delivered_at IS NULL"
-  }
-  let rows = db.all(sql, [])?
-  let out : Array[String] = []
-  for r in rows {
-    let s = row_str(r, "session")
-    if s != "" { out.push(s) }
-  }
-  Ok(out)
-}
-
 pub fn has_pending_db(db : sql_db::Db, session : String) -> Result[Bool, sql_db::SqlError] {
   match db.first(HAS_PENDING_MESSAGE_SQL, [base_codec::json_str(session)]) {
     Ok(Some(_)) => return Ok(true)

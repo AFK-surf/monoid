@@ -199,7 +199,7 @@ pub fn ProcessWatchHandle::next_need_session_dir(self : ProcessWatchHandle) -> B
   }
 }
 
-pub fn ProcessWatchHandle::signal_need_process_jobs(self : ProcessWatchHandle) -> Unit {
+fn ProcessWatchHandle::signal_need_process_jobs(self : ProcessWatchHandle) -> Unit {
   if self.stopped.load() == 0 && self.need_pj_woken.fetch_add(1) == 0 {
     let _ = self.need_pj.send(true)
   }
@@ -832,51 +832,6 @@ fn run_kmsg_follower(w : World, h : ProcessWatchHandle, token : host_runtime::Ca
   }
   ptr_free(buf)
   r.close(w)
-}
-
-// Loads running jobs with pgids and their formatted labels (`jobs.ts` `named`: Service vs Job),
-// using `station_store::list_process_jobs` (prepared `process_job_rows` when ready, immediate fallback
-// otherwise) and signalling `on_need_process_jobs` on demand when `process_job_meta` is installed-unready
-// or running jobs exceed 32 (matching `jobs/memory.ts` `watchedJobs` + `ProcessJobsBuilder::consider`).
-pub fn load_running_jobs_with(
-  db : sql_db::Db,
-  on_need_process_jobs : () -> Unit,
-) -> Result[(Array[(String, Int)], Map[Int, (String, String)]), sql_db::SqlError] {
-  let listed = station_store::list_process_jobs(db)?
-  let has_meta = db.has_schema("table", "process_job_meta").unwrap_or(false)
-  let ready = if has_meta {
-    match db.first("SELECT complete FROM process_job_meta WHERE id = 1", []) {
-      Ok(Some(m)) => sql_db::row_int(m, "complete") == 1
-      _ => false
-    }
-  } else {
-    false
-  }
-  if !ready {
-    if has_meta {
-      on_need_process_jobs()
-    } else {
-      let over32 = match db.first("SELECT COUNT(*) AS n FROM (SELECT 1 FROM jobs WHERE state = 'running' LIMIT 33)", []) {
-        Ok(Some(r)) => sql_db::row_int(r, "n") > 32
-        _ => false
-      }
-      if over32 { on_need_process_jobs() }
-    }
-  }
-  let jobs : Array[(String, Int)] = []
-  let jobs_info : Map[Int, (String, String)] = Map::new()
-  for pj in listed {
-    let pgid = pj.pgid.to_int()
-    let port : Option[Int] = match pj.port { Some(p) => Some(p.to_int()); None => None }
-    let label = format_job_label(pj.id, pj.name, port)
-    jobs.push((pj.session_key, pgid))
-    jobs_info.set(pgid, (pj.id, label))
-  }
-  Ok((jobs, jobs_info))
-}
-
-fn load_running_jobs(db : sql_db::Db) -> Result[(Array[(String, Int)], Map[Int, (String, String)]), sql_db::SqlError] {
-  load_running_jobs_with(db, fn() -> Unit { () })
 }
 
 // What the machine runs now and whose each process is (watch.ts `whoseOf` over `table`, the runners and the store's
