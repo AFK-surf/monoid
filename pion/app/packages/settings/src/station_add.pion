@@ -19,7 +19,7 @@ import "view"
 struct Adding {
   existing : signals::Signal[Bool]
   tasks : signals::Signal[Bool]
-  made : signals::Signal[Option[(String, String, String)]]
+  made : signals::Signal[Option[(String, String, String, String)]]
   error : signals::Signal[String]
   own_step : signals::Signal[Bool]
   here_error : signals::Signal[String]
@@ -536,7 +536,7 @@ fn make_station_command(core : Core, here : Here, tasks : Bool, name : String) -
     if tasks { obj([("workspace", str(here.workspace)), ("name", str(name))]) } else { obj([("workspace", str(here.workspace)), ("name", str(name)), ("account", str(here.sub))]) },
     fn(r) {
       match r {
-        Ok(v) => adding.made.set(Some((text(Some(v), "install"), text(Some(v), "installWindows"), text(Some(v), "installDocker"))))
+        Ok(v) => adding.made.set(Some((text(Some(v), "install"), text(Some(v), "installWindows"), text(Some(v), "installDocker"), text(Some(v), "token"))))
         Err(e) => {
           adding.error.set(error_text(e))
           adding.own_step.set((match text(Some(e), "code") { "personal_outside" | "personal_replaced" => true, _ => false }))
@@ -575,13 +575,13 @@ fn add_station_steps_node(v : view::View, core : Core, here : Here, label? : Str
         sf::words_node(b, fn() { tr("android-settings.station.runUnix") }, fn() { step_label_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
         command_node(b, fn() {
           match adding.made.get() {
-            Some((install, _, _)) => install
+            Some((install, _, _, _)) => install
             Option::None => ""
           }
         })
         let windows = fn() {
           match adding.made.get() {
-            Some((_, w, _)) => w
+            Some((_, w, _, _)) => w
             Option::None => ""
           }
         }
@@ -593,7 +593,7 @@ fn add_station_steps_node(v : view::View, core : Core, here : Here, label? : Str
         }, loc="src/sfapp/settings/station_add.pion@stillfail")
         let docker = fn() {
           match adding.made.get() {
-            Some((_, _, d)) => d
+            Some((_, _, d, _)) => d
             Option::None => ""
           }
         }
@@ -601,6 +601,17 @@ fn add_station_steps_node(v : view::View, core : Core, here : Here, label? : Str
           sf::style_node(d, fn() { steps_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
           sf::words_node(d, fn() { tr("android-settings.station.runDocker") }, fn() { step_label_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
           command_node(d, docker)
+        }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        let token = fn() {
+          match adding.made.get() {
+            Some((_, _, _, t)) => t
+            Option::None => ""
+          }
+        }
+        b.show(fn() { token() != "" }, fn(tk) {
+          sf::style_node(tk, fn() { steps_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+          sf::words_node(tk, fn() { tr("android-settings.station.runToken") }, fn() { step_label_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+          command_node(tk, token)
         }, loc="src/sfapp/settings/station_add.pion@stillfail")
         sf::words_node(b, fn() { fill("android-settings.station.runNote", [("app", sf::product())]) }, fn() { step_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
         |> ignore
