@@ -21,7 +21,15 @@ pub fn PluginTools::sched_plugins(self : PluginTools, w : World, ws : String) ->
   sched_plugins_with(self.data, ws, policy_of(store_of(w, self.data), ws, now_secs()), fn(id, sha, why) { self.trap(ws, id, sha, why) })
 }
 
-/// The plugins ready here that contribute schedule hooks, with their modules' SHA-256.
+/// Whether `e` schedules as the workspace granted it (`effective_manifest`: no `sched.hooks` granted, no hooks).
+fn sched_granted(ws : String, e : reg::InstalledPlugin) -> Bool {
+  match (reg::entry_static(ws, e), reg::granted_keys(e.granted_caps)) {
+    (Ok(m), Ok(keys)) => reg::effective_manifest(m, keys).contributes.sched.is_some()
+    _ => false
+  }
+}
+
+/// The plugins ready here that schedule as granted, with their modules' SHA-256.
 fn ready_sched(data : String, ws : String, policy : reg::SafeModePolicy) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
   let (states, r) = match (plugin_states(data, ws, policy), load_registry(data, ws)) {
@@ -30,11 +38,7 @@ fn ready_sched(data : String, ws : String, policy : reg::SafeModePolicy) -> Arra
   }
   for s in states {
     match reg::find_entry(r, s.0) {
-      Some(e) if s.1 == "ready" =>
-      match reg::entry_static(ws, e) {
-        Ok(m) if m.contributes.sched.is_some() => out.push((e.id, e.wasm_sha256))
-        _ => ()
-      }
+      Some(e) if s.1 == "ready" && sched_granted(ws, e) => out.push((e.id, e.wasm_sha256))
       _ => ()
     }
   }
@@ -46,6 +50,8 @@ pub fn sched_plugins_with(data : String, ws : String, policy : reg::SafeModePoli
   let compiled : Array[sched_plugin::CompiledSchedPlugin] = []
   for p in ready_sched(data, ws, policy) {
     let failed = match load_plugin(data, ws, p.0, policy) {
+      // (the entry as it was checked to load: one no longer granted its hooks is left out, no trap)
+      Ok((e, _)) if !sched_granted(ws, e) => None
       Ok((e, bytes)) =>
       match sched_plugin::compile_sched_plugin(e.manifest_json, bytes) {
         Ok(c) => {

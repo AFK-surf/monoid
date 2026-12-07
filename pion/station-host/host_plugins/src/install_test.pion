@@ -19,8 +19,8 @@ fn blobs_of(mods : Array[Bytes]) -> String {
 
 /// A registry one epoch on from `data`'s with `wasm` under `manifest`, its entry approved and its head signed by
 /// device `signer` (0: neither, as outside safe mode).
-fn next_registry(data : String, manifest : String, wasm : Bytes, signer : Int, sub : String) -> reg::PluginRegistry {
-  let card = must(reg::build_approval_request(WS, manifest, wasm), "card")
+fn next_registry(data : String, manifest : String, wasm : Bytes, signer : Int, sub : String, granted : String = "") -> reg::PluginRegistry {
+  let card = must(reg::build_approval_request(WS, manifest, wasm, granted_caps=granted), "card")
   let sig = if signer == 0 { None } else { Some(must(reg::sign_install_ed25519(seed(signer), sub, card), "sign")) }
   let r = must(reg::install_entry(must(load_registry(data, WS), "load"), reg::entry_of_request(card, "sub_member", sig)), "install")
   if signer == 0 { r } else { must(reg::sign_registry_head(seed(signer), sub, r), "head") }
@@ -225,13 +225,16 @@ test "install: safe mode changing before the write is 403, the disk as it was" {
   let d = temp_data("ic")
   let w = plugin_module("vn", 64)
   let r1 = next_registry(d, vn_manifest(crypto::sha256_hex(w), "0.1.0"), w, 1, sub_of(1))
-  let mut calls = 0
-  let flips = fn() -> reg::SafeModePolicy {
-    calls = calls + 1
-    if calls <= 2 { locked() } else { reg::SafeModePolicy::Locked([]) }
+  // (the policy turning as the copy is weighed, or before it is written)
+  for good in [1, 2] {
+    let mut calls = 0
+    let flips = fn() -> reg::SafeModePolicy {
+      calls = calls + 1
+      if calls <= good { locked() } else { reg::SafeModePolicy::Locked([]) }
+    }
+    ck(status_of(install_here(d, WS, reg::canonical_json(r1), blobs_of([w]), 0L, flips, admitted(), BlobCache::new())) == 403, "403")
+    ck(blob_files(d) == 0 && station_sys::lstat_raw(registry_path(d, WS)).is_none(), "nothing kept")
   }
-  ck(status_of(install_here(d, WS, reg::canonical_json(r1), blobs_of([w]), 0L, flips, admitted(), BlobCache::new())) == 403, "403")
-  ck(blob_files(d) == 0 && station_sys::lstat_raw(registry_path(d, WS)).is_none(), "nothing kept")
   remove_tree(d)
 }
 
@@ -258,4 +261,19 @@ test "mailbox: Locals wait in order per workspace, bounded, and are claimed off 
   ck(!box.local("w3", Local::Clear("t", a)), "past MAX_LOCALS")
   box.close()
   ck(!box.local("w4", Local::Clear("t", a)), "closed")
+}
+
+test "sched: a plugin installed without its sched.hooks grant takes no part in a decision, and is no trap" {
+  let d = temp_data("sg")
+  let w = repo_file("pion/sched/packages/sched_plugin/testdata/sched_vn_affinity.wasm")
+  let m = repo_file("pion/plugin_sdk/examples/sched_vn_affinity/manifest.json").to_string()
+  let r = next_registry(d, m, w, 0, "", granted="[]")
+  ck(status_of(install_here(d, WS, reg::canonical_json(r), blobs_of([w]), 0L, open_policy(), admitted(), BlobCache::new())) == 200, "installed")
+  let before = reg::local_json(must(load_local(d, WS), "local"))
+  let traps : Array[String] = []
+  let sp = sched_plugins_with(d, WS, reg::SafeModePolicy::Open, fn(id, _sha, _why) { traps.push(id) })
+  ck(sp.ids().length() == 0 && traps.length() == 0, "left out, no trap")
+  ck(form::json_stringify(sp.decide(vn_input())) == form::json_stringify(sched_core::decide_json(vn_input())), "decide_json's bytes")
+  ck(reg::local_json(must(load_local(d, WS), "local")) == before, "local-state.json untouched")
+  remove_tree(d)
 }
