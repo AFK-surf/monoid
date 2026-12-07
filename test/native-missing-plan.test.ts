@@ -1464,3 +1464,38 @@ test("pion-station-main token and engines jobs reuse multi-call stillfail-pion s
   assert.match(portAcq, /\blauncher\b/, `station-host-portable must acquire launcher in parallel: ${portAcq}`);
   assert.match(portBody, /STILLFAIL_NATIVE_INBOX="\$RUNNER_TEMP\/natives-e2e"[\s\\]*\n?\s*node scripts\/native\.ts fetch launcher/, "station-host-portable must fetch launcher from natives-e2e inbox");
 });
+
+test("pion-station gate jobs skip when build-linux was skipped due to wait-shell failure", () => {
+  const wf = readFileSync(join(root, ".github/workflows/pion-station.yml"), "utf8");
+  const expectedJobs = [
+    "gate-data-2",
+    "gate-data-1-replica",
+    "gate-workers-sqlite",
+    "gate-w8-sessions-1",
+    "gate-w7-w8-sessions",
+  ];
+  // Discover every job in pion-station.yml that lists build-linux in needs:
+  const jobBlocks = [...wf.matchAll(/\n  ([a-z0-9_-]+):\n([\s\S]*?)(?=\n  [a-z0-9_-]+:\n|$)/g)];
+  const buildLinuxConsumers = jobBlocks
+    .filter(([, , body]) => /^\s+needs:\s*\[[^\]]*\bbuild-linux\b/m.test(body))
+    .map(([, name, body]) => ({ name, body }));
+  assert.deepEqual(
+    buildLinuxConsumers.map((j) => j.name).sort(),
+    [...expectedJobs].sort(),
+    "update expectedJobs if new build-linux consumers are added to pion-station.yml",
+  );
+  for (const { name, body } of buildLinuxConsumers) {
+    const ifLine = body.match(/^\s+if:\s*(.+)$/m)?.[1] ?? "";
+    assert.ok(ifLine.length > 0, `${name} must have a job-level if: guard`);
+    assert.doesNotMatch(
+      ifLine,
+      /contains\(fromJSON\('\["success","skipped"\]'\),\s*needs\.build-linux\.result\)/,
+      `${name} must not blindly accept build-linux skipped when run_build_linux == 'true'`,
+    );
+    assert.match(
+      ifLine,
+      /\(needs\.build-linux\.result == 'success' \|\| \(needs\.build-linux\.result == 'skipped' && needs\.pion-unit\.outputs\.run_build_linux != 'true'\)\)/,
+      `${name} must require build-linux success whenever run_build_linux == 'true'`,
+    );
+  }
+});
