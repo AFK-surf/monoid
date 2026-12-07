@@ -6,10 +6,12 @@ Given newline-separated changed repo-relative paths on stdin (or `--all` for
 emits `key=true|false` lines for `GITHUB_OUTPUT`:
 
   ui_check             pion-ui-check (static gates, pionc check, pion/ui + core app tests + sf motion, wasm32)
-  ui_suites            9 pure-UI/app Linux test/build jobs (zero dependency on pion/client-core, base, rules)
+  ui_suites            9 pure-UI/app Linux test/build jobs (no pion/client-core, base or rules; the plugins' protocol and
+                       registry, which settings links, are theirs)
   host                 pion-app-host-build (Linux sffilm + stillfail_host + stillfail_host_ts + Android arm64)
   host_win             pion-app-host-windows + pion-app-host-windows-arm64 (stillfail_host + x64 TS UI link)
-  ui_win               pion-app-ui-windows-arm64 (STILLFAIL_CORE=ts ARM64 UI link; no client-core/base/rules)
+  ui_win               pion-app-ui-windows-arm64 (STILLFAIL_CORE=ts ARM64 UI link; no client-core/base/rules, the plugins'
+                       protocol and registry as ui_suites)
   client_core_test     pion-client-core-test (pion/client-core, pion/rules, pion/sched + what sched_plugin links, schema/perf/math-font parity)
   client_core_contract pion-client-core-contract (live contract against cloud/src and station/src)
 
@@ -49,6 +51,12 @@ CLIENT_CORE_PREFIXES = (
     "pion/client-core/",
     "pion/base/",
     "pion/rules/",
+    "pion/plugin_registry/packages/plugin_registry/",
+    "pion/plugin_sdk/packages/plugin_proto/",
+)
+
+# (what of them the app's settings links itself, whatever the core: a plugin ask's card works out what a plugin may do)
+APP_PLUGIN_PREFIXES = (
     "pion/plugin_registry/packages/plugin_registry/",
     "pion/plugin_sdk/packages/plugin_proto/",
 )
@@ -120,6 +128,9 @@ def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
             out["host_win"] = True
             out["client_core_test"] = True
             out["client_core_contract"] = True
+            if p.startswith(APP_PLUGIN_PREFIXES):
+                out["ui_suites"] = True
+                out["ui_win"] = True
         elif p.startswith(SCHED_INPUTS) or p == "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json":
             # (the scheduler's own workspace, and what its sched_plugin links and loads beside pion/wasm_vm, above:
             # no UI, host or contract depends on them)

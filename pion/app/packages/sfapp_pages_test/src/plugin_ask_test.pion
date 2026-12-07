@@ -66,9 +66,9 @@ test "plugin ask: the manifest worked out here, the highest tier first; 允许 w
     Some(p) => Some(p)
     Option::None => panic("plugin ask: approved")
   }
-  pa_ck(settings::text(p, "workspace") == "ws1" && settings::text(p, "station") == "st1" && settings::text(p, "ask") == "pa_7f3a91c2", "on the chat's station, by the ask")
+  pa_ck(settings::text(p, "workspace") == "ws1" && settings::text(p, "station") == "st1" && settings::text(p, "ask") == "pa_7f3a91c2d4e5b6a7980c1d2e3f4a5b6c", "on the chat's station, by the ask")
   pa_ck(settings::text(p, "kind") == "install", "the kind it was shown")
-  pa_ck(settings::text(p, "manifestSha256") == "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00" && settings::text(p, "wasmSha256") == "beef0000beef0000beef0000beef0000beef0000beef0000beef0000beef0000", "the two hashes it was shown, pinned")
+  pa_ck(settings::text(p, "manifestSha256") == "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00" && settings::text(p, "wasmSha256") == "5f0e1b8c3d2a4e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7", "the two hashes it was shown, pinned")
   let all = "[{\"key\":\"ui.view\",\"params\":[\"message_card\",\"\"]},{\"key\":\"tool\",\"params\":[\"issue_link\"]},{\"key\":\"hooks.events\",\"params\":[\"turn.started\",\"turn.completed\"]},{\"key\":\"kv\",\"params\":[\"workspace\",\"65536\"]},{\"key\":\"workspace.read\",\"params\":[\"chats.meta\",\"members.public\"]},{\"key\":\"net.http\",\"params\":[\"https://issues.example.com/*\"]},{\"key\":\"secret.raw\",\"params\":[\"api_token\",\"Issue API token\"]}]"
   pa_ck(settings::text(p, "grantedCaps") == all, "every grant the manifest asks, in its order: " + settings::text(p, "grantedCaps"))
   pa_ck(settings::text(p, "tier") == "Tier3Privileged" && settings::number(p, "expectedEpoch") == 4.0, "its tier and the epoch it was read at")
@@ -84,7 +84,7 @@ test "plugin ask: rejected by its ×" {
   t.draw()
   pa_ck(sffixture::fix_plugin_asked.length() == 1 && sffixture::fix_plugin_asked[0].0 == "plugin.rejectInstall", "rejected")
   let p = Some(sffixture::fix_plugin_asked[0].1)
-  pa_ck(settings::text(p, "workspace") == "ws1" && settings::text(p, "station") == "st1" && settings::text(p, "ask") == "pa_7f3a91c2", "by the ask on its station")
+  pa_ck(settings::text(p, "workspace") == "ws1" && settings::text(p, "station") == "st1" && settings::text(p, "ask") == "pa_7f3a91c2d4e5b6a7980c1d2e3f4a5b6c", "by the ask on its station")
   t.run_for(ui::move_most_ms)
   pa_ck(pa_shows(t, "已拒绝插件「Issue 同步」"), "a line in its place")
 }
@@ -150,26 +150,113 @@ test "plugin ask: ended before it is seen, a line for each way" {
 }
 
 ///|
-test "plugin ask: the manifest worked out here, as an app would show it whole" {
-  let r = settings::obj([
+/// The weather plugin's manifest, a private address its highest grant.
+let pa_weather : String = "{\"schema\":1,\"id\":\"monoid.example.weather\",\"version\":\"0.1.0\",\"name\":\"W\",\"abi\":\"monoid-plugin-v1\",\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"9a8b7c6d5e4f30211203f4e5d6c7b8a99a8b7c6d5e4f30211203f4e5d6c7b8a9\"},\"contributes\":{\"views\":[{\"slot\":\"message_card\",\"mime\":\"application/vnd.example.w+json\"}]},\"capabilities\":{\"http\":{\"allowPrivateIp\":true,\"outbound\":[\"https://w.example.com/*\"]}}}"
+
+///|
+/// The weather plugin's card, as its message says it.
+let pa_weather_card : settings::PluginCard = settings::PluginCard::{ request: "pa_1", ws: "ws1", station: "st1", kind: "install", plugin_id: "monoid.example.weather", version: "0.1.0", name: "天气预报", wasm_size: 1000, status: "" }
+
+///|
+/// What `plugin.inspectAsk` answers of the weather plugin, `over` put over it.
+fn pa_weather_read(over : Array[(String, codec::Json)]) -> codec::Json {
+  let pairs : Array[(String, codec::Json)] = [
     ("ask", settings::str("pa_1")),
     ("kind", settings::str("install")),
     ("pluginId", settings::str("monoid.example.weather")),
     ("version", settings::str("0.1.0")),
-    ("manifest", settings::str("{\"schema\":1,\"id\":\"monoid.example.weather\",\"version\":\"0.1.0\",\"name\":\"W\",\"abi\":\"monoid-plugin-v1\",\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"9a8b7c6d5e4f30211203f4e5d6c7b8a99a8b7c6d5e4f30211203f4e5d6c7b8a9\"},\"contributes\":{\"views\":[{\"slot\":\"message_card\",\"mime\":\"application/vnd.example.w+json\"}]},\"capabilities\":{\"http\":{\"allowPrivateIp\":true,\"outbound\":[\"https://w.example.com/*\"]}}}")),
-  ])
-  match settings::plugin_inspected_of(r, "") {
+    ("wasmSize", codec::Json::Number(1000.0, Option::None)),
+    ("wasmSha256", settings::str("9a8b7c6d5e4f30211203f4e5d6c7b8a99a8b7c6d5e4f30211203f4e5d6c7b8a9")),
+    ("manifest", settings::str(pa_weather)),
+  ]
+  let out : Array[(String, codec::Json)] = []
+  for p in pairs {
+    let mut v = p.1
+    for o in over {
+      if o.0 == p.0 {
+        v = o.1
+      }
+    }
+    out.push((p.0, v))
+  }
+  for o in over {
+    let mut had = false
+    for p in pairs {
+      if p.0 == o.0 {
+        had = true
+      }
+    }
+    if !had {
+      out.push(o)
+    }
+  }
+  settings::obj(out)
+}
+
+///|
+test "plugin ask: the manifest worked out here, as an app would show it whole" {
+  match settings::plugin_inspected_of(pa_weather_read([]), pa_weather_card) {
     Ok(i) => {
       pa_ck(i.tier == "Tier3Privileged" && i.rank == 3 && i.grants.length() == 3, "a private address is privileged")
       pa_ck(i.grants[0].key == "net.private_ip" && i.grants[1].key == "net.http" && i.grants[2].key == "ui.view", "the highest first")
       pa_ck(i.granted == "[{\"key\":\"ui.view\",\"params\":[\"message_card\",\"\"]},{\"key\":\"net.http\",\"params\":[\"https://w.example.com/*\"]},{\"key\":\"net.private_ip\",\"params\":[]}]", "the grants in the manifest's order: " + i.granted)
+      pa_ck(i.name == "W" && i.wasm_size == 1000, "its name the manifest's, never the card's")
     }
     Err(e) => panic("plugin ask: " + e)
   }
-  // (another plugin than the ask names, a manifest that does not parse, grants it does not ask for: refused)
-  let other = settings::obj([("kind", settings::str("install")), ("pluginId", settings::str("monoid.example.other")), ("version", settings::str("0.1.0")), ("manifest", settings::field(Some(r), "manifest").unwrap_or(codec::Json::Null))])
-  pa_ck(settings::plugin_inspected_of(other, "") is Err(_), "another plugin")
-  pa_ck(settings::plugin_inspected_of(settings::obj([("kind", settings::str("install")), ("manifest", settings::str("{"))]), "") is Err(_), "no manifest")
-  let wider = settings::obj([("kind", settings::str("reapprove")), ("pluginId", settings::str("monoid.example.weather")), ("version", settings::str("0.1.0")), ("manifest", settings::field(Some(r), "manifest").unwrap_or(codec::Json::Null)), ("grantedCaps", settings::str("[{\"key\":\"secret.raw\",\"params\":[\"k\",\"K\"]}]")), ("tier", settings::str("Tier3Privileged"))])
-  pa_ck(settings::plugin_inspected_of(wider, "") is Err(_), "grants the manifest does not ask for")
+  // (the answer, the manifest and the card naming another ask, kind, plugin, version, size or module: refused)
+  for c in [
+    ("another ask", [("ask", settings::str("pa_2"))]),
+    ("another kind", [("kind", settings::str("reapprove"))]),
+    ("another plugin", [("pluginId", settings::str("monoid.example.other"))]),
+    ("another version", [("version", settings::str("0.1.1"))]),
+    ("another size", [("wasmSize", codec::Json::Number(1001.0, Option::None))]),
+    ("another module", [("wasmSha256", settings::str("0000000000000000000000000000000000000000000000000000000000000000"))]),
+    ("no manifest", [("manifest", settings::str("{"))]),
+  ] {
+    pa_ck(settings::plugin_inspected_of(pa_weather_read(c.1), pa_weather_card) is Err(_), c.0)
+  }
+  for c in [
+    ("a card of another plugin", settings::PluginCard::{ ..pa_weather_card, plugin_id: "monoid.example.other" }),
+    ("a card of another version", settings::PluginCard::{ ..pa_weather_card, version: "0.2.0" }),
+    ("a card of another size", settings::PluginCard::{ ..pa_weather_card, wasm_size: 999 }),
+    ("a card of another kind", settings::PluginCard::{ ..pa_weather_card, kind: "reapprove" }),
+    ("a card of another ask", settings::PluginCard::{ ..pa_weather_card, request: "pa_9" }),
+  ] {
+    pa_ck(settings::plugin_inspected_of(pa_weather_read([]), c.1) is Err(_), c.0)
+  }
+  // (approved again: grants the manifest does not ask for, or a tier lower than the manifest's, refused)
+  let again = settings::PluginCard::{ ..pa_weather_card, kind: "reapprove" }
+  let granted = settings::str("[{\"key\":\"net.http\",\"params\":[\"https://w.example.com/*\"]}]")
+  pa_ck(settings::plugin_inspected_of(pa_weather_read([("kind", settings::str("reapprove")), ("grantedCaps", granted), ("tier", settings::str("Tier3Privileged"))]), again) is Ok(_), "its grants and its manifest's tier")
+  pa_ck(settings::plugin_inspected_of(pa_weather_read([("kind", settings::str("reapprove")), ("grantedCaps", granted), ("tier", settings::str("Tier2Networked"))]), again) is Err(_), "a tier said lower")
+  pa_ck(settings::plugin_inspected_of(pa_weather_read([("kind", settings::str("reapprove")), ("grantedCaps", settings::str("[{\"key\":\"secret.raw\",\"params\":[\"k\",\"K\"]}]")), ("tier", settings::str("Tier3Privileged"))]), again) is Err(_), "grants the manifest does not ask for")
+}
+
+///|
+test "plugin ask: an answer naming another version than its card is refused, nothing approved" {
+  settings::reset()
+  let t = sfapptest::chat_tester("chat-plugin-mismatch")
+  pa_ck(pa_shows(t, "插件的清单与请求不符，什么都没有批准：请拒绝它，让智能体重新提交"), "why, and what to do")
+  pa_ck(t.get(.Button, label="允许").disabled, "允许 takes no press")
+  t.click(.Button, label="允许")
+  t.draw()
+  pa_ck(pa_approved() is Option::None, "no approval")
+  pa_ck(t.query(.Button, label="拒绝") is Some(_), "it may be rejected")
+}
+
+///|
+test "plugin ask: while the station's plugins are read, or could not be, nothing is approved" {
+  settings::reset()
+  let t = sfapptest::chat_tester("chat-plugin-checking")
+  pa_ck(pa_shows(t, "正在确认这台设备能否批准…"), "checking")
+  pa_ck(t.get(.Button, label="允许").disabled, "允许 waits")
+  t.click(.Button, label="允许")
+  t.draw()
+  pa_ck(pa_approved() is Option::None, "no approval")
+  settings::reset()
+  let t = sfapptest::chat_tester("chat-plugin-unchecked")
+  pa_ck(pa_shows(t, "读不出这台 station 的插件状态，暂时不能批准：请稍后重新打开这个对话"), "could not be read, and what to do")
+  pa_ck(t.query(.Button, label="允许") is Option::None, "no 允许")
+  pa_ck(t.query(.Button, label="拒绝") is Some(_), "it may be rejected")
 }

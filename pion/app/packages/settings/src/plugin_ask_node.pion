@@ -11,8 +11,10 @@ import "view"
 // (plugin_ask.pion), the highest tier first. The card reads the ask as it is shown (`plugin.inspectAsk`, the core
 // reading every byte and hashing it against the ask); while it reads, fails, or holds more than three grants the
 // person has not looked at whole (the panel of all of them), 允许 takes no press, so nothing is approved unseen. 允许
-// names the kind and hashes it was shown (`plugin.approveInstall`); the `×` rejects (`plugin.rejectInstall`). Only an
-// owner or admin answers it; in safe mode only an owner's own trusted device approves it, said in the tray elsewhere.
+// names the kind and hashes it was shown (`plugin.approveInstall`); the `×` rejects (`plugin.rejectInstall`). Once read,
+// the card says the ask, plugin, version and size it read and checked, never its message's. Only an owner or admin
+// answers it; in safe mode only an owner's own trusted device approves it, said in the tray elsewhere; and nothing is
+// approved while the station's plugins are unread or could not be read (fails closed).
 
 ///|
 /// What an ask's card says, as its message has it now: the ask (`request`), its workspace and station (its id), its
@@ -42,32 +44,65 @@ fn plugin_card_name(c : PluginCard) -> String {
 }
 
 ///|
-/// Who the viewer is to an ask in workspace `ws` on `station`, as the core says it now: whether they manage the
-/// workspace's plugins (an owner or admin; None until the workspace is read), and whether this device may approve one
-/// (`canWrite` of the station's `plugins`: in safe mode an owner's own trusted device alone; as they manage it until
-/// the station's plugins are read).
-fn plugin_viewer(core : Core, ws : String, station : String) -> (Option[Bool], Bool) {
+/// Who the viewer is to an ask, as the core says it now.
+
+#derive(Eq)
+enum PluginStanding {
+  /// The workspace not read yet.
+  Unknown
+  /// Not an owner or admin: nothing here to answer.
+  NotManager
+  /// An owner or admin, the station's plugins not read yet: nothing approved till they are.
+  Checking
+  /// The station's plugins could not be read: nothing approved, it may still be rejected.
+  Unchecked
+  /// Safe mode, this device not an owner's own trusted one: it may still be rejected.
+  OwnerDevice
+  /// This device approves it (`canWrite`).
+  Approves
+}
+
+///|
+/// Who the viewer is to an ask in workspace `ws` on `station`: whether they manage the workspace's plugins (an owner or
+/// admin), and whether this device approves one (`canWrite` of the station's `plugins`: in safe mode an owner's own
+/// trusted device alone). Fails closed: nothing approves while either is unread or could not be read.
+fn plugin_viewer(core : Core, ws : String, station : String) -> PluginStanding {
   let w = (core.topic)("workspace", collections::ordered_map_from_array([("workspace", str(ws))])).get()
-  let manages = match w.value {
-    Some(_) => {
-      let role = text(w.value, "role")
-      Some(role == "owner" || role == "admin")
-    }
-    Option::None => if w.error is Some(_) { Some(false) } else { Option::None }
-  }
-  if manages != Some(true) {
-    return (manages, false)
+  match w.value {
+    Some(_) if text(w.value, "role") == "owner" || text(w.value, "role") == "admin" => ()
+    Some(_) => return PluginStanding::NotManager
+    Option::None => return if w.error is Some(_) { PluginStanding::NotManager } else { PluginStanding::Unknown }
   }
   let ps = (core.topic)("plugins", collections::ordered_map_from_array([("workspace", str(ws)), ("station", str(station))])).get()
   match ps.value {
-    Some(_) => (manages, flag(ps.value, "canWrite"))
-    Option::None => (manages, true)
+    Some(_) if flag(ps.value, "canWrite") => PluginStanding::Approves
+    Some(_) => if flag(ps.value, "locked") { PluginStanding::OwnerDevice } else { PluginStanding::NotManager }
+    Option::None => if ps.error is Some(_) { PluginStanding::Unchecked } else { PluginStanding::Checking }
+  }
+}
+
+///|
+/// Whether the viewer may reject an ask (an owner or admin), as `s` says.
+fn plugin_manages(s : PluginStanding) -> Bool {
+  s == PluginStanding::Checking || s == PluginStanding::Unchecked || s == PluginStanding::OwnerDevice || s == PluginStanding::Approves
+}
+
+///|
+/// What ask `card` shows: once read here, the ask, kind, plugin, version, name and module size of what was read and
+/// checked (`i`), never what its message said.
+fn plugin_card_shown(card : PluginCard, i : Option[PluginInspected]) -> PluginCard {
+  match i {
+    Some(i) => PluginCard::{ ..card, request: i.ask, kind: i.kind, plugin_id: i.plugin_id, version: i.version, name: i.name, wasm_size: i.wasm_size }
+    Option::None => card
   }
 }
 
 ///|
 /// Read ask `card` (`plugin.inspectAsk`) unless it is read or being read: what it is, worked out here, kept by its id.
 fn plugin_read(core : Core, card : PluginCard) -> Unit {
+  if card.request == "" {
+    return
+  }
   match plugin_reads.get(card.request) {
     Some(PluginRead::Failed(_)) | Option::None => ()
     Some(_) => return
@@ -76,7 +111,7 @@ fn plugin_read(core : Core, card : PluginCard) -> Unit {
   (core.call)("plugin.inspectAsk", obj([("workspace", str(card.ws)), ("station", str(card.station)), ("ask", str(card.request))]), fn(r) {
     plugin_reads.put(card.request, match r {
       Ok(j) =>
-      match plugin_inspected_of(j, card.name) {
+      match plugin_inspected_of(j, card) {
         Ok(i) => PluginRead::Read(i)
         Err(w) => PluginRead::Failed(w)
       }
@@ -98,10 +133,15 @@ fn plugin_decide(core : Core, card : () -> PluginCard, yes : Bool) -> Unit {
     Some(PluginRead::Read(i)) => Some(i)
     _ => Option::None
   }
-  if yes && shown is Option::None {
+  let k = "plugin/" + c.request
+  // (one answer at a time; an approval only of what was read whole and, past what the card shows, seen whole)
+  let unseen = match shown {
+    Some(i) => i.grants.length() > plugin_grants_shown && plugin_seen.get(c.request) != Some(true)
+    Option::None => true
+  }
+  if c.request == "" || vault_pending.contains(k) || (yes && unseen) {
     return
   }
-  let k = "plugin/" + c.request
   vault_pending.put(k, yes)
   let (name, params) = match shown {
     Some(i) if yes => ("plugin.approveInstall", plugin_approve_params(c.ws, c.station, i))
@@ -117,6 +157,11 @@ fn plugin_decide(core : Core, card : () -> PluginCard, yes : Bool) -> Unit {
           plugin_seen.remove(c.request, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
         }
         (core.say)(fill("android-misc.act.failed", [("what", tr(if yes { "android-settings.vault.act.allowWhat" } else { "android-settings.vault.act.denyWhat" })), ("error", why)]))
+      }
+      // (installed, its ask not closed there: the same approval again only closes it)
+      Ok(v) if yes && field(Some(v), "askClosed") == Some(codec::Json::False) => {
+        vault_pending.remove(k, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
+        (core.say)(tr("web-pages.plugins.ask.notClosed"))
       }
       Ok(_) => ()
     }
@@ -223,7 +268,9 @@ fn plugin_read_node(v : view::View, request : () -> String, i : () -> PluginInsp
     t.padding(.Is((0.0, 6.0, 0.0, 0.0)), loc="src/sfapp/settings/plugin_ask_node.pion@stillfail") |> ignore
     t.box(fn(r) {
       sf::style_node(r, fn() { plugin_tier_row }, in_row=true, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
-      sf::pill_node(r, fn() { fill("web-pages.plugins.ask.tier", [("tier", plugin_tier_words(i().rank))]) }, tone=plugin_tier_tone(signals::untracked(i).rank), loc="src/sfapp/settings/plugin_ask_node.pion@stillfail") |> ignore
+      r.pick(fn() { i().rank }, fn(at, rank) {
+        sf::pill_node(at, fn() { fill("web-pages.plugins.ask.tier", [("tier", plugin_tier_words(rank))]) }, tone=plugin_tier_tone(rank), loc="src/sfapp/settings/plugin_ask_node.pion@stillfail") |> ignore
+      }, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
     }, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
     |> ignore
     sf::words_node(t, fn() { plugin_tier_note(i().rank) }, fn() { sf::ask_note }, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail") |> ignore
@@ -270,9 +317,10 @@ pub fn plugin_card_node(v : view::View, core : Option[Core], card : () -> Plugin
   let viewer = fn() {
     match core {
       Some(c) => plugin_viewer(c, card().ws, card().station)
-      Option::None => (Some(false), false)
+      Option::None => PluginStanding::NotManager
     }
   }
+  let shown = fn() { plugin_card_shown(card(), inspected()) }
   let key = fn() { "plugin/" + request() }
   let pending = fn() { vault_pending.get(key()) }
   let under = fn() {
@@ -282,7 +330,7 @@ pub fn plugin_card_node(v : view::View, core : Option[Core], card : () -> Plugin
     }
   }
   let waits = fn() { card().status == "" }
-  let manages = fn() { viewer().0 == Some(true) }
+  let manages = fn() { plugin_manages(viewer()) }
   // (read as it is shown, while it waits: again once a refusal is put right, by 重新读取)
   match core {
     Some(c) =>
@@ -294,7 +342,7 @@ pub fn plugin_card_node(v : view::View, core : Option[Core], card : () -> Plugin
     Option::None => ()
   }
   let title = fn() {
-    let c = card()
+    let c = shown()
     fill(if c.kind == "reapprove" { "web-pages.plugins.ask.titleReapprove" } else { "web-pages.plugins.ask.title" }, [("name", plugin_card_name(c))])
   }
   vault_pass_card_node(v, fn(k) {
@@ -320,11 +368,11 @@ pub fn plugin_card_node(v : view::View, core : Option[Core], card : () -> Plugin
       }, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
       |> ignore
       sf::words_node(what, fn() {
-        let c = card()
+        let c = shown()
         fill("web-pages.plugins.ask.meta", [("id", c.plugin_id), ("version", c.version), ("size", size_words(c.wasm_size.to_double()))])
       }, fn() { sf::ask_note }, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
       |> ignore
-      what.show(fn() { card().kind == "reapprove" }, fn(n) {
+      what.show(fn() { shown().kind == "reapprove" }, fn(n) {
         plugin_runs_node(n, fn() { [text::span(tr("web-pages.plugins.ask.reapproveNote"), color=sf::theme().p.warn_ink)] })
       }, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
       what.show(fn() { collections::opt_map(inspected(), fn(i) { i.reason }).unwrap_or("") != "" }, fn(n) {
@@ -374,10 +422,10 @@ pub fn plugin_card_node(v : view::View, core : Option[Core], card : () -> Plugin
     |> ignore
     match core {
       Some(c) =>
-      k.show(fn() { viewer().0 is Some(_) }, fn(s) {
+      k.show(fn() { viewer() != PluginStanding::Unknown }, fn(s) {
         s.width_share(.Is(1.0), loc="src/sfapp/settings/plugin_ask_node.pion@stillfail") |> ignore
         answered_in_place_node(s, fn() {
-          let a = card()
+          let a = shown()
           if a.status == "" { Option::None } else { Some((a.status == "approved", [text::span(plugin_outcome_words(a.status, a.kind, plugin_card_name(a)))])) }
         }, fn(a) {
           ask_tray_node(a, fn(tray) { plugin_foot_node(tray, c, card, viewer, under, pending) })
@@ -392,7 +440,7 @@ pub fn plugin_card_node(v : view::View, core : Option[Core], card : () -> Plugin
 /// Its answer tray in `v`, as the card and the core say it now: 允许, with what is left to see before it takes a
 /// press; for one who does not manage plugins, or a device that does not sign for an owner in safe mode, why not, and
 /// nothing to press.
-fn plugin_foot_node(v : view::View, core : Core, card : () -> PluginCard, viewer : () -> (Option[Bool], Bool), under : () -> Bool, pending : () -> Option[Bool]) -> Unit {
+fn plugin_foot_node(v : view::View, core : Core, card : () -> PluginCard, viewer : () -> PluginStanding, under : () -> Bool, pending : () -> Option[Bool]) -> Unit {
   let request = fn() { card().request }
   let inspected = fn() -> Option[PluginInspected] {
     match plugin_reads.get(request()) {
@@ -400,24 +448,28 @@ fn plugin_foot_node(v : view::View, core : Core, card : () -> PluginCard, viewer
       _ => Option::None
     }
   }
-  // (why this device does not approve it: "" where it does)
+  // (why this device does not approve it, or not yet: "" where it does)
   let cannot = fn() {
     match viewer() {
-      (Some(true), true) => ""
-      (Some(true), false) => tr("web-pages.plugins.ask.ownerDevice")
+      PluginStanding::Approves => ""
+      PluginStanding::Checking => tr("web-pages.plugins.ask.checking")
+      PluginStanding::Unchecked => tr("web-pages.plugins.ask.unchecked")
+      PluginStanding::OwnerDevice => tr("web-pages.plugins.ask.ownerDevice")
       _ => tr("web-pages.plugins.ask.managersOnly")
     }
   }
+  // (允许 stands where it may come to take a press: approving, or finding out whether it may)
+  let offered = fn() { viewer() == PluginStanding::Approves || viewer() == PluginStanding::Checking }
   let count = fn() { collections::opt_map(inspected(), fn(i) { i.grants.length() }).unwrap_or(0) }
   let unseen = fn() { count() > plugin_grants_shown && plugin_seen.get(request()) != Some(true) }
-  let ready = fn() { inspected() is Some(_) && !unseen() }
+  let ready = fn() { viewer() == PluginStanding::Approves && inspected() is Some(_) && !unseen() }
   v.show(fn() { cannot() != "" }, fn(s) {
     s.width_share(.Is(1.0), loc="src/sfapp/settings/plugin_ask_node.pion@stillfail") |> ignore
-    ask_tray_note_node(s, cannot, standalone=fn() { true })
+    ask_tray_note_node(s, cannot, standalone=fn() { !offered() })
   }, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")
-  v.show(fn() { cannot() == "" }, fn(act) {
+  v.show(offered, fn(act) {
     act.width_share(.Is(1.0), loc="src/sfapp/settings/plugin_ask_node.pion@stillfail") |> ignore
-    act.show(fn() { inspected() is Some(_) && unseen() }, fn(s) {
+    act.show(fn() { cannot() == "" && inspected() is Some(_) && unseen() }, fn(s) {
       s.width_share(.Is(1.0), loc="src/sfapp/settings/plugin_ask_node.pion@stillfail") |> ignore
       ask_tray_note_node(s, fn() { fill("web-pages.plugins.ask.seeAll", [("n", count().to_string())]) })
     }, loc="src/sfapp/settings/plugin_ask_node.pion@stillfail")

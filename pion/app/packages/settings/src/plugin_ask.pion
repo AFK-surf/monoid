@@ -188,11 +188,12 @@ fn plugin_granted_pairs(granted : String) -> Option[Array[(String, Array[String]
 }
 
 ///|
-/// What `plugin.inspectAsk` answered (`r`), worked out here for ask `name` (its card's): what it may do of the manifest
-/// the core read, its tier and the grants an approval names; refused with the words saying so where the manifest does
-/// not parse, names another plugin, version or module than the ask, or (approved again) the grants it has are not the
-/// manifest's.
-pub fn plugin_inspected_of(r : codec::Json, name : String) -> Result[PluginInspected, String] {
+/// What `plugin.inspectAsk` answered (`r`) for the ask `card` shows, worked out here: what it may do of the manifest
+/// the core read, its tier and the grants an approval names. Refused with the words saying so where the manifest does
+/// not parse, or the answer, the manifest and the card do not name one ask, kind, plugin, version, module size and
+/// module hash; approved again, where the grants or the tier it has are not the manifest's (`entry_static`'s rule: an
+/// entry's tier is its manifest's). What the card then shows is this, never what its message said.
+pub fn plugin_inspected_of(r : codec::Json, card : PluginCard) -> Result[PluginInspected, String] {
   let v = Some(r)
   let bad = Err(tr("web-pages.plugins.ask.bad"))
   let m = match proto::parse_manifest(text(v, "manifest")) {
@@ -200,7 +201,14 @@ pub fn plugin_inspected_of(r : codec::Json, name : String) -> Result[PluginInspe
     Err(_) => return bad
   }
   let kind = text(v, "kind")
-  if m.id != text(v, "pluginId") || m.version != text(v, "version") || (kind != "install" && kind != "reapprove") {
+  let size = number(v, "wasmSize")
+  if (kind != "install" && kind != "reapprove") || kind != card.kind || text(v, "ask") != card.request || card.request == "" {
+    return bad
+  }
+  if m.id != text(v, "pluginId") || m.id != card.plugin_id || m.version != text(v, "version") || m.version != card.version {
+    return bad
+  }
+  if size != card.wasm_size.to_double() || size <= 0.0 || m.wasm.sha256 != text(v, "wasmSha256") {
     return bad
   }
   let asked = proto::permissions(m)
@@ -222,6 +230,10 @@ pub fn plugin_inspected_of(r : codec::Json, name : String) -> Result[PluginInspe
         }
       }
     }
+    // (an entry's tier is its manifest's whole, whatever it was granted: one said lower is no entry of it)
+    if proto::tier_name(proto::classify_tier(m)) != text(v, "tier") {
+      return bad
+    }
     (granted, text(v, "tier"), kept)
   } else {
     (reg::full_grants(m), proto::tier_name(proto::classify_tier(m)), asked)
@@ -232,9 +244,9 @@ pub fn plugin_inspected_of(r : codec::Json, name : String) -> Result[PluginInspe
     kind,
     plugin_id: m.id,
     version: m.version,
-    name: if name != "" { name } else if m.name != "" { m.name } else { m.id },
+    name: if m.name != "" { m.name } else { m.id },
     reason: text(v, "reason"),
-    wasm_size: number(v, "wasmSize").to_int(),
+    wasm_size: size.to_int(),
     manifest_sha256: text(v, "manifestSha256"),
     wasm_sha256: text(v, "wasmSha256"),
     expected_epoch: number(v, "expectedEpoch"),

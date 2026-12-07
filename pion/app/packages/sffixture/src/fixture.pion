@@ -1442,6 +1442,10 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
     }
     _ => value
   }
+  // (chat-plugin-unchecked: its station's plugins could not be read)
+  if name == "plugins" && f.mode == "chat-plugin-unchecked" {
+    return sfbase::Topic::{ value: Option::None, error: Some(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("没有回应"))]))), version: version }
+  }
   if name == "drive" && f.mode == "drive-failed" {
     let why = if sf::language() == "en" {
       "This Mac hasn't let still.fail Helper open “Documents” yet. A window is up on that Mac: click Allow there and it opens."
