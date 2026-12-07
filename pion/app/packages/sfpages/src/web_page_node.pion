@@ -114,15 +114,19 @@ fn web_bar_row(parent : view::View, way : WebPageIn) -> view::View {
 }
 
 ///|
-/// The way back at the bar's start over the wide frame (`Wide`): back to the page under it. None on a phone, whose nav
-/// bar has it, nor in a window of its own, whose 移回主窗口 is at the bar's end.
-fn web_lead_key(row : view::View, s : sfbase::WebSession, way : WebPageIn, back : () -> String, on_back : () -> Unit, tips : sf::TipLayer) -> Unit {
-  match way {
-    WebPageIn::Narrow => ()
-    WebPageIn::Wide => sf::bar_key_node(row, fn() { "chevron-left" }, back, on_back, tips=tips) |> ignore
-    // (in a window of its own its way back is 移回主窗口, the last of the bar's tools: web_move_back_key)
-    WebPageIn::Lone => ()
+/// The close key for the inline browser over the wide frame (`Wide`): `×` beside the window's own close button
+/// (at the bar's start on macOS where traffic lights sit on the left; at the bar's end on Windows/Linux where the
+/// window controls sit on the right). None on a phone (`Narrow`), whose nav bar has back, nor in a window of its own
+/// (`Lone`), whose 移回主窗口 is at the bar's end.
+fn web_close_key(row : view::View, way : WebPageIn, back : () -> String, on_back : () -> Unit, tips : sf::TipLayer, at_start : Bool) -> Unit {
+  if way != WebPageIn::Wide {
+    return ()
   }
+  let shown = if at_start { ui::window_keys_left_now } else { fn() { !ui::window_keys_left_now() } }
+  row.show(at_once=true, shown, fn(k) {
+    k.row(.Is(true)) |> ignore
+    sf::bar_key_node(k, fn() { "close" }, back, on_back, tips=tips) |> ignore
+  })
 }
 
 ///|
@@ -187,7 +191,7 @@ fn web_browser_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn
         row.grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
       }
       row.fits(.Is(true)) |> ignore
-      web_lead_key(row, s, way, back, on_back, tips)
+      web_close_key(row, way, back, on_back, tips, true)
       back_forward_node(row, view, tips)
       // (⟳: what the page asks to leave by asked again: sfbase's web_page_reloaded)
       sf::bar_key_node(row, fn() { "refresh" }, fn() { sf::t("web-main.preview.reload") }, fn() { sfbase::web_page_reloaded(at) }, tips=tips) |> ignore
@@ -213,6 +217,7 @@ fn web_browser_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn
           sf::bar_key_node(k, fn() { "external" }, fn() { sf::t("web-pages.screen.window") }, fn() { sfbase::open_window(.WebPage(at)) |> ignore }, tips=tips) |> ignore
         })
       }
+      web_close_key(row, way, back, on_back, tips, false)
     })
     |> ignore
     col.box(fn(st) {
@@ -297,7 +302,15 @@ fn web_page_none_node(parent : view::View, at : sfbase::WebPageAt, way : WebPage
     let row_at = web_bar_row(parent, way)
     sf::page_bar_node(row_at, fn(row) {
       row.grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
-      sf::bar_key_node(row, fn() { "chevron-left" }, back, on_back) |> ignore
+      row.show(at_once=true, ui::window_keys_left_now, fn(k) {
+        k.row(.Is(true)) |> ignore
+        sf::bar_key_node(k, fn() { "close" }, back, on_back) |> ignore
+      })
+      row.box(fn(sp) { sp.grow(.Is(1.0)) |> ignore }) |> ignore
+      row.show(at_once=true, fn() { !ui::window_keys_left_now() }, fn(k) {
+        k.row(.Is(true)) |> ignore
+        sf::bar_key_node(k, fn() { "close" }, back, on_back) |> ignore
+      })
     })
     |> ignore
   }
