@@ -155,7 +155,12 @@ pub struct PasswordAsk {
   pub hosts : Array[String]
   pub how_text : String
   pub command : String
+  pub timeout_kind : String
+  pub timeout_seconds : Int
   pub status : String
+  pub scope_ : String
+  pub approved_timeout_kind : String
+  pub approved_timeout_seconds : Int
   pub provider : String
   pub matched_name : String
   pub answer : String
@@ -695,7 +700,12 @@ pub fn message_of(m : codec::Json) -> Message {
             hosts: collections::arr_filter_map(settings::items(a, "hosts"), fn(x) { match x { codec::Json::String(s) => Some(s); _ => Option::None } }),
             how_text: settings::text(a, "howText"),
             command: settings::text(a, "command"),
+            timeout_kind: settings::text(a, "timeoutKind"),
+            timeout_seconds: count(a, "timeoutSeconds"),
             status: settings::text(a, "status"),
+            scope_: settings::text(a, "scope"),
+            approved_timeout_kind: settings::text(a, "approvedTimeoutKind"),
+            approved_timeout_seconds: count(a, "approvedTimeoutSeconds"),
             provider: settings::text(a, "provider"),
             matched_name: settings::text(a, "matchedName"),
             answer: settings::text(a, "answer"),

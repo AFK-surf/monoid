@@ -21,7 +21,7 @@ import { route } from "../route.ts";
 import { utf8 } from "../util.ts";
 import { ofAddress } from "../workspace.ts";
 import type { StationAddr } from "./addr.ts";
-import { BATCH_LINES, BULK, BULK_LANE, HUB_FALLBACK_CODE, IDEMPOTENCY_KEY, IDEMPOTENT, NDJSON, NO_HEDGE, READS, WAKE, wireHeaders } from "./requests.ts";
+import { BATCH_LINES, BULK, BULK_LANE, EVENT_STREAM, HUB_FALLBACK_CODE, IDEMPOTENCY_KEY, IDEMPOTENT, NDJSON, NO_HEDGE, READS, WAKE, wireHeaders } from "./requests.ts";
 import { HubStationWire } from "./hub-wire.ts";
 import type { LinkNet, PeerDiag, RequestHead, ScreenAsk, StationWire, TerminalAsk, WireReply, WireSocket } from "./wire.ts";
 import { RECHECKING } from "./words.ts";
@@ -117,6 +117,17 @@ export type MeshWireEnv = {
   lockWaiting?: (workspace: string, station: string) => CoreError | null;
 };
 
+/// Whether a request keeps its station active until its reply is read (`MeshWire.isActive`): one that keeps it active
+/// at all (asked in the foreground, or a write), while it is in flight (a download, an upload's part, a preview's
+/// stream), but an event stream (`accept: text/event-stream`), which runs as long as the station is linked: only its
+/// opening counts, as any request's; one answered as an event stream is let go of as its head comes (`request`).
+export function transfer(head: RequestHead): boolean {
+  const noHedge = head.headers.some(([k]) => k.toLowerCase() === NO_HEDGE);
+  const write = !["GET", "HEAD"].includes(head.method.toUpperCase()) && !onlyReads(head);
+  const events = head.headers.some(([k, v]) => k.toLowerCase() === "accept" && v.toLowerCase().includes(EVENT_STREAM));
+  return (!noHedge || write) && !events;
+}
+
 /// Each request goes on the link to its station's address (`Mesh.link`): its workspace's.
 export class MeshWire implements StationWire {
   readonly #env: MeshWireEnv;
@@ -124,14 +135,16 @@ export class MeshWire implements StationWire {
   readonly #idempotent = new Set<string>();
   /// By station address: until when a recent foreground request keeps the station active.
   readonly #activeUntil = new Map<string, number>();
-  /// By station address: open interactive duplex sockets (screen, terminal, farview, socket).
+  /// By station address: open interactive duplex sockets (screen, terminal, farview, socket) and requests in flight
+  /// that keep it active (until each reply is read: `transfer`).
   readonly #liveSockets = new Map<string, number>();
 
   constructor(env: MeshWireEnv) {
     this.#env = env;
   }
 
-  /// Whether `addr` has an open interactive socket or handled a foreground request within `IDLE_GRACE_MS`.
+  /// Whether `addr` has an open interactive socket or transfer in flight, or handled a foreground request within
+  /// `IDLE_GRACE_MS`.
   isActive(addr: string, now: number): boolean {
     return (this.#liveSockets.get(addr) ?? 0) > 0 || (this.#activeUntil.get(addr) ?? -Infinity) > now;
   }
@@ -142,16 +155,23 @@ export class MeshWire implements StationWire {
   }
 
   #holdSocket(addr: string, mesh: Mesh): Effect.Effect<void, never, import("effect").Scope.Scope> {
+    return Effect.asVoid(this.#hold(addr, mesh));
+  }
+
+  /// Held as `#liveSockets` counts it until the scope closes, or before by what it gives back (once, however often).
+  #hold(addr: string, mesh: Mesh): Effect.Effect<() => void, never, import("effect").Scope.Scope> {
     return Effect.suspend(() => {
       this.#liveSockets.set(addr, (this.#liveSockets.get(addr) ?? 0) + 1);
       mesh.refreshIdle?.(addr);
-      return Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          const left = (this.#liveSockets.get(addr) ?? 0) - 1;
-          if (left > 0) this.#liveSockets.set(addr, left);
-          else this.#liveSockets.delete(addr);
-        }),
-      );
+      let held = true;
+      const letGo = () => {
+        if (!held) return;
+        held = false;
+        const left = (this.#liveSockets.get(addr) ?? 0) - 1;
+        if (left > 0) this.#liveSockets.set(addr, left);
+        else this.#liveSockets.delete(addr);
+      };
+      return Effect.as(Effect.addFinalizer(() => Effect.sync(letGo)), letGo);
     });
   }
 
@@ -187,6 +207,8 @@ export class MeshWire implements StationWire {
       const noHedge = head.headers.some(([k]) => k.toLowerCase() === NO_HEDGE);
       const write = !["GET", "HEAD"].includes(head.method.toUpperCase()) && !onlyReads(head);
       if (!noHedge || write) self.#noteActive(key, mesh);
+      // (a transfer outlasting the grace, its window hidden meanwhile, keeps its station active until its reply is read)
+      const letGo = transfer(head) ? yield* self.#hold(key, mesh) : null;
       // (why the Hub handed it here, said on the dial's span: `stillfail.hub_fallback_code`)
       const fallback = head.headers.find(([k]) => k.toLowerCase() === HUB_FALLBACK_CODE)?.[1];
       const said = fallback !== undefined ? { hub_fallback_code: fallback } : undefined;
@@ -328,6 +350,9 @@ export class MeshWire implements StationWire {
       // streamed line-by-line, which comes as the station reads each of it. Use the actual response type for batches so
       // an old station falling back to whole JSON still times normally, while keeping Accept: text/event-stream's rule.
       const replyType = (reply.headers.find(([k]) => k.toLowerCase() === "content-type")?.[1] ?? "").split(";", 1)[0]!.trim().toLowerCase();
+      // (an event stream answered to an asker that took anything, a preview page's: open as long as it is followed, so it
+      // keeps its station active no longer than its opening did)
+      if (replyType === EVENT_STREAM) letGo?.();
       const streams =
         head.headers.some(([k, v]) => k.toLowerCase() === "accept" && v.includes("text/event-stream")) ||
         replyType === BATCH_LINES ||
@@ -662,10 +687,16 @@ function takes(inner: Inner): Pick<MeshEnv, "takes" | "incoming"> {
 }
 
 /// Whether `addr` has no visible UI focus, no active station-scoped topic subscription, and no recent foreground wire traffic.
+/// With every window of every UI hidden (`Attend.shownNow`, not merely out of focus), what the hidden pages still hold
+/// subscribed keeps nothing active: only the wire does (a foreground request within `IDLE_GRACE_MS`, a stream both ways
+/// or a request still in flight: `MeshWire.isActive`), and the mesh's own leases (`Mesh.busy`, which an on-demand link's
+/// release waits on). A UI, or a window, that never said whether it is in view counts as looking, as before.
 export function isStationIdle(inner: Inner, addr: string, wireActive?: (addr: string) => boolean, onDemand = false): boolean {
   if (wireActive?.(addr)) return false;
   if (onDemand) return true;
-  if (inner.attention?.attend.focusedStations().has(addr)) return false;
+  const attend = inner.attention?.attend;
+  if (attend?.focusedStations().has(addr)) return false;
+  if (attend?.shownNow?.() === false) return true;
   if (typeof inner.store?.liveTopics === "function") {
     for (const t of inner.store.liveTopics()) {
       if (t.station === addr && ACTIVE_STATION_TOPICS.has(t.topic) && inner.store.inUse(t)) return false;
