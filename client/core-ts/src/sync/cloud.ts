@@ -1,6 +1,6 @@
 // What the core keeps in sync with still.fail cloud (or the account provider in its place: account-provider.ts), by
 // itself, whatever the UI shows (rule 6): each signed-in account's `/v1/events` socket, held for as long as the account is signed in; its `/v1/me` (whom it
-// reaches), each workspace it reaches, its signed-in devices, and an operator's lists. The topics that show them only
+// reaches), each workspace it reaches, its signed-in devices, and operator access. It reads operator lists while their views are open. The topics that show them only
 // read the records (data.ts). Every time a socket opens, the account is read again (nothing is replayed); its events
 // say what changed. A write to still.fail cloud answers once what it changed is read again.
 import { SignalMap } from "../reactive.ts";
@@ -16,6 +16,7 @@ import { HostError, type Pull } from "../host.ts";
 import { current, t } from "../i18n.ts";
 import { encode } from "../ops.ts";
 import { topicKey, type Topic } from "../protocol.ts";
+import type { SpanContext } from "../trace.ts";
 import { CLOUD } from "../status.ts";
 import { GONE, NETWORK } from "../wake.ts";
 import { equal, isObject, parseJson, pointer, toJsonBytes } from "../util.ts";
@@ -76,8 +77,8 @@ export class CloudSync {
   onPersonalLock: (sub: string, head: unknown) => void = () => {};
   /// Told when still.fail cloud says it sampled its relays, to an operator's account (sync/admin-relays.ts).
   onRelayLoad: (sub: string) => void = () => {};
-  /// Told when an operator's list read only while shown changed (`audit`; `feedback/`, a report's own): sync/admin-relays.ts.
-  onAdminSubList: (sub: string, prefix: string) => void = () => {};
+  /// Start reads for shown operator lists that changed. The returned effect waits for those reads.
+  onAdminSubList: (sub: string, prefix: string) => Effect.Effect<void> = () => Effect.void;
   /// Asked to open deferred account database(s) on demand when a workspace's owner is not yet resolved or verified
   /// against earlier deferred accounts in sign-in order.
   onNeedDeferred: ((workspace: string, beforeSub?: string | null, includeTarget?: boolean) => Effect.Effect<void>) | null = null;
@@ -85,10 +86,12 @@ export class CloudSync {
   carry: ((workspace: string) => import("../lock.ts").Entry[] | null) | null = null;
   /// The chain of the person's own lock a hello brings to a station (views/lock.ts `carriedPerson`).
   carryPerson: ((workspace: string) => import("../lock.ts").Entry[] | null) | null = null;
-  /// Whose operator lists are synced (as `admin.me` answered).
-  readonly #admins = new Set<string>();
-  /// An operator's lists that failed to come (the network, still.fail cloud's 5xx): the wait before they are asked
-  /// again, by account, and the retry waiting.
+  /// The operator access established by the cloud, scoped to this account session.
+  readonly #admins = new Map<string, { sid: string; dirty: Map<string, object> }>();
+  readonly #adminDenied = new SignalMap<string, CoreError>();
+  readonly #adminChecked = new Map<string, number>();
+  #adminProbe = 0;
+  /// Backoff for an operator identity probe that failed temporarily.
   readonly #adminRetry = new Map<string, { ms: number; fiber: Fiber.Fiber<unknown, unknown> | null }>();
   /// A workspace's view to read again, the cloud having turned it away for too many asks.
   readonly #workspaceRetry = new Map<string, Fiber.Fiber<unknown, unknown>>();
@@ -708,6 +711,10 @@ export class CloudSync {
   /// published account DB BEFORE `recomputeOwners()` / `resumeFor()` so stale disk rows never overwrite fresher cloud state.
   adoptDb(db: AccountDb): void {
     const sub = db.sub;
+    if (this.#adminDenied.has(sub)) db.dropAdminDocs();
+    else if (this.isOperator(sub) && !db.readOnly) {
+      for (const list of ADMIN_LISTS) this.onAdminSubList(sub, list);
+    }
     const replacedSid = this.#replacedUnverified.get(sub);
     if (replacedSid !== undefined && this.#core.accounts.sessionId(sub) === replacedSid) {
       this.#invalidateReplacedSession(sub, replacedSid);
@@ -1205,12 +1212,13 @@ export class CloudSync {
 
   /// A topic of an account's that failed while nothing is held of it.
   topicError(topic: Topic): CoreError | null {
-    return this.errors.get(topicKey(topic)) ?? null;
+    const denied = topic.topic === "admin" ? this.adminDenial(String(topic.account)) : undefined;
+    return denied ?? this.errors.get(topicKey(topic)) ?? null;
   }
 
   // ── reading still.fail cloud ──
 
-  /// An account's `/v1/me`, then what it reaches: its workspaces, its devices, an operator's lists.
+  /// Read the account, its workspaces, its signed-in devices and its operator access.
   #account(sub: string): Effect.Effect<void, CoreError> {
     return Effect.gen({ self: this }, function* () {
       yield* this.#me(sub);
@@ -1235,9 +1243,10 @@ export class CloudSync {
         // What only some providers have: login sessions, an operator's lists.
         if (this.#core.provider.supports("loginSessions")) scheduler.enqueue("cloud", `sessions/${sub}`, Priority.background, this.#loginSessions(sub));
       }
-      // (an operator's lists only where its `/v1/me` does not say it is none: a cloud from before says nothing)
-      if (this.#core.provider.supports("admin") && pointer(me, "/operator") !== false) scheduler.enqueue("cloud", `admin/${sub}`, Priority.background, this.#admin(sub));
-      else this.#admins.delete(sub);
+      // An old /v1/me may omit operator status. Keep the lightweight identity probe in that case too.
+      if (this.#core.provider.supports("admin") && pointer(me, "/operator") !== false) {
+        scheduler.enqueue("cloud", `admin/${sub}`, Priority.background, this.#admin(sub));
+      }
     });
   }
 
@@ -1323,7 +1332,7 @@ export class CloudSync {
       if (at.startsWith("/v1/admin/relays/")) this.onRelayLoad(sub);
       // (only the lists the write changed: each of the operator's lists is all of a kind, and `/v1/admin/me` changes by none)
       else if (at.startsWith("/v1/admin/") && this.#admins.has(sub)) {
-        for (const list of adminListsForWrite(at)) reads.push(Effect.ignore(scheduler.ask("cloud", `admin/${sub}/${list}`, Priority.asked, Effect.asVoid(this.adminList(sub, list))), { log: "Unhandled", message: "admin read" }));
+        for (const list of adminListsForWrite(at)) reads.push(this.#adminChanged(sub, list));
         if (at.startsWith("/v1/admin/feedback")) this.onAdminSubList(sub, "feedback/");
         if (at.startsWith("/v1/admin/keys")) this.onAdminSubList(sub, "keys");
         if (at.startsWith("/v1/admin/hub") || (at.startsWith("/v1/admin/workspaces/") && at.endsWith("/hub"))) this.onAdminSubList(sub, "hub");
@@ -1372,6 +1381,7 @@ export class CloudSync {
       if (core.data.accountSignedOutSince(snap) || !core.accounts.list().some((a) => a.sub === sub) || core.accounts.sessionId(sub) !== sid) return;
       if (core.store.readGen({ topic: "accounts" }).authGen !== gen.authGen) return;
       if (answer._tag === "Success") {
+        if (pointer(answer.success, "/operator") === false && core.provider.supports("admin")) this.#denyAdmin(sub, this.#adminForbidden());
         const relays = relaysOf(answer.success);
         if (this.#relaySource !== null && !core.accounts.list().some((a) => a.sub === this.#relaySource)) {
           this.#relaySource = null;
@@ -1636,30 +1646,99 @@ export class CloudSync {
     });
   }
 
-  /// An operator's lists, for an account still.fail cloud says is one (`/v1/admin/me`). One that failed for a reason
-  /// other than the account's (the network, a 5xx) is asked again after a wait: nothing else would ask while the
-  /// events socket stays open, and the console would wait on it until reloaded.
-  #admin(sub: string): Effect.Effect<void, CoreError> {
+  /// Discover operator access on socket open. On a temporary failure, retry with backoff.
+  #admin(sub: string): Effect.Effect<void> {
+    return Effect.asVoid(Effect.catch(this.adminMe(sub, null, true), (error) => Effect.sync(() => {
+      if (passing(error)) this.#adminAgain(sub);
+    })));
+  }
+
+  #adminForbidden(): CoreError {
+    return new CoreError("forbidden", t("core-misc.account.no_access"), 403);
+  }
+
+  adminDenial(sub: string): CoreError | undefined {
+    return this.#adminDenied.get(sub);
+  }
+
+  #denyAdmin(sub: string, error: CoreError, seq = ++this.#adminProbe): void {
+    this.#adminChecked.set(sub, seq);
+    this.#admins.delete(sub);
+    this.#adminRetry.delete(sub);
+    if (this.#adminDenied.has(sub)) return;
+    this.#adminDenied.set(sub, error);
+    const core = this.#core;
+    core.data.db(sub)?.dropAdminDocs();
+    for (const topic of core.store.liveTopics()) {
+      if (topic.topic === "admin" && topic.account === sub) core.store.invalidate(topic);
+    }
+  }
+
+  #forgetAdmin(sub: string): void {
+    this.#admins.delete(sub);
+    this.#adminDenied.delete(sub);
+    this.#adminChecked.delete(sub);
+    this.#adminRetry.delete(sub);
+  }
+
+  /// The explicit identity call and the socket probe both apply the cloud's access decision.
+  adminMe(sub: string, ctx: SpanContext | null, refresh = false): Effect.Effect<unknown, CoreError> {
     return Effect.gen({ self: this }, function* () {
       const core = this.#core;
-      const me = yield* Effect.result(core.provider.request(sub, "GET", "/v1/admin/me", null));
-      if (me._tag === "Failure") {
-        this.#admins.delete(sub);
-        if (passing(me.failure)) this.#adminAgain(sub);
-        return;
+      const seq = ++this.#adminProbe;
+      const sid = core.accounts.sessionId(sub);
+      const gen = core.store.readGen({ topic: "admin", account: sub }).authGen;
+      const answer = yield* Effect.result(core.provider.request(sub, "GET", "/v1/admin/me", null, ctx));
+      const error = answer._tag === "Failure" ? answer.failure
+        : pointer(answer.success, "/operator") === false ? this.#adminForbidden() : null;
+      if (!core.accounts.list().some((a) => a.sub === sub) || core.accounts.sessionId(sub) !== sid
+        || core.store.readGen({ topic: "admin", account: sub }).authGen !== gen) {
+        return yield* Effect.fail(CoreError.signedOut(t("core-logic.accounts.signed_out")));
       }
-      this.#admins.add(sub);
-      // (what a page has open of them is read again too: as it is first shown and as the events socket opens again)
-      this.onRelayLoad(sub);
-      this.onAdminSubList(sub, "audit");
-      this.onAdminSubList(sub, "feedback/");
-      this.onAdminSubList(sub, "hub");
-      this.onAdminSubList(sub, "hub/load");
-      this.onAdminSubList(sub, "client-metrics");
-      const failed = yield* Effect.all(ADMIN_LISTS.map((list) => this.adminList(sub, list)), { concurrency: "unbounded" });
-      if (failed.some((e) => e !== null && passing(e))) this.#adminAgain(sub);
-      else this.#adminRetry.delete(sub);
+      if (seq < (this.#adminChecked.get(sub) ?? 0)) {
+        const denial = this.adminDenial(sub) ?? error;
+        if (denial !== null) return yield* Effect.fail(denial);
+        if (refresh) this.#refreshAdminLists(sub);
+      } else if (error !== null) {
+        if (!passing(error)) this.#denyAdmin(sub, error, seq);
+        return yield* Effect.fail(error);
+      } else {
+        this.#adminChecked.set(sub, seq);
+        this.#adminRetry.delete(sub);
+        const first = this.#admins.get(sub)?.sid !== sid;
+        if (first) {
+          this.#admins.set(sub, { sid, dirty: new Map() });
+          this.#adminDenied.delete(sub);
+          for (const topic of core.store.liveTopics()) {
+            if (topic.topic === "admin" && topic.account === sub) core.store.invalidate(topic);
+          }
+        }
+        if (first || refresh) this.#refreshAdminLists(sub);
+      }
+      if (answer._tag === "Success") return answer.success;
+      return yield* Effect.fail(answer.failure);
     });
+  }
+
+  #refreshAdminLists(sub: string): void {
+    for (const list of ADMIN_LISTS) this.#adminChanged(sub, list);
+    this.onRelayLoad(sub);
+    for (const list of ["audit", "feedback/", "keys", "hub", "hub/load", "client-metrics"]) this.onAdminSubList(sub, list);
+  }
+
+  #adminChanged(sub: string, list: string): Effect.Effect<void> {
+    this.#admins.get(sub)?.dirty.set(list, {});
+    return this.onAdminSubList(sub, list);
+  }
+
+  isOperator(sub: string): boolean {
+    return this.#admins.get(sub)?.sid === this.#core.accounts.sessionId(sub);
+  }
+
+  needsAdminList(sub: string, list: string): boolean {
+    const admin = this.#admins.get(sub);
+    return admin !== undefined && admin.sid === this.#core.accounts.sessionId(sub)
+      && (!ADMIN_LISTS.includes(list) || admin.dirty.has(list));
   }
 
   #adminAgain(sub: string): void {
@@ -1679,25 +1758,39 @@ export class CloudSync {
     retry.fiber = core.runner.fork(again) as Fiber.Fiber<unknown, unknown>;
   }
 
-  /// One of an operator's lists read again (`/v1/admin/<list>`); what was read before stays when it fails. What it
-  /// failed with, or null.
-  adminList(sub: string, list: string): Effect.Effect<CoreError | null> {
+  /// Read one shown list. True means the cloud read failed temporarily and may be retried.
+  adminList(sub: string, list: string): Effect.Effect<boolean> {
     return Effect.gen({ self: this }, function* () {
       const core = this.#core;
+      const admin = this.#admins.get(sub);
+      if (admin === undefined || !this.needsAdminList(sub, list)) return false;
       const topic: Topic = { topic: "admin", account: sub, list };
       const gen = core.store.readGen(topic);
+      const current = () => this.#admins.get(sub) === admin && core.accounts.sessionId(sub) === admin.sid
+        && core.store.readGen(topic).authGen === gen.authGen;
+      const global = ADMIN_LISTS.includes(list);
+      const revision = admin.dirty.get(list);
       const answer = yield* Effect.result(core.provider.request(sub, "GET", `/v1/admin/${list}`, null));
-      if (!core.accounts.list().some((a) => a.sub === sub) || core.store.readGen(topic).authGen !== gen.authGen) return null;
-      if (answer._tag === "Success") {
-        this.errors.delete(topicKey(topic));
+      if (!current()) return false;
+      if (answer._tag === "Failure") {
+        if (core.data.shared(topic) === undefined) {
+          this.errors.set(topicKey(topic), answer.failure);
+          core.store.invalidate(topic);
+        }
+        return global && passing(answer.failure);
+      }
+      this.errors.delete(topicKey(topic));
+      if (!global) {
         core.data.set(topic, answer.success);
-        return null;
+        return false;
       }
-      if (core.data.get(topic) === undefined) {
-        this.errors.set(topicKey(topic), answer.failure);
-        core.store.invalidate(topic);
+      const db = core.data.db(sub);
+      if (db?.putAccountDoc(`admin/${list}`, answer.success, core.host.nowMs(), topic)) {
+        const write = yield* Effect.result(db.writtenDurable);
+        // A newer invalidation or a database replacement still needs a fresh read.
+        if (write._tag === "Success" && current() && core.data.db(sub) === db && admin.dirty.get(list) === revision) admin.dirty.delete(list);
       }
-      return answer.failure;
+      return false;
     });
   }
 
@@ -2236,6 +2329,7 @@ export class CloudSync {
     const firstForSession = this.#replacedUnverified.get(sub) !== newSid;
     this.#replacedUnverified.set(sub, newSid);
     if (firstForSession) {
+      this.#forgetAdmin(sub);
       this.#askTurn.delete(sub);
       this.#credentialBackoff.delete(sub);
     }
@@ -2396,6 +2490,7 @@ export class CloudSync {
     // (an account gone takes its credential asks' turns and wait with it)
     for (const sub of before) {
       if (list.some((a) => a.sub === sub)) continue;
+      this.#forgetAdmin(sub);
       this.#askTurn.delete(sub);
       this.#credentialBackoff.delete(sub);
     }
@@ -2453,12 +2548,7 @@ export class CloudSync {
       if (named === null || named.includes("hub")) this.onAdminSubList(sub, "hub");
       if (named === null || named.includes("hub/load")) this.onAdminSubList(sub, "hub/load");
       if (named === null || named.includes("client-metrics")) this.onAdminSubList(sub, "client-metrics");
-      for (const list of lists) {
-        core.scheduler.enqueue("cloud", `admin/${sub}/${list}`, Priority.shown, Effect.flatMap(this.adminList(sub, list), (e): Effect.Effect<void> => {
-          if (e !== null && passing(e)) this.#adminAgain(sub);
-          return Effect.void;
-        }));
-      }
+      for (const list of lists) this.#adminChanged(sub, list);
     }
     // (a console's origin serves nothing of its workspaces: what they tell is not read there)
     else if (this.#isConsole(sub)) return;
