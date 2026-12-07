@@ -37,6 +37,10 @@ pub let JOB_SLICE_PROBE_SCRIPT : String = "d=\"/sys/fs/cgroup$(sed -n 's/^0:://p
 /// A probe scope's own cpu.max, as it reads with CPUQuota=100%: "100000 100000" where the cpu controller is delegated.
 pub let JOB_CPU_PROBE_SCRIPT : String = "cat \"/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup)/cpu.max\""
 
+/// The least memory ceiling a job may ask for itself: 64 MiB (sessions_remote's `TASK_MEMORY_LEAST`, which refuses
+/// a task asking less).
+pub let JOB_MEMORY_LEAST : Int64 = 67108864L
+
 /// The least CPUQuota a job is given, in percent of one core (systemd takes less, but a job then hardly runs).
 pub let JOB_CPU_QUOTA_LEAST : Int = 10
 
@@ -189,21 +193,21 @@ pub fn job_asks(queue : base_codec::Json) -> Option[JobResourceLimits] {
     _ => if station_common::json_bool_field(queue, "small").unwrap_or(false) { Some(100) } else { None }
   }
   let memory = match base_codec::json_get(queue, "memoryMaxBytes") {
-    Some(Num(n, _)) if n >= 1.0 && n <= 9007199254740991.0 => Some(n.to_int64())
+    Some(Num(n, _)) if n >= JOB_MEMORY_LEAST.to_double() && n <= 9007199254740991.0 => Some(n.to_int64())
     _ => None
   }
   if cpus is None && memory is None { None } else { Some(JobResourceLimits::{ cpu_quota_percent: cpus, memory_max_bytes: memory }) }
 }
 
 /// One job's own fence: the station's with what the job asked within it, never above it. Its MemoryMax at most the
-/// station's job ceiling, in whole pages (one at least), its MemoryHigh 85% of that where the station's has one (swap
+/// station's job ceiling, in whole pages (JOB_MEMORY_LEAST at least), its MemoryHigh 85% of that where the station's has one (swap
 /// holds the rest of the larger, so of this too); its CPUQuota between JOB_CPU_QUOTA_LEAST and `cpu_most`, none where
 /// the scope takes none. Asking nothing is the station's fence as it is.
 pub fn job_fence_for(fence : JobFence, own : JobResourceLimits) -> JobFence {
   let max = match own.memory_max_bytes {
     Some(asked) => {
       let a = limit_aligned(asked)
-      if a < JOB_LIMIT_ALIGN { JOB_LIMIT_ALIGN } else if a > fence.limits.max { fence.limits.max } else { a }
+      if a < JOB_MEMORY_LEAST { JOB_MEMORY_LEAST } else if a > fence.limits.max { fence.limits.max } else { a }
     }
     None => fence.limits.max
   }
@@ -758,8 +762,8 @@ test "a job's own fence stays within the station's" {
   if job_killed_note(own.limits, total=own.total) != "[still.fail] killed (SIGKILL), most likely by the kernel at this job's memory ceiling of 4096 MiB or at all jobs' together of 14336 MiB" {
     panic(job_killed_note(own.limits, total=own.total))
   }
-  if job_fence_for(fence, JobResourceLimits::{ cpu_quota_percent: None, memory_max_bytes: Some(1000L) }).limits.max != JOB_LIMIT_ALIGN {
-    panic("one page at least")
+  if job_fence_for(fence, JobResourceLimits::{ cpu_quota_percent: None, memory_max_bytes: Some(1000L) }).limits.max != JOB_MEMORY_LEAST {
+    panic("64 MiB at least")
   }
   let no_swap = JobFence::{ ..fence, limits: JobMemoryLimits::{ max: gib * 12L, high: None } }
   if job_fence_for(no_swap, JobResourceLimits::{ cpu_quota_percent: None, memory_max_bytes: Some(gib) }).limits.high is Some(_) {
@@ -851,7 +855,7 @@ test "what a queued task asks of the machine" {
     Some(a) => if a.cpu_quota_percent != Some(100) || a.memory_max_bytes is Some(_) { panic("a small task's one core") }
     None => panic("small")
   }
-  if job_asks(q(false, None, None)) is Some(_) || job_asks(base_codec::json_null()) is Some(_) {
+  if job_asks(q(false, None, None)) is Some(_) || job_asks(base_codec::json_null()) is Some(_) || job_asks(q(false, None, Some(1024.0))) is Some(_) {
     panic("nothing asked")
   }
 }
