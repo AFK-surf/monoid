@@ -6427,8 +6427,9 @@ pub let viz_wasm_default_gas : Int = 1_000_000
 // origin: viz_wasm_vm.mbt:13:5:36:36
 pub let viz_wasm_max_pages : Int = 64
 
-// origin: viz_wasm_vm.mbt:16:1:32:32
-let viz_wasm_page_size : Int = 65536
+// Register slots of a mini-program's call chain (8 bytes each, 1 MiB as the VM's own presets, allocated on its
+// first call): the call depth limit ends a recursion, not this.
+let viz_wasm_stack_slots : Int = 131072
 
 // origin: viz_wasm_vm.mbt:19:1:37:37
 let viz_wasm_max_call_depth : Int = 256
