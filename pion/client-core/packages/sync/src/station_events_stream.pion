@@ -950,6 +950,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   let headers : Array[(String, String)] = [("accept", "text/event-stream")]
   let opening = match self.woke.reports {
     Some(r) if r.enabled => {
+      r.fresh.on_try(self.station)
       let t = r.begin_station_trace(self.station, self.stream_no() > 0)
       headers.push(t.header())
       Some((r, t))
@@ -1059,13 +1060,17 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       if opened_at[0] < 0L {
         opened_at[0] = rt.now()
       }
+      stream_resumed[0] = sent_since && header_said(resp_headers, "stillfail-resumed") == Some("1")
+      match opening {
+        Some((_, t)) => t.put("stillfail.resumed", base_codec::json_bool(stream_resumed[0]))
+        None => ()
+      }
       emit_open_span(1, false)
       match header_said(resp_headers, BUILD_HEADER) {
         Some(b) => self.note_station_build(b)
         None => ()
       }
       rates_supported[0] = header_said(resp_headers, "stillfail-live-rates") == Some("1")
-      stream_resumed[0] = sent_since && header_said(resp_headers, "stillfail-resumed") == Some("1")
       self.woke.told_head = if stream_resumed[0] { header_said(resp_headers, "stillfail-head") } else { None }
       // (by the Hub or not, as it opened: `link.ts` `link.viaHub`)
       self.hub_live = hub_watched[0]
@@ -1086,6 +1091,15 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       }
       self.heard_at = rt.now()
       self.back_heard(self.heard_at)
+      match self.woke.reports {
+        Some(r) if r.fresh.is_verifying() => {
+          r.fresh.on_heard(self.station, self.heard_at, r.trace_now())
+          for ev in r.fresh.take_emitted() {
+            r.record(ev.name, ev.attrs)
+          }
+        }
+        _ => ()
+      }
       self.heard_wall_at = self.wall(rt)
       let contact = self.on_contact
       contact()
@@ -1123,10 +1137,15 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         } else {
           snapshotted[0] = !stream_resumed[0]
           self.last_stream_resumed = stream_resumed[0]
+          let was_online = self.link.state == "online"
+          if !was_online {
+            match self.woke.reports { Some(r) => r.fresh.opening.set(self.station, true); None => () }
+          }
           self.link.opened()
           self.set_state(ConnectionState::Connected)
           let on_conn = self.on_connected
           on_conn()
+          match self.woke.reports { Some(r) => r.fresh.opening.remove(self.station); None => () }
         }
         let memory = self.on_memory_event
         memory("live-rates-opened", base_codec::Json::Null)

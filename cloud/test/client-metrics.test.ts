@@ -247,3 +247,42 @@ test("private custom relays collapse to custom, wall-clock back jumps are droppe
   // the single outlier is smoothed with the 7 fast slots to 26,000 ms.
   assert.equal(smoothed.day.series.back_contact?.at(-1), 26_000);
 });
+
+test("app.fresh, station.fresh, and chat_open fresh_at_open aggregate without leaking station IDs", () => {
+  const delta = extractClientMetrics(resources([
+    span("ui.chat_open", { duration_ms: 20, fresh_at_open: true }),
+    span("ui.chat_open", { duration_ms: 25, fresh_at_open: false }),
+    span("app.fresh", { "fresh.trigger": "cold", "fresh.outcome": "fresh", "fresh.online_ms": 2600, "fresh.fresh_ms": 3800, "fresh.stale_ms": 3800 }, 1, 0),
+    span("app.fresh", { "fresh.trigger": "foreground", "fresh.outcome": "held", "fresh.verified_ms": 180, "fresh.stale_ms": 180 }, 1, 0),
+    span("app.fresh", { "fresh.trigger": "foreground", "fresh.outcome": "left", "fresh.stage": "catch", "fresh.stale_ms": 12_000 }, 1, 0),
+    span("app.fresh", { "fresh.trigger": "foreground", "fresh.outcome": "left", "fresh.stage": "connect", "fresh.stale_ms": 1_500 }, 1, 0),
+    span("app.fresh", { "fresh.trigger": "foreground", "fresh.outcome": "timeout", "fresh.stage": "connect", "fresh.stale_ms": 120_000 }, 1, 0),
+    span("app.fresh", { "fresh.trigger": "cold", "fresh.outcome": "fresh", "fresh.fresh_ms": 2000, "fresh.stale_ms": 2000, "fresh.frozen": true }, 1, 0),
+    span("station.fresh", {
+      station: "secret-station-id", "fresh.trigger": "cold", "fresh.end": "fresh",
+      "fresh.online_ms": 2600, "fresh.fresh_ms": 3800, "fresh.stale_ms": 3800,
+      "fresh.tries": 3, "fresh.backoff_ms": 6000, "fresh.seldom": true, "fresh.presumed_off": true,
+    }, 1, 0),
+  ]), null)!;
+  assert.equal(JSON.stringify(delta).includes("secret-station-id"), false);
+  assert.equal(delta.metrics.counts.chat_open_fresh, 1);
+  assert.equal(delta.metrics.counts.chat_open_stale, 1);
+  assert.equal(delta.metrics.counts.looks, 6);
+  assert.equal(delta.metrics.counts.looks_fresh, 1);
+  assert.equal(delta.metrics.counts.looks_held, 1);
+  assert.equal(delta.metrics.counts.looks_left, 1);
+  assert.equal(delta.metrics.counts.looks_brief, 1);
+  assert.equal(delta.metrics.counts.looks_timeout, 1);
+  assert.equal(delta.metrics.counts.looks_frozen, 1);
+  assert.equal(delta.metrics.counts.looks_over_3s, 3);
+  assert.equal(delta.metrics.counts.looks_over_10s, 2);
+  assert.equal(delta.metrics.counts.looks_over_30s, 1);
+  assert.equal(delta.metrics.counts.link_tries, 3);
+  assert.equal(delta.metrics.counts.link_backoff_ms, 6000);
+  assert.equal(delta.metrics.counts.link_seldom, 1);
+  assert.equal(delta.metrics.counts.link_presumed_off_recovered, 1);
+  assert.equal(delta.metrics.histograms.look_warm?.at(-1), 1);
+  assert.ok((delta.metrics.histograms.look_cold?.reduce((a, b) => a + b, 0) ?? 0) === 1);
+  assert.ok((delta.metrics.histograms.link_connect?.reduce((a, b) => a + b, 0) ?? 0) === 1);
+  assert.ok((delta.metrics.histograms.link_catch?.reduce((a, b) => a + b, 0) ?? 0) === 1);
+});
