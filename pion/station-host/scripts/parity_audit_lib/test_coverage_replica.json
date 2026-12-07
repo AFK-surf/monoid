@@ -188,6 +188,10 @@
       {
         "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
         "test": "hub-rig(replica-handoff-e2e): live HandoffOpen creates SQLite chat, wakes agent turn, reuses idempotent key, and refuses unavailable runtime"
+      },
+      {
+        "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+        "test": "hub-rig(replica-handoff-wave4): live HandoffOpen creates SQLite chat, enforces idempotency key, continues turns, refuses unknown runtime"
       }
     ],
     "bugs_fixed": [
@@ -195,7 +199,7 @@
       "pion/station-host/host_sessions/src/actor.pion: Request::HandoffOpen now calls publish() and deliver_pending(...) after handoff_open so the handoff prompt wakes the agent turn immediately"
     ],
     "missing_assertions": [],
-    "notes": "Multi-keeper newest-copy selection, stale/newer/unreached/400/409/503 refusals, and live Request::HandoffOpen -> handoff_open SQLite session/thread/prompt creation + turn wake + idempotent key reuse (hub_rig replica-handoff-e2e) are all covered."
+    "notes": "Multi-keeper newest-copy selection, stale/newer/unreached/400/409/503 refusals, and live Request::HandoffOpen -> handoff_open SQLite session/thread/prompt creation + turn wake + idempotent key reuse + follow-up turns (hub_rig replica-handoff-e2e & replica-handoff-wave4) are all covered."
   },
   {
     "ts_file": "station/test/replica-heap-bounded.test.ts",

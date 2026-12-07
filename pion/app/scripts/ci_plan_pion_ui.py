@@ -57,12 +57,19 @@ CONTRACT_PREFIXES = (
     "cloud/src/",
     "station/src/api/",
     "client/core-ts/src/station/",
+    # (the TypeScript core's own database layer, which writes and reads the account databases the cross-core test
+    # opens: `pion/client-core/test/ts-account-db.mjs`)
+    "client/core-ts/src/db/",
 )
 
 CONTRACT_EXACT = frozenset({
     "station/src/agents/runtime.ts",
     "station/src/read/runtime-view.ts",
     "pion/station-host/host_sessions/src/runtime_compat.pion",
+    "client/core-ts/src/titles.ts",
+    "client/core-ts/src/util.ts",
+    "client/core-ts/src/whitespace.ts",
+    "client/core-ts/src/work.ts",
 })
 
 

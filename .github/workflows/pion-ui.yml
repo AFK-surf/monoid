@@ -3638,6 +3638,12 @@ jobs:
             pion/station-host/host_sessions/src/runtime_compat.pion
             client/core-ts/src/station
             client/core-ts/src/shapes
+            # (the TypeScript core's database layer the cross-core test writes and reads with: ts-account-db.mjs)
+            client/core-ts/src/db
+            client/core-ts/src/titles.ts
+            client/core-ts/src/util.ts
+            client/core-ts/src/whitespace.ts
+            client/core-ts/src/work.ts
             client/i18n
             scripts
 

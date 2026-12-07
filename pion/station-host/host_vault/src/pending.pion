@@ -233,18 +233,65 @@ fn pending_request_live(db : sql_db::Db, has_sessions : Bool, r : js_json::JValu
   }
 }
 
-fn settle_pending_expired(db : sql_db::Db, ws : String, id : String) -> Bool {
+// A request let go (`#settle(r, "expired")`): its status, its card closed and its outcome queued in one write, so
+// the card never waits on a request that no longer does (`session`: whose it is). `now_ms` 0: the store's clock.
+fn settle_pending_expired(db : sql_db::Db, ws : String, id : String, session : String, now_ms : Int64) -> Bool {
   if id == "" { return false }
   let sql = "UPDATE vault_requests SET status='expired', body=json_set(body,'$.status','expired') WHERE ws=? AND id=? AND status='pending'"
-  let res = if db.autocommit() {
-    db.tx(fn(tx : sql_db::Db) -> Result[Int, sql_db::SqlError] { write_request(tx, sql, [text(ws), text(id)]) })
-  } else {
-    write_request(db, sql, [text(ws), text(id)])
+  let settle = fn(tx : sql_db::Db) -> Result[Bool, GrantError] {
+    match write_request(tx, sql, [text(ws), text(id)]) {
+      Ok(1) => ()
+      Ok(_) => return Ok(false)
+      Err(_) => return Err(Storage)
+    }
+    let at = if now_ms > 0L { now_ms } else { store_now_ms(tx) }
+    enqueue_vault_outcome_in_tx(tx, at, ws, id, session, base_codec::json_obj([("status", text("expired"))]))?
+    Ok(true)
   }
+  let res = if db.autocommit() { db.tx_err(settle, storage) } else { db.savepoint_err("vault_expire", settle, storage) }
   match res {
-    Ok(n) => n == 1
+    Ok(b) => b
     Err(_) => false
   }
+}
+
+// The store's clock (ms), for a write asked with no time of its own.
+fn store_now_ms(db : sql_db::Db) -> Int64 {
+  match db.first("SELECT CAST((julianday('now') - 2440587.5) * 86400000.0 AS INTEGER) AS now", []) {
+    Ok(Some(r)) => match r.get("now") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
+    _ => 0L
+  }
+}
+
+/// A pending request let go as its day ended (secrets.ts `#expireDue`, asked by the sessions actor's
+/// system_cards.pion): its status, card and outcome in one write. What its agent is told (`#letGo`), once it was.
+pub fn expire_pending_request(db : sql_db::Db, ws : String, id : String, now_ms : Int64) -> Option[String] {
+  let row = match db.first("SELECT body, session FROM vault_requests WHERE ws=? AND id=? AND status='pending'", [text(ws), text(id)]) {
+    Ok(Some(r)) => r
+    _ => return None
+  }
+  let has_sessions = has_schema_table(db, "sessions").unwrap_or(false)
+  match js_json::parse(row_text(row, "body")) {
+    Ok(r) if pending_request_live(db, has_sessions, r, now_ms / 1000L) => return None
+    _ => ()
+  }
+  let r = match base_codec::json_parse(row_text(row, "body")) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+  if !settle_pending_expired(db, ws, id, row_text(row, "session"), now_ms) { return None }
+  let named = fn(k : String) -> String { field(base_codec::json_get(r, k).unwrap_or(base_codec::json_null()), "name") }
+  let said = fn(k : String) -> Bool { match base_codec::json_get(r, k) { None | Some(Null) | Some(Bool(false)) => false; _ => true } }
+  let what = if said("save") {
+    "The request to keep 「" + named("save") + "」 (" + id + ") was let go."
+  } else if said("browse") {
+    "The request to browse personal secrets from other workspaces (" + id + ") was let go."
+  } else if said("describe") {
+    "The request to change 「" + field(base_codec::json_get(base_codec::json_get(r, "describe").unwrap_or(base_codec::json_null()), "was").unwrap_or(base_codec::json_null()), "name") + "」 (" + id + ") was let go."
+  } else if said("remove") {
+    "The request to delete 「" + named("remove") + "」 (" + id + ") was let go."
+  } else {
+    let name = match field(listing_of(db, ws, field(r, "vault"), field(r, "item")), "name") { "" => field(r, "item"); n => n }
+    "The request for 「" + name + "」 (" + id + ") was let go."
+  }
+  Some(what + " Nobody decided it within a day; ask again only if it is still needed.")
 }
 
 fn vault_contains_member_u16(
@@ -336,7 +383,7 @@ fn pending_requests_u16_checked(
       Some(r)
     } else {
       let id = js_json::text(jval_str_units(r.get("id")))
-      if settle_pending_expired(db, ws, id) {
+      if settle_pending_expired(db, ws, id, js_json::text(jval_str_units(r.get("session"))), now_sec * 1000L) {
         None
       } else {
         // Another connection may have updated the request before expiration was written.
@@ -410,7 +457,7 @@ fn expire_session_pending(db : sql_db::Db, session : String) -> Result[Int, sql_
   let rows = db.all(sql, [text(session)])?
   let mut expired = 0
   for r in rows {
-    if settle_pending_expired(db, row_text(r, "ws"), row_text(r, "id")) {
+    if settle_pending_expired(db, row_text(r, "ws"), row_text(r, "id"), session, 0L) {
       expired += 1
     }
   }

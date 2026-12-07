@@ -169,16 +169,10 @@ class PlanPionUiTest(unittest.TestCase):
     def test_direct_and_transitive_core_ts_and_i18n_inputs_run_client_core_test(self) -> None:
         patterns = load_workflow_push_paths()
         core_ts_inputs = (
-            "client/core-ts/src/db/schema.ts",
-            "client/core-ts/src/db/kept-cache.ts",
             "client/core-ts/src/math-font.ts",
             "client/core-ts/src/mermaid-widths.ts",
             "client/core-ts/src/features.ts",
             "client/core-ts/src/picture-relay.ts",
-            "client/core-ts/src/util.ts",
-            "client/core-ts/src/titles.ts",
-            "client/core-ts/src/whitespace.ts",
-            "client/core-ts/src/work.ts",
             "client/core-ts/src/lang.zh.json",
             "client/core-ts/src/lang.en.json",
             "client/i18n/brand.ts",
@@ -189,6 +183,21 @@ class PlanPionUiTest(unittest.TestCase):
             res = plan_paths([p])
             expected = {k: (k == "client_core_test") for k in ALL_KEYS}
             self.assertEqual(res, expected, msg=p)
+
+        # The TypeScript core's database layer the cross-core test writes and reads with (ts-account-db.mjs) runs both.
+        for p in (
+            "client/core-ts/src/db/schema.ts",
+            "client/core-ts/src/db/kept-cache.ts",
+            "client/core-ts/src/util.ts",
+            "client/core-ts/src/titles.ts",
+            "client/core-ts/src/whitespace.ts",
+            "client/core-ts/src/work.ts",
+        ):
+            self.assertTrue(workflow_triggers_for(p, patterns), msg=f"outer push.paths missed {p}")
+            res = plan_paths([p])
+            self.assertTrue(res["client_core_test"], msg=p)
+            self.assertTrue(res["client_core_contract"], msg=p)
+            self.assertFalse(res["ui_suites"], msg=p)
 
         # station/usage-part.ts triggers both client_core_test and client_core_contract (under client/core-ts/src/station/).
         self.assertTrue(workflow_triggers_for("client/core-ts/src/station/usage-part.ts", patterns))
