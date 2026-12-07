@@ -699,7 +699,7 @@ fn cancel_startup_dir_sync_retry(sess : RuntimeSession) -> Unit {
 fn startup_accounts_none(sess : RuntimeSession, fk : (effect::Exit[Unit]) -> Unit) -> Unit {
   sess.startup_sync_pending = false
   sess.startup_sync_fiber = None
-  keep_runtime_workspace_owners(sess)
+  let _ = keep_runtime_workspace_owners(sess)
   fk(effect::Exit::Succeeded(()))
 }
 

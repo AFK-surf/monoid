@@ -353,7 +353,7 @@ fn pool_defer_startup(sess : RuntimeSession) -> Unit {
           match ex {
             effect::Exit::Succeeded(_) => {
               pool_open_signed_in(sess)
-              keep_runtime_workspace_owners(sess)
+              let _ = keep_runtime_workspace_owners(sess)
               // (and their slots, each account running beside the one in view from now: `account_slots.pion`)
               if slot_dev(sess).slots.deferred.length() > 0 {
                 open_deferred_slots(sess)

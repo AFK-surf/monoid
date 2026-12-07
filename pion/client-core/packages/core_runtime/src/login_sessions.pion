@@ -489,11 +489,12 @@ fn runtime_workspace_owner(sess : RuntimeSession, ws : String) -> Option[String]
 }
 
 /// Every workspace's owner kept on the device (`recomputeOwners`' `workspaceOwners`) once every account is verified
-/// and the accounts and `device/choice` were read; nothing written otherwise.
-fn keep_runtime_workspace_owners(sess : RuntimeSession) -> Unit {
+/// and the accounts and `device/choice` were read; nothing written otherwise. Returns the owners decided, whether kept
+/// or not.
+fn keep_runtime_workspace_owners(sess : RuntimeSession) -> Map[String, String] {
   let (owners, complete) = compute_runtime_workspace_owners(sess)
   if !complete {
-    return
+    return owners
   }
   let pairs : Array[(String, String)] = []
   let wss = owners.keys()
@@ -501,6 +502,7 @@ fn keep_runtime_workspace_owners(sess : RuntimeSession) -> Unit {
     pairs.push((wss[i], owners.get(wss[i]).unwrap_or("")))
   }
   sess.core.keep_workspace_owners(pairs)
+  owners
 }
 
 /// `device/choice` read again where it could not be read at start (`#choiceHydrated`): taken as the host reads it
@@ -529,7 +531,7 @@ fn try_hydrate_device_choice(sess : RuntimeSession) -> Unit {
           recover_account_credentials(sess)
           let sub = sess.core.membership.effective_sub()
           let _ = sess.core.replay_pending_me(sub, session_now(sess, sub).unwrap_or(""))
-          keep_runtime_workspace_owners(sess)
+          let _ = keep_runtime_workspace_owners(sess)
         }
       }
       fk(effect::Exit::Succeeded(()))

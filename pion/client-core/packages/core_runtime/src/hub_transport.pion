@@ -73,7 +73,7 @@ fn clear_hub_pool(sess : RuntimeSession) -> Unit {
   if take_hub_pool(sess) is Some(pool) { pool.close() }
 }
 
-fn reconcile_hub_routes(sess : RuntimeSession) -> Unit {
+fn reconcile_hub_routes(sess : RuntimeSession, owners : Option[Map[String, String]] = None) -> Unit {
   // Every Hub socket needs a cloud grant. A runtime without a cloud origin serves its cached views alone.
   if sess.cloud.is_none() && sess.origin == "" {
     return
@@ -81,7 +81,7 @@ fn reconcile_hub_routes(sess : RuntimeSession) -> Unit {
   let all_routes = sess.core.hub_routes()
   // (a workspace's Hub sockets are its owner's alone among the accounts signed in here, as its stations' links are)
   let routes : Map[String, String] = if slots_multi(sess) {
-    let owned = slot_owned_workspaces(sess)
+    let owned = slot_owned_workspaces(sess, owners=owners)
     let mine : Map[String, String] = Map::new()
     for ws in all_routes.keys() {
       if owned.contains(ws) {
