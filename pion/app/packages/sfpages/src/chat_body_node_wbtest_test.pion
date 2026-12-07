@@ -1096,3 +1096,44 @@ test "chat_body_node scrollbar clears top cover and bottom composer by scroll_ba
   let expected_bottom = 760.0 - composer_h - ui::scroll_bar_clear - ui::scroll_bar_inset
   if !((bt.2 + bt.4 - expected_bottom).abs() <= 0.5) { panic("assertion failed at chat_body_node_wbtest.mbt:1211: bottom thumb foot=\{dmath::format_double_shortest(bt.2 + bt.4)} expected=\{dmath::format_double_shortest(expected_bottom)}") }
 }
+
+///|
+test "chat_table_bleed_end reserves outline rail clearance on wide panes and leaves narrow/no-outline panes unchanged" {
+  sfbase::reset()
+  reset()
+  let src = sffixture::fixture("chat")
+  let rail_reserve = rail_press_w + ui::scroll_bar_room
+  // Narrow pane: no outline rail, bleed_end matches row_side
+  let narrow = chat_table_bleed_end(src, 390.0)
+  if (narrow - row_side(390.0)).abs() > 0.01 {
+    panic("expected narrow bleed_end == row_side(390), got \{narrow}")
+  }
+  // Wide pane with rail_fits(1020) == true (row_side=130 >= rail_need): reserves rail_press_w + scroll_bar_room
+  let wide_end = chat_table_bleed_end(src, 1020.0)
+  let want_wide = row_side(1020.0) - rail_reserve
+  if (wide_end - want_wide).abs() > 0.01 {
+    panic("expected wide bleed_end \{want_wide}, got \{wide_end}")
+  }
+  // Tightest rail pane (w=916, row_side=78 >= rail_need): still non-negative and clears rail_reserve
+  let tight_w = chat_column_w + 2.0 * rail_need
+  let tight_end = chat_table_bleed_end(src, tight_w)
+  let want_tight = row_side(tight_w) - rail_reserve
+  if (tight_end - want_tight).abs() > 0.01 || tight_end < 0.0 {
+    panic("expected tight bleed_end \{want_tight}, got \{tight_end}")
+  }
+  // In real wide chat_body_node (screen 2, 1000pt wide), wide table scroll container stops left of the outline rail
+  let (t, _, _, _, _) = body_table_case(2, body_wide_text(Some("表格在下面。"), 10), body_wide_table(Some("表格在下面。"), 10, 9), false)
+  let pane_w = body_screens()[2].1
+  let tr = collections::opt_unwrap(ui::view_tree())
+  let mut table_clip_w = -1.0
+  for d in tr.drawn() {
+    if d.clips && d.x <= 1.0 && d.w > chat_column_w && d.w < pane_w - 1.0 {
+      table_clip_w = d.w
+      break
+    }
+  }
+  let want_clip = pane_w - rail_reserve
+  if (table_clip_w - want_clip).abs() > 0.5 {
+    panic("expected wide chat table clip width \{want_clip} (clearing outline rail), got \{table_clip_w}")
+  }
+}
