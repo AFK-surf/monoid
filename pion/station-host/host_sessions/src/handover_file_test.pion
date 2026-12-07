@@ -155,7 +155,7 @@ test "a followed turn's end and where its runner went are one request, in the ma
   followed_end(fn(r : Request) -> Bool {
     // (what one waiting on `joined` would find: nothing yet, as it is told)
     let early = match joined.try_recv() { Ok(Some(_)) => true; _ => false }
-    told.push(match r { FollowedEnded(_, t, true, false, None) => "ended kept " + t; _ => "other" } + (if early { " after joined" } else { "" }))
+    told.push(match r { FollowedEnded(_, t, true, false, None, _) => "ended kept " + t; _ => "other" } + (if early { " after joined" } else { "" }))
     true
   }, joined, "k", "t1", Ok(()), true, false)
   debug_assert(told.length() == 1 && told[0] == "ended kept t1", "one request, before joined: " + told.length().to_string())

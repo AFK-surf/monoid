@@ -79,12 +79,12 @@ test "小屏: the layout a sheet half the window tall, each of its words and con
   let old = [
     ("排版", 178.0, 419.0, 34.0, 22.0),
     ("背景", 26.0, 468.0, 338.0, 18.0),
-    ("文", 50.0, 504.0, 16.0, 24.0),
-    ("文", 121.5, 504.0, 16.0, 24.0),
-    ("文", 193.0, 504.0, 16.0, 24.0),
-    ("纸白", 46.0, 542.0, 24.0, 16.0),
-    ("护眼", 117.5, 542.0, 24.0, 16.0),
-    ("浅灰", 189.0, 542.0, 24.0, 16.0),
+    ("文", 71.5, 504.0, 16.0, 24.0),
+    ("文", 187.0, 504.0, 16.0, 24.0),
+    ("文", 302.5, 504.0, 16.0, 24.0),
+    ("纸白", 67.5, 542.0, 24.0, 16.0),
+    ("护眼", 183.0, 542.0, 24.0, 16.0),
+    ("浅灰", 298.5, 542.0, 24.0, 16.0),
     ("字号", 26.0, 568.0, 338.0, 18.0),
     ("A−", 48.5, 607.0, 15.0, 22.0),
     ("16", 187.5, 607.0, 15.0, 22.0),
@@ -96,29 +96,29 @@ test "小屏: the layout a sheet half the window tall, each of its words and con
     ("上一章", 33.0, 706.0, 39.0, 18.0),
     ("第三章 灯塔的钥匙", 140.0, 706.0, 110.5, 18.0),
     ("下一章", 318.0, 706.0, 39.0, 18.0),
-    ("字体", 26.0, 728.0, 168.0, 18.0),
-    ("缩进", 208.0, 728.0, 168.0, 18.0),
+    ("字体", 26.0, 728.0, 162.0, 18.0),
+    ("缩进", 202.0, 728.0, 162.0, 18.0),
     ("43%", 350.5, 743.0, 19.5, 18.0),
-    ("宋体", 54.0, 761.5, 30.0, 21.0),
-    ("黑体", 136.0, 761.5, 30.0, 21.0),
-    ("首行缩进", 223.0, 761.5, 60.0, 21.0),
-    ("顶格", 320.0, 761.5, 30.0, 21.0),
+    ("宋体", 52.5, 761.5, 30.0, 21.0),
+    ("黑体", 131.5, 761.5, 30.0, 21.0),
+    ("首行缩进", 217.0, 761.5, 60.0, 21.0),
+    ("顶格", 311.0, 761.5, 30.0, 21.0),
     ("目录", 65.0, 802.0, 24.0, 16.0),
     ("排版", 183.0, 802.0, 24.0, 16.0),
   ]
   if !(words == old) { panic("assert_eq failed at reader_layout_wbtest.mbt:98") }
   // its controls where the old ones were read out (the sliders now named by their rows)
-  if !(layout_control(t, .Button, "文 纸白").0 == (26.0, 494.0, 63.5, 64.0)) { panic("assert_eq failed at reader_layout_wbtest.mbt:100") }
-  if !(layout_control(t, .Button, "文 护眼").0 == (97.5, 494.0, 63.5, 64.0)) { panic("assert_eq failed at reader_layout_wbtest.mbt:101") }
-  if !(layout_control(t, .Button, "文 浅灰").0 == (169.0, 494.0, 63.5, 64.0)) { panic("assert_eq failed at reader_layout_wbtest.mbt:102") }
+  if !(layout_control(t, .Button, "文 纸白").0 == (26.0, 494.0, 107.5, 64.0)) { panic("assert_eq failed at reader_layout_wbtest.mbt:100") }
+  if !(layout_control(t, .Button, "文 护眼").0 == (141.5, 494.0, 107.5, 64.0)) { panic("assert_eq failed at reader_layout_wbtest.mbt:101") }
+  if !(layout_control(t, .Button, "文 浅灰").0 == (256.5, 494.0, 107.5, 64.0)) { panic("assert_eq failed at reader_layout_wbtest.mbt:102") }
   if !(layout_control(t, .Button, "减小字号").0 == (34.0, 602.0, 44.0, 32.0)) { panic("assert_eq failed at reader_layout_wbtest.mbt:103") }
   if !(layout_control(t, .Button, "增大字号").0 == (312.0, 602.0, 44.0, 32.0)) { panic("assert_eq failed at reader_layout_wbtest.mbt:104") }
   if !(layout_control(t, .Slider, "行距") == ((84.0, 652.0, 222.0, 28.0), "1.7")) { panic("assert_eq failed at reader_layout_wbtest.mbt:105") }
   if !(layout_control(t, .Slider, "边距") == ((84.0, 690.0, 222.0, 28.0), "22")) { panic("assert_eq failed at reader_layout_wbtest.mbt:106") }
-  if !(layout_control(t, .Radio, "宋体").0 == (29.0, 757.0, 80.0, 30.0)) { panic("assert_eq failed at reader_layout_wbtest.mbt:107") }
-  if !(layout_control(t, .Radio, "黑体").0 == (111.0, 757.0, 80.0, 30.0)) { panic("assert_eq failed at reader_layout_wbtest.mbt:108") }
-  if !(layout_control(t, .Radio, "首行缩进").0 == (211.0, 757.0, 84.0, 30.0)) { panic("assert_eq failed at reader_layout_wbtest.mbt:109") }
-  if !(layout_control(t, .Radio, "顶格").0 == (297.0, 757.0, 76.0, 30.0)) { panic("assert_eq failed at reader_layout_wbtest.mbt:110") }
+  if !(layout_control(t, .Radio, "宋体").0 == (29.0, 757.0, 77.0, 30.0)) { panic("assert_eq failed at reader_layout_wbtest.mbt:107") }
+  if !(layout_control(t, .Radio, "黑体").0 == (108.0, 757.0, 77.0, 30.0)) { panic("assert_eq failed at reader_layout_wbtest.mbt:108") }
+  if !(layout_control(t, .Radio, "首行缩进").0 == (205.0, 757.0, 84.0, 30.0)) { panic("assert_eq failed at reader_layout_wbtest.mbt:109") }
+  if !(layout_control(t, .Radio, "顶格").0 == (291.0, 757.0, 70.0, 30.0)) { panic("assert_eq failed at reader_layout_wbtest.mbt:110") }
   t.assert_idle()
 }
 
@@ -170,12 +170,12 @@ test "wide: the layout docked at the right under the bar, each of its words and 
   let old = [
     ("排版", 979.0, 60.0, 32.0, 24.0),
     ("背景", 981.0, 97.0, 279.0, 18.0),
-    ("文", 998.0, 133.0, 16.0, 24.0),
-    ("文", 1055.5, 133.0, 16.0, 24.0),
-    ("文", 1113.0, 133.0, 16.0, 24.0),
-    ("纸白", 995.0, 171.0, 22.0, 16.0),
-    ("护眼", 1052.5, 171.0, 22.0, 16.0),
-    ("浅灰", 1110.0, 171.0, 22.0, 16.0),
+    ("文", 1017.0, 133.0, 16.0, 24.0),
+    ("文", 1112.5, 133.0, 16.0, 24.0),
+    ("文", 1208.0, 133.0, 16.0, 24.0),
+    ("纸白", 1014.0, 171.0, 22.0, 16.0),
+    ("护眼", 1109.5, 171.0, 22.0, 16.0),
+    ("浅灰", 1205.0, 171.0, 22.0, 16.0),
     ("字号", 981.0, 197.0, 279.0, 18.0),
     ("A−", 1004.5, 237.0, 13.0, 20.0),
     ("16", 1114.0, 237.0, 13.0, 20.0),
@@ -201,9 +201,9 @@ test "wide: the layout docked at the right under the bar, each of its words and 
   let ground = sf::reader_paper(layout_style().paper).ground
   if !(collections::arr_iter(t.drawn_rects()).any(fn(r) { r.0 == 961.0 && r.1 == 45.0 && r.2 == 319.0 && r.3 == 755.0 && r.4 == ground })) { panic("assertion failed at reader_layout_wbtest.mbt:191: its paper") }
   if !(layout_control(t, .Button, "关闭").0 == (1238.0, 57.0, 30.0, 30.0)) { panic("assert_eq failed at reader_layout_wbtest.mbt:195") }
-  if !(layout_control(t, .Button, "文 纸白").0 == (981.0, 123.0, 49.5, 64.0)) { panic("assert_eq failed at reader_layout_wbtest.mbt:196") }
-  if !(layout_control(t, .Button, "文 护眼").0 == (1038.5, 123.0, 49.5, 64.0)) { panic("assert_eq failed at reader_layout_wbtest.mbt:197") }
-  if !(layout_control(t, .Button, "文 浅灰").0 == (1096.0, 123.0, 49.5, 64.0)) { panic("assert_eq failed at reader_layout_wbtest.mbt:198") }
+  if !(layout_control(t, .Button, "文 纸白").0 == (981.0, 123.0, 87.5, 64.0)) { panic("assert_eq failed at reader_layout_wbtest.mbt:196") }
+  if !(layout_control(t, .Button, "文 护眼").0 == (1076.5, 123.0, 87.5, 64.0)) { panic("assert_eq failed at reader_layout_wbtest.mbt:197") }
+  if !(layout_control(t, .Button, "文 浅灰").0 == (1172.5, 123.0, 87.5, 64.0)) { panic("assert_eq failed at reader_layout_wbtest.mbt:198") }
   if !(layout_control(t, .Button, "减小字号").0 == (989.0, 231.0, 44.0, 32.0)) { panic("assert_eq failed at reader_layout_wbtest.mbt:199") }
   if !(layout_control(t, .Button, "增大字号").0 == (1208.0, 231.0, 44.0, 32.0)) { panic("assert_eq failed at reader_layout_wbtest.mbt:200") }
   if !(layout_control(t, .Slider, "行距") == ((1039.0, 281.0, 163.0, 28.0), "1.7")) { panic("assert_eq failed at reader_layout_wbtest.mbt:201") }
@@ -432,4 +432,32 @@ test "wide: the mouse's pointer over the layout's ground (its title, a heading's
   if !(grounds == [("排版", .Arrow), ("背景", .Arrow)]) { panic("assert_eq failed at reader_layout_wbtest.mbt:429: \{repr_array(collections::arr_map(words, fn(e) { repr_tuple([utf16::debug_quote(e.0), dmath::format_double_shortest(e.1), dmath::format_double_shortest(e.2), dmath::format_double_shortest(e.3), dmath::format_double_shortest(e.4)]) }))}") }
   let (kx, ky) = layout_middle(t, .Button, "增大字号")
   if !(shape_on(kx, ky) == .Hand) { panic("assert_eq failed at reader_layout_wbtest.mbt:431") }
+}
+
+///|
+test "小屏 dark: the layout sheet hides inert daytime paper swatches and keeps face/indent within the floating sheet" {
+  new_run()
+  let src = sffixture::fixture("reader-layout")
+  open_drive_fixture("reader-layout")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, dark=true, loc="src/sfapp/reader_layout_wbtest_test.pion@stillfail")
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("appearance", codec::Json::String("dark"))])), sfbase::answer_unread)
+  nav_rested(t)
+  t.run_for(sf::reader_place_ms)
+  t.run_for(sheet_way_ms(t))
+  if !(sf::theme().dark) { panic("expected dark theme active") }
+  if !(t.find("背景") is Option::None) { panic("dark sheet must hide 背景 heading") }
+  if !(t.find("纸白") is Option::None) { panic("dark sheet must hide inert 纸白 swatch") }
+  if !(t.find("护眼") is Option::None) { panic("dark sheet must hide inert 护眼 swatch") }
+  if !(t.find("浅灰") is Option::None) { panic("dark sheet must hide inert 浅灰 swatch") }
+  let flush_r = layout_control(t, .Radio, "顶格").0
+  if !(flush_r.0 + flush_r.2 <= 364.0) {
+    panic("dark sheet indent control overflowed right inner edge (364): \{flush_r.0 + flush_r.2}")
+  }
+  let size_up = layout_middle(t, .Button, "增大字号")
+  let was = layout_style().size
+  t.tap(size_up.0, size_up.1)
+  t.draw()
+  if !(layout_style().size == was + 1) { panic("dark sheet size control must remain interactive") }
+  t.assert_idle()
+  sf::set_dark(Option::None)
 }

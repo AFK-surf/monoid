@@ -155,6 +155,7 @@ jobs:
             "$RUNNER_TEMP/station-slab-rss"
           ) & p_rss=$!
           pionc run pion/station-host/tests/streams & p_st=$!
+          pionc run pion/station-host/tests/hub_rig & p_hr=$!
           pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
           rc=0
           bin_ok=1
@@ -220,6 +221,7 @@ jobs:
           wait "$p_rt" || rc=1
           wait "$p_rss" || rc=1
           wait "$p_st" || rc=1
+          wait "$p_hr" || rc=1
           if [ "$bin_ok" -eq 1 ]; then
             wait "$p_ev" || rc=1
             wait "$p_cd" || rc=1

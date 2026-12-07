@@ -239,7 +239,8 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
       }
       None => Ok(claude_agent(w, link_io(w, link), token, false, env_value(env, "STILLFAIL_RUNTIME_SESSION_ID")))
     }
-    let result = match agent { Ok(a) => (a.turn)(followed); Err(why) => Err(why) }
+    let fail_kind : Array[TurnFailKind] = [TurnFailKind::Other]
+    let result = match agent { Ok(a) => (a.turn)(followed, fail_kind); Err(why) => Err(why) }
     input.inbox.stop()
     // (done, or the station stopping: the runner let go for whoever takes it up next; else ended with its turn)
     let kept = (host_runtime::cancelled(leave) || (result.is_ok() && !lost)) && match agent { Ok(a) => (a.leavable)(); Err(_) => false }
@@ -248,7 +249,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     host_runtime::cancel(stop)
     box.stop()
     box.release(w)
-    followed_end(fn(r : Request) -> Bool { input.report(r) }, joined, key, turn, result, kept, exited)
+    followed_end(fn(r : Request) -> Bool { input.report(r) }, joined, key, turn, result, kept, exited, fail_kind=fail_kind[0])
   })
   Ok(())
 }
@@ -256,8 +257,8 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
 // How a followed turn's thread ends: its end and where its runner went told the sessions actor as one request, only then
 // `joined`, so one waiting on `joined` as the station stops (handover_file.pion `settle_for_handover`) finds both in its
 // mailbox at once, never a slot let go with its turn's end still to come.
-fn followed_end(report : (Request) -> Bool, joined : Channel[Bool], key : String, turn : String, result : Result[Unit, String], kept : Bool, exited : Bool) -> Unit {
-  let _ = report(Request::FollowedEnded(key, turn, kept, exited, match result { Err(why) => Some(why); Ok(_) => None }))
+fn followed_end(report : (Request) -> Bool, joined : Channel[Bool], key : String, turn : String, result : Result[Unit, String], kept : Bool, exited : Bool, fail_kind : TurnFailKind = TurnFailKind::Other) -> Unit {
+  let _ = report(Request::FollowedEnded(key, turn, kept, exited, match result { Err(why) => Some(why); Ok(_) => None }, fail_kind))
   let _ = joined.send(exited)
 }
 
@@ -265,9 +266,9 @@ fn followed_end(report : (Request) -> Bool, joined : Channel[Bool], key : String
 // left, for as long as an idle one is, or let go as a warm one's) in the same step as it becomes the turn's `Ended`.
 fn followed_taken(owner : TurnOwner, req : Option[Request]) -> Option[Request] {
   match req {
-    Some(FollowedEnded(key, turn, kept, exited, error)) => {
+    Some(FollowedEnded(key, turn, kept, exited, error, fail_kind)) => {
       if kept { left_followed(owner, key, turn) } else { handle_warm_closed(owner, key, turn, !exited) }
-      Some(Ended(key, turn, error))
+      Some(Ended(key, turn, error, fail_kind))
     }
     other => other
   }
