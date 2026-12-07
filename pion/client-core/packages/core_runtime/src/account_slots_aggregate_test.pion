@@ -6,6 +6,7 @@
 
 import "base_codec"
 import "protocol"
+import "sync"
 import "views"
 
 fn ag_signed_in(h : Harness) -> (RuntimeSession, RuntimeSession, AccountInfo, AccountInfo) {
@@ -125,4 +126,57 @@ test "multi-account B8b: a shadow's frames never reach the app and a slot that i
   sl_must(shadow_frame("{\"id\":-1,\"ok\":{}}").is_none() && shadow_frame("{\"id\":100,\"value\":{}}").is_none(), "no other frame")
   sl_must(aggregate_index(protocol::Topic::{ name: "status", params: [("workspace", base_codec::json_str(SL_WP))] }).is_none(), "a status of a workspace is its owner's")
   sl_must(aggregate_index(protocol::Topic::{ name: "notices", params: [] }) == Some(2), "notices of none is every account's")
+}
+
+test "multi-account B8b: a second account with no workspace of its own signed out takes its calls and waits out of what every account's says" {
+  let h = Harness::new()
+  let p = sl_account("personal")
+  let c = sl_account("company")
+  let sess = sl_session(h, p, [p, c])
+  let cs = sl_open(h, sess, c.sub)
+  sl_me_came(h, sess, p, [SL_WP], [SL_STP])
+  sl_me_came(h, cs, c, [], [])
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":221,\"subscribe\":{\"topic\":\"doing\"}}")
+  send(h, sess, "{\"id\":222,\"subscribe\":{\"topic\":\"status\"}}")
+  let _ = cs.core.doing.start("account.profile", base_codec::json_obj([("name", base_codec::json_str("Boss"))]), h.rt.now())
+  cs.core.refresh_topic_out("doing")
+  cs.core.status_db_notes.push(views::StatusDbNote::{ kind: "failed", detail: Some("company disk broke") })
+  cs.core.refresh_topic_out("status")
+  sl_must(sl_value(221).contains("account.profile") && sl_value(222).contains("company disk broke"), "the company's call and trouble said: " + sl_value(221) + " " + sl_value(222))
+  send(h, sess, "{\"id\":223,\"call\":\"auth.signOut\",\"params\":{\"account\":\"" + c.sub + "\"}}")
+  h.reply(so_logout(h), 204, "")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  sl_must(cs.stopped, "its slot let go of")
+  sl_must(!sl_value(221).contains("account.profile"), "its call gone at once: " + sl_value(221))
+  sl_must(!sl_value(222).contains("company disk broke"), "its trouble gone at once: " + sl_value(222))
+}
+
+/// A stream of a new device met face to face, as the mesh hands it to a core: whether it was closed.
+fn ag_duplex(closed : Array[Bool]) -> sync::PairDuplex {
+  sync::PairDuplex::new(
+    fn(_ : base_codec::Json) -> Unit {},
+    fn(_ : (Option[base_codec::Json]) -> Unit) -> Unit {},
+    fn() -> Unit { closed[0] = true },
+  )
+}
+
+test "multi-account B8b: another account's slot serves a new device face to face, and so does the one made the primary as the first signs out" {
+  let h = Harness::new()
+  let (sess, cs, _, _) = ag_signed_in(h)
+  for s in [sess, cs] {
+    let _ = s.core.set_device_identity(RFC_PUB, None)
+  }
+  // (the company's slot draws codes and asks credentials as the primary does: a connection served, not closed at once)
+  let first : Array[Bool] = [false]
+  cs.core.pair_serve("peer-company", ag_duplex(first))
+  sl_must(!first[0], "served by the company's slot")
+  send(h, sess, "{\"id\":231,\"call\":\"auth.signOut\",\"params\":{\"account\":\"u-personal\"}}")
+  h.reply(so_logout(h), 204, "")
+  let _ = h.rt.run_ready()
+  sl_must(is_primary_slot(cs) && sess.stopped, "the company's slot the primary")
+  let second : Array[Bool] = [false]
+  cs.core.pair_serve("peer-after", ag_duplex(second))
+  sl_must(!second[0], "served by the primary it became")
 }

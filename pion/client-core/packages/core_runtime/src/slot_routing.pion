@@ -434,11 +434,10 @@ fn slots_changed(sess : RuntimeSession) -> Unit {
   dev.slots.reowning = false
   sync_shadow_subs(dev)
   emit_topic_refresh(dev, "workspaces")
-  // (each workspace's mark, notices and waits its owner's: said again as its owner moved)
-  if moved.length() > 0 {
-    for name in AGGREGATE_TOPICS {
-      emit_topic_refresh(dev, name)
-    }
+  // (what every account's says again as a slot opened or went, or a workspace's owner moved: one let go of with no
+  // workspace of its own takes its calls, waits and prompts with it; one unchanged says nothing, its value the same)
+  for name in AGGREGATE_TOPICS {
+    emit_topic_refresh(dev, name)
   }
 }
 

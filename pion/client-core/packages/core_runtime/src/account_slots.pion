@@ -904,6 +904,11 @@ fn sign_out_slot(sess : RuntimeSession, sub : String) -> Bool {
       }
       retire_slot(slot)
       slots_changed(n)
+      // (what every account's said again without it, whether or not the slots left still need deciding: one with no
+      // workspace of its own moved none)
+      for name in AGGREGATE_TOPICS {
+        emit_topic_refresh(n, name)
+      }
       true
     }
   }
