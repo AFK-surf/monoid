@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "codec"
+import "dmath"
 
 ///| Constants `viz_wasm_vm.pion` reads, copied from `pion/app/packages/sfbase/src/00_init_order.pion`.
 pub let viz_wasm_default_gas : Int = 1_000_000
@@ -36,20 +37,20 @@ let HOST_NOOP : Int = 12
 ///| Host-state helpers `viz_wasm_vm.pion` calls, copied from sfbase
 ///| (`viz_mbui_node.pion`, `viz_chart_node.pion`); unused by the benchmark plugin.
 fn viz_parse_num(s : String, fallback : Double) -> Double {
-  match (match mbt_compat::mbt_json_parse(s.trim()) { Ok(__mbt_ok_20) => Some(__mbt_ok_20), Err(_) => None }) {
-    Some(mbt_compat::MbtJson::Number(n, _)) => n
+  match (match codec::parse_json(s.trim()) { Ok(v) => Some(v), Err(_) => None }) {
+    Some(codec::Json::Number(n, _)) => n
     _ => fallback
   }
 }
 
 fn viz_fmt_num(v : Double, unit : String) -> String {
   let abs_v = v.abs()
-  let num_str = if (v - mbt_compat::double_round(v)).abs() < 0.005 {
-    mbt_compat::double_round(v).to_int().to_string()
+  let num_str = if (v - dmath::round_half_up(v)).abs() < 0.005 {
+    dmath::round_half_up(v).to_int().to_string()
   } else if abs_v >= 100.0 {
-    mbt_compat::double_to_string((mbt_compat::double_round((v * 10.0)) / 10.0))
+    dmath::format_double_shortest((dmath::round_half_up((v * 10.0)) / 10.0))
   } else {
-    mbt_compat::double_to_string((mbt_compat::double_round((v * 100.0)) / 100.0))
+    dmath::format_double_shortest((dmath::round_half_up((v * 100.0)) / 100.0))
   }
   if unit == "" {
     num_str
