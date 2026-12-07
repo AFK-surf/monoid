@@ -253,8 +253,17 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
     .Plugin(arg) =>
     match plugin_route_of(arg) {
       // (a workspace's plugin of the station its route names; the workspace's role says who may lift a quarantine)
+      // (with 实验性功能's `plugins` off, nothing of it)
+      Some(_) if !plugins_feature.untracked() => reads_of([stations])
       Some((station, id)) => reads_of([plugin_ask(ws, station, id), stations, ("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))])
       Option::None => reads_of([("passwords", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))])
+    }
+    // (a plugin's view as a page: its plugin of the station its route names, and the stations it is read with; its
+    // module is the view's own, asked as it is shown)
+    .WorkspacePluginView(arg, _) =>
+    match plugin_route_of(arg) {
+      Some((station, id)) if plugins_feature.untracked() => reads_of([plugin_ask(ws, station, id), stations])
+      _ => reads_of([stations])
     }
     // (the draft of the account it makes is the page's own, opened as it is made: never asked ahead)
     // (the draft of the account it makes is the page's own, opened as it is made: never asked ahead)

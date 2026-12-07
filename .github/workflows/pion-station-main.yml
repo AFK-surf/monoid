@@ -780,21 +780,27 @@ jobs:
           for f in "$RUNNER_TEMP/natives-other"/*.tar.gz; do
             [ -e "$f" ] && cp -n "$f" "$STILLFAIL_NATIVE_INBOX/" || true
           done
-          node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 launcher:linux-x64 pion-reader:linux-x64 iroh-relay:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
+          node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 launcher:linux-x64 iroh-relay:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           "$(node scripts/native.ts path iroh-relay linux-x64)/iroh-relay" --dev > "$RUNNER_TEMP/relay.log" 2>&1 &
           at "natives ready"
           export LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
           host_bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
           pionc build pion/station-host/host_main -o "$host_bin"
+          # Match production multi-call layout (`scripts/station-bundle.sh`: `stillfail-pion -> stillfail-station-pion`)
+          # instead of rebuilding standalone `pion-reader:linux-x64` inside this 3-minute job whenever `client/shell`
+          # or reader sources change.
+          reader_bin="$RUNNER_TEMP/stillfail-pion"
+          ln -sf "$host_bin" "$reader_bin"
           at "host built"
           wait "$p_pnpm" || { cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
           # (a short WORK: a runner's socket path is at most 108 bytes)
-          STILLFAIL_MB_STATION_BIN="$host_bin" WORK=/tmp/ct node station/side/claude-token-e2e.ts > "$RUNNER_TEMP/token.log" 2>&1 || { cat "$RUNNER_TEMP/token.log"; tail -n 40 /tmp/ct/token-a/station.log /tmp/ct/token-b/station.log || true; exit 1; }
+          STILLFAIL_MB_STATION_BIN="$host_bin" STILLFAIL_MB_READER="$reader_bin" WORK=/tmp/ct node station/side/claude-token-e2e.ts > "$RUNNER_TEMP/token.log" 2>&1 || { cat "$RUNNER_TEMP/token.log"; tail -n 40 /tmp/ct/token-a/station.log /tmp/ct/token-b/station.log || true; exit 1; }
           at "checks ended"
           grep -c '^PASS ' "$RUNNER_TEMP/token.log" | grep -Fx 24
           ! grep -q '^FAIL ' "$RUNNER_TEMP/token.log"
           # (each member's overview of their own workspace alone, through the real core's shape: the same host)
           STILLFAIL_MB_STATION_BIN="$host_bin" \
+            STILLFAIL_PION_READER="$reader_bin" \
             STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner" \
             STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
             node --import ./station/test/setup-env.mjs --test --test-reporter=tap pion/station-host/tests/e2e/overview-workspaces.test.ts pion/station-host/tests/e2e/drive-members.test.ts pion/station-host/tests/e2e/members-copies-move-drive.test.ts pion/station-host/tests/e2e/member-reads.test.ts pion/station-host/tests/e2e/passwords.test.ts pion/station-host/tests/e2e/settings-members.test.ts pion/station-host/tests/e2e/member-workspaces.test.ts pion/station-host/tests/e2e/member-archive-infer.test.ts pion/station-host/tests/e2e/hub-actions.test.ts pion/station-host/tests/e2e/projects-members.test.ts pion/station-host/tests/e2e/ops-members.test.ts pion/station-host/tests/e2e/machine-sessions.test.ts > "$RUNNER_TEMP/workspaces.tap" 2>&1 || { cat "$RUNNER_TEMP/workspaces.tap"; exit 1; }
@@ -1008,19 +1014,24 @@ jobs:
               [ -e "$f" ] && cp -n "$f" "$STILLFAIL_NATIVE_INBOX/" || true
             done
           fi
-          node scripts/native.ts ensure shell-station:linux-x64 launcher:linux-x64 mesh:linux-x64 pion-reader:linux-x64 runner:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
+          node scripts/native.ts ensure shell-station:linux-x64 launcher:linux-x64 mesh:linux-x64 runner:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           at "natives ready"
           at "headers installed"
           export LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
           host_bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
           pionc build pion/station-host/host_main -o "$host_bin"
+          # Match production multi-call layout (`scripts/station-bundle.sh`: `stillfail-pion -> stillfail-station-pion`)
+          # so Node's reader/builders and the launcher's mesh-front `--version` probe reuse `$host_bin` without
+          # rebuilding standalone `pion-reader:linux-x64` inside this 3-minute job.
+          reader_bin="$RUNNER_TEMP/stillfail-pion"
+          ln -sf "$host_bin" "$reader_bin"
           at "host built"
           wait "$p_pnpm" || { cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
           at "packages installed"
           export STILLFAIL_MB_STATION_BIN="$host_bin"
           export STILLFAIL_LAUNCHER="$(node scripts/native.ts file launcher linux-x64)"
           export STILLFAIL_MESH_NATIVE="$(node scripts/native.ts file mesh linux-x64)"
-          export STILLFAIL_PION_READER="$(node scripts/native.ts file pion-reader linux-x64)"
+          export STILLFAIL_PION_READER="$reader_bin"
           export STILLFAIL_RUNNER="$(node scripts/native.ts file runner linux-x64)"
           engines() { node --import ./station/test/setup-env.mjs --test --test-reporter=tap "$@"; }
           engines --test-name-pattern='Node → Pion|a mesh bind' pion/station-host/tests/e2e/cross-engine-handover.test.ts > "$RUNNER_TEMP/hops.tap" 2>&1 & p_hops=$!

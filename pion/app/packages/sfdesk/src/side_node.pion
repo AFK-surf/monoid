@@ -58,7 +58,8 @@ fn side_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
         } else {
           kept_places.untracked()
         }
-        if !kept.contains(place) {
+        // (a plugin's applet is never parked: left, it is gone, its memory let go of, as nothing follows its plugin then)
+        if !kept.contains(place) && !place.starts_with("plugin:") {
           kept = kept.copy()
           kept.push(place)
         }
@@ -98,6 +99,8 @@ fn side_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
           // (远程's: its band over the remote list, made as the chats' sidebar is)
           // (远程's: its band over the remote list, made as the chats' sidebar is)
           "remote" => remote_side_node(s, src, tips, at, ground?=ground)
+          // (a workspace plugin's sidebar applet: plugin_side_node.pion)
+          p if p.starts_with("plugin:") => plugin_side_node(s, src, tips, at, p)
           // (the chats' lists: a place of the rail's of theirs, or what the frame shows by default)
           // (the chats' lists: a place of the rail's of theirs, or what the frame shows by default)
           _ => lists_side_node(s, src, tips, at, ground?=ground)

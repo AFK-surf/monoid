@@ -556,6 +556,9 @@ pub fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> U
     self.search_hidden(topic)
   } else if topic.name == "search" || topic.name == "chatSearch" {
     self.search_prune()
+  } else if topic.name == "archive" && !self.topic_held_now(protocol::topic_key(topic)) {
+    // (its stations' searches let go with it: `archive_hits`)
+    self.subchats_watch(topic, [])
   } else if topic.name == "chatSubchats" && !self.topic_held_now(protocol::topic_key(topic)) {
     self.subchats_watch(topic, [])
     self.subchats_deps.remove(protocol::topic_key(topic))

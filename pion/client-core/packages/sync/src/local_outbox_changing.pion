@@ -98,6 +98,29 @@ fn LocalOutbox::archived_changing_state(self : LocalOutbox, st : String, res_th 
   None
 }
 
+/// A station's chats on their way out of the archive from here (`views/local.ts` `restoring`): those whose latest
+/// archive change kept here brings them back, by thread and by session (and the id it was asked by).
+pub fn LocalOutbox::restoring_keys(self : LocalOutbox, st : String) -> (Array[Int], Array[String]) {
+  let threads : Array[Int] = []
+  let sessions : Array[String] = []
+  for ov in self.queued_overlays {
+    if ov.station != st || ov.restore_guard || !(ov.op_kind == "chat.archive" || ov.op_kind == "chat.unarchive" || ov.op_kind == "archive") {
+      continue
+    }
+    if self.archived_changing_state(st, ov.resolved_thread, ov.resolved_session, ov.chat_id) != Some(false) {
+      continue
+    }
+    match ov.resolved_thread {
+      Some(th) => if !threads.contains(th) { threads.push(th) }
+      None => ()
+    }
+    for k in [ov.resolved_session.unwrap_or(""), ov.chat_id] {
+      if k.length() > 0 && !sessions.contains(k) { sessions.push(k) }
+    }
+  }
+  (threads, sessions)
+}
+
 fn LocalOutbox::release_overlay_lane(self : LocalOutbox, lane_key : String, epoch : Int64, op_id : Int) -> Bool {
   match self.in_flight_overlays.get(lane_key) {
     Some((held_ep, held_id)) => if held_ep == epoch && held_id == op_id {

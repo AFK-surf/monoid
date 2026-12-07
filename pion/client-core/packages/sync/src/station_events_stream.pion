@@ -351,6 +351,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
   let missed_flag : Array[Bool] = [false]
   let marks_dirty : Array[(String, base_codec::Json)] = []
   let newly_dirty : Array[Int] = []
+  self.partial_reads.clear()
   let lock_payloads : Array[base_codec::Json] = []
   let staged_job_ops : Array[StagedJobOp] = []
   let workload_flag : Array[Bool] = [false]
@@ -554,6 +555,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
   match res {
     sql::SqlResult::Err(e) => {
       self.burst_rolled_back()
+      self.partial_reads.clear()
       self.clear_overview_baselines()
       self.cursor.put_back(cursor_was)
       self.rows_told_clear()
@@ -638,6 +640,12 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
       for i in 0..<newly_dirty.length() {
         let cb = self.on_thread_dirty
         cb(newly_dirty[i])
+      }
+      let partial = self.partial_reads.copy()
+      self.partial_reads.clear()
+      for th in partial {
+        let cb = self.on_read_partial
+        cb(th)
       }
       if missed_flag[0] {
         self.woke.missed_in_stream = true

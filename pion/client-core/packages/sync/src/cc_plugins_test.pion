@@ -302,7 +302,7 @@ test "plugins: a page shown reads its station once, then shows its rows and one 
   }
   let page = last(1)
   rg_must(page.contains("\"epoch\":4") && page.contains("\"locked\":true") && page.contains("\"canSign\":true") && page.contains("\"canWrite\":true"), "the page: " + page)
-  rg_must(page.contains("{\"id\":\"dev.example.p001\",\"name\":\"Plugin 1\",\"version\":\"0.1.0\",\"tier\":\"Tier1PureWorkspace\",\"enabled\":true,\"state\":\"ready\"}"), "its row: " + page)
+  rg_must(page.contains("{\"id\":\"dev.example.p001\",\"name\":\"Plugin 1\",\"version\":\"0.1.0\",\"tier\":\"Tier1PureWorkspace\",\"enabled\":true,\"state\":\"ready\",\"views\":[]}"), "its row: " + page)
   rg_must(!page.contains("manifest") && !page.contains("registry"), "no text of the registry")
   let one = last(2)
   rg_must(one.contains("\"wasmSha256\":\"" + pgt_hex("cd") + "\"") && one.contains("\"permissionsTotal\":0"), "the plugin: " + one)

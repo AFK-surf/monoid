@@ -21,8 +21,9 @@ export type PluginCall =
   }
   | { kind: "rejectInstall"; workspace: string; station: string; ask: string }
   /// An installed plugin's module (`id`, its SHA-256 as the registry names it): where it is kept on this device, read
-  /// of the station where it is not (views/plugin-module.ts).
-  | { kind: "module"; workspace: string; station: string; id: string; sha256: string };
+  /// of the station where it is not (views/plugin-module.ts); `bytes`: its bytes beside the answer even where it is a
+  /// file (an app that reads no files by their path: pion/app's plugin view host).
+  | { kind: "module"; workspace: string; station: string; id: string; sha256: string; bytes: boolean };
 
 export const PLUGIN_CALLS = ["setEnabled", "uninstall", "resignHead", "clearQuarantine", "inspectAsk", "approveInstall", "rejectInstall", "module"];
 
@@ -74,7 +75,7 @@ export function parsePlugin(name: string, params: unknown): PluginCall | null {
     case "module": {
       const id = text("id");
       if (!isPluginId(id)) throw missing("id");
-      return { kind: "module", workspace, station, id, sha256: sha("sha256") };
+      return { kind: "module", workspace, station, id, sha256: sha("sha256"), bytes: get(params, "bytes") === true };
     }
     case "approveInstall": {
       const ask = askId();

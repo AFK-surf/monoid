@@ -100,7 +100,7 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "live Store write subscription automatically driving CopiesHandle::told with identical main-thread statement count (station/test/replica-export-bounded.test.ts:84-93; integration.mjs copies-live currently invokes handle.told explicitly)"
+      "live Store write subscription automatically driving CopiesHandle::told with zero extra SQLite statements (station/test/replica-export-bounded.test.ts:84-93; StoreWatch::look currently runs SELECT total_changes() per actor turn and integration.mjs copies-live invokes handle.told explicitly)"
     ],
     "notes": "EXPLAIN QUERY PLAN index proof, <=12 row pass over 200 chats, reopen 0-write check, and live CopiesHandle::start consuming explicit handle.told with 0 extra SQLite statements are covered; automatic Store write subscription wiring (:84-93) remains partial."
   },
@@ -359,7 +359,7 @@
       "Unified verified file snapshot reads into read_verified_own in host_upkeep/src/copies_place.pion (wired into copies_level.pion and copies_s3_level.pion)"
     ],
     "missing_assertions": [
-      "rebuildGits rollback preserving bystander .git-carrying directory (station/test/replica-node-hardening.test.ts:223-260; POST /retire intentionally disabled via RETIRE_STARTS)"
+      "rebuildGits and #dropFiles full git worktree rollback (preserving bystander <dir>.git-carrying while cleaning worktree registration, git branch -D, git update-ref -d, and retaining failed entries for retry; station/test/replica-node-hardening.test.ts:223-275; POST /retire intentionally disabled via RETIRE_STARTS)"
     ],
     "notes": "FolderPlace corrupt head fail-closed, referenced-file drop protection, SHA-256 tamper rejection, and symlink checks covered; rebuildGits rollback & concurrent file mutation remain partial."
   },
