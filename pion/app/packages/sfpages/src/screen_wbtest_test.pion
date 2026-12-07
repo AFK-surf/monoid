@@ -32,6 +32,7 @@ struct ScreenRig {
   chroma444 : signals::Signal[Bool]
   gamepad_mouse : signals::Signal[Bool]
   hold_menu : signals::Signal[Bool]
+  auto_fit : signals::Signal[Bool]
   fps : signals::Signal[Int]
   key_map : signals::Signal[String]
   keep_ctrl : signals::Signal[String]
@@ -96,6 +97,7 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
   let chroma444_ = signals::signal(false)
   let gamepad_mouse_ = signals::signal(false)
   let hold_menu_ = signals::signal(false)
+  let auto_fit_ = signals::signal(false)
   let fps_ = signals::signal(0)
   let key_map_ = signals::signal(key_map)
   let keep_ctrl_ = signals::signal(keep_ctrl)
@@ -122,6 +124,7 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
       chroma444_.get() ||
       gamepad_mouse_.get() ||
       hold_menu_.get() ||
+      auto_fit_.get() ||
       fps_.get() != 0 ||
       key_map_.get() != "" ||
       keep_ctrl_.get() != "") {
@@ -146,6 +149,9 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
       }
       if hold_menu_.get() {
         m.set("screenHoldMenu", codec::Json::String("on"))
+      }
+      if auto_fit_.get() {
+        m.set("screenAutoFit", codec::Json::String("on"))
       }
       if fps_.get() != 0 {
         m.set("screenFps", codec::Json::Number(fps_.get().to_double(), Option::None))
@@ -190,6 +196,11 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
       match settings::field(Some(params), "screenHoldMenu") {
         Some(codec::Json::String("on")) => hold_menu_.set(true)
         Some(codec::Json::Null) => hold_menu_.set(false)
+        _ => ()
+      }
+      match settings::field(Some(params), "screenAutoFit") {
+        Some(codec::Json::String("on")) => auto_fit_.set(true)
+        Some(codec::Json::Null) => auto_fit_.set(false)
         _ => ()
       }
       match settings::field(Some(params), "screenFps") {
@@ -278,6 +289,7 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
     chroma444: chroma444_,
     gamepad_mouse: gamepad_mouse_,
     hold_menu: hold_menu_,
+    auto_fit: auto_fit_,
     fps: fps_,
     key_map: key_map_,
     keep_ctrl: keep_ctrl_,

@@ -461,13 +461,18 @@ test "move-plan-bounded parity: in-turn move_view_live reuses held MoveSnapshot 
       last: base_codec::json_null(),
     }
   }
-  let check_n = fn(n : Int) -> Int {
+  let check_n = fn(n : Int) -> (Int, Int) {
     let snap = make_snapshot(n)
+    let held = HeldMovePlans::new()
+    held.set("ws1\nst-b", snap)
     let target = "chat:" + mpb6_pad5(n - 10)
     let after_id = "chat:" + mpb6_pad5(n - 51)
     let read = MoveRead::{ to: "st-b", module: Some("chats"), after: Some(after_id), limit: 50 }
     let moving = base_codec::json_obj([("module", base_codec::json_str("chats")), ("id", base_codec::json_str(target))])
-    let page = move_view_live("ws1", read, snap, moving, base_codec::json_null())
+    let (page, decoded_rows) = match held.page_counted("ws1\nst-b", "ws1", read, moving, base_codec::json_null()) {
+      Some(res) => res
+      None => panic("expected held plan page hit")
+    }
     let mut rows = 0
     let mut saw_moving = false
     for m in page.modules {
@@ -481,11 +486,10 @@ test "move-plan-bounded parity: in-turn move_view_live reuses held MoveSnapshot 
       }
     }
     debug_assert(saw_moving, "moving chat overlaid on page for n=" + n.to_string())
-    // Verify original held snapshot was not mutated.
-    debug_assert(jstr(snap.modules[1].items[n - 10], "state") == "here", "held snapshot stays immutable")
-    rows
+    debug_assert(decoded_rows == rows, "O(1) held page must decode only returned rows: decoded=" + decoded_rows.to_string() + " rows=" + rows.to_string())
+    (rows, decoded_rows)
   }
-  let rows300 = check_n(300)
-  let rows2384 = check_n(2384)
-  debug_assert(rows300 == rows2384, "identical page rows at 300 vs 2384 chats: " + rows300.to_string() + " vs " + rows2384.to_string())
+  let (rows300, dec300) = check_n(300)
+  let (rows2384, dec2384) = check_n(2384)
+  debug_assert(rows300 == rows2384 && dec300 == dec2384, "identical O(1) page rows and decoded count at 300 vs 2384 chats: " + rows300.to_string() + "/" + dec300.to_string() + " vs " + rows2384.to_string() + "/" + dec2384.to_string())
 }

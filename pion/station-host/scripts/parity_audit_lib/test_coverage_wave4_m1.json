@@ -304,6 +304,10 @@
         {
           "file": "pion/station-host/host_sessions/src/afresh_background_parity_test.pion",
           "test": "parity(background-work-read): restart recovery and idle autoarchive avoid counting 2000 pending deliveries"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/background_work_kick_parity_test.pion",
+          "test": "parity(background-work-read): startup recovery dispatches kick:waiting, wait:waiting, and refill:refill"
         }
       ],
       "bugs_fixed": [
@@ -311,9 +315,9 @@
         "Added INDEXED BY deliveries_pending / letter_deliveries_pending guard in pion/station-host/host_sessions/src/autoarchive.pion autoarchive_has_pending_delivery"
       ],
       "missing_assertions": [
-        "station/test/background-work-read.test.ts:77-88 Hub.recover live actor kick:waiting dispatch alongside wait:waiting and refill:refill"
+        "background-work-read.test.ts:66-90: End-to-end host_sessions actor startup wiring driving restore_handed -> deliver_pending_with without calling helpers directly"
       ],
-      "notes": "All 5 tests of background-work-read.test.ts verified against production awake_needs_hold_on_db, readops_chats::last_turn_of, restore_waiting_timers, and autoarchive_pass_with_hooks with Db::set_query_observer proving zero deliveries reads in awake/recovery and O(1) single-row pending check across 2000 deliveries."
+      "notes": "Startup restore_handed + deliver_pending_with dispatch and zero-delivery-count invariants verified in unit tests; top-level actor startup integration remains partial."
     },
     {
       "ts_file": "station/test/board-drafts.test.ts",

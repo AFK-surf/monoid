@@ -103,7 +103,7 @@ test "MoveHandle peer_tool holds UpdateHold while executing both told and direct
     unanswered: Mutex::new(Map::new()),
     sizes: host_upkeep::MoveSizes::open(station_sys::tmpdir() + "/move-test"),
     sizes_wake: host_mesh::RosterLatch::new(),
-    held_plan: Mutex::new(Map::new()),
+    held_plan: host_upkeep::HeldMovePlans::new(),
   }
   let plane = host_mesh::PlaneInbox::new()
   let base = host_runtime::update_holds_count()
@@ -213,11 +213,9 @@ test "MoveHandle page_from_held serves active-turn held_plan with 0 SQLite/RPC c
     unanswered: Mutex::new(Map::new()),
     sizes: host_upkeep::MoveSizes::open(data),
     sizes_wake: host_mesh::RosterLatch::new(),
-    held_plan: Mutex::new(Map::new()),
+    held_plan: host_upkeep::HeldMovePlans::new(),
   }
-  let hm = h.held_plan.lock()
-  hm.set("w1\nst-peer", snap.to_json_str())
-  h.held_plan.unlock()
+  h.held_plan.set("w1\nst-peer", snap)
   let moving = base_codec::json_obj([
     ("module", base_codec::json_str("chats")),
     ("id", base_codec::json_str("c-1")),
@@ -283,4 +281,48 @@ test "MoveHandle page_from_held serves active-turn held_plan with 0 SQLite/RPC c
     _ => ()
   }
   debug_assert(p2_ids.length() == 1 && p2_ids[0] == "c-2", "cursor pagination on held_plan must slice to [c-2], got: " + page2.body)
+}
+
+test "MoveHandle turn_loop publishes held_plan on Go before run_scheduled_go and clears it on end" {
+  let h = MoveHandle::{
+    asks: Channel::new(8),
+    peers: host_mesh::PeerQueue::new(),
+    turns: Channel::new(8),
+    state: Mutex::new(Map::new()),
+    share: None,
+    waiting: Mutex::new(Map::new()),
+    pending: Mutex::new(Map::new()),
+    logins: host_upkeep::MachineLogins::new(),
+    rosters: host_mesh::RosterLatch::new(),
+    exchanging: Mutex::new(Map::new()),
+    unanswered: Mutex::new(Map::new()),
+    sizes: host_upkeep::MoveSizes::open(station_sys::tmpdir() + "/move-turn-held"),
+    sizes_wake: host_mesh::RosterLatch::new(),
+    held_plan: host_upkeep::HeldMovePlans::new(),
+  }
+  let snap = host_upkeep::MoveSnapshot::{
+    to: "st-b",
+    modules: [
+      host_upkeep::MoveModule::{
+        id: "chats",
+        needs: [],
+        items: [base_codec::json_obj([("id", base_codec::json_str("c-go")), ("state", base_codec::json_str("here"))])],
+      },
+    ],
+    moving: base_codec::json_null(),
+    stopped: [],
+    last: base_codec::json_null(),
+  }
+  let _ = h.take("w1")
+  h.publish_held_plan_with("w1", "st-b", fn() -> Result[host_upkeep::MoveSnapshot, String] { Ok(snap) })
+  let read = host_upkeep::MoveRead::{ to: "st-b", module: None, after: None, limit: 20 }
+  match h.page_from_held("w1", "st-b", read, base_codec::json_null(), base_codec::json_null()) {
+    Some(rep) => debug_assert(rep.status == 200 && rep.body.contains("c-go"), "publish_held_plan_with must populate held_plan: " + rep.body)
+    None => panic("publish_held_plan_with must publish held_plan for active Go turn")
+  }
+  h.held_plan.clear()
+  debug_assert(
+    h.page_from_held("w1", "st-b", read, base_codec::json_null(), base_codec::json_null()).is_none(),
+    "held_plan cleared after Go turn ends",
+  )
 }

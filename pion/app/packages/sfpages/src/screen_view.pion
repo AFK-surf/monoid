@@ -729,6 +729,8 @@ fn screen_life_node(root : view::View, pg : ScreenPage, src : sfbase::Source, at
   root.reacts(visible_in_host, fn(_) { sync_lease() })
   root.owns(fn() { screen_lease_release(src, key, holder_id) }) |> ignore
   root.reacts(fn() { (shown(), u.box_w.get(), u.box_h.get(), s.phase_now(), screen_quality(src), screen_fps(src), screen_bitrate(src), screen_chroma444(src)) }, fn(_) { schedule_apply() })
+  // 自动匹配本机屏幕 (受控端显示's switch): the display asked for this device's screen as the stage turns
+  screen_auto_fit_node(root, pg)
   // its screen gone (the login's tab closed as it ended): back to where it was opened from
   if at.until_gone {
     root.reacts(fn() { s.phase_now() }, fn(phase) {

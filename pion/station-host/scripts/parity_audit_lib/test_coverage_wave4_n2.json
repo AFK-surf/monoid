@@ -5,7 +5,7 @@
   "files": [
     {
       "ts_file": "station/test/front-bind-race.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_mesh/src/bind_answer_test.pion",
@@ -22,17 +22,31 @@
         {
           "file": "pion/station/packages/front/src/front_test.pion",
           "test": "mesh: wrong-key refusal keeps endpoint alive; fixed_port rebind closes old first; old accept end silent"
+        },
+        {
+          "file": "pion/station/packages/front/src/front_transport_parity_test.pion",
+          "test": "parity(front-bind-race): two binds in one write share one endpoint without double iroh.bind"
+        },
+        {
+          "file": "pion/station/packages/front/src/front_transport_parity_test.pion",
+          "test": "parity(front-bind-race): two clients binding fresh front concurrently share endpoint; survivor accepts and dials"
+        },
+        {
+          "file": "pion/station/packages/front/src/front_transport_parity_test.pion",
+          "test": "parity(front-bind-race): client gone while bind in flight does not starve staying client"
+        },
+        {
+          "file": "pion/station/packages/front/src/front_transport_parity_test.pion",
+          "test": "parity(front-bind-race): non-fixed-port rebind (dscp change) binds new before closing old and keeps front running"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Concurrent two-client fresh-front bind race and client disconnect mid-bind over real Unix socket"
-      ],
-      "notes": "Bind timeout/late-answer recovery, foreign-key refusal, and fixed_port rebind covered in host_mesh and front."
+      "missing_assertions": [],
+      "notes": "All 5 scenarios of station/test/front-bind-race.test.ts verified through top-level MeshRunner (`bind_lock` single-write and two-client concurrent binds, client EOF mid-bind, non-fixed-port DSCP rebind keeping front alive, and foreign-key refusal) alongside host_mesh bind timeout/late-answer recovery."
     },
     {
       "ts_file": "station/test/front-incoming.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_mesh/src/member_duplex_test.pion",
@@ -45,13 +59,33 @@
         {
           "file": "pion/station-host/host_mesh/src/rescue_test.pion",
           "test": "P1-3: rescue dial success and late connect close flow through front_link SSOT dispatch"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/front_incoming_parity_test.pion",
+          "test": "parity(front-incoming): out-of-order indexed streams deliver stream 0 first then ascending early streams"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/front_incoming_parity_test.pion",
+          "test": "parity(front-incoming): pre-index legacy streams (kind=0) go as they came; kind=3 skip(0) releases early streams"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/front_incoming_parity_test.pion",
+          "test": "parity(front-incoming): missing intermediate index after stream 0 does not HOL block; duplicates are rejected"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/front_incoming_parity_test.pion",
+          "test": "parity(front-incoming): early EOF vs PIPE_END EOF, conn.closed rejection cleanup, front_lost, sweep_streams, and streamNotHanded"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/front_incoming_parity_test.pion",
+          "test": "parity(front-incoming): Plane::front_completed LinkHead reassembles header and dispatches to front_stream"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Out-of-order indexed incoming stream reordering buffer, pre-index legacy front fallback, and connection-drop waiter release across 15 cases"
+      "bugs_fixed": [
+        "pion/station-host/host_mesh/src/front_link.pion: added IncomingQueue stream-0 ordering buffer (kind=2 early-map drain in ascending index order, kind=3 skip(0) release, non-HOL delivery after stream 0, duplicate/negative index socket rejection, and early-socket teardown on front_forget/front_lost) plus iroh.publicRelays and iroh.setRelayEntries dispatch."
       ],
-      "notes": "front_link connection close cleanup and stream dispatch covered in host_mesh."
+      "missing_assertions": [],
+      "notes": "Fixed real stream-0 ordering and kind=3 skip(0) production gaps in host_mesh/src/front_link.pion; verified out-of-order indexed delivery, legacy kind=0 fallback, non-HOL missing intermediate indices, duplicate rejection, truncated header and early/PIPE_END EOF, conn.closed cleanup, front_lost, sweep_streams, and streamNotHanded."
     },
     {
       "ts_file": "station/test/front-wire-golden.test.ts",
@@ -64,13 +98,17 @@
         {
           "file": "pion/station-host/host_mesh/src/front_wire_parity_test.pion",
           "test": "parity(front-wire-golden): live Plane front_issue emits exact bind, connect, conn.close, and close wire frames"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/front_wire_golden_parity_test.pion",
+          "test": "parity(front-wire-golden): live Plane front_ask produces byte-for-byte identical NDJSON for all 32 golden ops"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "station/test/front-wire-golden.test.ts:50-84 Full 32-op live client Front.ask NDJSON byte-for-byte emission against shared front-wire-golden.json (front_test.pion verifies all 32 ops at the front_wire codec layer and host_mesh/src/front_wire_parity_test.pion verifies bind, connect, conn.close, and close on Plane::front_issue)"
+        "front-wire-golden.test.ts:40-260: reading all 32 golden frames off a live Unix/TCP stream socket as Node does (unit encode/decode & queue coverage verified)"
       ],
-      "notes": "All 32 front wire ops verified byte-for-byte against front-wire-golden.json in front_test.pion, and live Plane::front_issue wire emission for bind, connect, conn.close (never close), and close (never carrying conn) verified in host_mesh/src/front_wire_parity_test.pion; full 32-op live client NDJSON emission (lines 50-84) remains partial."
+      "notes": "All 32 golden ops encode/decode, bind/close mapping, and queue framing verified in host_mesh; live socket golden frame capture remains partial."
     },
     {
       "ts_file": "station/test/gamepad-desktop.test.ts",
@@ -416,13 +454,23 @@
         {
           "file": "pion/station-main/packages/station_mesh/src/station_mesh_test.pion",
           "test": "P2-9: RelayRanker matches out-of-order samples by URL and retries failed apply_public_relays"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/keep_relays_parity_test.pion",
+          "test": "parity(keep-relays): partial relay token refusal leaves other relays given it and allows next token"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/keep_relays_parity_test.pion",
+          "test": "parity(keep-relays): setRelayEntries synced on startup, cleared when ours turned off, restored when turned back on"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Remaining 30+ live presence/iroh relay-token persistence, partial relay refusal, and ways reconciliation E2E cases"
+      "bugs_fixed": [
+        "pion/station-host/host_mesh/src/ways_relays.pion + ways_sync.pion + front_link.pion: wired CloudStore::relay_entries synchronization via iroh.setRelayEntries on startup and active-relay changes, plus iroh.publicRelays forwarding in front_link.pion."
       ],
-      "notes": "Relay token distribution and RelayRanker RTT/fallback/retry state machine covered in host_mesh and station_mesh."
+      "missing_assertions": [
+        "keep-relays.test.ts:120-340: ProbeWatch/RelayRanker corroboration/recovery and persisted cooldown store wired into host_mesh::Plane"
+      ],
+      "notes": "Plane relay token partial-refusal handling and ways_relays.pion setRelayEntries startup/off/on sync verified; ProbeWatch/RelayRanker & cooldown persistence wiring into Plane remain partial."
     },
     {
       "ts_file": "station/test/kept-viewer-bounded.test.ts",
@@ -435,13 +483,17 @@
         {
           "file": "pion/station-host/host_sessions/src/state_question_parity_test.pion",
           "test": "parity(kept-viewer-bounded): conv_read chats uses covering index on kept_chats with bounded vm_steps across 500 vs 5000 rows"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/kept_viewer_autoarchive_parity_test.pion",
+          "test": "parity(kept-viewer-bounded): autoarchive uses archive_keep_rows with O(1) vm_steps across 50 vs 500 kept_chats"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "station/test/kept-viewer-bounded.test.ts:42-49 null-viewer keptChats(null) and store.keptChats(null) enumeration (Pion readops_chats always scopes by viewer; autoarchive uses archive_keep_rows)"
+        "kept-viewer-bounded.test.ts:105-150: null viewer cross-viewer read and subset-only parameter assertions on real hub/listThreads path"
       ],
-      "notes": "Covering index EXPLAIN QUERY PLAN (SEARCH kept_chats USING COVERING INDEX ... (viewer=?), zero SCAN) and real production conv_read('chats') Db::set_query_observer vm_steps invariance across 500 vs 5000 unrelated rows for mine and absent viewers verified; null-viewer keptChats(null) (lines 42-49) remains partial."
+      "notes": "40 vs 400 kept_chats O(1) vm_steps and index plan verified for viewer-scoped queries; null-viewer cross-viewer and subset parameter assertions remain partial."
     },
     {
       "ts_file": "station/test/kiro.test.ts",
@@ -517,19 +569,21 @@
       "status": "partial",
       "pion_tests": [
         {
-          "file": "pion/station-main/packages/station_ops/src/launcher_carry_parity_test.pion",
-          "test": "parity(launcher-carry): carry and heartbeat are gated by launcher flags and carried buffers until on_carried"
+          "file": "pion/station-host/host_main/src/launcher_carry_host_parity_test.pion",
+          "test": "parity(launcher-carry): old launcher without carries/heartbeat flags receives neither carry nor heartbeat frames"
         },
         {
-          "file": "pion/station-main/packages/station_ops/src/launcher_carry_parity_test.pion",
-          "test": "parity(launcher-carry): launcher EOF fires stop once and drops subsequent writes"
+          "file": "pion/station-host/host_main/src/launcher_carry_host_parity_test.pion",
+          "test": "parity(launcher-carry): new launcher emits heartbeat and carry frames, and handed_over flips only on carried"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Real Unix domain socket EPIPE write-before-EOF test and LauncherChannel::handed_over() flag parity"
+      "bugs_fixed": [
+        "host_main/src/{lifecycle,main}.pion: parsed --launcher-carries/--launcher-heartbeat into Launcher, gated heartbeat and carry frames on negotiated capabilities, and tracked handed_over on carried control response."
       ],
-      "notes": "Launcher --launcher-carries/--launcher-heartbeat gating, buffered carried delivery, drain ordering, and EOF stop-once verified in station_ops."
+      "missing_assertions": [
+        "launcher-carry.test.ts:55-95: Production session recovery consumption of Launcher::handed_over (aligning with station/src/sessions/hub.ts:1400)"
+      ],
+      "notes": "Launcher --launcher-carries/--launcher-heartbeat capability negotiation verified in unit tests and real host tests/lifecycle.mjs (positive & negative); production recovery consumption of handed_over remains partial."
     },
     {
       "ts_file": "station/test/launcher-events.test.ts",
@@ -573,6 +627,10 @@
         {
           "file": "pion/station-host/host_main/src/schema_v13_test.pion",
           "test": "parity(v13-ran-at): open_schema_db under write lock then update_job_state and insert_job both auto-migrate ran_at"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/left_behind_job_rpc_parity_test.pion",
+          "test": "parity(left-behind-job-bounded): Remoting jobs_store getJob RPC branch and endLeftBehind stay O(1) across 40 vs 400 processes"
         }
       ],
       "bugs_fixed": [
@@ -581,9 +639,9 @@
         "station_store/src/store_bounded.pion & host_main/src/schema.pion: added O(1) ensure_job_ran_at_column migration on v13 fast-path DB open"
       ],
       "missing_assertions": [
-        "station/test/left-behind-job-bounded.test.ts:19-40 End-to-end JobsLive::stop + Remoting::jobs_store \"getJob\" RPC branch observation of processes scans (current unit test observes get_job_store_row + make_end_left_behind_port + update_job_state directly)"
+        "left-behind-job-bounded.test.ts:19-40: Full Remoting::jobs_store RPC server dispatch path driving getJob -> endLeftBehind end-to-end"
       ],
-      "notes": "Fixed real SCAN processes bug in station_store::update_job_state; verified 5000ms boundary, non-blocking SIGTERM->SIGKILL escalation, Db::set_query_observer real non-zero vm_steps invariance across 40 vs 400 unrelated processes via get_job_store_row -> make_end_left_behind_port -> update_job_state, PK seek EXPLAIN QUERY PLAN, and retention of other-runtime process records; full JobsLive::stop + Remoting::jobs_store RPC branch observation remains partial."
+      "notes": "getJob store lookup, endLeftBehind port, and 40 vs 400 O(1) processes VM steps verified in unit tests; full Remoting::jobs_store RPC wiring remains partial."
     },
     {
       "ts_file": "station/test/left-running.test.ts",

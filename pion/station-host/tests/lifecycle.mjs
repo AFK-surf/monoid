@@ -23,7 +23,7 @@ const farviewFixture = farviewRelease ? (await import("./farview_handover_fixtur
 let chrome;
 const cli = async (...args) => (await run(binary, [...args, "--data", data], { timeout: 5000 })).stdout.trim();
 
-async function start(env = {}) {
+async function start(env = {}, extraArgs = ["--launcher-carries"], dir = data) {
   const listeners = [];
   try {
     for (let i = 0; i < 2; i++) {
@@ -32,7 +32,7 @@ async function start(env = {}) {
       s.listen(0, "127.0.0.1");
       await once(s, "listening");
     }
-    const child = spawn(binary, ["run", "--app", data, "--data", data, "--launcher-fds", "3,4,5"], {
+    const child = spawn(binary, ["run", "--app", dir, "--data", dir, "--launcher-fds", "3,4,5", ...extraArgs], {
       stdio: ["ignore", "ignore", "inherit", ...listeners.map(s => s._handle.fd), "pipe"],
       env: { ...process.env, ...env },
     });
@@ -124,14 +124,32 @@ try {
   if (chromeFixture) chrome = await chromeFixture.chromeHandoverBefore(local, data);
   await farviewFixture?.open(local);
 
-  const carry = { "live.plans": [["a", 3]], "live.tails": [1], vault: { queued: [] } };
+  const carriedBox = ["r_lc_box", Buffer.from("0123456789abcdef0123456789abcdef").toString("base64"), "ws_lc", Math.floor(Date.now() / 1000) + 3600];
+  const carry = {
+    "live.plans": [["a", 3]],
+    "live.tails": [1],
+    vault: {
+      keeper: { boxes: [carriedBox], held: [] },
+      unsaved: [],
+      rawSecretJunk: "must-be-stripped",
+    },
+  };
+  const expectedCarry = {
+    "live.plans": [["a", 3]],
+    "live.tails": [1],
+    vault: {
+      keeper: { boxes: [carriedBox], held: [] },
+      unsaved: [],
+    },
+  };
   a.send({ op: "carried", carried: carry });
   const b = await start();
   assert.equal(await b.next("taking"), true);
   a.send({ op: "handover" });
-  assert.deepEqual(await a.next("carry"), carry);
+  const outA = await a.next("carry");
+  assert.deepEqual(outA, expectedCarry, "handover must strip raw vault payload and re-export imported vault state");
   assert.deepEqual(await a.ended, [0, null]);
-  b.send({ op: "carried", carried: carry });
+  b.send({ op: "carried", carried: outA });
   assert.equal(await b.next("serving"), "admin");
   assert.equal((await stat(mcpSock)).mode & 0o777, 0o600, "mcp.sock recreated 0o600 after handover");
   assert.equal((await unixReq(mcpSock, "/mcp", "POST", "{}")).status, 401, "mcp.sock serves /mcp after handover");
@@ -152,11 +170,25 @@ try {
   await writeFile(join(runDir, "mcp.sock.next"), "");
   await rename(join(runDir, "mcp.sock.next"), join(runDir, "mcp.sock"));
   b.send({ op: "handover" });
-  assert.deepEqual(await b.next("carry"), carry);
+  assert.deepEqual(await b.next("carry"), expectedCarry);
   assert.deepEqual(await b.ended, [0, null]);
   for (const [name, text] of Object.entries(taker)) assert.equal(await readFile(join(runDir, `${name}.json`), "utf8"), text, `the next station's ${name}.json left as it wrote it`);
   await access(join(runDir, "status.sock"));
   await access(join(runDir, "mcp.sock"));
+
+  // Old launcher without --launcher-carries must NOT receive a carry frame on handover and must still exit cleanly.
+  const oldDir = await mkdtemp(join(tmpdir(), "host-old-launcher-"));
+  try {
+    await writeFile(join(oldDir, "BUILD"), "");
+    const oldLauncher = await start({}, [], oldDir);
+    assert.equal(await oldLauncher.next("ready"), true);
+    assert.equal(await oldLauncher.next("serving"), "admin");
+    oldLauncher.send({ op: "handover" });
+    await assert.rejects(() => oldLauncher.next("carry"), /control channel ended before carry/);
+    assert.deepEqual(await oldLauncher.ended, [0, null]);
+  } finally {
+    await rm(oldDir, { recursive: true, force: true });
+  }
 
   // On its own, it leaves nothing of its own in run/ as it stops.
   await farviewFixture?.nodeAdopted();

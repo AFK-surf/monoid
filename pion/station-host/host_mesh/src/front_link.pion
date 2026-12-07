@@ -34,6 +34,17 @@ struct Sock {
   mut waiting : Int64
 }
 
+struct IncomingQueue {
+  mut came : Array[Int64]
+  early : Map[Int64,Int64]
+  mut first_done : Bool
+  mut ended : Bool
+}
+
+fn IncomingQueue::new() -> IncomingQueue {
+  IncomingQueue::{came:[],early:Map::new(),first_done:false,ended:false}
+}
+
 enum LinkCall { LinkOpen; ControlRead; ControlWrite; LinkListen; LinkAccept; LinkHead(Int64,Bytes); LinkRead(Int64); LinkWrite(Int64,Int64); LinkFinish(Int64,Int64); LinkIgnore }
 
 struct FrontLink {
@@ -56,8 +67,8 @@ struct FrontLink {
   socks : Map[Int64,Sock]
   // A complete RPC response has no further reader. Drain its FIN without tying up the parent connection.
   draining : Map[Int64,Int64]
-  // Streams the other end opened, by connection, not taken yet; and the `acceptBi`s waiting for one.
-  incoming : Map[Int64,Array[Int64]]
+  // Streams the other end opened, by connection, ordered so stream 0 arrives first (`front.ts` `Incoming`); and the `acceptBi`s waiting for one.
+  incoming : Map[Int64,IncomingQueue]
   takers : Map[Int64,Array[Int64]]
   // `openBi`s answered whose socket has not come, by stream; and sockets come before their answer.
   wanted : Map[Int64,(Int64,Int64)]
@@ -246,6 +257,8 @@ fn Plane::front_issue(self : Plane, serial : Int64, call : mesh_door::ShellEnvel
       self.front_ask(serial,front_op,[("args",base_codec::json_obj(args))])
     }
     "iroh.keep" => self.front_ask(serial,"keep",[("args",base_codec::json_obj([("urls",base_codec::json_get(call.args,"urls").unwrap_or(base_codec::json_arr([])))]))])
+    "iroh.publicRelays" => self.front_ask(serial,"publicRelays",[("args",base_codec::json_obj([("on",base_codec::json_get(call.args,"on").unwrap_or(base_codec::json_bool(false)))]))])
+    "iroh.setRelayEntries" => self.front_ask(serial,"setRelayEntries",[("args",base_codec::json_obj([("entries",base_codec::json_get(call.args,"entries").unwrap_or(base_codec::json_arr([])))]))])
     "iroh.disabledRelays" => self.front_ask(serial,"disabledRelays",[("args",base_codec::json_obj([("peer",base_codec::json_get(call.args,"peer").unwrap_or(base_codec::json_str(""))),("relays",base_codec::json_get(call.args,"relays").unwrap_or(base_codec::json_arr([]))),("public",base_codec::json_get(call.args,"public").unwrap_or(base_codec::json_bool(false)))]))])
     "iroh.connect" => self.front_ask(serial,"connect",[("addr",base_codec::json_get(call.args,"addr").unwrap_or(base_codec::json_null())),("alpn",base_codec::json_str(hex_bytes(call.bytes.unwrap_or(Bytes::new(0))))),("additional",base_codec::json_get(call.args,"additional").unwrap_or(base_codec::json_arr([])))])
     "conn.openBi" => self.front_ask(serial,"openBi",[("conn",base_codec::json_int64(id))])
@@ -256,15 +269,21 @@ fn Plane::front_issue(self : Plane, serial : Int64, call : mesh_door::ShellEnvel
     "conn.closed" => self.front_ask(serial,"conn.closed",[("conn",base_codec::json_int64(id))])
     "conn.paths" => self.front_ask(serial,"conn.seen",[("conn",base_codec::json_int64(id))])
     "conn.acceptBi" => {
-      let queued=f.incoming.get(id).unwrap_or([])
-      if queued.length()>0 {
-        let sid=queued[0]
-        f.incoming.set(id,rest(queued))
-        self.deliver(serial,"",base_codec::json_obj([("id",base_codec::json_int64(sid))]),None)
+      if f.forgotten.contains(id) {
+        self.deliver(serial,"the connection is closed",base_codec::json_obj([]),None)
       } else {
-        let t=f.takers.get(id).unwrap_or([])
-        t.push(serial)
-        f.takers.set(id,t)
+        let q = self.front_incoming_of(id)
+        if q.came.length()>0 {
+          let sid=q.came[0]
+          q.came=rest(q.came)
+          self.deliver(serial,"",base_codec::json_obj([("id",base_codec::json_int64(sid))]),None)
+        } else if q.ended {
+          self.deliver(serial,"the connection is closed",base_codec::json_obj([]),None)
+        } else {
+          let t=f.takers.get(id).unwrap_or([])
+          t.push(serial)
+          f.takers.set(id,t)
+        }
       }
     }
     "istream.mediaDatagrams" => self.front_ask(serial,"mediaDatagrams",[("stream",base_codec::json_int64(id)),("token",base_codec::json_get(call.args,"token").unwrap_or(base_codec::json_null()))])
@@ -302,7 +321,7 @@ fn Plane::front_issue(self : Plane, serial : Int64, call : mesh_door::ShellEnvel
   }
 }
 
-// What a connection's handle says of it (`remoteId`, `alpn`, `via`): told by the front as it was accepted or seen.
+// What a connection's handle says of it (`remoteId`, `alpn`): told by the front as it was accepted.
 fn Plane::conn_value(self : Plane, conn : Int64, what : String) -> String {
   match self.front {
     Some(f) => if what=="remoteId" { f.remotes.get(conn).unwrap_or("") } else if what=="via" { f.vias.get(conn).unwrap_or("") } else { f.alpns.get(conn).unwrap_or("") }
@@ -331,7 +350,16 @@ fn Plane::front_forget(self : Plane, conn : Int64) -> Unit {
   let _=f.watched_conns.remove(conn)
   for serial in f.takers.get(conn).unwrap_or([]) { self.deliver(serial,"the connection is closed",base_codec::json_obj([]),None) }
   let _=f.takers.remove(conn)
-  for sid in f.incoming.get(conn).unwrap_or([]) { self.sock_close(sid) }
+  match f.incoming.get(conn) {
+    Some(q) => {
+      q.ended=true
+      for sid in q.came { self.sock_close(sid) }
+      q.came=[]
+      for idx in q.early.keys() { self.sock_close(q.early[idx]) }
+      q.early.clear()
+    }
+    None => ()
+  }
   let _=f.incoming.remove(conn)
   for sid in f.wanted.keys() {
     let (owner,serial) = f.wanted[sid]
@@ -390,6 +418,7 @@ fn Plane::front_lost(self : Plane, why : String) -> Unit {
   f.came.clear()
   f.remotes.clear()
   f.alpns.clear()
+  f.vias.clear()
   // timer: a retry after a failure, with a backoff
   f.again_at=clock_monotonic_us()/1000L+f.wait
   f.wait=if f.wait*2L>8000L { 8000L } else { f.wait*2L }
@@ -401,6 +430,7 @@ fn Plane::front_tick(self : Plane, now : Int64) -> Unit {
   for sid in f.draining.keys() {
     if f.draining[sid] <= now { self.sock_close(sid) }
   }
+  if self.inbox.stopping.load() != 0 { return }
   if f.control>=0L || f.opening || now<f.again_at { return }
   f.opening=true
   if f.listener<0L { self.link_issue(LinkListen,"unix.listen",[("path",base_codec::json_str(f.streams))],None); return }
@@ -565,7 +595,8 @@ fn Plane::front_line(self : Plane, line : String) -> Unit {
       if conn<0L { self.deliver(asked.serial,"the front's endpoint ended",base_codec::json_obj([]),None); return }
       f.remotes.set(conn,match base_codec::json_get(ok,"remote") { Some(Str(s)) => s; Some(v) => station_common::json_str_field(v,"value").unwrap_or(""); None => "" })
       f.alpns.set(conn,match base_codec::json_get(ok,"alpn") { Some(Str(s)) => s; Some(v) => station_common::json_str_field(v,"value").unwrap_or(""); None => "" })
-      match base_codec::json_get(ok,"via") { Some(Str(s)) if s != "" => f.vias.set(conn,s); _ => () }
+      let via = match base_codec::json_get(ok,"via") { Some(Str(s)) => s; _ => "" }
+      if via != "" { f.vias.set(conn, via) }
       self.front_watch_closed(conn)
       self.deliver(asked.serial,"",base_codec::json_obj([("id",base_codec::json_int64(conn))]),None)
     }
@@ -590,6 +621,78 @@ fn Plane::front_line(self : Plane, line : String) -> Unit {
   }
 }
 
+fn Plane::front_incoming_of(self : Plane, conn : Int64) -> IncomingQueue {
+  let f=match self.front { Some(f) => f; None => return IncomingQueue::new() }
+  match f.incoming.get(conn) {
+    Some(q) => q
+    None => {
+      let q=IncomingQueue::new()
+      f.incoming.set(conn,q)
+      q
+    }
+  }
+}
+
+fn Plane::incoming_put(self : Plane, conn : Int64, q : IncomingQueue, sid : Int64) -> Unit {
+  let f=match self.front { Some(f) => f; None => return }
+  let t=f.takers.get(conn).unwrap_or([])
+  if t.length()>0 {
+    f.takers.set(conn,rest(t))
+    self.deliver(t[0],"",base_codec::json_obj([("id",base_codec::json_int64(sid))]),None)
+  } else {
+    q.came.push(sid)
+  }
+}
+
+fn Plane::incoming_drain_early(self : Plane, conn : Int64, q : IncomingQueue) -> Unit {
+  if q.early.length()==0 { return }
+  let keys=q.early.keys()
+  let mut i=1
+  while i<keys.length() {
+    let cur=keys[i]
+    let mut j=i-1
+    while j>=0 && keys[j]>cur { keys[j+1]=keys[j]; j-=1 }
+    keys[j+1]=cur
+    i+=1
+  }
+  let ordered : Array[Int64]=[]
+  for k in keys { ordered.push(q.early[k]) }
+  q.early.clear()
+  for sid in ordered { self.incoming_put(conn,q,sid) }
+}
+
+fn Plane::incoming_give(self : Plane, conn : Int64, sid : Int64, index : Option[Int64]) -> Bool {
+  let q=self.front_incoming_of(conn)
+  if q.ended { return false }
+  match index {
+    None => { self.incoming_put(conn,q,sid); true }
+    Some(idx) => {
+      if idx<0L { return false }
+      if q.first_done {
+        if idx==0L { return false }
+        self.incoming_put(conn,q,sid)
+        return true
+      }
+      if idx==0L {
+        q.first_done=true
+        self.incoming_put(conn,q,sid)
+        self.incoming_drain_early(conn,q)
+        return true
+      }
+      if q.early.contains(idx) { return false }
+      q.early.set(idx,sid)
+      true
+    }
+  }
+}
+
+fn Plane::incoming_skip(self : Plane, conn : Int64, index : Int64) -> Unit {
+  let q=self.front_incoming_of(conn)
+  if q.ended || q.first_done || index!=0L { return }
+  q.first_done=true
+  self.incoming_drain_early(conn,q)
+}
+
 // A stream's socket come to `streams`, its head read: a stream asked for here, or one the other end opened.
 fn Plane::front_stream(self : Plane, handle : Int64, head : Bytes) -> Unit {
   let f=match self.front { Some(f) => f; None => return }
@@ -597,7 +700,19 @@ fn Plane::front_stream(self : Plane, handle : Int64, head : Bytes) -> Unit {
   let sid=read_be64(head,8)
   let kind=head[16].to_int()&255
   let skip=if kind==2 || kind==3 { 25 } else { 17 }
-  if kind==3 || f.forgotten.contains(conn) { self.link_issue(LinkIgnore,"tcp.close",[("id",base_codec::json_int64(handle))],None); return }
+  if kind==3 {
+    self.link_issue(LinkIgnore,"tcp.close",[("id",base_codec::json_int64(handle))],None)
+    if !f.forgotten.contains(conn) { self.incoming_skip(conn,read_be64(head,17)) }
+    return
+  }
+  if f.forgotten.contains(conn) { self.link_issue(LinkIgnore,"tcp.close",[("id",base_codec::json_int64(handle))],None); return }
+  if kind!=1 {
+    let idx = if kind==2 { Some(read_be64(head,17)) } else { None }
+    if !self.incoming_give(conn,sid,idx) {
+      self.link_issue(LinkIgnore,"tcp.close",[("id",base_codec::json_int64(handle))],None)
+      return
+    }
+  }
   let s=Sock::{handle:handle,conn:conn,chunks:[],head:Bytes::new(0),left:0,over:false,end_flushed:false,eof_delivered:false,failed:"",reading:false,waiting:0L}
   f.socks.set(sid,s)
   s.frames(head.slice(skip,head.length()))
@@ -605,16 +720,6 @@ fn Plane::front_stream(self : Plane, handle : Int64, head : Bytes) -> Unit {
     match f.wanted.get(sid) {
       Some((_,serial)) => { let _=f.wanted.remove(sid); self.deliver(serial,"",base_codec::json_obj([("id",base_codec::json_int64(sid))]),None) }
       None => f.came.set(sid,true)
-    }
-  } else {
-    let t=f.takers.get(conn).unwrap_or([])
-    if t.length()>0 {
-      f.takers.set(conn,rest(t))
-      self.deliver(t[0],"",base_codec::json_obj([("id",base_codec::json_int64(sid))]),None)
-    } else {
-      let q=f.incoming.get(conn).unwrap_or([])
-      q.push(sid)
-      f.incoming.set(conn,q)
     }
   }
   self.sock_give(sid,s)

@@ -116,7 +116,18 @@ fn list_locked(actor : VaultActor,caller : Caller,home : String,person : String,
       for c in cross_listed(db,caller.workspace,session) { shown.push(c) }
       let held : Array[base_codec::Json] = []
       let prefix = caller.workspace + ":"
-      for key in leases.keys() {
+      // O(session_leases) lookup via per-session index (never traverses other sessions' grants).
+      let by = actor.handover.by_session.lock()
+      let sess_keys : Array[String] = match by.get(session) {
+        Some(xs) => {
+          let copy : Array[String] = []
+          for k in xs { copy.push(k) }
+          copy
+        }
+        None => []
+      }
+      actor.handover.by_session.unlock()
+      for key in sess_keys {
         if !key.starts_with(prefix) { continue }
         match leases.get(key) {
           Some(Granted(g,until,uses)) if g.session == session && until > now && (!g.once || uses == 0) && current_listing(db,caller.workspace,g).is_ok() => {

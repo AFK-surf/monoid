@@ -19,7 +19,7 @@ struct Away {
   ws : String
   session : String
   done : Channel[String]
-  remote : host_vault::Remote
+  remote : Option[host_vault::Remote]
 }
 
 struct VaultRuns {
@@ -84,7 +84,7 @@ fn VaultRuns::run(self : VaultRuns, w : World, job : GrantJob) -> Unit {
   match job {
     List(caller,home,person,rid,done) => answer(rid,self.door.list(w,caller,home,person),done)
     Run(ask,rid,done) => {
-      let ran = match self.door.run(w,ask.caller,ask.home,ask.grant,ask.command,ask.cwd,ask.under,ask.station,ask.env,ask.seconds,station_environment()) {
+      let ran = match self.door.run(w,ask.caller,ask.home,ask.grant,ask.command,ask.cwd,ask.under,ask.station,ask.env,ask.seconds,station_environment(),stop=Some(self.door.stop)) {
         Err(e) => Err(e)
         Ok(Here(text)) => Ok(text)
         Ok(Elsewhere(remote)) => self.elsewhere(w,ask.caller.workspace,ask.session,ask.seconds,remote)
@@ -95,7 +95,12 @@ fn VaultRuns::run(self : VaultRuns, w : World, job : GrantJob) -> Unit {
     Incoming(job) => run_incoming_vault(w,self.plane,self.sent,job,self.door.stop,Some(self.door))
     Ask(caller,home,session,args,rid,done,browser) => {
       let available = fn() -> Bool { match browser { Some(browser) => browser.available(session); None => false } }
-      let asked = self.door.ask(w,caller,home,match base_codec::json_parse(args) { Ok(v) => v; Err(_) => base_codec::json_null() },browser=available)
+      let parsed = match base_codec::json_parse(args) { Ok(v) => v; Err(_) => base_codec::json_null() }
+      let prepared = self.with_resolved_station(caller.workspace, parsed)
+      let asked = match prepared {
+        Ok(p) => self.door.ask(w,caller,home,p,browser=available)
+        Err(e) => Err(e)
+      }
       answer(rid,match asked { Ok(a) => self.use_card(w,caller,a); Err(e) => Err(e) },done)
     }
     Mutate(op,session,caller,home,args,rid,done,browser) => {
@@ -175,7 +180,7 @@ fn VaultRuns::elsewhere(self : VaultRuns, w : World, ws : String, session : Stri
   let done : Channel[String] = Channel::new(1)
   let away = self.away.lock()
   let stopping = self.stopped.load() != 0
-  if !stopping { away.set(id,Away::{station:remote.station,ws:ws,session:session,done:done,remote:remote}) }
+  if !stopping { away.set(id,Away::{station:remote.station,ws:ws,session:session,done:done,remote:Some(remote)}) }
   self.away.unlock()
   if stopping { return Err("the station is stopping: run it again once it is back") }
   let request = match base_codec::json_parse(remote.request) { Ok(Obj(fields)) => fields; _ => { self.forget(id); return Err("the grant's command could not be sent") } }
@@ -241,7 +246,10 @@ fn VaultRuns::heard(self : VaultRuns, w : World, pool : WaitPool, peer : String,
       match taken_from(self.away,id,peer,ws,method == "vault.done") {
         None => Err("no such command sent to that station")
         Some(a) if method == "vault.done" => { let _ = a.done.send(base_codec::json_stringify(base_codec::json_get(request,"result").unwrap_or(base_codec::json_null()))); Ok(ok) }
-        Some(a) => Ok(base_codec::json_obj([("until",match self.door.used(w,a.remote) { Some(t) => base_codec::json_int64(t); None => base_codec::json_null() })]))
+        Some(a) => match a.remote {
+          Some(rem) => Ok(base_codec::json_obj([("until",match self.door.used(w,rem) { Some(t) => base_codec::json_int64(t); None => base_codec::json_null() })]))
+          None => Err("no such command sent to that station")
+        }
       }
     }
     _ => {

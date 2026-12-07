@@ -337,19 +337,42 @@ export class Desktop implements ScreenSource {
       if (!on && this.#curtainOwner !== null && this.#curtainOwner !== owner) return { on: true };
       const words = tr(this.#o.lang?.() ?? stationLang(), "station.helper.curtain");
       // (taken away as the person driving asks: no lock)
-      const told = await helper.request({ op: "curtain", on, ...(on ? { words } : {}) });
+      const told = await helper.request({ op: "curtain", on, ...(on ? { words } : {}) }).catch((error: unknown) => {
+        // (refused by the helper, which says it as it is: down, said refused; up still, another's going as the screen
+        // locks, left as it is; anything else not known, thrown)
+        const was = (error as { on?: unknown } | null)?.on;
+        if (on && typeof was === "boolean") return { refused: true, on: was, error: (error as Error).message };
+        throw error;
+      });
+      if (told?.refused === true && told.on === true) {
+        log.info("screens", "the curtain was refused, another's still up", { error: told.error });
+        return { on: true };
+      }
+      if (told?.refused === true) {
+        this.#curtainOwner = null;
+        log.info("screens", "the curtain was refused", { error: told.error });
+        this.#curtainWent();
+        return { on: false, reason: "refused" as const };
+      }
       if (typeof told?.on !== "boolean") throw new Error("still.fail Helper did not say the curtain");
       this.#curtainOwner = told.on ? owner : null;
       log.info("screens", on ? "the curtain put up" : "the curtain taken away", { on: told.on });
+      // (down: every view driving it told, not the asking one alone)
+      if (!told.on) this.#curtainWent();
       return { on: told.on };
     });
     this.#sizing = set.catch(() => {});
     return set;
   }
 
-  dropCurtain(owner: object) {
+  dropCurtain(owner: object, heir?: () => object | null) {
     const helper = this.#o.helper;
-    if (helper !== null) this.#curtainDown(helper, owner);
+    if (helper !== null) this.#curtainDown(helper, owner, heir);
+  }
+
+  /// It is down now (taken away, not by itself): said to every view that hears it.
+  #curtainWent() {
+    for (const listener of [...this.#curtainHeard]) listener({ on: false });
   }
 
   watchCurtain(listener: (curtain: ScreenCurtain) => void): () => void {
@@ -358,10 +381,17 @@ export class Desktop implements ScreenSource {
   }
 
   /// The curtain taken away, the screen locked first, where it is up and held by `owner` (any: the last view ended,
-  /// the station stopping), as the changes asked before it are made.
-  #curtainDown(helper: HelperApp, owner?: object) {
+  /// the station stopping), as the changes asked before it are made; handed on to `heir`'s view instead where it names
+  /// one then (a put up asked before it, still on its way, done first: never one against the other).
+  #curtainDown(helper: HelperApp, owner?: object, heir?: () => object | null) {
     this.#sizing = this.#sizing.then(async () => {
       if (this.#curtainOwner === null || (owner !== undefined && this.#curtainOwner !== owner)) return;
+      const next = heir?.() ?? null;
+      if (next !== null) {
+        this.#curtainOwner = next;
+        log.info("screens", "the curtain handed on to the same person's next view", {});
+        return;
+      }
       // (held on to where the helper did not say it went)
       await helper.request({ op: "curtain", on: false, lock: true }).then(
         (told) => {
@@ -369,6 +399,7 @@ export class Desktop implements ScreenSource {
           if (told?.on === false) {
             this.#curtainOwner = null;
             log.info("screens", "the curtain taken away, the screen locked", {});
+            this.#curtainWent();
           } else log.info("screens", "the curtain stayed up", { on: told?.on });
         },
         (error) => log.warn("screens", "the curtain was not taken away", { error: (error as Error).message }),

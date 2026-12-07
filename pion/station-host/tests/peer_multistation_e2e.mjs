@@ -367,13 +367,24 @@ test("peer-http E2E: two-station loopback /peer/<station>/<port> HTTP bodies, SS
     s.pushPeers();
     await assert.rejects(heldReader.read());
 
-    // 8. Offline station returns 502/504 promptly.
+    // 8. Unresponsive peer (SIGSTOP) returns strict 504 + offline wording; stopped peer (SIGTERM) returns 502.
     s.hiddenFrom.delete(s.beta.id);
     s.pushPeers();
+    if (process.platform !== "win32") {
+      s.beta.child.kill("SIGSTOP");
+      try {
+        const timedOut = await fetch(`${base}/beta/${webPort}/hello?x=1`, { signal: AbortSignal.timeout(30000) });
+        const detail = await timedOut.text();
+        assert.equal(timedOut.status, 504, `expected 504 for timed-out peer, got ${timedOut.status}: ${detail}`);
+        assert.match(detail, /station beta did not answer .*offline/);
+      } finally {
+        s.beta.child.kill("SIGCONT");
+      }
+    }
     s.beta.child.kill("SIGTERM");
     assert.deepEqual(await s.beta.ended, [0, null]);
     const offline = await fetch(`${base}/beta/${webPort}/hello?x=1`, { signal: AbortSignal.timeout(25000) });
-    assert.ok(offline.status === 502 || offline.status === 504, `expected 502/504 for offline peer, got ${offline.status}`);
+    assert.ok(offline.status === 502 || offline.status === 504, `expected 502/504 for stopped peer, got ${offline.status}`);
   } finally {
     hold.resolve();
     wss.close();

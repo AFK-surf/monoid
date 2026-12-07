@@ -6,20 +6,21 @@ struct TestHelperCurtain {
   asked : Array[String]
   mut lost : Bool
   mut between : Option[() -> Unit]
-  /// A set refused (another's taking away under way: `.locking`), its answer an error.
+  /// A put up refused (another's taking away under way: `.locking`; secure input), answered as Daemon.swift answers
+  /// it: its error with `on` as it is.
   mut refusing : Bool
 }
 
 fn test_curtain(helper : TestHelperCurtain, holder : AtomicInt, serial : AtomicInt) -> ScreenCurtain {
-  ScreenCurtain::{holder,serial,mine:0,ask:fn(want : Option[Bool], lock : Bool, owner : Int) -> Option[(Bool,String)] {
-    let said = fn() -> Option[(Bool,String)] { Some((helper.on,if helper.owner == 0 { "" } else { screen_curtain_owner(helper.owner) })) }
+  ScreenCurtain::{holder,serial,taken:fn() -> Int { 0 },downs:AtomicInt::new(0),told:fn() { },mine:0,ask:fn(want : Option[Bool], lock : Bool, owner : Int) -> Option[(Bool,String,Bool)] {
+    let said = fn() -> Option[(Bool,String,Bool)] { Some((helper.on,if helper.owner == 0 { "" } else { screen_curtain_owner(helper.owner) },false)) }
     match want {
       Some(v) => {
         if let Some(f) = helper.between {
           helper.between = None
           f()
         }
-        if helper.refusing { return None }
+        if helper.refusing { return Some((helper.on,"",true)) }
         helper.asked.push(v.to_string()+(if lock { " locked" } else { "" }))
         if v {
           helper.on = true
@@ -160,14 +161,185 @@ test "parity(screen-curtain): B asks it up while A's is going once the screen lo
   let serial = AtomicInt::new(0)
   let h = test_helper()
   let a = test_curtain(h,holder,serial)
-  let b = test_curtain(h,holder,serial)
+  // (one count of takings down for both, as every view of a screen shares it)
+  let b = ScreenCurtain::{ ..test_curtain(h,holder,serial), downs:a.downs }
   let _ = a.set(true)
-  // (A's going: still on the displays, still A's, every set refused meanwhile)
+  // (A's going: still on the displays, still A's, every put up refused meanwhile, said with it up)
   h.refusing = true
-  debug_assert(b.set(true) == "", "nothing told")
-  debug_assert(b.mine == 0 && holder.load() == a.mine, "B holds nothing")
+  let downs = b.downs.load()
+  debug_assert(b.set(true) == screen_curtain_state(Some(true)), "told it is up, never down")
+  debug_assert(b.mine == 0 && holder.load() == a.mine && b.downs.load() == downs && a.downs.load() == downs, "B holds nothing, A's still A's, nothing told down")
   // An answer lost of B's own ask, read back as B's: B's.
   h.refusing = false
   h.lost = true
   debug_assert(b.set(true) == screen_curtain_state(Some(true)) && b.mine != 0 && holder.load() == b.mine, "B's own, read back")
+}
+
+test "parity(screen-curtain): asked up and refused by the helper: said down, refused" {
+  let holder = AtomicInt::new(0)
+  let serial = AtomicInt::new(0)
+  let h = test_helper()
+  let c = test_curtain(h,holder,serial)
+  h.refusing = true
+  debug_assert(c.set(true) == screen_curtain_state(Some(false),reason="refused"), "refused said")
+  debug_assert(c.mine == 0 && holder.load() == 0, "held by none")
+}
+
+/// A view's curtain over `views` (its holder, serials, what is handed on to `v`), as run_view makes it.
+fn view_curtain(h : TestHelperCurtain, views : ScreenViews, v : ScreenView) -> ScreenCurtain {
+  v.curtain_ready.store(1)
+  ScreenCurtain::{ ..test_curtain(h,views.curtain_holder,views.curtain_serial), taken:fn() -> Int { views.take_handed(v.id) }, downs:views.curtain_downs, told:fn() { views.changed() } }
+}
+
+/// A view's stream ended, however (run_view): what it holds handed on as it leaves, else taken away, locked.
+fn view_ends(views : ScreenViews, v : ScreenView, c : ScreenCurtain) -> Unit { screen_view_left(views,Some(v),Some(c)) }
+
+fn view_pat() -> ScreenReader { ScreenReader::{name:"pat",device:"phone",client:"",app:"",self_id:""} }
+fn view_vic() -> ScreenReader { ScreenReader::{name:"vic",device:"tablet",client:"",app:"",self_id:""} }
+
+test "parity(screen-curtain): the same person's next view (画质 changed) takes it over as the first ends: nothing taken away or locked; its own end takes it away, locked" {
+  let views = ScreenViews::new()
+  let h = test_helper()
+  let a = views.join("desktop",view_pat(),true,false,0L)
+  let ca = view_curtain(h,views,a)
+  let _ = ca.set(true)
+  let b = views.join("desktop",view_pat(),true,false,1L)
+  let cb = view_curtain(h,views,b)
+  view_ends(views,a,ca)
+  debug_assert(h.asked == ["true"] && h.on, "handed on: nothing asked, still up")
+  cb.adopt()
+  debug_assert(cb.mine != 0 && cb.mine == views.curtain_holder.load(), "taken up by the next")
+  view_ends(views,b,cb)
+  debug_assert(h.asked == ["true", "false locked"] && !h.on && views.curtain_holder.load() == 0, "the next's end: locked")
+  debug_assert(views.curtain_downs.load() == 1, "its going counted, for every view to say")
+}
+
+test "parity(screen-curtain): both of a person's views end at once: the curtain never left up; the later one takes it away, locked, whichever order" {
+  for first_a in [true, false] {
+    let views = ScreenViews::new()
+    let h = test_helper()
+    let a = views.join("desktop",view_pat(),true,false,0L)
+    let ca = view_curtain(h,views,a)
+    let _ = ca.set(true)
+    let b = views.join("desktop",view_pat(),true,false,1L)
+    let cb = view_curtain(h,views,b)
+    // (neither went round its loop again: the next took up nothing yet)
+    if first_a {
+      view_ends(views,a,ca)
+      view_ends(views,b,cb)
+    } else {
+      view_ends(views,b,cb)
+      view_ends(views,a,ca)
+    }
+    debug_assert(h.asked == ["true", "false locked"] && !h.on && views.curtain_holder.load() == 0, "taken away, locked, once (a first: \{first_a})")
+  }
+}
+
+test "parity(screen-curtain): handed on, then another person takes the screen over: the next takes it up as its own and takes it away, locked; the other never holds it" {
+  let views = ScreenViews::new()
+  let h = test_helper()
+  let a = views.join("desktop",view_pat(),true,false,0L)
+  let ca = view_curtain(h,views,a)
+  let _ = ca.set(true)
+  let b = views.join("desktop",view_pat(),true,false,1L)
+  let cb = view_curtain(h,views,b)
+  view_ends(views,a,ca)
+  let c = views.join("desktop",view_vic(),true,true,2L)
+  let cc = view_curtain(h,views,c)
+  debug_assert(b.control.load() == 0 && c.control.load() == 1, "taken over")
+  // (each goes round its loop: the other's takes up nothing; the next's takes up its own, then only watches)
+  cc.adopt()
+  debug_assert(cc.mine == 0, "the other holds nothing")
+  cb.adopt()
+  cb.down()
+  debug_assert(h.asked == ["true", "false locked"] && !h.on, "taken away, locked")
+  view_ends(views,b,cb)
+  view_ends(views,c,cc)
+  debug_assert(h.asked == ["true", "false locked"], "nothing more asked")
+}
+
+test "parity(screen-curtain): handed on to a view whose stream fails before it goes round once: its end takes it away, locked" {
+  let views = ScreenViews::new()
+  let h = test_helper()
+  let a = views.join("desktop",view_pat(),true,false,0L)
+  let ca = view_curtain(h,views,a)
+  let _ = ca.set(true)
+  let b = views.join("desktop",view_pat(),true,false,1L)
+  let cb = view_curtain(h,views,b)
+  view_ends(views,a,ca)
+  view_ends(views,b,cb)
+  debug_assert(h.asked == ["true", "false locked"] && !h.on, "taken away, locked")
+}
+
+test "parity(screen-curtain): a view ends while another person's or one only watching is on the screen: not handed on, taken away, locked" {
+  let views = ScreenViews::new()
+  let h = test_helper()
+  let a = views.join("desktop",view_pat(),true,false,0L)
+  let ca = view_curtain(h,views,a)
+  let _ = ca.set(true)
+  let other = views.join("desktop",view_vic(),true,false,1L)
+  debug_assert(other.control.load() == 0, "the other only watches")
+  view_ends(views,a,ca)
+  debug_assert(h.asked == ["true", "false locked"] && !h.on, "taken away, locked")
+  // (a view not holding it hands nothing on)
+  let b = views.join("desktop",view_pat(),true,false,2L)
+  let c2 = views.join("desktop",view_pat(),true,false,3L)
+  let cb = view_curtain(h,views,b)
+  view_ends(views,b,cb)
+  debug_assert(c2.curtain_handed.load() == 0 && h.asked.length() == 2, "nothing handed on, nothing asked")
+}
+
+test "parity(screen-curtain): handed on, then put up again by another meanwhile: the next takes nothing up, its end leaves the other's" {
+  let views = ScreenViews::new()
+  let h = test_helper()
+  let a = views.join("desktop",view_pat(),true,false,0L)
+  let ca = view_curtain(h,views,a)
+  let _ = ca.set(true)
+  let b = views.join("desktop",view_pat(),true,false,1L)
+  let cb = view_curtain(h,views,b)
+  view_ends(views,a,ca)
+  let other = test_curtain(h,views.curtain_holder,views.curtain_serial)
+  let _ = other.set(true)
+  cb.adopt()
+  debug_assert(cb.mine == 0 && views.curtain_holder.load() == other.mine, "not taken up: another's now")
+  view_ends(views,b,cb)
+  debug_assert(h.on && views.curtain_holder.load() == other.mine, "the other's stays up")
+}
+
+test "parity(screen-curtain): the next view of the same device that has no curtain (its helper's hello failed) is no heir: the one that put it up ends, taken away, locked" {
+  let views = ScreenViews::new()
+  let h = test_helper()
+  let a = views.join("desktop",view_pat(),true,false,0L)
+  let ca = view_curtain(h,views,a)
+  let _ = ca.set(true)
+  let b = views.join("desktop",view_pat(),true,false,1L)
+  debug_assert(b.control.load() == 1 && b.curtain_ready.load() == 0, "driving, no curtain")
+  view_ends(views,a,ca)
+  debug_assert(h.asked == ["true", "false locked"] && !h.on && views.curtain_holder.load() == 0, "taken away, locked")
+  debug_assert(b.curtain_handed.load() == 0, "nothing handed on")
+  screen_view_left(views,Some(b),None)
+}
+
+test "parity(screen-curtain): no answer to a put up (not a refusal), read back down: said down, never refused" {
+  let holder = AtomicInt::new(0)
+  let serial = AtomicInt::new(0)
+  let asked : Array[String] = []
+  let c = ScreenCurtain::{holder,serial,taken:fn() -> Int { 0 },downs:AtomicInt::new(0),told:fn() { },mine:0,ask:fn(want : Option[Bool], _lock : Bool, _owner : Int) -> Option[(Bool,String,Bool)] {
+    asked.push(match want { Some(v) => v.to_string(); None => "read" })
+    match want { Some(_) => None; None => Some((false,"",false)) }
+  }}
+  debug_assert(c.set(true) == screen_curtain_state(Some(false)), "said down, no reason")
+  debug_assert(asked == ["true", "read"] && c.mine == 0 && holder.load() == 0, "held by none")
+}
+
+test "parity(screen-curtain): no answer to a put up and none read back: nothing said, never said down as refused" {
+  let holder = AtomicInt::new(0)
+  let serial = AtomicInt::new(0)
+  let asked : Array[String] = []
+  let c = ScreenCurtain::{holder,serial,taken:fn() -> Int { 0 },downs:AtomicInt::new(0),told:fn() { },mine:0,ask:fn(want : Option[Bool], _lock : Bool, _owner : Int) -> Option[(Bool,String,Bool)] {
+    asked.push(match want { Some(v) => v.to_string(); None => "read" })
+    None
+  }}
+  debug_assert(c.set(true) == "", "nothing said")
+  debug_assert(asked == ["true", "read"] && c.mine == 0 && holder.load() == 0, "asked, read back, held by none")
 }
