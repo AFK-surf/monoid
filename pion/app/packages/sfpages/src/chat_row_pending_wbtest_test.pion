@@ -15,7 +15,8 @@ test "a chat whose first message did not go offers its menu, and that menu only 
   let failed = sfbase::ChatItem::{ ..made, session: "new:chat-0001", thread: Option::None, pending: true, unsent: true, offline: Some("Offline") }
   let making = sfbase::ChatItem::{ ..failed, unsent: false, offline: Option::None }
   if !(row_menu_offered(made)) { panic("assertion failed at chat_row_pending_wbtest.mbt:12: expected true") }
-  if row_menu_offered(sfbase::ChatItem::{ ..made, offline: Some("Offline") }) { panic("assertion failed at chat_row_pending_wbtest.mbt:13: expected false") }
+  // (its station not there: a menu still, of what goes without it: chat_row_offline_wbtest)
+  if !(row_menu_offered(sfbase::ChatItem::{ ..made, offline: Some("Offline") })) { panic("assertion failed at chat_row_pending_wbtest.mbt:13: expected true") }
   // (its station never had it: whether that station is reached does not matter)
   if !(row_menu_offered(failed)) { panic("assertion failed at chat_row_pending_wbtest.mbt:15: expected true") }
   if row_menu_offered(making) { panic("assertion failed at chat_row_pending_wbtest.mbt:16: expected false") }

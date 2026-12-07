@@ -247,14 +247,16 @@ pub fn kind_mark_of(icon : String) -> Double {
 // moved to 00_init_order.pion: row_icon
 
 ///|
-/// Whether a row offers its menu (right clicked, held, its 归档 key): a chat its station has, while that station is
-/// there; one asked for here that did not go (its first message unsent, nobody making it now), whatever its station:
-/// archived here alone (chat_menu_items), its station never having had it. One still being made offers none.
+/// Whether a row offers its menu (right clicked, held, its 归档 key): a chat its station has (that station not there:
+/// only what goes without it, chat_menu_items, its 归档 held for the station as the core keeps it; none where it has no
+/// session to be archived by); one asked for here that did not go (its first message unsent, nobody making it now),
+/// whatever its station: archived here alone (chat_menu_items), its station never having had it. One still being made
+/// offers none.
 fn row_menu_offered(item : sfbase::ChatItem) -> Bool {
   if item.pending {
     item.unsent
   } else {
-    item.offline is Option::None
+    item.offline is Option::None || item.session != ""
   }
 }
 
@@ -267,7 +269,8 @@ fn row_menu_offered(item : sfbase::ChatItem) -> Bool {
 /// `here`: a row's of a list made once, its 归档 said where the row was (archive_row's `here`). `asks_rename`: 重命名
 /// asked over the page on every input, where its chat shows no title of a row's to be its field (a board's card);
 /// `archived` done as it is archived from here, before it is (a board's card's: its chat no more beside the board). `goes_on`:
-/// 在其他 station 接着做, with where it moves (chat_handoff_item: the page's, its station not answering).
+/// 在其他 station 接着做, with where it moves (chat_handoff_item: the page's, its station not answering). Its station not
+/// there (`offline`): only what goes without it, that and 归档, which the core holds for the station till it is reached.
 fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : () -> sf::Beside, page? : Array[Option[sf::MenuItem]], here? : Bool, asks_rename? : Bool, archived? : () -> Unit, along? : view::Along, goes_on? : sf::MenuItem) -> Array[Option[sf::MenuItem]] {
   let here = match here { Some(v) => v, None => false }
   let asks_rename = match asks_rename { Some(v) => v, None => false }
@@ -288,6 +291,20 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
       archived()
       archive_row(src, item, here=here)
     }),))
+    return items
+  }
+  // its station not there: what asks it nothing now (gone on with elsewhere, its page's; archived, of it once it is
+  // back: the core holds it till then, its row out of the lists meanwhile; where it has a session to be archived by)
+  if item.offline is Some(_) {
+    if goes_on is Some(g) {
+      items.push(Some(g))
+    }
+    if item.session != "" {
+      items.push(Some(sf::menu_item_of(sf::t("web-main.chat.archive"), icon="archive", fn() {
+        archived()
+        archive_row(src, item, here=here)
+      }),))
+    }
     return items
   }
   // what its dot says, let go from its row without opening it, a row's own (its page reads it, its cards under their

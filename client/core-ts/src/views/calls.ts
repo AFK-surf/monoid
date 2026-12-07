@@ -9,6 +9,7 @@ import type { Call } from "../core/calls.ts";
 import { AGY_FILE_INPUT_NAME, isThreadCommand, makeAgyFileInputName } from "../agy-file-input.ts";
 import * as chatTabs from "../chat-tabs.ts";
 import * as decisions from "../decisions.ts";
+import { FAILED_SHOWN_MS } from "../doing.ts";
 import { CoreError, asCoreError } from "../error.ts";
 import * as looks from "../looks.ts";
 import { t } from "../i18n.ts";
@@ -22,7 +23,7 @@ import { MOVED } from "../station/requests.ts";
 import type { SendTraceHandle } from "../station/send-trace.ts";
 import { arr as arrU, get as getU, hex, isObject, utf8 } from "../util.ts";
 import { keptCode } from "../notice-code.ts";
-import { PENDING_PREFIX, sentAs } from "./local.ts";
+import { PENDING_PREFIX, sentAs, type Change } from "./local.ts";
 import type { Views } from "./views.ts";
 import type { AccountDb } from "../db/account.ts";
 
@@ -78,6 +79,8 @@ export class ViewCalls {
   readonly #resumed = new WeakSet<AccountDb>();
   readonly #views: Views;
   readonly #deliveries = new Map<string, Deferred.Deferred<unknown, CoreError>>();
+  /// The archives held for their stations (local.ts `held`) being asked of them now (`#archiveAgain`), by change id.
+  readonly #archivingNow = new Set<number>();
   readonly #tails = new Map<string, Deferred.Deferred<unknown, CoreError>>();
   readonly #writes = new Map<string, Deferred.Deferred<unknown, CoreError>>();
   readonly #profileModels = new Map<string, ProfileModelsSlot>();
@@ -451,6 +454,38 @@ export class ViewCalls {
       this.#local.outboxState(station, thread, id, null);
       this.#inner.runner.fork(Effect.ignore(this.deliver(station, thread, id, null, true), { log: "Unhandled", message: "message delivered" }));
     }
+    // and the chats archived here while it was not (or before the core last stopped) are archived of it
+    this.#sendHeld(station);
+  }
+
+  /// The archives held for `station` (local.ts `held`) asked of it, each once at a time (`#archivingNow`).
+  #sendHeld(station: string): void {
+    for (const change of this.#local.held(station)) {
+      if (!this.#archivingNow.has(change.id)) this.#inner.runner.fork(Effect.ignore(this.#archiveAgain(change), { log: "Unhandled", message: "chat archived" }));
+    }
+  }
+
+  /// An archive held for its station, asked of it now it is reached (`stationBack`): under way and failed as a call is
+  /// (`doing`), as nobody waits on it. Done: settled as an archive is. Refused: its row back, and why. Not reached again:
+  /// held still.
+  #archiveAgain(change: Change): Effect.Effect<void, CoreError> {
+    const inner = this.#inner;
+    const { id, station, thread, session } = change;
+    return Effect.gen({ self: this }, function* () {
+      const params = thread === null ? { station, session, archived: true } : { station, thread, session, archived: true };
+      const op = yield* request("chat.archive", params);
+      this.#archivingNow.add(id);
+      const doing = inner.doing.start("chat.archive", params, inner.host.nowMs());
+      const r = yield* Effect.result(this.#archiveInOrder(station, thread, session, inner.stations.perform(op, null))).pipe(
+        Effect.ensuring(Effect.sync(() => this.#archivingNow.delete(id))),
+      );
+      if (r._tag === "Failure" && r.failure.status === undefined && unreachedCode(r.failure)) return inner.doing.end(doing);
+      this.#local.changed(id, r._tag === "Success", inner.data.rowsRev(station));
+      if (r._tag === "Success") return inner.doing.end(doing);
+      inner.doing.fail(doing, r.failure.message);
+      yield* Effect.sleep(FAILED_SHOWN_MS); // timer: deadline of a failure shown, as a call's (core.ts)
+      inner.doing.end(doing);
+    });
   }
 
   /// What was on its way when the core last stopped goes on: messages sent and not answered, chats asked for.
@@ -473,6 +508,9 @@ export class ViewCalls {
         if (m.state === "sending" && (m.seq === undefined || m.seq === null)) this.#inner.runner.fork(Effect.ignore(this.deliver(station, thread, String(m.id), null), { log: "Unhandled", message: "message delivered" }));
       }
     }
+    // Its archives held for stations whose links are up already (a database opened after they came up: their
+    // `stationBack` came before it) go now; those of the others as their links come up.
+    for (const station of this.#local.heldStationsFor(db)) if (this.#inner.stations.online(station)) this.#sendHeld(station);
     this.#local.clearOpenedFor(db);
   }
 
@@ -653,8 +691,21 @@ export class ViewCalls {
             return null;
           }
         }
+        // Taken out again before its archive was asked of its station (held: the station not reached): taken back here
+        // alone, the station never told.
+        if (!c.archived && local.unhold(station, thread, session, (id) => self.#archivingNow.has(id))) return null;
         const change = local.changing(station, thread, session, {}, c.archived);
+        // Archived while its station is not reached: held, its row out of the lists meanwhile (across restarts too), and
+        // asked of the station as it is reached again (`stationBack`); so too where asking it now did not reach it.
+        if (c.archived && !inner.stations.online(station)) {
+          local.hold(change);
+          return { waiting: true };
+        }
         const result = yield* Effect.result(self.#archiveInOrder(station, thread, session, handlers.op!(inner, { kind: "op", op }, progress, at, ctx)));
+        if (c.archived && result._tag === "Failure" && result.failure.status === undefined && unreachedCode(result.failure)) {
+          local.hold(change);
+          return { waiting: true };
+        }
         local.changed(change, result._tag === "Success", inner.data.rowsRev(station));
         if (!c.archived && result._tag === "Success") inner.stations.checkRestores(station, { change });
         return yield* settle(result);
