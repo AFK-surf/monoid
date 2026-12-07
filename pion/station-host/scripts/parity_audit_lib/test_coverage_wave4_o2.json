@@ -236,6 +236,7 @@
         {"file": "pion/station-main/packages/station_ops/src/notice_code_test.pion", "test": "valid_code: keys, members and arguments as the declaration says"},
         {"file": "pion/station-main/packages/station_ops/src/notice_code_test.pion", "test": "valid_code: values bounded"},
         {"file": "pion/station-main/packages/station_ops/src/notice_code_test.pion", "test": "valid_code: at most 4 codes deep; notice_words says a code whole whatever its validity"},
+        {"file": "pion/station-main/packages/station_ops/src/notice_code_test.pion", "test": "notice-code parity: unreadable_dir_code produces valid cwdDenied/cwdDeniedMac codes for standalone and desktop app"},
         {"file": "pion/station-main/packages/station_ops/src/notice_bodies_test.pion", "test": "a notice's code and words match Node byte for byte (station/test/notice-bodies.json)"},
         {"file": "pion/station-host/host_sessions/src/notice_code_e2e_parity_test.pion", "test": "parity(notice-code): station notice emission sites preserve valid noticeCode payloads across clear and failure"},
         {"file": "pion/station-host/host_sessions/src/notice_code_e2e_parity_test.pion", "test": "parity(notice-code): entries.notice column upgrade, invalid JSON drop, failed prefix sync, and >4000-unit guard"},
@@ -244,12 +245,13 @@
       "bugs_fixed": [
         "host_sessions/src/turns.pion: verified coded station notices across turn failure and clear_context_in_tx through reader entries output",
         "pion/station-main/packages/station_store/src/store.pion: notice_kept now validates built JSON against station_ops::valid_code so >4000-unit or invalid notice codes are stored as NULL",
-        "pion/station-host/host_sessions/src/failover_state.pion: factored overage_credits_notice in production overage path and verified valid_code + notice_words parity alongside cc_coded."
+        "pion/station-host/host_sessions/src/failover_state.pion: factored overage_credits_notice in production overage path and verified valid_code + notice_words parity alongside cc_coded.",
+        "pion/station-main/packages/station_ops/src/notice_code.pion + host_sessions/src/machine_sessions.pion: added unreadable_dir_code wired into cwdDenied/cwdDeniedMac refusal with real world_args."
       ],
       "missing_assertions": [
-        "station/test/notice-code.test.ts:195,201-209,269-291 (unreadableDirCode, sayCodeOf, reasonOf, and RenewRefused station.quota.signInExpiredSaying wire helper assertions)"
+        "station/test/notice-code.test.ts: sayCodeOf move-notice emission, reasonOf error classification, and RenewRefused station.quota.signInExpiredSaying production wiring"
       ],
-      "notes": "Notice code schema validation, depth/length bounds, byte-for-byte notice-bodies.json parity, all 5 turn failure classifications, clear_context_in_tx, entries.notice column upgrade, invalid JSON drop, failed prefix sync, >4000-unit NULL guard, overageCreditsCode, and ccCoded are verified; unreadableDirCode/sayCodeOf/reasonOf/RenewRefused wire helpers remain partial."
+      "notes": "Schema validation, depth/length bounds, byte-for-byte notice-bodies.json parity, all 5 turn failure classifications, clear_context_in_tx, entries.notice column upgrade/invalid JSON drop/failed prefix sync/>4000-unit NULL guard, overageCreditsCode, ccCoded, and unreadable_dir_code (cwdDenied/cwdDeniedMac) are verified; sayCodeOf/reasonOf/RenewRefused production emission wiring remains partial."
     },
     {
       "ts_file": "station/test/notice-last-bounded.test.ts",
@@ -675,6 +677,10 @@
           "test": "parse_wait_spec_json parses all 5 station_version wait condition kinds and rejects invalid specs"
         },
         {
+          "file": "pion/station-host/host_main/src/updates_test.pion",
+          "test": "override-replace parity: Updates::to_update_to_state holds override, gates on included PR+fix, and honors overrideBaseBuild"
+        },
+        {
           "file": "pion/station-host/tests/e2e/blackbox-http-override-replace.test.ts",
           "test": "blackbox HTTP: OVERRIDE exposes metadata in GET /overview, refuses POST /updates/auto enable, clears restoreAuto, and supports /updates/wait"
         },
@@ -687,12 +693,14 @@
           "test": "parity(override-replace): overrideBaseBuild floor blocks cloud downgrade, disables delta, and reconcile-revert respects forOverride"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/override-replace.test.ts:128-271 (included manifest sha-cached auto-update trigger, station_version list core-8 field order, and removing OVERRIDE clearing autoUpdateWhen while restoring autoUpdate)",
-        "station/test/override-replace.test.ts:273-424 (bin/stillfail replace consecutive replacements preserving baseVersion, handoff failure rollbacks, --revert, --wait missing-arg exit 2, and --until-fix)"
+      "bugs_fixed": [
+        "host_sessions/src/releases_catalog.pion: wired read_release_override_json and format_station_version_list into handle_station_version_mcp so station_version list emits exact 8 core keys first followed by overridden/overrideBase/overrideKind/overrideNote/autoHeld"
       ],
-      "notes": "Wait spec parsing, OVERRIDE file metadata in GET /overview, POST /updates/auto enable refusal & restoreAuto clearing, POST /updates/wait set/clear, overrideBaseBuild downgrade floor & delta suppression in plan_update, and --replace-prepare / --replace-wait / --replace-status / --replace-reconcile-revert CLI flows are verified; included-manifest auto-update E2E and bin/stillfail replace shell wrapper rollback/--revert/--until-fix flows remain partial."
+      "missing_assertions": [
+        "station/test/override-replace.test.ts:128-271 (included manifest sha-cached HTTP fetch, autoWhen object shape parity, and removing OVERRIDE clearing autoUpdateWhen / restoring autoUpdate E2E)",
+        "station/test/override-replace.test.ts:273-424 (POSIX bin/stillfail shell wrapper consecutive replace SIGUSR2 handoff rollback and --revert/--wait exit 2 shell integration)"
+      ],
+      "notes": "Wait spec parsing, OVERRIDE file metadata in GET /overview and station_version list (8 core keys + overridden/autoHeld), POST /updates/auto enable refusal & restoreAuto clearing, POST /updates/wait set/clear, Updates::to_update_to_state override hold + included PR/fix trigger + overrideBaseBuild floor, delta suppression in plan_update, and --replace-prepare/--replace-wait/--replace-status/--replace-reconcile-revert CLI flows are verified; POSIX bin/stillfail shell wrapper SIGUSR2 handoff rollback remains in Node CI."
     },
     {
       "ts_file": "station/test/overview-count-maintained.test.ts",

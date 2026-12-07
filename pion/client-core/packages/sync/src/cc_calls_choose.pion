@@ -142,7 +142,7 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
               None => ()
             }
           }
-          OpEffect::Overview | OpEffect::Connect(_) | OpEffect::Slack => {
+          OpEffect::Overview | OpEffect::OverviewAlso(_) | OpEffect::Connect(_) | OpEffect::Slack => {
             let inline_ov : Option[base_codec::Json] = match present::cj_get(parsed, "overview") {
               Some(ov) => if present::cj_is_obj(ov) && present::cj_get(ov, "connects").is_some() && present::cj_get(ov, "profiles").is_some() { Some(ov) } else { None }
               None =>
@@ -170,6 +170,12 @@ fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_
               self.outbox.tell(CoreEvent::OverlayApplied(canon, "", "slackApp"))
             }
             self.station_overview_again(canon)
+            // (another station the write changed, an account moved there: its overview read again too, as
+            // `afterWrite`'s `also`; one not reached fails nothing of the write)
+            match req.effect {
+              OpEffect::OverviewAlso(also) => if also != canon && also != "" { self.station_overview_again(also) }
+              _ => ()
+            }
           }
           _ => ()
         }

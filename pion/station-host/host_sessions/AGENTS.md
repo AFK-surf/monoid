@@ -17,3 +17,12 @@
   nobody back, and an account with no other to go to still runs what a person says. An account left out for its circuit
   alone stays in every world and summary with `circuit` "open", so a rule spills over on `circuit_open`; a station that
   refuses a connect's chat for its circuits alone stays in that placement with them open, as a full one stays in as full.
+- A connect plugin's external user (`plugin:<id>:<uid>`) is no member, whatever the uid looks like: a chat one began
+  or that is in such a connect's thread gets no person, Git identity, workspace memory or skills, and is shown and
+  allowed only its own threads' tools (`PLUGIN_EXTERNAL_TOOLS`, an allow list: never a deny list), refused both where
+  tools are listed and called and where each is served (`plugin_external.pion`). Its agent is launched with no shell or
+  file tool and no permission skipped (station_drivers `no_local_tools`, the MCP tools allowed named), on Claude Code
+  alone: every other runtime is refused, never started with a shell. Connect plugins run
+  from `plugin_connects.pion` once the connect directory was fenced, never config.json's `connects`, held by the
+  station whose claim the directory keeps; one let go is drained before another starts, and all before a hand-over's
+  turns are settled.

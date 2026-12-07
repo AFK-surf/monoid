@@ -38,6 +38,8 @@ pub struct HandIns {
   pub machines : () -> Map[String,Bool]
   // Process-wide automatic-update holds per incoming `coming` handover id (station/src/replica/handover.ts `#holdIn`).
   pub update_holds : Mutex[Map[String, host_runtime::UpdateHold]]
+  // Station shutdown token propagated to `place_carried` / `unplace_carried` git subprocesses.
+  pub stop : host_runtime::CancelToken
 }
 
 fn HandIns::hold_update(self : HandIns, id : String) -> Unit {
@@ -523,7 +525,7 @@ fn HandIns::put(self : HandIns, id : String, request : base_codec::Json, raw : O
 fn HandIns::place(self : HandIns, w : World, id : String, meta : base_codec::Json, request : base_codec::Json) -> Result[base_codec::Json,String] {
   let carry = jstr(request,"carry")
   if !valid_hash(carry) { return Err(why_in(self.lang,"badRequest",[("detail","not a copy's name")])) }
-  let placed = place_carried(w,self.data,id,carry,strs(jget(meta,"keys")),jget(meta,"runtimeSessions"),jstr(meta,"fromData"))?
+  let placed = place_carried(w,self.data,id,carry,strs(jget(meta,"keys")),jget(meta,"runtimeSessions"),jstr(meta,"fromData"),stop=Some(self.stop))?
   // (the copy placed last, for what the room here has that it no longer names: `handover.prune`)
   match meta { Obj(f) => { let c : Array[(String,base_codec::Json)] = []; for x in f { c.push(x) }; base_codec::json_obj_set(c,"carry",base_codec::json_str(carry)); save_meta(self.data,id,base_codec::json_obj(c))? }; _ => () }
   Ok(placed)
@@ -729,7 +731,7 @@ fn HandIns::drop(self : HandIns, w : World, id : String, meta : base_codec::Json
     },fn(e : sql_db::SqlError) -> String { e.message })
     db.close()
     r?
-    unplace_carried(w,self.data,id)?
+    unplace_carried(w,self.data,id,stop=Some(self.stop))?
     save_meta(self.data,id,with_step(meta,"dropped"))
   }
   let res = run_drop()

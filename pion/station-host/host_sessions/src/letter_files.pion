@@ -131,6 +131,7 @@ fn LetterFilesJob::run(self : LetterFilesJob) -> Unit {
 // session_send with files, on the sessions actor: the chat checked as a letter is, then its files copied off this
 // thread (None: the call is answered when they are), else why not at once.
 fn send_letter_files(db : sql_db::Db, waits : WaitPool, data : String, box : host_runtime::Mailbox[Request], sender : String, to : String, text : String, paths : Array[String], rid : String, done : host_http::Pending, now : Int64 = 0L, caller_ws : String = "", target_ws : Option[String] = None, home_ws : String = "") -> Option[String] {
+  if is_external_plugin_session(db,sender) { return Some(PLUGIN_EXTERNAL_REFUSAL) }
   if sender == to { return Some("use chat_post for your own conversation") }
   if text.trim() == "" { return Some("a letter needs text") }
   let row = match letter_thread(db,sender,to,now=now,caller_ws=caller_ws,target_ws=target_ws,home_ws=home_ws) { Ok(r) => r; Err(e) => return Some(e.message) }

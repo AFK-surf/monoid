@@ -212,6 +212,32 @@ fn Remoting::disk_low(self : Remoting) -> Bool {
   match self.plane { Some(p) => p.host_disk_low(); None => false }
 }
 
+fn merge_host_pressure(plane_pressure : Option[String], watch_pressure : Option[String]) -> Option[String] {
+  match watch_pressure {
+    Some("critical") => Some("critical")
+    Some("high") => match plane_pressure {
+      Some("critical") => Some("critical")
+      _ => Some("high")
+    }
+    Some("normal") => match plane_pressure {
+      Some("high") | Some("critical") => plane_pressure
+      _ => Some("normal")
+    }
+    _ => plane_pressure
+  }
+}
+
 fn Remoting::host_pressure(self : Remoting) -> Option[String] {
-  match self.plane { Some(p) => p.host_pressure(); None => None }
+  let base = match self.plane { Some(p) => p.host_pressure(); None => None }
+  merge_host_pressure(base, self.memory_watch_pressure)
+}
+
+fn Remoting::set_memory_pressure(self : Remoting, pressure : Option[String]) -> Unit {
+  self.memory_watch_pressure = pressure
+  match self.hosts {
+    Some(hosts) => {
+      let _ = hosts.jobs.memory_seen(self.host_pressure(), fn(_ : Result[base_codec::Json, String]) -> Unit { () })
+    }
+    None => ()
+  }
 }

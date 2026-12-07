@@ -708,6 +708,10 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     made("plugins", fn(p, core, here, frame, _stint, _acts) { sfpages::plugins_node(p, core, here, on_back=core.pop, frame=frame) })
     .Setting(.Plugin(id)) =>
     made("plugin/" + id, fn(p, core, here, frame, _stint, _acts) { sfpages::plugin_detail_node(p, core, here, id, on_back=core.pop, frame=frame) })
+    .Setting(.WorkspacePluginView(plugin, view)) =>
+    made("plugin-view/" + plugin + "/" + view, fn(p, core, here, frame, _stint, _acts) {
+      sfpages::plugin_view_page_node(p, src, core, here, plugin, view, on_back=core.pop, frame=frame)
+    })
     .Setting(settings::Route::Vault) => made("vault", fn(p, core, here, frame, _stint, _acts) { sfpages::vault_node(p, core, here, on_back=core.pop, frame=frame) })
     // (by its vault and item: another's another page)
     // (by its vault and item: another's another page)

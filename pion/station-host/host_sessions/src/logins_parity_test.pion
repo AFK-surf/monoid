@@ -146,6 +146,37 @@ test "P1-6 station_version wait reads real app OVERRIDE file and preserves resto
   debug_assert(apply_station_version_wait(fs, None, has_ov, 5000L), "clear with real OVERRIDE")
   let j4 = base_codec::json_obj(fs)
   debug_assert(base_codec::json_get(j4, "autoUpdate") is Some(Bool(false)), "clear with real OVERRIDE keeps autoUpdate=false")
+
+  // station_version list emits exact 8 core keys first, then OVERRIDE fields + autoHeld (cleared when autoWhen set).
+  let _ = station_sys::write_file_atomic(
+    app_dir + "/OVERRIDE",
+    "{\"kind\":\"overlay\",\"baseVersion\":\"0.1.11120\",\"note\":\"testing fix\"}".to_bytes(),
+    mode=384,
+  )
+  let ov_doc = read_release_override_json(app_dir)
+  debug_assert(ov_doc.is_some(), "read_release_override_json parses OVERRIDE")
+  let list_held = format_station_version_list("0.1.11120", base_codec::json_str("0.1.11125"), true, "beta", true, None, ov_doc)
+  let keys_held : Array[String] = match list_held {
+    Obj(entries) => {
+      let ks : Array[String] = []
+      for e in entries { ks.push(e.0) }
+      ks
+    }
+    _ => panic("expected object")
+  }
+  debug_assert(
+    keys_held.length() >= 8 &&
+    keys_held[0] == "version" && keys_held[1] == "latest" && keys_held[2] == "newer" &&
+    keys_held[3] == "channel" && keys_held[4] == "auto" && keys_held[5] == "autoAfter" &&
+    keys_held[6] == "earlier" && keys_held[7] == "state",
+    "station_version list preserves exact 8 core keys first",
+  )
+  debug_assert(base_codec::json_get(list_held, "overridden") is Some(Bool(true)), "overridden=true")
+  debug_assert(field(list_held, "overrideBase") == "0.1.11120" && field(list_held, "overrideKind") == "overlay" && field(list_held, "overrideNote") == "testing fix", "override metadata fields")
+  debug_assert(base_codec::json_get(list_held, "autoHeld") is Some(Bool(true)), "autoHeld=true when no autoWhen")
+  let list_wait = format_station_version_list("0.1.11120", base_codec::json_str("0.1.11125"), true, "beta", false, Some(base_codec::json_arr([base_codec::json_str("#9999")])), ov_doc)
+  debug_assert(base_codec::json_get(list_wait, "autoHeld").is_none(), "autoHeld omitted when autoWhen is set")
+  debug_assert(base_codec::json_get(list_wait, "overridden") is Some(Bool(true)), "overridden stays true with autoWhen")
 }
 
 test "P2-2 exclusive O_CREAT|O_EXCL upload prevents overwrites and P2-3 rejects ambiguous Slack bots" {

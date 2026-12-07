@@ -180,16 +180,20 @@
         {
           "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
           "test": "hub-rig(wave3-pending-existence): deliveries_pending/letter_deliveries_pending index plans, keyset skip over 2000 rows, and 200-idle restart takeUp"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pending_policy_parity_test.pion",
+          "test": "parity(pending-existence): has_any_pending_db uses pending indexes and skips remaining 1999 rows in O(1)"
         }
       ],
       "bugs_fixed": [
-        "pion/station-main/packages/station_store/src/store.pion + host_sessions/src/workspace_tools.pion + turns.pion: added station_store::has_pending_db, passed it directly into returning_sessions_in_with SAVEPOINT snapshot so back_in_workspace_plan excludes orphan deliveries without snapshot tear, and replaced unindexed UNION ALL in turns.pion"
+        "pion/station-main/packages/station_store/src/store.pion + host_sessions/src/workspace_tools.pion + turns.pion: added station_store::has_pending_db, passed it directly into returning_sessions_in_with SAVEPOINT snapshot so back_in_workspace_plan excludes orphan deliveries without snapshot tear, and replaced unindexed UNION ALL in turns.pion",
+        "pion/station-main/packages/station_store/src/store.pion + host_sessions/src/pending_turns.pion: added PENDING_SESSIONS_SQL and O(1) has_any_pending_db (LIMIT 1 index seek wired into pending_batches_read fast-path)"
       ],
       "missing_assertions": [
-        "station/test/pending-existence.test.ts:64-88,104-107 (Store.sessionsWithPending production API & bounded single-session visit count)",
         "station/test/pending-existence.test.ts:178-253 (Hub leftWorkspace/takeUp/goOn orchestration)"
       ],
-      "notes": "Verified HAS_PENDING_MESSAGE_SQL / HAS_PENDING_LETTER_SQL EXPLAIN QUERY PLAN, O(1) stop after 1 row on 2000 rows via sqlite3_stmt_status, zero body-column reads, join semantics, single-snapshot WAL back_in_workspace_with rejoin filtering (running/message/letter only, excluding orphans/offline/other-ws), and sorted unique multi-session pending enumeration."
+      "notes": "Verified HAS_PENDING_MESSAGE_SQL / HAS_PENDING_LETTER_SQL EXPLAIN QUERY PLAN, O(1) stop after 1 row on 2000 rows via sqlite3_stmt_status, zero body-column reads, PENDING_SESSIONS_SQL / has_any_pending_db O(1) probe wired into pending_batches_read fast-path, and single-snapshot WAL back_in_workspace_with rejoin filtering; Hub leftWorkspace/takeUp/goOn orchestration remains partial."
     },
     {
       "ts_file": "station/test/pending-handed-bounded.test.ts",

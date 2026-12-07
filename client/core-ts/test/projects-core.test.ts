@@ -255,6 +255,57 @@ test("chats topic filters by project/unclassified/tag and groups by project in 4
     ]);
     await t.read(uUnread, 8);
     assert.deepEqual(uUnread.value.days, []);
+    assert.equal(uUnread.value.note.empty, true);
+  } finally {
+    t.store.runner.shutdown();
+  }
+});
+
+test("filtered empty chats list stays empty instead of failing when another station is unreachable", async () => {
+  const t = setup({ all: true });
+  try {
+    const stUp = "ws/s1";
+    const stDown = "ws/s2";
+    const now = 1_790_000_000_000;
+    t.set(workspace(), {
+      id: "ws",
+      name: "W",
+      stations: [
+        { id: "s1", name: "S1", online: true },
+        { id: "s2", name: "S2", online: false },
+      ],
+      members: [],
+    });
+    t.set(overview(stUp), { viewer: { email: "a@x.com" }, counts: { running: 0 }, connects: [], slackUsers: [] });
+    t.set({ topic: "chatRows", station: stUp }, [
+      { id: "c1", session: "c1", title: "c1", lastActiveAt: now - 100, mine: false, unread: false, agents: [], project: "alpha", tags: ["bug"] },
+    ]);
+
+    const uUnread = ui();
+    const uMine = ui();
+    const uTag = ui();
+    t.subscribe(1, { topic: "chats", scope: "ws", mine: false, unread: true });
+    t.subscribe(2, { topic: "chats", scope: "ws", mine: true });
+    t.subscribe(3, { topic: "chats", scope: "ws", mine: false, tag: "missing" });
+    await t.readAll([[uUnread, 1], [uMine, 2], [uTag, 3]]);
+
+    t.set({ topic: "link", station: stUp }, { state: "online" });
+    t.set({ topic: "link", station: stDown }, { state: "offline", cause: "unreached" });
+    await t.readAll([[uUnread, 1], [uMine, 2], [uTag, 3]]);
+
+    assert.deepEqual(uUnread.value.days, []);
+    assert.equal(uUnread.value.note.empty, true);
+    assert.equal(uUnread.value.note.reading, false);
+    assert.deepEqual(uUnread.value.note.failing, []);
+    assert.equal(uUnread.value.trouble.text, "无法连接 S2");
+
+    assert.deepEqual(uMine.value.days, []);
+    assert.equal(uMine.value.note.empty, true);
+    assert.deepEqual(uMine.value.note.failing, []);
+
+    assert.deepEqual(uTag.value.days, []);
+    assert.equal(uTag.value.note.empty, true);
+    assert.deepEqual(uTag.value.note.failing, []);
   } finally {
     t.store.runner.shutdown();
   }

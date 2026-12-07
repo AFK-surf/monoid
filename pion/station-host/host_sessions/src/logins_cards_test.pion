@@ -49,3 +49,83 @@ test "login cards waiting on a station gone from every workspace here: closed; t
   debug_assert(gone_login_cards(db, alone).length() == 0, "no stations known: none closed")
   db.close()
 }
+
+test "parity(login-card-sync): login.told exponential backoff, heard immediate retry, Refused non-retry, duplicate-end seq replacement, and 10m ask throttle" {
+  let dir = scratch("login-told-backoff")
+  let l = open_logins(dir)
+  let peer = LoginPeer::{ station: "peer-b", workspace: "w1", session: "s9" }
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str("login.told")),
+    ("login", base_codec::json_str("l1")),
+    ("ended", base_codec::json_bool(true)),
+    ("text", base_codec::json_str("ended")),
+  ])
+  let mut clock = 10000L
+  let now_fn = fn() -> Int64 { clock }
+  let logs : Array[String] = []
+  let log_fn = fn(m : String) -> Unit { logs.push(m) }
+  let mut attempts = 0
+  let mut fails_left = 3
+  let ask_fn = fn(_ws : Option[String], _st : String, _r : base_codec::Json, done : (Result[host_mesh::PeerAnswer, String]) -> Unit, unreached : Option[(String) -> Unit]) -> Unit {
+    attempts = attempts + 1
+    if fails_left > 0 {
+      fails_left = fails_left - 1
+      match unreached { Some(f) => f("not reached"); None => () }
+    } else {
+      done(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)))
+    }
+  }
+  // 1) Initial try fails -> due at clock + 1000ms (LOGIN_TOLD_MS).
+  login_tell_with(l, peer, req, now_fn, ask_fn, log_fn)
+  debug_assert(attempts == 1 && l.owed_delay(clock) == 1000L, "1st try failed, 1s backoff")
+  // Before backoff: tick does nothing.
+  login_owed_tick_with(l, clock + 999L, now_fn, ask_fn, log_fn)
+  debug_assert(attempts == 1, "not before backoff")
+  // At 1000ms: 2nd try fails -> 2s backoff.
+  clock = clock + 1000L
+  login_owed_tick_with(l, clock, now_fn, ask_fn, log_fn)
+  debug_assert(attempts == 2 && l.owed_delay(clock) == 2000L, "2nd try failed, 2s backoff")
+  // Heard from peer before 2s backoff expires -> retried immediately (3rd try fails -> 4s backoff), and on_cards fires once.
+  let mut cards_asked = 0
+  let on_cards = fn(_p : String) -> Unit { cards_asked = cards_asked + 1 }
+  login_heard_with(l, "peer-b", now_fn, ask_fn, log_fn, on_cards)
+  debug_assert(attempts == 3 && l.owed_delay(clock) == 4000L && cards_asked == 1, "heard retries immediately & asks cards once")
+  // Second heard within 10m (LOGIN_ASKED_EVERY_MS) throttles on_cards.
+  login_heard_with(l, "peer-b", now_fn, ask_fn, log_fn, on_cards)
+  debug_assert(cards_asked == 1, "cards ask throttled within 10m")
+  // 4th try succeeds -> owed cleared, delay == -1, no more retries.
+  debug_assert(attempts == 4 && l.owed_delay(clock) == -1L, "4th try succeeded, cleared")
+  clock = clock + 600000L
+  login_owed_tick_with(l, clock, now_fn, ask_fn, log_fn)
+  debug_assert(attempts == 4, "no more tries once taken")
+
+  // 2) Refused by peer (done(Err(...))) is never retried.
+  let mut refused_attempts = 0
+  let ask_refused = fn(_ws : Option[String], _st : String, _r : base_codec::Json, done : (Result[host_mesh::PeerAnswer, String]) -> Unit, _unreached : Option[(String) -> Unit]) -> Unit {
+    refused_attempts = refused_attempts + 1
+    done(Err("no such login of this station's"))
+  }
+  let req2 = base_codec::json_obj([("method", base_codec::json_str("login.told")), ("login", base_codec::json_str("l2")), ("ended", base_codec::json_bool(true))])
+  login_tell_with(l, peer, req2, now_fn, ask_refused, log_fn)
+  debug_assert(refused_attempts == 1 && l.owed_delay(clock) == -1L, "refused cleared immediately")
+  login_heard_with(l, "peer-b", now_fn, ask_refused, log_fn, on_cards)
+  debug_assert(refused_attempts == 1 && cards_asked == 2, "refused never retried; on_cards ran after 10m")
+
+  // 3) Duplicate end replaces seq: stale callback from old seq is ignored.
+  let mut saved_stale : Option[(String) -> Unit] = None
+  let mut dup_attempts = 0
+  let ask_defer = fn(_ws : Option[String], _st : String, _r : base_codec::Json, done : (Result[host_mesh::PeerAnswer, String]) -> Unit, unreached : Option[(String) -> Unit]) -> Unit {
+    dup_attempts = dup_attempts + 1
+    if dup_attempts == 1 {
+      saved_stale = unreached
+    } else {
+      done(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)))
+    }
+  }
+  let req3 = base_codec::json_obj([("method", base_codec::json_str("login.told")), ("login", base_codec::json_str("l3")), ("ended", base_codec::json_bool(true))])
+  login_tell_with(l, peer, req3, now_fn, ask_defer, log_fn)
+  login_tell_with(l, peer, req3, now_fn, ask_defer, log_fn)
+  // Now fire stale unreached from attempt 1 -> must NOT re-arm backoff.
+  match saved_stale { Some(f) => f("stale timeout"); None => panic("expected saved_stale") }
+  debug_assert(dup_attempts == 2 && l.owed_delay(clock) == -1L, "stale seq callback ignored")
+}

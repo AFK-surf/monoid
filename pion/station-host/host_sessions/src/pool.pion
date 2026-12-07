@@ -196,6 +196,7 @@ enum Job {
   ConnectRefused(ConnectRefusedJob)
   JobLogRead(String,Int,String,host_http::Pending)
   AdminJobStat(AdminJobStatJob)
+  AdminListChatsStat(AdminListChatsStatJob)
   ClearEndedUnlink(ClearEndedUnlinkJob)
 }
 
@@ -319,6 +320,7 @@ struct ConnectPostJob {
   is_comma : Bool
   is_group : Bool
   is_weixin : Bool
+  is_plugin : Bool
   session_workspace : String
   channel : String
   reply_ts_opt : Option[String]
@@ -453,7 +455,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(CommaRouterTitle(job)) => job.run()
           Some(CommaCapabilities(job)) => job.run(w)
           Some(MemberPace(job)) => job.run(w)
-          Some(MemberHost(job)) => job.run(w)
+          Some(MemberHost(job)) => job.run(w, s)
           Some(ProfileCreate(job)) => job.run(w)
           Some(MemberMachineProfile(job)) => job.run(w)
           Some(CmftMcp(job)) => job.run(w, s)
@@ -489,6 +491,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
             }
           }
           Some(AdminJobStat(job)) => job.run(w)
+          Some(AdminListChatsStat(job)) => job.run()
           Some(ClearEndedUnlink(job)) => job.run()
         }
         let _ = held.fetch_add(-1)
@@ -614,6 +617,7 @@ fn refuse_wait_job(job : Job) -> Unit {
       }
     }
     AdminJobStat(j) => { let _ = j.done.send(reply(503, "{\"error\":\"station is stopping\"}")) }
+    AdminListChatsStat(j) => { let _ = j.done.send(reply(503, "{\"error\":\"station is stopping\"}")) }
     ClearEndedUnlink(j) => j.refuse()
   }
 }
@@ -638,6 +642,16 @@ fn StationTool::run(self : StationTool, w : World) -> Result[String,String] {
   if self.name == "relays" { return relays_tool(w,self,home,params) }
   if self.name == "station_rescue" { return rescue_tool(w,self,home,params) }
   if self.name == "skill_read" {
+    // (an external user's chat reads no skill, here or on another station: plugin_external.pion)
+    let external = match sql_db::Db::attach(self.data + "/stillfail.db") {
+      Ok(db) => {
+        let x = is_external_plugin_session(db, self.session)
+        db.close()
+        x
+      }
+      Err(_) => true
+    }
+    if external { return Err(PLUGIN_EXTERNAL_REFUSAL) }
     let cloud = disk_json(w,self.data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
     let ws = self.workspace.unwrap_or(home.unwrap_or(""))
     let stations = collect_workspace_stations(self.plane, ws, cloud)

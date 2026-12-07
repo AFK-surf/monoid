@@ -130,6 +130,27 @@ fn StationEvents::apply_sse_thread(
   sql::SqlResult::Ok(1)
 }
 
+/// Whether what a `thread` event says may change the viewer's marks of it (`sync.ts` `said`): a card, a person's words
+/// or an edit among its entries.
+fn said_changes_marks(payload : base_codec::Json) -> Bool {
+  match base_codec::json_get(payload, "entries") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for e in xs {
+        match e {
+          base_codec::Json::Obj(_) => ()
+          _ => continue
+        }
+        let card = match base_codec::json_get(e, "card") { Some(base_codec::Json::Null) | None => false; Some(_) => true }
+        if card || j_opt_str(e, "authorKind") == Some("person") || j_opt_str(e, "kind") == Some("edit") {
+          return true
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
 fn StationEvents::apply_sse_pin(
   self : StationEvents,
   b : sql::Burst,
@@ -512,7 +533,18 @@ fn StationEvents::apply_one_sse_event(
   staged_job_ops : Array[StagedJobOp],
 ) -> sql::SqlResult[Int] {
   if ev_name == "thread" {
-    return self.apply_sse_thread(b, payload, pending_events, newly_dirty)
+    let applied = self.apply_sse_thread(b, payload, pending_events, newly_dirty)
+    // (what was said, as the TypeScript core derives `said` of a `thread`: a card, a person's words or an edit may
+    // change the viewer's marks of the thread, a card clearing its `default_hidden`; read again for it alone)
+    match (applied, j_opt_u64(payload, "id")) {
+      // (`link.own`: only where the viewer's marks are held here)
+      (sql::SqlResult::Ok(_), Some(id)) => if self.shared_viewer.is_some() && said_changes_marks(payload) {
+        self.woke.marks_dirty_gen += 1
+        marks_dirty.push(("said", base_codec::json_obj([("thread", base_codec::json_int(id.to_int()))])))
+      }
+      _ => ()
+    }
+    return applied
   }
   if ev_name == "read" {
     let th = match j_opt_u64(payload, "thread") { Some(v) => v.to_int(); None => return sql::SqlResult::Ok(0) }
@@ -524,6 +556,11 @@ fn StationEvents::apply_one_sse_event(
           Some((rn, un)) => {
             let unread_ev = if un < 0 { 0 } else { un }
             pending_events.push(CoreEvent::ThreadReadChanged(self.station, th, rn, unread_ev))
+            // (read to the middle of it: how much is left unread is read again of its summary once this is written,
+            // `putRead`'s `#markDirty` / `#threadSummary`; read to its end, none is left)
+            if un < 0 && !self.partial_reads.contains(th) {
+              self.partial_reads.push(th)
+            }
           }
           None => ()
         }
@@ -917,6 +954,17 @@ fn StationEvents::write_overview(
         self.last_profiled_overview = Some(next_profiled)
         chg
       }
+      let borrow_changed = if !profiled_changed && self.last_borrow_overview.is_some() {
+        false
+      } else {
+        let next_borrow = project_borrow_overview(value)
+        let chg = match self.last_borrow_overview {
+          Some(prev) => !present::cj_eq(prev, next_borrow)
+          None => true
+        }
+        self.last_borrow_overview = Some(next_borrow)
+        chg
+      }
       let settings_changed = if after.length() > 0 {
         let chg = before.get("settings").is_none() || before.get("settings") != after.get("settings")
         if chg || self.last_settings_overview.is_none() {
@@ -958,6 +1006,7 @@ fn StationEvents::write_overview(
         agent_changed,
         fit_changed: if fit_known { fit_changed } else { true },
         profiled_changed,
+        borrow_changed,
         settings_changed,
         row_changed,
         connects_changed,
@@ -1013,6 +1062,7 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
     self.last_model_overview = Some(project_model_overview(prev_obj))
     self.last_agent_overview = Some(project_agent_overview(prev_obj))
     self.last_profiled_overview = Some(project_overview_profiled(prev_obj))
+    self.last_borrow_overview = Some(project_borrow_overview(prev_obj))
     self.last_settings_overview = Some(project_settings_overview(prev_obj))
     self.last_row_overview = Some(project_row_overview(prev_obj))
     self.last_connects_overview = Some(project_connects_overview(prev_obj))

@@ -300,6 +300,11 @@ fn handle_ask_phone_grant_for_mcp(
     let _ = reply.send(Err("workspace is required"))
     return
   }
+  // (an external user through a plugin's connect is no member: never asked for a member's device)
+  if ascii_lower(requester.trim()).starts_with("plugin:") {
+    let _ = reply.send(Err("a chat begun outside the workspace through a plugin's connect uses no device"))
+    return
+  }
   let target = device.trim()
   let target_lc = ascii_lower(target)
   let req_lc = ascii_lower(requester.trim())

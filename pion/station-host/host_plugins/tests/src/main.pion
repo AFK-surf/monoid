@@ -1,4 +1,5 @@
-// `pionc run pion/station-host/host_plugins/tests` (from the repository's root): a plugin's agent tool over real TLS.
+// `pionc run pion/station-host/host_plugins/tests` (from the repository's root): a plugin's agent tool over real TLS,
+// then a connect plugin's WebSocket (connect.pion).
 // The real `tool_linear_demo` module is installed in a temporary workspace and its tool called through
 // `PluginTools`; the tracker is a TLS server on this machine whose certificate for `api.linear.app` a test CA made
 // here signed. The resolver answers a public address, which `check_resolved` passes as any; the dialer takes that
@@ -179,7 +180,11 @@ fn run(world : World) -> Result[String, String] {
 
 pub fn main(world : World) -> Int {
   let (ok, said) = match run(world) {
-    Ok(a) => (true, ("answer", proto::js(a)))
+    Ok(a) =>
+    match connect_e2e(world) {
+      Ok(c) => (true, ("answer", proto::js(a + "\n" + c)))
+      Err(e) => (false, ("error", proto::js("connect: " + e)))
+    }
     Err(e) => (false, ("error", proto::js(e)))
   }
   io_println(world, proto::json_text(proto::obj([("ok", proto::Json::Bool(ok)), said])))

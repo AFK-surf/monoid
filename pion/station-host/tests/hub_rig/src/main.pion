@@ -279,6 +279,19 @@ pub fn main(w : World) -> Int {
     ("wave7-recent-chat-worker", suite_wave7_recent_chat_worker),
     ("wave7-turn-counts-worker", suite_wave7_turn_counts_worker),
     ("wave7-default-visibility-live", suite_wave7_default_visibility_live),
+    ("wave7-adb-ask-latest-bounded", suite_wave7_adb_ask_latest_bounded),
+    ("wave7-cold-hub-policy", suite_wave7_cold_hub_policy),
+    ("wave7-cold-archive-cancel", suite_wave7_cold_archive_cancel),
+    ("wave8-agent-env-tls-tunnel", suite_wave8_agent_env_tls_tunnel),
+    ("wave8-context-parity", suite_wave8_context_parity),
+    ("wave8-colab-actor-waitpool", suite_wave8_colab_actor_waitpool),
+    ("wave8-codex-model-failover", suite_wave8_codex_model_failover),
+    ("wave8-system-cards-live", suite_wave8_system_cards_live),
+    ("wave8-handover-late-carried", suite_wave8_handover_late_carried),
+    ("wave8-chat-handover-cards", suite_wave8_chat_handover_cards),
+    ("wave8-vault-finish-handover", suite_wave8_vault_finish_handover),
+    ("wave8-reclaim-rebuildable-orphans", suite_wave8_reclaim_rebuildable_orphans),
+    ("wave8-repo-branch-cleanup", suite_wave8_repo_branch_cleanup),
   ]
   let shim_dir = setup_offline_shims(w)
   let mut matched = 0

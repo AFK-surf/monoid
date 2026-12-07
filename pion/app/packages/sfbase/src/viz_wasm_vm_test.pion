@@ -275,6 +275,7 @@ test "a mini-program that put its functions in an imported table is let go of as
     icon_sig: signals::signal(""),
     tree_ver: signals::signal(0),
     wasm_error: signals::signal(""),
+    on_event: Option::None,
   })
   viz_mbui_states_clear()
   viz_vm_must(kept.vm.memory_size() == 0L && !viz_vm_holds(kept.given_tables), "cleared with the stores")

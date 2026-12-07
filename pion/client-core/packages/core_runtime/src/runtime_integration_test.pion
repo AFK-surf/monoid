@@ -1666,3 +1666,32 @@ test "runtime b3b1 r4: looked at by client.focus before its view came, a workspa
   answer_workspace(h, IT_WS2, [IT_ST2])
   runtime_integration_must(linked(sess, IT_WS2, IT_ST2) && sess.autodial_waiting.keys().length() == 0, "the one looked at dialed at once")
 }
+
+/// One message with bytes beside it as the host sends it (`mb_core_send` -> `pion_core_runtime_send`): `blen` of
+/// `bytes`, its pointer given even where it gives none of them (an empty file's, core_pion.c's own as it hands one on).
+fn send_beside(h : Harness, sess : RuntimeSession, json : String, bytes : Bytes, blen : Int) -> Unit {
+  g_session[0] = Some(sess)
+  let b = json.to_bytes()
+  pion_core_runtime_send(bytes_data_ptr(b), b.length().to_int64(), bytes_data_ptr(bytes), blen.to_int64())
+  let _ = b.length() + bytes.length()
+  let _ = h.rt.run_ready()
+}
+
+test "runtime: an empty file's composer.add (bytes beside it, none of them) is taken in, as the TypeScript core takes it" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let station = IT_WS1 + "/" + IT_ST1
+  let add = fn(id : Int, fid : String) {
+    "{\"id\":" + id.to_string() + ",\"call\":\"composer.add\",\"params\":{\"key\":\"" + station + ":c-1\",\"station\":\"" + station +
+    "\",\"files\":[{\"id\":\"" + fid + "\",\"name\":\"" + fid + ".txt\",\"size\":0,\"blob\":{\"hostBytes\":[0,0],\"type\":\"text/plain\"}}]}}"
+  }
+  // (a pointer that is not NULL, none of its bytes given)
+  send_beside(h, sess, add(71, "e1"), "x".to_bytes(), 0)
+  runtime_integration_must(emitted("\"id\":71,\"ok\"") == 1, "an empty file refused: " + emitted_text())
+  // (no bytes at all beside it: refused, its bytes not given)
+  send(h, sess, add(72, "e2"))
+  runtime_integration_must(emitted("\"id\":72,\"ok\"") == 0 && emitted("\"id\":72") == 1, "a file with no bytes taken: " + emitted_text())
+}

@@ -50,8 +50,9 @@ fn handle_command(
   event_subs : Array[DeviceEventsQueue],
   seq : Int64,
   cmd : DeviceCommand,
+  now_ms_override : Option[Int64] = None,
 ) -> Unit {
-  let now_ms = clock_now_ms(w)
+  let now_ms = now_ms_override.unwrap_or(clock_now_ms(w))
   let now_secs = now_ms / 1000L
   match cmd {
     DeviceCommand::SharePhone(conn_fd, phone_key, owner_email, owner_name, workspace, transport_host, transport_port, reply) => {

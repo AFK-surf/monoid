@@ -29,9 +29,16 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
 
 - Validation fails closed: unknown manifest keys, ambiguous URLs, unreadable addresses and malformed modules are
   refusals, never normalised into something else. Report every manifest problem, not only the first.
-- `parse_manifest` reads every schedule protocol (none said is 1), so a registry listing an old plugin still syncs the
-  plugins beside it; whatever runs or verifies a schedule hook refuses another than `SCHED_PROTOCOL` through
-  `sched_protocol_refusal`, never a check of its own.
+- Each extension point has its own API version (`surface_api.pion`, the one table of what a host speaks): Ga
+  `v<major>.<minor>` (a minor only adds), `v<major>alpha<n>`/`beta<n>` taken exactly and only with experiments allowed.
+  `parse_manifest` reads `apiVersions` for its shape alone, never against a host (a newer version or point never stops a
+  registry syncing the plugins beside it); whatever runs or verifies a surface refuses it through `check_surface_api`
+  (schedule hooks through `sched_protocol_refusal`), for that surface alone, never a check of its own. A manifest naming
+  no version is its point's first (`api_default_of`, frozen apart from what hosts speak). Changing a point's wire
+  changes its version and `surface_api_test.pion`'s frozen table in the same change; a host speaks an old major beside
+  a new one until no plugin needs it. A point no host of this build runs speaks nothing (`UnsupportedPoint`).
+- `surface_api.pion` sorts after `json.pion` on purpose: a guest's string literals are laid out by file, so code added
+  in a file before it moves every example module's hash.
 - A change to what a host enforces lands in `plugin_proto` (`net_policy`, `effect_policy`, `wasm_audit`) with
   adversarial tests, and the harness enforces it through the same functions; never a second copy of a rule.
 - A host hands a plugin nothing that `echoes_secret` (results through `withhold_secret_echoes`, every request text
@@ -47,8 +54,11 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   SDK, `plugin_proto`'s guest code (`json.pion` included), an example or the toolchain pin, run
   `scripts/examples.sh --stamp <out>`, commit the manifests and copy `<out>/sched_vn_affinity.wasm` over
   `pion/sched/packages/sched_plugin/testdata/sched_vn_affinity.wasm` and `<out>/tool_linear_demo.wasm` and
-  `<out>/kv_counter.wasm` and `<out>/hook_audit.wasm` into `pion/station-host/host_plugins/testdata/` (the hosts' fixtures, held to the manifests'
-  hashes). Each example's test keeps a copy of its manifest; change both together (the copy keeps a zero hash).
+  `<out>/kv_counter.wasm`, `<out>/hook_audit.wasm` and `<out>/connect_echo_demo.wasm` into `pion/station-host/host_plugins/testdata/` (the hosts' fixtures, held to the manifests'
+  hashes), and write the app's copy of `view_counter_demo` again (`scripts/check-app-fixture.py <out> --write`; `ci.sh` checks it). Each example's test keeps a copy of its manifest; change both together (the copy keeps a zero hash).
+- A view's tree (`UiSetTree`) is an `.mbui` widget's `root` (the app draws it with the mini-programs' renderer), and a
+  view keeps nothing of its own between calls: the host hands its whole state with `OP_UI_INIT` and every `OP_UI_EVENT`
+  (`event.state`), and may begin its instance again between them.
 
 ## Verification
 

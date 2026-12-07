@@ -204,7 +204,7 @@ fn run_held(tools : PluginTools, name : String, args : String, env : CallEnv) ->
     Ok(f) => f
     Err(why) => panic(why)
   }
-  let run = Run::{ tools, ws: WS, id: n.entry.id, m: n.m, cls: proto::OpClass::Tool, op: proto::OP_TOOL_CALL, env, given: [], deadline: (env.clock)() + CALL_DEADLINE_MS, signalled: 0 }
+  let run = Run::{ tools, ws: WS, id: n.entry.id, m: n.m, cls: proto::OpClass::Tool, op: proto::OP_TOOL_CALL, env, given: [], deadline: (env.clock)() + CALL_DEADLINE_MS, signalled: 0, fx: None }
   let inst = match run.start(wasm) {
     Ok(i) => i
     Err(_) => panic("start")

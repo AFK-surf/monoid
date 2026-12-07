@@ -34,6 +34,7 @@ pub enum Route {
   AdbShare(String)
   Plugins
   Plugin(String)
+  WorkspacePluginView(String, String)
   NewProfile(String)
   ProfileAccount(String)
   VaultItems
@@ -93,6 +94,7 @@ pub fn Route::name(self : Route) -> String {
     Route::AdbShare(_) => "AdbShare"
     Route::Plugins => "Plugins"
     Route::Plugin(_) => "Plugin"
+    Route::WorkspacePluginView(_, _) => "WorkspacePluginView"
     Route::NewProfile(_) => "NewProfile"
     Route::ProfileAccount(_) => "ProfileAccount"
     Route::VaultItems => "VaultItems"
@@ -164,6 +166,7 @@ pub fn Route::title(self : Route) -> String {
     Route::AdbShare(_) => "Share device debugging"
     Route::Plugins => "Plugins"
     Route::Plugin(_) => "Plugin"
+    Route::WorkspacePluginView(_, _) => "Plugin view"
     Route::NewProfile(_) => "Add a model account"
     Route::ProfileAccount(_) => "Account across stations"
     Route::VaultItems => "Vault items"
@@ -200,7 +203,7 @@ fn Route::prototype(self : Route) -> SettingsPrototype {
     Route::StationArchiving(_) | Route::StationBackup(_) | Route::StationMove(_) => SettingsPrototype::Form
     Route::Connect(_, id) if id == "" => SettingsPrototype::Form
     Route::MemoryDoc(_, _, _) | Route::KeptChat(_, _) | Route::Changelog | Route::About |
-    Route::Fonts | Route::BarSettings | Route::AdbShare(_) | Route::Permissions | Route::General => SettingsPrototype::Doc
+    Route::Fonts | Route::BarSettings | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::Permissions | Route::General => SettingsPrototype::Doc
     Route::Home | Route::Projects | Route::Security | Route::Vault | Route::Stations | Route::StationsOverview | Route::Hub |
     Route::Station(_) | Route::Profiles(_) | Route::ProfilesOverview | Route::ProfilesManage(_) |
     Route::Profile(_, _) | Route::Connects(_) | Route::Connect(_, _) | Route::Memories | Route::McpServers |
@@ -328,7 +331,7 @@ fn Route::reads(self : Route, ctx : SettingsContext) -> Array[SurfaceEffect] {
       topic("stationMove", [("station", str(station)), ("to", str("")), ("module", str(""))]),
       area_topic("stations", ws),
     ]
-    Route::Fonts | Route::BarSettings | Route::AdbShare(_) | Route::Permissions | Route::General => []
+    Route::Fonts | Route::BarSettings | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::Permissions | Route::General => []
   }
 }
 
@@ -683,6 +686,7 @@ pub fn route_from_params(params : codec::Json) -> Option[Route] {
     "AdbShare" => Some(Route::AdbShare(station))
     "Plugins" => Some(Route::Plugins)
     "Plugin" => Some(Route::Plugin(id))
+    "WorkspacePluginView" => Some(Route::WorkspacePluginView(id, field(params, "view")))
     "NewProfile" => Some(Route::NewProfile(station))
     "ProfileAccount" => Some(Route::ProfileAccount(id))
     "VaultItems" => Some(Route::VaultItems)

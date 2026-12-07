@@ -103,9 +103,13 @@ fn seed_context_usage(rig : HubTestRig, key : String, tid : String, tokens : Dou
     cutoff: 0.0,
     anchor: "",
   }
+  rig_usage_schema(db)
   let res = builders_usage::record_all(db, builders_usage::Schema::new(), [uwrite])
   db.close()
-  rig_assert(res.is_ok(), "seed usage failed for " + id)
+  match res {
+    Ok(_) => ()
+    Err(e) => panic("seed usage failed for " + id + ": " + e)
+  }
 }
 
 fn suite_wave6_context_lower_cap(w : World) -> Unit {

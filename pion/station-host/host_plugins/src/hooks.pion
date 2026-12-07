@@ -276,6 +276,11 @@ pub fn PluginTools::hook(self : PluginTools, ws : String, policy : reg::SafeMode
     if host_runtime::cancelled(env.stop) || (env.clock)() >= deadline {
       break
     }
+    let api = api_refusal(m, "hooks")
+    if api != "" {
+      out.push(HookRan::{ id: entry.id, outcome: "not run " + api })
+      continue
+    }
     let wasm = match load_entry(self.data, rk, entry.id) {
       Ok((_, b)) => b
       Err(why) => {
@@ -298,7 +303,7 @@ pub fn PluginTools::hook(self : PluginTools, ws : String, policy : reg::SafeMode
     if (env.clock)() >= deadline {
       break
     }
-    let run = Run::{ tools: self, ws, id: entry.id, m, cls: proto::OpClass::Hook, op: proto::OP_HOOK_EVENT, env: CallEnv::{ ..env, secret: no_secret }, given: [], deadline, signalled: 0 }
+    let run = Run::{ tools: self, ws, id: entry.id, m, cls: proto::OpClass::Hook, op: proto::OP_HOOK_EVENT, env: CallEnv::{ ..env, secret: no_secret }, given: [], deadline, signalled: 0, fx: None }
     let ran = self.kept(ws, entry.id, entry.wasm_sha256, run.go(wasm, proto::obj([("event", proto::js(e.event)), ("body", e.payload(ws, t))])))
     let outcome = match ran {
       Ran::Trapped(why) => "trap " + why

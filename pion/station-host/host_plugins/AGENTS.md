@@ -72,6 +72,11 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   order across events is kept: a plugin orders them by `atMs`. `chat.created` is a manifest's to name but is not fed
   yet, nor Comma's silent close of a card by a reply, nor what a restart's take-up (`adopt_turn`) or a failover's
   recheck writes to the store directly.
+- A tool, hook, connect or schedule plugin runs only at an API version this station speaks (`api_gate.pion`, asked of
+  the effective manifest before a module is read): one of another is refused for that surface alone, never a trap (a
+  connect of another is not listed to run, so this station never claims it from one that runs it), and `GET /plugins`
+  says why (`apiIssues`); an agent's package none of whose surfaces runs here is not asked, before its module is
+  audited.
 - A hook is dispatched as a tool is called (one reckoning, `load_entry`, its own instance, `Run` of class `Hook`),
   within one deadline for the whole dispatch (past it no further module is read or started), and is given no secret:
   no session's lease stands behind an event. It is told the least that names what happened, never a message or an
@@ -108,3 +113,13 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   hashed whole for that answer.
 - `plugin_install` stays off (`STILLFAIL_PLUGIN_INSTALL_TOOL=1` turns it on) while the apps draw its card only behind
   the experimental `plugins` feature: an agent offered it where nobody turned that on would wait on a card nobody sees.
+- A connect plugin runs on a driver of its own (`connect_driver.pion`): each op in a fresh instance as a tool's call
+  runs, the plugin told its sockets (`wsConns`) and its timers kept by the host, so it holds no state of its own between
+  ops. It dials out only (`ws_link.pion`: the request's checks, a WebSocket's head and frames), never listens; a socket
+  is read on a thread of its own that holds nothing but its handle and writes only its pongs. A driver waits on its
+  inbox until its earliest deadline, never on a timer looking for work, and redials only as the host starts it again
+  after a backoff. What a plugin posts is named by the host (`connect_author`, `connect_thread`), never by the plugin.
+  A connect has no session behind it, so no lease or person's item backs its secret: a socket naming one
+  (`secretRef`) is refused (`connect_secret`) and dialed again at the longest backoff; only a socket with no secret
+  runs. A timer is at least `MIN_TIMER_MS` and fires once a call; one external user posts at most
+  `MAX_EMITS_PER_USER` a minute, all of a connect's users `MAX_EMITS_PER_CONNECT`.

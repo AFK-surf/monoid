@@ -296,6 +296,8 @@ fn handle_auth_failure_ended(
     }
     AuthAwaitCheck => {
       owner.borrow.release_slot(key)
+      // (out of the turns under way while its account is checked: what the station says of them follows)
+      owner.borrow.sync_local_active(owner)
       let lg = owner.failover.last_recheck_gen.get(run.profile).unwrap_or(1L)
       let wt = SuspendedAuthTurn::{ key: key, run: run, error_msg: error_msg, fail_kind: fail_kind, login_gen: lg }
       match owner.failover.auth_recheck_waiters.get(run.profile) {

@@ -184,3 +184,37 @@ test "B6c-2e R2 a second account's mount leaves the first's prefs and vaults as 
   h.reply(profile, 503, "{}")
   ac_must(emitted("\"id\":209,\"ok\"") > 0, "the best-effort profile still settles the sign-in")
 }
+
+test "B10b R2 runtime: a second account signed in on a slot of its own is given this device's push registration (POST /v1/push as it)" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  // (the device's kept records reached through the host, as `start_runtime` wires them)
+  wire_asks_host(sess.core, h.sh, false)
+  ac_complete(h, sess, 41, "st-push", ac_token_b())
+  ac_stage_b(h)
+  let profile = match h.take_fetch(IT_ORIGIN + "/v1/me") {
+    Some(c) => c
+    None => panic("no /v1/me during sign-in")
+  }
+  h.reply(profile, 200, "{\"user\":{}}")
+  // the device's registration as kept, given to u-a alone before
+  let _ = h.rt.run_ready()
+  let asked : Array[String] = []
+  for c in h.held {
+    if !c.taken && c.op == "storage.get" { asked.push(base_codec::json_stringify(c.args)) }
+  }
+  ac_must(asked.join(",").contains("\"push\""), "storage asked: " + asked.join(" | "))
+  let kept = "{\"registration\":{\"kind\":\"fcm\",\"token\":\"tok-1\"},\"with\":[\"u-a\"],\"lang\":null}"
+  reply_storage(h, sync::PUSH_KEY, Some(kept.to_bytes()))
+  let bearers : Array[String] = []
+  while true {
+    match h.take_fetch(IT_ORIGIN + "/v1/push") {
+      Some(c) => {
+        bearers.push(call_header(c, "authorization"))
+        h.reply(c, 200, "{}")
+      }
+      None => break
+    }
+  }
+  ac_must(bearers.contains("Bearer acc-b1"), "u-b given the registration: " + bearers.join(","))
+}

@@ -25,6 +25,9 @@ struct RigFence {
   mut root : String
   /// A second workspace the call acts on (a join's, the one joined) and its `authGen` as asked.
   target : Option[(String, Int)]
+  /// What else must still stand (another account's standing where the call acts for two accounts: a rig's join to a
+  /// workspace of another account signed in here), looked at with the rest at every step.
+  also : () -> Option[protocol::CoreError]
 }
 
 fn ClientCore::rig_fence(self : ClientCore, ws : String) -> RigFence {
@@ -35,6 +38,7 @@ fn ClientCore::rig_fence(self : ClientCore, ws : String) -> RigFence {
     gen: self.auth.workspace_auth_gen(ws),
     root: personal_root_of(self.personal_pinned()),
     target: None,
+    also: fn() -> Option[protocol::CoreError] { None },
   }
 }
 
@@ -81,7 +85,7 @@ fn ClientCore::rig_fence_err(self : ClientCore, f : RigFence) -> Option[protocol
     }
     None => ()
   }
-  None
+  (f.also)()
 }
 
 /// `t("core-misc.params.missing", { field })` as `CoreError.invalid` says it.

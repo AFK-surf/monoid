@@ -158,7 +158,7 @@
     },
     {
       "ts_file": "station/test/codex-model-failover.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station/packages/parse_codex/src/codex_test.pion",
@@ -183,15 +183,17 @@
         {
           "file": "pion/station-host/host_sessions/src/claude_codex_live_parity_test.pion",
           "test": "parity(codex-model-failover): live subprocess codex app-server notification drives codex_handle_notification model_unsupported and compaction"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave8-codex-model-failover): live actor loop model_unsupported failover, per-model isolation, stale check preservation, and converged check negative-cache clearing"
         }
       ],
       "bugs_fixed": [
         "pion/station-host/host_sessions/src/{failover_state,failover,actor,turns}.pion: wired accountKey-keyed model_unsupported negative cache (10m TTL, stale-vs-converged check auto-clear, unified resolve_account_key including Codex auth.json account_id+JWT sub), production on_refresh_models WaitPool CheckAny hook, unlisted custom model strict=false fix, and coded station.notice.modelWhy in finish_with."
       ],
-      "missing_assertions": [
-        "station/test/codex-model-failover.test.ts:131-162: full World-threaded codex_actor app-server main-loop account failover and async WaitPool model-list convergence clearing negative cache"
-      ],
-      "notes": "Codex live subprocess notification -> codex_handle_notification/codex_turn_completed (model_unsupported + contextCompaction), actor_handle_ended_with, and sibling auth.json account_id negative cache covered; World-threaded codex_actor async model-list convergence remains partial."
+      "missing_assertions": [],
+      "notes": "Codex live subprocess notification -> codex_handle_notification/codex_turn_completed (model_unsupported + contextCompaction), actor_handle_ended_with (r2_top_level_parity_test.pion), accountKey negative cache & stale-vs-converged clearing (failover_auth_parity_test.pion), and live actor.pion::run model_unsupported failover + per-model isolation + converged check clearing before 10m TTL (hub-rig wave8-codex-model-failover) all verified."
     },
     {
       "ts_file": "station/test/codex-repair.test.ts",
@@ -314,6 +316,10 @@
         {
           "file": "pion/station-host/host_sessions/src/colab_full_parity_test.pion",
           "test": "parity(colab-service): drain_login_page_urls rejects wrong state and dispatches valid callback into WaitPool LoginFinish"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave8-colab-actor-waitpool): live host_sessions actor loop wakes WaitPool to exchange OAuth code and persist Colab profile"
         }
       ],
       "bugs_fixed": [
@@ -322,9 +328,9 @@
         "host_connects/src/chrome_login_passkeys.pion: passed navigation event callback as heard to chrome_cdp_exchange so Page.frameNavigated/Page.navigatedWithinDocument arriving before WebAuthn command replies are never dropped."
       ],
       "missing_assertions": [
-        "Live host_sessions actor loop waking WaitPool to exchange OAuth code and close login page end-to-end (drain_login_page_urls dispatch and run_interactive_finish_and_settle_with verified in unit tests)"
+        "Closing an open Chrome login page (closedKey) end-to-end when WaitPool finishes OAuth code exchange"
       ],
-      "notes": "Colab OAuth2 PKCE start_login, state-mismatch 400 without abort, submit_code, drain_login_page_urls WaitPool queueing, run_interactive_finish_and_settle_with, 0600 colab-auth.json, refresh-vs-relogin and deleted-file CAS guard, non-ENOENT fail-closed read error, check/quota, existing profile login_profile, CDP nav-before-reply capture, and stillfail-profile-services overview compat verified; live host_sessions actor loop waking WaitPool to exchange OAuth code and close login page remains partial."
+      "notes": "Colab OAuth2 PKCE start_login, state-mismatch 400 without abort, submit_code, drain_login_page_urls WaitPool queueing, run_interactive_finish_and_settle_with, 0600 colab-auth.json, refresh-vs-relogin and deleted-file CAS guard, non-ENOENT fail-closed read error, check/quota, existing profile login_profile, CDP nav-before-reply capture, stillfail-profile-services overview compat, and live host_sessions actor loop waking WaitPool to exchange OAuth code and persist profile (hub-rig wave8-colab-actor-waitpool) verified; closing an open Chrome login page (closedKey) end-to-end remains partial."
     },
     {
       "ts_file": "station/test/compress.test.ts",
@@ -468,7 +474,7 @@
     },
     {
       "ts_file": "station/test/context.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/session_context_test.pion",
@@ -485,13 +491,21 @@
         {
           "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
           "test": "hub-rig(wave6-context-lower-cap): lowering context cap on idle and running over-cap sessions triggers compaction and preserves context_before"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(context-compaction): idle/busy/waiting cap lowering, failed compact frame, live codex compaction, and chat_post login card guard"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave8-context-parity): distinct compact runner spawn, compactions==2 & clear reset, running clear 409, mid-compaction queuing, afresh=false/null/0-threshold, and watch-wait auto-afresh"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/context.test.ts:99-101,109-125: distinct OS runner process spawn (next != session), compactions == 1 counter, queuing messages arriving during compaction (next.prompts.length == 0), and first-time running-turn cap lowering contextBefore == 0"
+      "bugs_fixed": [
+        "host_sessions/src/configure.pion: wired session `afresh` boolean/null validation in parse_peer_change and persistence in apply_session_change so per-session afresh overrides station afreshWhenCold"
       ],
-      "notes": "Context cap bounds validation, Command::Compact, cold-context clearing, and lowering context cap via Settings on idle/running over-cap sessions (auto-/compact trigger and context_before lifecycle) verified in hub_rig; distinct runner process identity and mid-compaction prompt queuing remain partial."
+      "missing_assertions": [],
+      "notes": "Context cap bounds validation, Command::Compact, cold-context clearing, idle/running/waiting cap lowering, distinct compact runner spawn, auto+manual compactions==2 and clear reset, running clear 409 refusal, mid-compaction message queuing with zero steer, per-session afresh=false/null override + afreshAbove=0 unknown-context afresh, and watch-wait auto-afresh preserving running watch job all verified in hub_rig."
     },
     {
       "ts_file": "station/test/control-plane.test.ts",

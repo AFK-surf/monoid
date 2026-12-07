@@ -8,7 +8,8 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { open as openAsync, type FileHandle } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -325,6 +326,116 @@ test("subprocess(builders-search): POSIX FIFO MEMORY.md read and OS /proc/<pid>/
   await proc.next((m) => m.id === 3);
   const fdsAfter = readdirSync(`/proc/${pid}/fd`).length;
   assert.equal(fdsAfter, fdsBefore, `FD count must match strictly: before=${fdsBefore}, after=${fdsAfter}`);
+  assert.equal(await proc.close(), 0);
+});
+
+test("subprocess(builders-search): POSIX FIFO MEMORY.md dual-FD mid-P11 cancel of >8 MiB history search with strict 0 FD leak", {
+  timeout: 20_000,
+  skip: process.platform !== "linux" && "POSIX /proc/<pid>/fd dual-FD barrier runs on Linux",
+}, async (t) => {
+  const bin = resolvePionReader();
+  const root = mkdtempSync(join(tmpdir(), "sf-search-p11-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dbPath = join(root, "stillfail.db");
+  const db = copyTemplateDb(dbPath);
+  db.exec(
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, runtime_session_id, created_at, last_active_at, ws) VALUES " +
+    "('s-chat','ember','s-chat','claude','cc','/w/s-chat','tok-s',NULL,10,10,'W1')," +
+    "('h-a','ember','h-a','claude','cc','/w/h-a','tok-a','ha1',100,100,'WA')," +
+    "('h-b','ember','h-b','claude','cc','/w/h-b','tok-b','hb1',90,90,'WB');" +
+    "INSERT INTO threads(id, surface, channel, thread_ts, title, created_by, created_at) VALUES (1,'ember','ember','s-chat','s-chat','lin@example.com',10);" +
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES (1,'s-chat','ember',10);" +
+    "INSERT INTO runtime_sessions(session_key, id, profile, runtime, at) VALUES " +
+    "('h-a','ha1','cc','claude',100),('h-b','hb1','cc','claude',90);",
+  );
+  db.close();
+
+  const chunkLine = `${JSON.stringify({ type: "assistant", message: { content: "x".repeat(4000) } })}\n`;
+  const bigPad = chunkLine.repeat(2200); // ~8.93 MiB -> 2 x 8 MiB chunks across P11
+  const dirA = join(root, "transcripts", "claude", "-w-h-a");
+  const dirB = join(root, "transcripts", "claude", "-w-h-b");
+  mkdirSync(dirA, { recursive: true });
+  mkdirSync(dirB, { recursive: true });
+  writeFileSync(
+    join(dirA, "ha1.jsonl"),
+    bigPad + `${JSON.stringify({ type: "assistant", timestamp: "2026-11-01T10:00:00Z", message: { content: "alphaonlytoken" } })}\n`,
+  );
+  writeFileSync(
+    join(dirB, "hb1.jsonl"),
+    `${JSON.stringify({ type: "assistant", timestamp: "2026-11-01T10:30:00Z", message: { content: "betafirstchunk" } })}\n` +
+    bigPad +
+    `${JSON.stringify({ type: "assistant", timestamp: "2026-11-01T11:00:00Z", message: { content: "betafirstchunk betaonlytoken overlapcheck" } })}\n`,
+  );
+
+  const wgDir = join(root, "agent", "workspaces", "WG");
+  mkdirSync(wgDir, { recursive: true });
+  const fifoPath = join(wgDir, "MEMORY.md");
+  assert.equal(spawnSync("mkfifo", [fifoPath]).status, 0, "mkfifo WG/MEMORY.md");
+
+  const proc = new JsonLineProc(bin, ["--builder", "search", "--db", dbPath, "--data", root, "--sep", "/"]);
+  t.after(() => proc.close());
+  const pid = proc.proc.pid!;
+  const askerA = { workspace: "WA", home: false, scopes: [] };
+  const askerB = { workspace: "WB", home: false, scopes: [] };
+  const askerGate = { workspace: "WG", home: false, scopes: [] };
+  // >3x kernel pipe buffer invalid-JSON padding forces stdin reader thread to enqueue cancel+fence before FIFO unblocks (0 sleeps).
+  const STDIN_FLUSH_PAD = `!${" ".repeat(1536 << 10)}\n`;
+
+  proc.send({ type: "query", id: 1, query: "warmup", asker: askerA, kinds: ["chat"], limit: 5 });
+  await proc.next((m) => m.id === 1);
+  const fdBase = readdirSync(`/proc/${pid}/fd`).length;
+
+  const openFdTargets = () => {
+    const out: string[] = [];
+    for (const fd of readdirSync(`/proc/${pid}/fd`)) {
+      try { out.push(readlinkSync(`/proc/${pid}/fd/${fd}`)); } catch { /* closed */ }
+    }
+    return out;
+  };
+
+  const qHistA = JSON.stringify({ type: "query", id: 10, query: "alphaonlytoken", asker: askerA, kinds: ["history"] });
+  const qHistB = JSON.stringify({ type: "query", id: 11, query: "betafirstchunk betaonlytoken overlapcheck", asker: askerB, kinds: ["history"] });
+  const qGate = JSON.stringify({ type: "query", id: 13, query: "gateunused", asker: askerGate, kinds: ["chat", "memory"] });
+  const openWriter = openAsync(fifoPath, "w");
+  let gateFh: FileHandle | null = null;
+  try {
+    proc.proc.stdin.write(`${qHistA}\n${qHistB}\n${qGate}\n`);
+    gateFh = await openWriter;
+    const midTargets = openFdTargets();
+    assert.ok(midTargets.some((p) => p.endsWith("ha1.jsonl")), `expected ha1.jsonl open at FIFO barrier: ${JSON.stringify(midTargets)}`);
+    assert.ok(midTargets.some((p) => p.endsWith("hb1.jsonl")), `expected hb1.jsonl open at FIFO barrier: ${JSON.stringify(midTargets)}`);
+    const cancelLine = JSON.stringify({ type: "cancel", id: 10 });
+    const fenceLine = JSON.stringify({ type: "query", id: 14, query: "", asker: askerGate, kinds: ["memory"] });
+    await new Promise<void>((res, rej) => {
+      proc.proc.stdin.write(`${cancelLine}\n${fenceLine}\n${STDIN_FLUSH_PAD}`, (e) => (e ? rej(e) : res()));
+    });
+  } finally {
+    if (gateFh !== null) {
+      await gateFh.close();
+    } else {
+      try { closeSync(openSync(fifoPath, constants.O_RDONLY | constants.O_NONBLOCK)); } catch { /* ignore */ }
+      await openWriter.then((fh) => fh.close()).catch(() => {});
+    }
+  }
+
+  const replies = new Map<number, any>();
+  const order: number[] = [];
+  while (replies.size < 4) {
+    const m = await proc.next((x) => typeof x.id === "number");
+    replies.set(m.id, m);
+    order.push(m.id);
+  }
+  assert.equal(replies.get(13)?.error, undefined, "FIFO gate query finished cleanly");
+  assert.deepEqual(replies.get(14)?.groups, [], "empty fence query finished synchronously");
+  assert.ok(order.indexOf(14) < order.indexOf(10), `expected fence (14) before cancelled (10), got ${JSON.stringify(order)}`);
+  assert.equal(replies.get(10)?.error, "the search took too long");
+  assert.equal(replies.get(11)?.error, undefined);
+  assert.equal(replies.get(11)?.groups?.length, 1);
+  assert.equal(replies.get(11)?.groups[0].kind, "history");
+  assert.ok(replies.get(11)?.groups[0].hits[0].text.includes("betaonlytoken"));
+
+  const fdAfter = readdirSync(`/proc/${pid}/fd`).length;
+  assert.equal(fdAfter, fdBase, `strict 0 FD leak after dual-FD P11 cancel: before=${fdBase}, after=${fdAfter}`);
   assert.equal(await proc.close(), 0);
 });
 

@@ -314,7 +314,7 @@ export function servingIn(overview: J, workspace: string, joined: boolean): J {
 }
 
 /// The models the station can run, each with the runtimes it runs on.
-export function models(overview: J, now: number): J[] {
+export function models(overview: J, now: number, includeAccounts = true): J[] {
   work.models++;
   const on = new Map<string, { runtimes: Set<string>; backs: (number | null)[]; ids: Set<string>; profiles: Map<string, J[]> }>();
   for (const p of profilesOf(overview)) {
@@ -403,7 +403,7 @@ export function models(overview: J, now: number): J[] {
       const offered = [...(profiles.get(r) ?? [])].sort(compareProfiles);
       efforts[r] = commonEfforts(offered, r, m);
       contexts[r] = contextSteps(overview, r, spelled, offered);
-      accounts[r] = profileLines(offered, r, m, null, now);
+      accounts[r] = includeAccounts ? profileLines(offered, r, m, null, now) : [];
     }
     const short = model.shortIfShorter(m);
     return { model: m, name: model.name(m), ...(short !== null ? { shortName: short } : {}), ids: spelled, runtimes: rts, ...makerFamily(m, madeBy(overview, spelled)), efforts, contexts, ...windowOf(overview, spelled), ...defaultsOf(overview, spelled, rts.map((r): [string, J[]] => [r, profiles.get(r) ?? []])), accounts, spent: spent !== null ? spentView(spent, now) : null };
@@ -560,6 +560,38 @@ export function sourced(options: J[], overview: J, stations: J): J[] {
   });
 }
 
+/// Whether `borrowable(stations, here, have, runtime, …)` would offer at least one model: stops on the first model not
+/// already in `have` that another online sharing station could lend, making zero model options.
+export function hasBorrowable(stations: J, here: string, have: J[], runtime: string | null): boolean {
+  const all = stationsOf(stations);
+  const self = all.find((s) => s.station === here);
+  if (self === undefined || self.joined) return false;
+  const taken = new Set(have.map((o) => model.key(str(get(o, "model")) ?? "")));
+  const ownHere = copiesHere(self.overview);
+  const seenRaw = new Set<string>();
+  for (const s of all) {
+    if (s.station === here || !s.online || s.joined || s.unprotected !== self.unprotected || get(s.overview, "sharing") !== true) continue;
+    for (const p of profilesOf(s.overview)) {
+      if (!lent(p, ownHere)) continue;
+      const rts = arr(get(p, "runtimes"));
+      let hasRt = false;
+      for (const r of rts) {
+        if (typeof r === "string" && (runtime === null || r === runtime)) {
+          hasRt = true;
+          break;
+        }
+      }
+      if (!hasRt) continue;
+      for (const m of arr(get(p, "models"))) {
+        if (typeof m !== "string" || seenRaw.has(m)) continue;
+        seenRaw.add(m);
+        if (!taken.has(model.key(m))) return true;
+      }
+    }
+  }
+  return false;
+}
+
 /// The models the workspace's other stations up now offer that `here` does not, each with the profile it would borrow
 /// (`borrow`): one of their own (not a copy they borrow themselves), of `runtime` where only it can run. Stations of
 /// other workspaces this one joined lend nothing, and one joined lends to none (sharing is within a workspace).
@@ -574,9 +606,23 @@ export function borrowable(stations: J, here: string, have: J[], runtime: string
     if (s.station === here || !s.online || s.joined || s.unprotected !== self.unprotected || get(s.overview, "sharing") !== true) continue;
     for (const p of profilesOf(s.overview)) {
       if (!lent(p, ownHere)) continue;
+      const pRts = arr(get(p, "runtimes"));
+      let hasRt = false;
+      for (const r of pRts) {
+        if (typeof r === "string" && (runtime === null || r === runtime)) {
+          hasRt = true;
+          break;
+        }
+      }
+      if (!hasRt) continue;
+      const fresh: string[] = [];
+      for (const m of arr(get(p, "models"))) {
+        if (typeof m === "string" && !taken.has(model.key(m))) fresh.push(m);
+      }
+      if (fresh.length === 0) continue;
       const share = get(p, "share");
-      const planText = present.profilePlanText(p);
-      for (const o of lentModels(s.overview, p, now)) {
+      const planText = typeof get(p, "planText") === "string" ? p.planText : present.profilePlanText(p);
+      for (const o of lentModels(s.overview, p, fresh, now)) {
         if (runtime !== null && !arr(o.runtimes).includes(runtime)) continue;
         const key = model.key(o.model);
         if (taken.has(key)) continue;
@@ -614,20 +660,24 @@ export function borrowable(stations: J, here: string, have: J[], runtime: string
 /// The shares a station has copies of (its overview's profiles' `share.id`): what another station lends it already.
 const copiesHere = (overview: J): Set<string> => new Set(allProfilesOf(overview).flatMap((p) => (typeof get(get(p, "share"), "id") === "string" ? [p.share.id] : [])));
 
-/// The models profile `p` of a station with `overview` would lend (`models` of the overview with it alone), made once
-/// for that overview and profile, the same objects, while the minute of `now` is the one they were made at: every
-/// draft changed in a model control's panel made every model of every profile every other station up could lend again.
-const lentMade = new WeakMap<object, WeakMap<object, { minute: number; lang: string; list: readonly J[] }>>();
-function lentModels(overview: J, p: J, now: number): readonly J[] {
-  const lone = (): J[] => models({ ...overview, profiles: [p] }, now);
+/// The models profile `p` of a station with `overview` would lend (`models` of the overview with it alone, restricted
+/// to the `fresh` spellings not already offered), made once for that overview, profile and fresh subset, while the
+/// minute of `now` is the one they were made at. `includeAccounts` is false since `borrowable` clears `accounts`.
+const lentMade = new WeakMap<object, WeakMap<object, Map<string, { minute: number; lang: string; list: readonly J[] }>>>();
+function lentModels(overview: J, p: J, fresh: string[], now: number): readonly J[] {
+  const lone = (): J[] => models({ ...overview, profiles: [{ ...p, models: fresh }] }, now, false);
   if (!isObject(overview) || !isObject(p)) return lone();
   const minute = Math.floor(now / 60_000);
+  const sig = fresh.join("\u0001");
   let byProfile = lentMade.get(overview);
   if (byProfile === undefined) lentMade.set(overview, (byProfile = new WeakMap()));
-  const was = byProfile.get(p);
+  let byFresh = byProfile.get(p);
+  if (byFresh === undefined) byProfile.set(p, (byFresh = new Map()));
+  const was = byFresh.get(sig);
   if (was !== undefined && was.minute === minute && was.lang === language()) return was.list;
   const list = sharedValue(lone());
-  byProfile.set(p, { minute, lang: language(), list });
+  if (byFresh.size >= 8) byFresh.clear();
+  byFresh.set(sig, { minute, lang: language(), list });
   return list;
 }
 

@@ -189,3 +189,42 @@ test "parity(accounts-config): /parts/ask/config.put validates via validate_conf
   debug_assert(bad_dec.status == 400 && bad_dec.body.contains("unknown field"), "bad automaticDecisions rejected 400: " + bad_dec.body)
   debug_assert(writes[0] == 1, "bad automaticDecisions does not write")
 }
+
+test "parity(load): /admin-api/host reads plane.host_load().cpuBusy.share" {
+  let plane = host_mesh::PlaneInbox::new()
+  // Before any host_load description is published, plane_cpu_busy_share is None -> cpuBusy: null.
+  let before = host_sample_body(1000L, "/tmp", "test-host", "Test CPU", 0.5, [0.5, 0.25, 0.1], base_codec::json_null(), egress=None, cpu_busy=plane_cpu_busy_share(plane.host_load()))
+  debug_assert(base_codec::json_get(before, "cpuBusy") is Some(Null), "cpuBusy is null before plane publishes host_load")
+
+  // Publish host_load with 60s rolling cpuBusy.share = 0.425 -> /admin-api/host reads rounded 0.43.
+  let load = base_codec::json_obj([
+    ("os", base_codec::json_str("linux")),
+    ("cpuBusy", base_codec::json_obj([("share", base_codec::json_num(0.425)), ("seconds", base_codec::json_int(60))])),
+    ("gpus", base_codec::json_arr([base_codec::json_obj([("name", base_codec::json_str("Test GPU"))])])),
+  ])
+  plane.set_host_description(load, false, false, base_codec::json_obj([]), "normal")
+  let got_share = plane_cpu_busy_share(plane.host_load())
+  debug_assert(got_share == Some(0.43), "plane_cpu_busy_share reads rounded cpuBusy.share")
+
+  let cache = host_upkeep::HostSampleCache::new(host_upkeep::GpuSampleCache::new())
+  let egress = host_upkeep::EgressLook::default_cloudflare()
+  let body = host_sample_cached(
+    1000L,
+    fn(job : () -> Unit) -> Unit { job() },
+    fn() -> base_codec::Json {
+      let cur = plane.host_load()
+      host_sample_body(1000L, "/tmp", "test-host", "Test CPU", 0.5, [0.5, 0.25, 0.1], base_codec::json_null(), egress=None, cpu_busy=plane_cpu_busy_share(cur))
+    },
+    fn() -> base_codec::Json { base_codec::json_get(plane.host_load(), "gpus").unwrap_or(base_codec::json_null()) },
+    cache,
+    egress,
+  )
+  match base_codec::json_get(body, "cpuBusy") {
+    Some(Num(v, _)) => debug_assert(v == 0.43, "host_sample_cached returns cpuBusy 0.43, got " + v.to_string())
+    _ => panic("expected numeric cpuBusy in /admin-api/host body")
+  }
+  match base_codec::json_get(body, "gpus") {
+    Some(Arr(gs)) => debug_assert(gs.length() == 1, "host_sample_cached attaches gpus from plane")
+    _ => panic("expected gpus array in /admin-api/host body")
+  }
+}

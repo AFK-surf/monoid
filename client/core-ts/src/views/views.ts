@@ -3331,7 +3331,15 @@ export class Views implements Owner {
       trouble = { text: same ? once : t("core-views.station.troubles", { n: troubles.length }), state: worst, retry: false };
     }
     const glyph = windowed ? looks.glyphOf(states, stations.map((s) => s.address).filter((a) => running.has(a))) : looks.glyph(states, days);
-    const note = looks.listNote(states, windowed ? total > 0 : days.length > 0, loading, unread);
+    const filtered =
+      mine ||
+      watching ||
+      visibility === "hidden" ||
+      filter.unread === true ||
+      filter.project !== undefined ||
+      filter.unclassified === true ||
+      filter.tag !== undefined;
+    const note = looks.listNote(states, windowed ? total > 0 : days.length > 0, loading, unread, filtered);
     const count = Array.isArray(get(ws, "members")) ? ws.members.length : null;
     // (one station still to say: how many are left is not known yet)
     const syncing = checking ? t("core-views.station.syncing") : behind > 0 ? t("core-views.station.syncing_left", { n: behind }) : null;

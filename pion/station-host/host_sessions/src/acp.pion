@@ -108,8 +108,12 @@ fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec :
       return Err("proxied Antigravity process cannot fall back to HTTP MCP")
     }
     self.stage = 2
+    let had_resume = self.session != ""
     let can_resume = run.resumable(input,self.session)
-    if !can_resume { self.session = "" }
+    if !can_resume {
+      if had_resume { self.retried = true }
+      self.session = ""
+    }
     self.loading = self.session != ""
     return self.send(p.io,acp_ask("open",if self.loading { "session/load" } else { "session/new" },acp_opening(spec,run,self.session,self.loading)))
   }
@@ -117,11 +121,17 @@ fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec :
   // (open now: its next turns are prompted on it at once, unless the station's tools are told elsewhere by then)
   p.session = self.session
   p.tools = input.mcp_url
-  let blocks = base_codec::json_arr([base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(run.prompt_text(said)))])])
+  let effective_said = if self.retried && said != "" {
+    let note = acp_resume_lost_from_disk(input.data, input.key, already_has_long=said.contains("This chat is long"))
+    note + "\n\n" + said
+  } else {
+    said
+  }
+  let blocks = base_codec::json_arr([base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(run.prompt_text(effective_said)))])])
   // (the prompt goes by its own id, `prompt:` and a fresh UUID, as acp.ts names it)
   self.prompt_id = "prompt:" + match w { Some(world) => new_id(world); None => fresh_id() }
   p.owner = self.prompt_id
-  p.kept.prompted(self.prompt_id,said,on_live=acp_emit_live(input,run.secrets))
+  p.kept.prompted(self.prompt_id,effective_said,on_live=acp_emit_live(input,run.secrets))
   self.send(p.io,acp_ask(self.prompt_id,"session/prompt",base_codec::json_obj([("sessionId",base_codec::json_str(self.session)),("prompt",blocks)])))?
   p.opening = false
   if self.publish_id && !input.report(Request::RuntimeId(input.key,input.turn,self.session)) { return Err("station stopped") }

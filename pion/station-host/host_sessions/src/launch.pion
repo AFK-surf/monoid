@@ -343,12 +343,15 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let external = if lent.is_some() { lent } else if runtime == "claude" { claude_token(w,profile)? } else { None }
   let cwd = resolve_session_cwd(db,data,row,home)?
   let skey = text_column(row,"key")
-  let opts = station_drivers::OpenOptions::new(skey,profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),env_get(w,"HOME").unwrap_or(""),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) })
+  // (an external user's chat through a plugin's connect runs with no shell or file tool, on Claude Code alone, and is
+  // given no skills: plugin_external.pion)
+  let no_local = is_external_plugin_session(db, skey)
+  let opts = station_drivers::OpenOptions::{ ..station_drivers::OpenOptions::new(skey,profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),env_get(w,"HOME").unwrap_or(""),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) }), no_local_tools: no_local }
   let instructions = launch_instructions(db, data, row, cwd, home, site)?
   let fast = match row.get("fast") { Some(Num(n,_)) => Some(n != 0.0); _ => None }
   // (its workspace's skills, linked where the runtime reads them: none for a session opened in a folder of its own,
   // actor.ts `openOptions`)
-  let skills = launch_workspace_skills(data, row, home)?
+  let skills = if no_local { None } else { launch_workspace_skills(data, row, home)? }
   if instructions != "" && runtime == "claude" {
     let inst_path = station_drivers::claude_instructions_file_path(profile.home, skey, "/")
     let _ = station_sys::mkdir_p(profile.home + "/stillfail")
@@ -358,7 +361,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   }
   let node_exec = match env_get(w, "STILLFAIL_NODE") { Some(p) if p.trim() != "" => p.trim(); _ => "node" }
   let agent_env = agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
-  let agy_proxy_bin = agy_proxy_eligible(w, data, assets, opts.sep, profile, agent_env, opts.text_only, opts.probe)
+  let agy_proxy_bin = agy_proxy_eligible(w, data, assets, opts.sep, profile, agent_env, opts.text_only || opts.no_local_tools, opts.probe)
   let agy_proxy = agy_proxy_bin.is_some()
   let sdk_dir = match runtime {
     "cursor" => find_cursor_sdk(w, data)
@@ -490,7 +493,8 @@ fn launch_workspace_skills(data : String, row : Map[String, base_codec::Json], h
 }
 
 // A session continued from a terminal keeps its original prompt until its context is cleared (actor.ts).
-fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_codec::Json], cwd : String, home : Option[String], site : String) -> Result[String, String] {
+// When `for_continued` is true, builds the full station instructions wrapped in `continued_here(...)` on its first turn.
+fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_codec::Json], cwd : String, home : Option[String], site : String, for_continued~ : Bool = false) -> Result[String, String] {
   let key = text_column(row, "key")
   let channel = if key.starts_with("channel:") {
     db.first("SELECT outbound_mode, system_instructions FROM cloud_channel_sessions WHERE chat_key=? LIMIT 1", [base_codec::json_str(key)]).unwrap_or(None)
@@ -498,7 +502,7 @@ fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_co
   let extra = match channel { Some(r) => text_column(r, "system_instructions").trim(); None => "" }
   let isolated = match channel { Some(r) => text_column(r, "outbound_mode") == "mcp_only"; None => false }
   let project = optional(text_column(row, "cwd"))
-  if !isolated && project.is_some() && !terminal_context_cleared(db, row) { return Ok(extra) }
+  if !for_continued && !isolated && project.is_some() && !terminal_context_cleared(db, row) { return Ok(extra) }
   let own_name = match station_sys::read_file_strict(data + "/mesh/cloud.json") {
     Ok(b) => match base_codec::json_parse(b.to_string()) {
       Ok(c) => { let n = field(c, "name").trim(); if n != "" { n } else { station_sys::hostname() } }
@@ -517,7 +521,8 @@ fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_co
   let person = if comma.is_some() { "" } else { session_person(db, row) }
   // When a session specifies an explicit workspace but the station's home workspace is unknown (`home` is `None`),
   // never fall back to the station's default agent home or leak its MEMORY/machine/person instructions.
-  let (mem_path, memory) = if workspace.is_some() && home.is_none() {
+  // (nor the workspace's memory, a station's or a person's, to an external user's chat: plugin_external.pion)
+  let (mem_path, memory) = if (workspace.is_some() && home.is_none()) || is_external_plugin_session(db, key) {
     ("", "")
   } else {
     let agent = station_sessions::workspace_agent_home_path(agent_root(data)?, workspace, home)?
@@ -538,12 +543,19 @@ fn launch_instructions(db : sql_db::Db, data : String, row : Map[String, base_co
 // Whom a session works for (actor.ts `personOf`): its starter's email, a platform starter's as the station knows it.
 fn session_person(db : sql_db::Db, row : Map[String, base_codec::Json]) -> String {
   let creator = text_column(row, "created_by").trim()
+  // (an external user's chat through a plugin's connect works for no member: plugin_external.pion)
+  if jscase::lower(creator).starts_with("plugin:") || is_external_plugin_session(db, text_column(row, "key")) {
+    return ""
+  }
   let candidate = if !creator.starts_with("slack:") {
     creator
   } else {
     match db.first("SELECT email_lower FROM session_creators WHERE session_key=? LIMIT 1", [sql_db::row_val(row, "key")]) {
-      Ok(Some(r)) => text_column(r, "email_lower").trim()
-      _ => ""
+      Ok(Some(r)) => {
+        let from_db = text_column(r, "email_lower").trim()
+        if from_db != "" { from_db } else { remote_meta_starter_email_cached(creator).unwrap_or("") }
+      }
+      _ => remote_meta_starter_email_cached(creator).unwrap_or("")
     }
   }
   if station_drivers::person_tag(candidate) == "" { "" } else { jscase::lower(candidate) }

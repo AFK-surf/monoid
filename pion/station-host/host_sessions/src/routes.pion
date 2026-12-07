@@ -91,6 +91,10 @@ pub enum Request {
   TellFixed
   // A station-generated notice (e.g. kernel OOM kill) for a remote task, persisted on the sessions single writer.
   RemoteJobNotice(String,String)
+  // Stop a job immediately under critical memory pressure (`host_upkeep` -> sessions actor `admin_stop_job`).
+  StopJobNow(String)
+  // Effective memory pressure update from `host_upkeep` (`Some("high")` while commands are paused, `Some("normal")` once resumed).
+  MemoryPressure(Option[String])
   // Live in-memory running session keys on the actor (\n-joined, used by workspace disk-limit sweep).
   RunningSessions(Channel[String])
   // Evict all idle warm session runners on the actor under memory pressure, returning evicted count.

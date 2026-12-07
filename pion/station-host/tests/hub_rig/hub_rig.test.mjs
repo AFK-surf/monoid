@@ -119,6 +119,8 @@ test("hub-rig(legacy-store-live-retry): live ReadIndexBuilder concurrent cancel,
 test("hub-rig(messages-page-legacy-live): live concurrent latestMessages handover/cancel across legacy edits, letters, and said", () => runSuite("messages-page-legacy-live"));
 test("hub-rig(notice-bounded-live): live concurrent turnNotices multi-chat batch and legacy-edits handover/cancel isolation", () => runSuite("notice-bounded-live"));
 test("hub-rig(wave6-memory-builder): live MemoryProgram missing-binary retry, subprocess spawn, IDLE_MS eviction, and restart", () => runSuite("wave6-memory-builder"));
+test("hub-rig(wave7-cold-hub-policy): ArchiveCadence oversize skip, rebuildable cleanup below threshold, and onlyIfUnarchived race", () => runSuite("wave7-cold-hub-policy"));
+test("hub-rig(wave7-cold-archive-cancel): mid-flight pack_workspace cancel cleans staging temp, unlocks worktrees, and preserves originals", () => runSuite("wave7-cold-archive-cancel"));
 test("hub-rig(wave6-card-posts-live): live multi-threaded ReadIndexBuilder batches chats and chatMarks without manual stepping", () => runSuite("wave6-card-posts-live"));
 test("hub-rig(wave6-reclaim-rebuildable-orphans): archive pack retry/cursor advance, orphan room + worktree prune, and >64 full orphan transcript reclaim", () => runSuite("wave6-reclaim-rebuildable-orphans"));
 test("hub-rig(wave6-reclaim-storage): exact worktree removal preserving sibling, locked worktree preservation, outside-data preservation, and OS flock contention", () => runSuite("wave6-reclaim-storage"));
@@ -135,3 +137,14 @@ test("hub-rig(wave7-archive-marks-async): live ReadIndexBuilder worker auto-retr
 test("hub-rig(wave7-recent-chat-worker): live ReadIndexBuilder worker defers RecentChat under handover & write lock then completes", () => runSuite("wave7-recent-chat-worker"));
 test("hub-rig(wave7-turn-counts-worker): live ReadIndexBuilder worker defers TurnCounts under handover & write lock then counts", () => runSuite("wave7-turn-counts-worker"));
 test("hub-rig(wave7-default-visibility-live): live actor + mock Jev HTTP server unholds auto+tiers and async-hides/surfaces auto-without-tiers", () => runSuite("wave7-default-visibility-live"));
+test("hub-rig(wave7-adb-ask-latest-bounded): live MCP device_use handover LatestThread prep, concurrent dedupe, archived guard, single-chat fast path, and failed prep", () => runSuite("wave7-adb-ask-latest-bounded"));
+test("hub-rig(wave8-agent-env-tls-tunnel): end-to-end config.json -> profile_http_request TLS tunnel POST 201 + header/body and GET 204", () => runSuite("wave8-agent-env-tls-tunnel"));
+test("hub-rig(wave8-context-parity): distinct compact runner spawn, compactions==2 & clear reset, running clear 409, mid-compaction queuing, afresh=false/null/0-threshold, and watch-wait auto-afresh", () => runSuite("wave8-context-parity"));
+test("hub-rig(wave8-colab-actor-waitpool): live host_sessions actor loop wakes WaitPool to exchange OAuth code and persist Colab profile", () => runSuite("wave8-colab-actor-waitpool"));
+test("hub-rig(wave8-codex-model-failover): live actor loop model_unsupported failover, per-model isolation, stale check preservation, and converged check negative-cache clearing", () => runSuite("wave8-codex-model-failover"));
+test("hub-rig(wave8-system-cards-live): live 5-kind system cards expiry through DevicesService/PasswordsService/VaultDoor + LOST_SAVE startup expiry", () => runSuite("wave8-system-cards-live"));
+test("hub-rig(wave8-handover-late-carried): live Request::Serving preserves <24h saves while expecting carried then late carried + RecheckSystemCards settles LOST_SAVE", () => runSuite("wave8-handover-late-carried"));
+test("hub-rig(wave8-chat-handover-cards): live Request::Moved settles stranded cards before waking chat while preserving kept cards and other chats", () => runSuite("wave8-chat-handover-cards"));
+test("hub-rig(wave8-vault-finish-handover): live VaultDoor::carry_handover + finish_handover seals carried saves in bounded order", () => runSuite("wave8-vault-finish-handover"));
+test("hub-rig(wave8-reclaim-rebuildable-orphans): clean_idle cap/memo/cancel, sessions_live index, 24h orphan cadence, and relieve_low_disk_full 30m cooldown/isolation", () => runSuite("wave8-reclaim-rebuildable-orphans"));
+test("hub-rig(wave8-repo-branch-cleanup): bundle failure rollback, 31d/29d expiry, D120 partial clone gc, relieve_repos pre-reclaim bundling & nested namespace cleanup", () => runSuite("wave8-repo-branch-cleanup"));

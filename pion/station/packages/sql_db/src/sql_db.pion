@@ -533,6 +533,10 @@ pub fn Db::autocommit(self : Db) -> Bool {
   self.raw.autocommit()
 }
 
+pub fn Db::total_changes(self : Db) -> Int64 {
+  self.raw.total_changes()
+}
+
 pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
   self.changed = self.changed + 1
   self.invalidate_schema_cache_if_needed(sql)

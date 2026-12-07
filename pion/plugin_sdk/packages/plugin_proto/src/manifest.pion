@@ -70,18 +70,19 @@ pub struct SchedContrib {
 
 /// Why a host that runs schedule hooks must not load `m` (`None`: it may): a module built for another schedule
 /// protocol than `SCHED_PROTOCOL`. Every host that runs or verifies a hook asks this; `parse_manifest` does not, so a
-/// registry still reads an old entry.
+/// registry still reads an old entry. It is `check_surface_api` at `sched` (`surface_api.pion`), said as it always was.
 pub fn sched_protocol_refusal(m : Manifest) -> Option[Issue] {
   match m.contributes.sched {
-    Some(s) =>
-    if s.protocol == SCHED_PROTOCOL {
-      None
-    } else {
+    Some(_) =>
+    match check_point_api(m, "sched", true) {
+      ApiCompat::Compatible(_) => None
+      _ =>
       Some(Issue::{
         path: "contributes.sched.protocol",
         code: "unsupported",
-        message: "schedule protocol " + s.protocol.to_string() + " is not this host's (" + SCHED_PROTOCOL.to_string() +
-        ": a batch a call; a manifest that names none is 1); rebuild the plugin with the current plugin_sdk and say `\"protocol\": " +
+        message: "schedule API " + api_version_text(api_version_of(m, "sched")) + " is not this host's (" +
+        api_supports_text(api_supports_of("sched")) +
+        ": a batch a call; a manifest that names none is v1.0); rebuild the plugin with the current plugin_sdk and say `\"protocol\": " +
         SCHED_PROTOCOL.to_string() + "`",
       })
     }
@@ -167,6 +168,9 @@ pub struct Manifest {
   pub contributes : Contributes
   pub capabilities : Capabilities
   pub limits : Limits
+  /// What `apiVersions` says: each point's version the plugin was built for, as spelled (`surface_api.pion`); a point
+  /// it names none for is `api_default_of`, and `sched` is `contributes.sched.protocol` (`v<n>.0`) where only that says it.
+  pub api_versions : Map[String, String]
 }
 
 struct V {
@@ -577,7 +581,7 @@ fn parse_wasm(v : V, j : Json) -> WasmRef {
   WasmRef::{ file, sha256: sha, profile }
 }
 
-fn parse_contributes(v : V, j : Json) -> Contributes {
+fn parse_contributes(v : V, j : Json, sched_said : Option[Int64]) -> Contributes {
   let path = "contributes"
   let empty = Contributes::{ sched: None, views: [], tools: [], connect: None, hook_events: [], provider: None }
   if !check_keys(v, j, path, ["sched", "views", "tools", "connect", "hooks", "provider"]) {
@@ -607,13 +611,18 @@ fn parse_contributes(v : V, j : Json) -> Contributes {
           if n < 1L {
             v.add("contributes.sched.protocol", "invalid", "must be a protocol number, 1 or more")
           }
+          match sched_said {
+            Some(x) if x != n =>
+            v.add("apiVersions.sched", "conflict", "says major " + x.to_string() + " where `contributes.sched.protocol` says " + n.to_string() + "; they are one value")
+            _ => ()
+          }
           n
         }
         Some(_) => {
           v.add("contributes.sched.protocol", "type", "must be an integer")
           0L
         }
-        None => 1L
+        None => sched_said.unwrap_or(1L)
       }
       sched = Some(SchedContrib::{ filter, score, protocol })
     }
@@ -745,6 +754,49 @@ fn parse_contributes(v : V, j : Json) -> Contributes {
     v.add("contributes", "missing", "contribute at least one of sched, views, tools, connect, hooks, provider")
   }
   c
+}
+
+// `apiVersions`: an object of point names (`is_api_point_name`) and versions as spelled (`parse_api_version`),
+// `MAX_API_VERSIONS` at most. A version is never held against what this build speaks here (`surface_api.pion`).
+fn parse_api_versions(v : V, j : Option[Json]) -> Map[String, String] {
+  let out : Map[String, String] = Map([])
+  let fields = match j {
+    None => return out
+    Some(Json::Obj(fs)) => fs
+    Some(_) => {
+      v.add("apiVersions", "type", "must be an object of extension points and versions")
+      return out
+    }
+  }
+  for f in capped(v, fields, "apiVersions", MAX_API_VERSIONS) {
+    let p = "apiVersions." + f.0
+    if !is_api_point_name(f.0) {
+      v.add(p, "invalid", "must name an extension point (`tools`, `views.sidebar_applet`, …)")
+      continue
+    }
+    match f.1 {
+      Json::Str(t) =>
+      if parse_api_version(t).is_none() {
+        v.add(p, "invalid", "must be a version: `v1.0`, `v1alpha1` or `v1beta1`")
+      } else {
+        out.set(f.0, t)
+      }
+      _ => v.add(p, "type", "must be a version string")
+    }
+  }
+  out
+}
+
+// The major `apiVersions.sched` says (None: it says none).
+fn sched_major(said : Map[String, String]) -> Option[Int64] {
+  match said.get("sched") {
+    Some(t) =>
+    match parse_api_version(t) {
+      Some(x) => Some(x.major)
+      None => None
+    }
+    None => None
+  }
 }
 
 fn is_valid_kind(s : String) -> Bool {
@@ -1012,7 +1064,7 @@ pub fn parse_manifest(text : String) -> Result[Manifest, Array[Issue]] {
 pub fn parse_manifest_json(j : Json) -> Result[Manifest, Array[Issue]] {
   let v = V::{ issues: [] }
   let top = [
-    "schema", "id", "version", "name", "summary", "abi", "wasm", "contributes", "capabilities", "limits",
+    "schema", "id", "version", "name", "summary", "abi", "wasm", "contributes", "capabilities", "limits", "apiVersions",
   ]
   if !check_keys(v, j, "", top) {
     return Err(v.issues)
@@ -1049,8 +1101,9 @@ pub fn parse_manifest_json(j : Json) -> Result[Manifest, Array[Issue]] {
       WasmRef::{ file: "", sha256: "", profile: "" }
     }
   }
+  let api_versions = parse_api_versions(v, jget(j, "apiVersions"))
   let contributes = match jget(j, "contributes") {
-    Some(c) => parse_contributes(v, c)
+    Some(c) => parse_contributes(v, c, sched_major(api_versions))
     None => {
       v.add("contributes", "missing", "required")
       Contributes::{ sched: None, views: [], tools: [], connect: None, hook_events: [], provider: None }
@@ -1083,5 +1136,5 @@ pub fn parse_manifest_json(j : Json) -> Result[Manifest, Array[Issue]] {
   if v.issues.length() > 0 {
     return Err(v.issues)
   }
-  Ok(Manifest::{ id, version, name, summary, wasm, contributes, capabilities, limits })
+  Ok(Manifest::{ id, version, name, summary, wasm, contributes, capabilities, limits, api_versions })
 }

@@ -1,0 +1,198 @@
+import "host_runtime"
+import "station_sys"
+
+fn cold_policy_tmp(tag : String) -> String {
+  let base = station_sys::tmpdir() + "/sf-cold-pol-" + tag + "-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(base), "mkdir_p " + base)
+  real(base).unwrap_or(base)
+}
+
+fn cold_policy_rm_rf(path : String) -> Unit {
+  match station_sys::read_dir(path) {
+    Some(names) => {
+      for name in names {
+        let child = path + "/" + name
+        match lstat_fields(child) {
+          Some(f) if f[0] == "dir" => cold_policy_rm_rf(child)
+          _ => { let _ = station_sys::unlink(child) }
+        }
+      }
+      let _ = station_sys::rmdir(path)
+    }
+    None => { let _ = station_sys::unlink(path) }
+  }
+}
+
+test "parity(cold-hub): incomplete walk skips compression when freed == 0 and re-measures when freed > 0" {
+  let root = cold_policy_tmp("incomplete")
+  let t = host_runtime::CancelToken::new()
+  let retries : Map[String, BusyRetryEntry] = Map::new()
+
+  // Case 1: incomplete walk with freed == 0 -> skip compression, pack transcript, write cold.
+  let room1 = root + "/sessions/s-inc0"
+  let ws1 = room1 + "/workspace"
+  debug_assert(station_sys::mkdir_p(ws1), "mkdir ws1")
+  let _ = fs_write_atomic_bytes(ws1 + "/keep.txt", "keep".to_bytes())
+  let mut pack_calls = 0
+  let mut hist_calls = 0
+  let mut remeasure_calls = 0
+  let r1 = pack_archived_room_with(
+    t, retries, "s-inc0", 1000L, 2000L, 604800000L, 65536L, room1, ws1, false,
+    fn() { Ok(ColdPackMeasure::{ bytes: 100L, freed: 0L, complete: false }) },
+    fn() { remeasure_calls += 1; Ok(ColdReMeasure::{ bytes: 100L, complete: true }) },
+    fn() { pack_calls += 1; Ok(()) },
+    fn() { hist_calls += 1; Ok(()) },
+  )
+  debug_assert(r1.is_ok(), "incomplete freed==0 succeeds")
+  debug_assert(pack_calls == 0 && remeasure_calls == 0 && hist_calls == 1, "freed==0 skips re-measure & tar pack, still packs history")
+  debug_assert(stat(room1 + "/cold").kind == 2, "cold written on incomplete freed==0")
+
+  // Case 2: incomplete walk with freed > 0 and secondary re-measure fits limit -> compresses!
+  let room2 = root + "/sessions/s-inc-fit"
+  let ws2 = room2 + "/workspace"
+  debug_assert(station_sys::mkdir_p(ws2), "mkdir ws2")
+  let r2 = pack_archived_room_with(
+    t, retries, "s-inc-fit", 1000L, 2000L, 604800000L, 32768L, room2, ws2, false,
+    fn() { Ok(ColdPackMeasure::{ bytes: 8192L, freed: 120000L, complete: false }) },
+    fn() { remeasure_calls += 1; Ok(ColdReMeasure::{ bytes: 4096L, complete: true }) },
+    fn() { pack_calls += 1; Ok(()) },
+    fn() { hist_calls += 1; Ok(()) },
+  )
+  debug_assert(r2.is_ok(), "incomplete freed>0 fitting limit succeeds")
+  debug_assert(remeasure_calls == 1 && pack_calls == 1 && hist_calls == 2, "secondary re-measure allowed compression")
+  debug_assert(stat(room2 + "/cold").kind == 2, "cold written")
+
+  // Case 3: incomplete walk with freed > 0 and secondary re-measure still > limit -> skips compression, writes cold!
+  let room3 = root + "/sessions/s-inc-big"
+  let ws3 = room3 + "/workspace"
+  debug_assert(station_sys::mkdir_p(ws3), "mkdir ws3")
+  let r3 = pack_archived_room_with(
+    t, retries, "s-inc-big", 1000L, 2000L, 604800000L, 2048L, room3, ws3, false,
+    fn() { Ok(ColdPackMeasure::{ bytes: 1024L, freed: 127000L, complete: false }) },
+    fn() { remeasure_calls += 1; Ok(ColdReMeasure::{ bytes: 65536L, complete: true }) },
+    fn() { pack_calls += 1; Ok(()) },
+    fn() { hist_calls += 1; Ok(()) },
+  )
+  debug_assert(r3.is_ok(), "incomplete freed>0 oversize succeeds")
+  debug_assert(remeasure_calls == 2 && pack_calls == 1 && hist_calls == 3, "secondary re-measure skipped tar pack")
+  debug_assert(stat(room3 + "/cold").kind == 2, "cold written")
+
+  cold_policy_rm_rf(root)
+}
+
+test "parity(cold-hub): multi-attempt locked-workspace busy backoff, expiry margin, non-lock failure, and growth past limit" {
+  let root = cold_policy_tmp("busy")
+  let t = host_runtime::CancelToken::new()
+  let day = 86400000L
+  let archived_at = 1000000L
+  let archived_ms = 7L * day
+
+  // 1. Busy backoff progression across WORKSPACE_BUSY_BACKOFF_MS until exhaustion marks cold unpacked.
+  let cad = ArchiveCadence::new(0L)
+  let room1 = root + "/sessions/s-busy"
+  let ws1 = room1 + "/workspace"
+  debug_assert(station_sys::mkdir_p(ws1), "mkdir ws1")
+  let mut now = archived_at
+  let mut tries = 0
+  let mut hist = 0
+  for i in 0..<WORKSPACE_BUSY_BACKOFF_MS.length() {
+    let wait = WORKSPACE_BUSY_BACKOFF_MS[i]
+    debug_assert(!cad.busy_retry_waiting("s-busy", now), "ready before attempt " + i.to_string())
+    let res = pack_archived_room_with(
+      t, cad.busy_retries, "s-busy", archived_at, now, archived_ms, 65536L, room1, ws1, false,
+      fn() { Ok(ColdPackMeasure::{ bytes: 100L, freed: 0L, complete: true }) },
+      fn() { Ok(ColdReMeasure::{ bytes: 100L, complete: true }) },
+      fn() { tries += 1; Err("busy: cannot retire the workspace") },
+      fn() { hist += 1; Ok(()) },
+    )
+    debug_assert(res.is_ok(), "busy attempt returns Ok")
+    debug_assert(stat(room1 + "/cold").kind == 0, "no cold mark while waits remain")
+    debug_assert(cad.busy_retry_waiting("s-busy", now + wait - 1L), "still waiting 1ms before backoff end")
+    now += wait
+    debug_assert(!cad.busy_retry_waiting("s-busy", now), "ready once backoff elapses")
+  }
+  // Final attempt after all waits spent -> marks cold unpacked!
+  let final_res = pack_archived_room_with(
+    t, cad.busy_retries, "s-busy", archived_at, now, archived_ms, 65536L, room1, ws1, false,
+    fn() { Ok(ColdPackMeasure::{ bytes: 100L, freed: 0L, complete: true }) },
+    fn() { Ok(ColdReMeasure::{ bytes: 100L, complete: true }) },
+    fn() { tries += 1; Err("busy: cannot retire the workspace") },
+    fn() { hist += 1; Ok(()) },
+  )
+  debug_assert(final_res.is_ok(), "final busy attempt succeeds")
+  debug_assert(tries == WORKSPACE_BUSY_BACKOFF_MS.length() + 1 && hist == WORKSPACE_BUSY_BACKOFF_MS.length() + 1, "all backoff attempts + transcripts ran")
+  debug_assert(stat(room1 + "/cold").kind == 2, "exhausted busy waits mark cold unpacked")
+  debug_assert(!cad.busy_retry_waiting("s-busy", now), "retry entry cleared once marked cold")
+
+  // 2. Near expiry margin (within BUSY_RETRY_EXPIRY_MARGIN_MS of archived_at + 7d) -> marks cold unpacked at once!
+  let room2 = root + "/sessions/s-margin"
+  let ws2 = room2 + "/workspace"
+  debug_assert(station_sys::mkdir_p(ws2), "mkdir ws2")
+  let near_expiry = archived_at + archived_ms - WORKSPACE_BUSY_BACKOFF_MS[0] - BUSY_RETRY_EXPIRY_MARGIN_MS + 1L
+  let r_margin = pack_archived_room_with(
+    t, cad.busy_retries, "s-margin", archived_at, near_expiry, archived_ms, 65536L, room2, ws2, false,
+    fn() { Ok(ColdPackMeasure::{ bytes: 100L, freed: 0L, complete: true }) },
+    fn() { Ok(ColdReMeasure::{ bytes: 100L, complete: true }) },
+    fn() { Err("busy: cannot retire the workspace") },
+    fn() { Ok(()) },
+  )
+  debug_assert(r_margin.is_ok() && stat(room2 + "/cold").kind == 2, "near-expiry busy workspace marked cold at once")
+
+  // 3. Non-lock error (e.g. ENOSPC) -> marks cold unpacked at once, packs transcripts!
+  let room3 = root + "/sessions/s-enospc"
+  let ws3 = room3 + "/workspace"
+  debug_assert(station_sys::mkdir_p(ws3), "mkdir ws3")
+  let r_enospc = pack_archived_room_with(
+    t, cad.busy_retries, "s-enospc", archived_at, archived_at, archived_ms, 65536L, room3, ws3, false,
+    fn() { Ok(ColdPackMeasure::{ bytes: 100L, freed: 0L, complete: true }) },
+    fn() { Ok(ColdReMeasure::{ bytes: 100L, complete: true }) },
+    fn() { Err("ENOSPC: no space left on device") },
+    fn() { Ok(()) },
+  )
+  debug_assert(r_enospc.is_ok() && stat(room3 + "/cold").kind == 2, "non-lock failure marks cold unpacked at once")
+
+  // 4. Workspace that waited on a lock and then grew past max_bytes -> marks cold and forgets wait!
+  let room4 = root + "/sessions/s-grew"
+  let ws4 = room4 + "/workspace"
+  debug_assert(station_sys::mkdir_p(ws4), "mkdir ws4")
+  let _ = pack_archived_room_with(
+    t, cad.busy_retries, "s-grew", archived_at, archived_at, archived_ms, 32768L, room4, ws4, false,
+    fn() { Ok(ColdPackMeasure::{ bytes: 100L, freed: 0L, complete: true }) },
+    fn() { Ok(ColdReMeasure::{ bytes: 100L, complete: true }) },
+    fn() { Err("busy: cannot retire the workspace") },
+    fn() { Ok(()) },
+  )
+  debug_assert(cad.busy_retry_waiting("s-grew", archived_at + 1L), "waiting after first busy")
+  let mut grew_pack = 0
+  let r_grew = pack_archived_room_with(
+    t, cad.busy_retries, "s-grew", archived_at, archived_at + 1L, archived_ms, 32768L, room4, ws4, false,
+    fn() { Ok(ColdPackMeasure::{ bytes: 65536L, freed: 0L, complete: true }) },
+    fn() { Ok(ColdReMeasure::{ bytes: 65536L, complete: true }) },
+    fn() { grew_pack += 1; Ok(()) },
+    fn() { Ok(()) },
+  )
+  debug_assert(r_grew.is_ok() && grew_pack == 0 && stat(room4 + "/cold").kind == 2, "grown workspace marked cold without packing")
+  debug_assert(!cad.busy_retry_waiting("s-grew", archived_at + 1L), "busy wait forgotten once marked cold")
+
+  // 5. forget_busy_retry clears wait on unarchive.
+  let room5 = root + "/sessions/s-unarch"
+  let ws5 = room5 + "/workspace"
+  debug_assert(station_sys::mkdir_p(ws5), "mkdir ws5")
+  let _ = pack_archived_room_with(
+    t, cad.busy_retries, "s-unarch", archived_at, archived_at, archived_ms, 65536L, room5, ws5, false,
+    fn() { Ok(ColdPackMeasure::{ bytes: 100L, freed: 0L, complete: true }) },
+    fn() { Ok(ColdReMeasure::{ bytes: 100L, complete: true }) },
+    fn() { Err("busy: cannot retire the workspace") },
+    fn() { Ok(()) },
+  )
+  debug_assert(cad.busy_retry_waiting("s-unarch", archived_at + 1L), "waiting before unarchive")
+  cad.forget_busy_retry("s-unarch")
+  debug_assert(!cad.busy_retry_waiting("s-unarch", archived_at + 1L), "wait forgotten on unarchive")
+
+  // 6. rename_retrying_status distinguishes exhausted transient busy (rc==1) from permanent error (rc==-1).
+  let rc_busy = rename_retrying_status("/a", "/b", [1, 1], fn(_a : String, _b : String) { 1 }, fn(_ms : Int) { true })
+  let rc_perm = rename_retrying_status("/a", "/b", [1, 1], fn(_a : String, _b : String) { -1 }, fn(_ms : Int) { true })
+  debug_assert(rc_busy == 1 && rc_perm == -1, "rename_retrying_status separates busy(1) from permanent(-1)")
+
+  cold_policy_rm_rf(root)
+}

@@ -289,11 +289,16 @@ fn report_crash_pending() -> Unit {
     return
   }
   let mask = host_tell("crash_pending", "", "", 0, 0)
+  // (each with the host's sanitized detail where it has one: Windows' exception, module offsets and frames)
   if (mask & 1) != 0 {
-    core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("native_crash")), ("message", codec::Json::String("detected_on_launch"))])))
+    let detail = host_detail("native_crash")
+    let msg = if detail != "" { detail } else { "detected_on_launch" }
+    core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("native_crash")), ("message", codec::Json::String(msg))])))
   }
   if (mask & 2) != 0 {
-    core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("watchdog_hang")), ("message", codec::Json::String("detected_on_launch"))])))
+    let detail = host_detail("watchdog_hang")
+    let msg = if detail != "" { detail } else { "detected_on_launch" }
+    core::call("client.error", params=codec::Json::Object(collections::ordered_map_from_array([("source", codec::Json::String("watchdog_hang")), ("message", codec::Json::String(msg))])))
   }
   if (mask & 4) != 0 {
     let detail = host_detail("memory_runaway")

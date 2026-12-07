@@ -347,10 +347,26 @@ pub fn answer_offer(plan : OfferPlan) -> Answer {
   }
 }
 
-/// A pulled module is kept only if some entry of `reg` names it and it passes `entry_module` for every entry that
-/// names it (its manifest, hash, size and `audit_wasm`): a module hashing right but broken never replaces a working
-/// one. An entry's approval is not asked here: one needing approval again still syncs, and is refused as it loads.
-pub fn verify_blob_for(reg : PluginRegistry, sha : String, bytes : Bytes) -> Result[Unit, String] {
+/// Whether `e` stands in `local` as it is (its id, version, manifest, module, size, tier and grants; turning it on or
+/// off and the head's signature aside).
+pub fn entry_unchanged(local : PluginRegistry, e : InstalledPlugin) -> Bool {
+  match find_entry(local, e.id) {
+    Some(x) =>
+    x.version == e.version && x.manifest_sha256 == e.manifest_sha256 && x.manifest_json == e.manifest_json &&
+    x.wasm_sha256 == e.wasm_sha256 &&
+    x.wasm_size == e.wasm_size && proto::tier_rank(x.tier) == proto::tier_rank(e.tier) && x.granted_caps == e.granted_caps
+    None => false
+  }
+}
+
+/// A pulled module is kept only if some entry of `reg` names it and it hashes to its name. `strict` (a member's own
+/// install here): each entry naming it that is new or changed against `local` (`entry_unchanged`) also passes
+/// `entry_module` (its manifest, size and `audit_wasm`), so a module hashing right but broken is never installed. Any
+/// other entry (a copy synced from another station, or one standing here as it was) is held to its size alone: an
+/// entry this station cannot read (a newer manifest, a newer import) never stops the registry syncing or a member
+/// changing the plugins beside it, and is `Invalid` here as it loads (`verify_install` is strict). An entry's approval
+/// is not asked here: one needing approval again still syncs, and is refused as it loads.
+pub fn verify_blob_for(reg : PluginRegistry, sha : String, bytes : Bytes, strict~ : Bool = true, local~ : Option[PluginRegistry] = None) -> Result[Unit, String] {
   if crypto::sha256_hex(bytes) != sha {
     return Err("module " + sha + " came with other bytes")
   }
@@ -358,7 +374,15 @@ pub fn verify_blob_for(reg : PluginRegistry, sha : String, bytes : Bytes) -> Res
   for e in reg.entries {
     if e.wasm_sha256 == sha {
       named = true
-      let _ = entry_module(reg.workspace, e, bytes)?
+      let stands = match local {
+        Some(l) => entry_unchanged(l, e)
+        None => false
+      }
+      if strict && !stands {
+        let _ = entry_module(reg.workspace, e, bytes)?
+      } else if bytes.length() > MAX_WASM_BYTES || bytes.length().to_int64() != e.wasm_size {
+        return Err(e.id + ": the module is not wasm_size bytes, or larger than 4 MiB")
+      }
     }
   }
   if named {
@@ -369,11 +393,11 @@ pub fn verify_blob_for(reg : PluginRegistry, sha : String, bytes : Bytes) -> Res
 }
 
 /// Takes the planned copy once every module it names is here (read back by `blob`), whole, with its hash and
-/// size; nothing of it counts before.
-pub fn commit_offer(plan : OfferPlan, blob : (String) -> Option[Bytes]) -> Result[PluginRegistry, String] {
+/// size (`verify_blob_for`, `strict` and `local` as there); nothing of it counts before.
+pub fn commit_offer(plan : OfferPlan, blob : (String) -> Option[Bytes], strict~ : Bool = true, local~ : Option[PluginRegistry] = None) -> Result[PluginRegistry, String] {
   for b in referenced_blobs(plan.registry) {
     match blob(b.0) {
-      Some(bytes) => verify_blob_for(plan.registry, b.0, bytes)?
+      Some(bytes) => verify_blob_for(plan.registry, b.0, bytes, strict~, local~)?
       None => return Err("module " + b.0 + " is not here")
     }
   }

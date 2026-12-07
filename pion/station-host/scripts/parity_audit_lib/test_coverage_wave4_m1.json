@@ -63,9 +63,9 @@
         "host_sessions/src/{runner,actor,failover}.pion: wired rate_limit classification in result_failure -> actor.pion Ended (after owner.stopping check) -> failover.pion::switch_on_failure/apply_account_switch (same SQLite write tx for runtime_sessions + sessions update with rollback on abort, O(1) runtime_session_source lookup)"
       ],
       "missing_assertions": [
-        "Claude subagent transcript file carrying across accounts on RuntimeId (deferred to follow-up PR)"
+        "Non-blocking WaitPool Claude subagent transcript carrying across accounts (reusing locate::Finder, carrying only background subagents stopped with the old process, and reporting backgroundStopped in the new prompt)"
       ],
-      "notes": "Live World/Scope actor.pion::run Ended -> switch_on_failure across 513 runtime_sessions rows verified in hub-rig(actor-afresh-source), alongside SQLite transaction atomicity/rollback and <=2 row observer bounds; Claude subagent transcript carrying remains partial."
+      "notes": "Live World/Scope actor.pion::run Ended -> switch_on_failure across 513 runtime_sessions rows verified in hub-rig(actor-afresh-source), alongside SQLite transaction atomicity/rollback and <=2 row observer bounds; non-blocking WaitPool Claude subagent transcript carrying remains partial."
     },
     {
       "ts_file": "station/test/actor-card-state-reader.test.ts",
@@ -146,7 +146,7 @@
     },
     {
       "ts_file": "station/test/agent-env.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/agent_env_parity_test.pion",
@@ -171,13 +171,15 @@
         {
           "file": "pion/station-host/host_sessions/src/agent_env_parity_test.pion",
           "test": "parity(agent-env): https_url_host_port and no_proxy_matches enforce loopback and NO_PROXY rules"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave8-agent-env-tls-tunnel): end-to-end config.json -> profile_http_request TLS tunnel POST 201 + header/body and GET 204"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/agent-env.test.ts:132-186: end-to-end config.json -> profile_http_request TLS tunnel POST (201 + headers/body + 204 empty response; live loopback CONNECT with Basic auth, ExplicitDirect loopback bypass, and plain HTTP are covered in host_connects/tests profile_proxy_e2e.pion)"
-      ],
-      "notes": "Live PUT /agent-env RBAC/validation, keep_local NO_PROXY loopback exclusion, STILLFAIL_MESH_FRONT + runtime secret scrubbing, https_url_host_port/no_proxy_matches, and live loopback CONNECT proxy (host_connects/tests: PASS agent_env_connect_proxy_e2e) verified; full config.json -> profile_http_request TLS tunnel 201/204 remains partial."
+      "missing_assertions": [],
+      "notes": "Live PUT /agent-env RBAC/validation, keep_local NO_PROXY loopback exclusion, STILLFAIL_MESH_FRONT + runtime secret scrubbing, https_url_host_port/no_proxy_matches, live loopback CONNECT proxy with Basic auth and ExplicitDirect bypass (host_connects/tests), and end-to-end config.json -> profile_http_request TLS tunnel POST 201 + header/body & GET 204 (hub-rig wave8-agent-env-tls-tunnel) all verified."
     },
     {
       "ts_file": "station/test/agent-home-presets-main-thread.test.ts",

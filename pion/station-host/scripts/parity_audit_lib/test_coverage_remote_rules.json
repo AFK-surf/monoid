@@ -237,7 +237,7 @@
   },
   {
     "ts_file": "station/test/remote-username-resilience.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/remote_username_resilience_test.pion",
@@ -262,6 +262,14 @@
       {
         "file": "pion/station-host/host_sessions/src/remote_username_resilience_test.pion",
         "test": "remote-username-resilience parity: cross-call REMOTE_META_CACHES and RemoteMetaLookupJob cover userEmail, userOf, and channelName"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_username_resilience_callers_test.pion",
+        "test": "remote-username-resilience parity: cc_send_one routes remote connect through userOf + remote_connect_post with job.stop cancel"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/remote_username_resilience_callers_test.pion",
+        "test": "remote-username-resilience parity: production WaitPool remote_meta_warm_inbound + session_person + miss TTL + HUB_PEER + merge_host_pressure"
       }
     ],
     "bugs_fixed": [
@@ -269,12 +277,12 @@
       "pion/station-host/host_sessions/src/pending_turns.pion: InputBatch::add_delivery now formats person from=\"<author>\" fallback and agent from=\"<author>\" bot attributes without failing delivery on unresolved names",
       "Wired off-actor WaitPool async userName plane lookup (Job::RemoteMetaLookup + remote_meta_prepare_choices + thread-safe cache) into pending_turns.pion and actor.pion without blocking the sessions actor or negatively caching PeerGone",
       "host_sessions/src/remote_meta.pion: verified route_ws == want_ws before checking REMOTE_META_CACHES so cross-workspace cache hits cannot occur",
-      "host_sessions/src/remote_meta.pion: generalized cross-call REMOTE_META_CACHES get/put/checked in remote_connect_meta_lookup_with to all 4 ops (userName, userEmail, userOf case-insensitive, channelName) without negative caching"
+      "host_sessions/src/remote_meta.pion: generalized cross-call REMOTE_META_CACHES get/put/checked in remote_connect_meta_lookup_with to all 4 ops (userName, userEmail, userOf case-insensitive, channelName) without negative caching on PeerGone, added 5-minute STARTER_EMAIL_MISS_TTL_MS on Ok(null), and routed HUB_PEER connects through hub_surface_call",
+      "host_sessions/src/cc.pion: routed remote-connect CC dispatch through remote_connect_meta_lookup(..., \"userOf\", ...) and remote_connect_post with job.stop cancel propagation (never falling back to local config.json Feishu/Slack, and recording station stopping for remaining targets on cancel)",
+      "host_sessions/src/{remote_meta,connects_live,launch}.pion: wired off-actor WaitPool remote_meta_warm_inbound (userEmail with 5m null-miss TTL) into handle_connect_inbound and cached remote userEmail fallback into session_person"
     ],
-    "missing_assertions": [
-      "production WaitPool RemoteMetaLookupJob callers for userEmail/userOf/channelName (cross-call REMOTE_META_CACHES cache and userName WaitPool caller closed; station/test/remote-username-resilience.test.ts:55-100)"
-    ],
-    "notes": "Off-actor WaitPool async userName lookup and cross-call REMOTE_META_CACHES caching across all 4 ops (userName, userEmail, userOf, channelName) with NameBook pre-check, PeerGone non-negative caching, flaky null channelName recovery, and route generation invalidation are covered; production WaitPool callers for userEmail/userOf/channelName remain partial."
+    "missing_assertions": [],
+    "notes": "Promoted to ported_new: remote metadata ops (userName, userEmail, userOf, channelName) are wired through remote_meta.pion + WaitPool + REMOTE_META_CACHES with NameBook pre-check, PeerGone non-negative caching, 5m STARTER_EMAIL_MISS_TTL_MS on Ok(null), HUB_PEER hub_surface_call routing, route generation invalidation, and remote CC dispatch via remote_connect_post with job.stop cancel propagation."
   },
   {
     "ts_file": "station/test/remote-windows-paths.test.ts",

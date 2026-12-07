@@ -45,9 +45,10 @@ fn mpb6_pad5(i : Int) -> String {
 }
 
 fn mpb6_repo_needs_of(db : sql_db::Db, key : String) -> Array[String] {
+  let lang = Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
   let chats = match chat_items(
-    db, "ws1", "ws1", "st-b", "", ("", ""), Map::new(), Map::new(),
-    fn(p : String) -> String { "own:" + p }, fn(_k : String) -> String { "" },
+    "/tmp", db, lang, "st-a", "ws1", "ws1", "st-b", "", ("", ""), Map::new(), [], [], [], Map::new(), Map::new(), Map::new(), [],
+    fn(_k : String) -> String { "" },
   ) {
     Ok(xs) => xs
     Err(e) => panic("chat_items failed: " + e)
@@ -59,7 +60,7 @@ fn mpb6_repo_needs_of(db : sql_db::Db, key : String) -> Array[String] {
       Arr(ns) => {
         for n in ns {
           match n {
-            Str(s) if s.starts_with("repo:") => out.push(s)
+            Str(s) if s.starts_with("repos ") => out.push(s.slice(6, s.length()))
             _ => ()
           }
         }
@@ -210,9 +211,10 @@ test "move-plan-bounded parity: first-page empty-cursor vm_steps stays O(1) acro
         total_vm += vm_steps
       }),
     )
+    let lang = Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
     let chats = match chat_items(
-      db, "ws1", "ws1", "st-b", "", ("", ""), Map::new(), Map::new(),
-      fn(p : String) -> String { "own:" + p }, fn(_k : String) -> String { "" },
+      "/tmp", db, lang, "st-a", "ws1", "ws1", "st-b", "", ("", ""), Map::new(), [], [], [], Map::new(), Map::new(), Map::new(), [],
+      fn(_k : String) -> String { "" },
     ) {
       Ok(xs) => xs
       Err(e) => panic(e)
@@ -273,9 +275,10 @@ test "move-plan-bounded parity: combined multi-module plan items preserve worksp
   )
 
   let by_prof : Map[String, Array[String]] = Map::new()
+  let lang_en = Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
   let chats = match chat_items(
-    db, "ws1", "ws1", "st-b", "", ("", ""), Map::new(), by_prof,
-    fn(p : String) -> String { "share:sh-" + p }, fn(_k : String) -> String { "" },
+    dir, db, lang_en, "st-a", "ws1", "ws1", "st-b", "", ("", ""), Map::new(), [], [], [], by_prof, Map::new(), Map::new(), [],
+    fn(_k : String) -> String { "" },
   ) {
     Ok(xs) => xs
     Err(e) => panic(e)
@@ -361,18 +364,22 @@ test "move-plan-bounded parity: full 7-module combined golden plan dump and boun
   )
 
   let profiles : Array[base_codec::Json] = [
-    base_codec::json_obj([("id", base_codec::json_str("cc")), ("runtime", base_codec::json_str("claude")), ("share", base_codec::json_str("sh-cc"))]),
-    base_codec::json_obj([("id", base_codec::json_str("bor")), ("runtime", base_codec::json_str("claude")), ("share", base_codec::json_str("sh-b"))]),
+    base_codec::json_obj([("id", base_codec::json_str("cc")), ("runtime", base_codec::json_str("claude")), ("share", base_codec::json_obj([("id", base_codec::json_str("sh-cc"))]))]),
+    base_codec::json_obj([("id", base_codec::json_str("bor")), ("runtime", base_codec::json_str("claude")), ("share", base_codec::json_obj([("id", base_codec::json_str("sh-b"))]))]),
     base_codec::json_obj([("id", base_codec::json_str("mine")), ("runtime", base_codec::json_str("codex")), ("machine", base_codec::json_bool(true))]),
     base_codec::json_obj([("id", base_codec::json_str("solo")), ("runtime", base_codec::json_str("claude"))]),
   ]
   let lang = Words::{ lang: station_ops::lang_of(Some("zh")), product: station_ops::stillfail_product() }
   let used : Array[String] = []
   let chats_by_prof : Map[String, Array[String]] = Map::new()
-  let acct_of = fn(pid : String) -> String {
-    if !used.contains(pid) { used.push(pid) }
-    match profile_in(profiles, pid) { Some(p) => account_item_of(p, pid, "st-a"); None => "own:" + pid + "@st-a" }
-  }
+  let chats_by_conn : Map[String, Array[String]] = Map::new()
+  let primary_by_sess : Map[String, String] = Map::new()
+  let discovered_repos : Array[(String, String, String)] = []
+  let connects_cfg = [
+    base_codec::json_obj([("id", base_codec::json_str("cl")), ("name", base_codec::json_str("cl")), ("kind", base_codec::json_str("slack")), ("routed", base_codec::json_bool(true))]),
+    base_codec::json_obj([("id", base_codec::json_str("gpt")), ("name", base_codec::json_str("gpt")), ("kind", base_codec::json_str("slack")), ("routed", base_codec::json_bool(true))]),
+    base_codec::json_obj([("id", base_codec::json_str("team")), ("name", base_codec::json_str("team")), ("kind", base_codec::json_str("slack")), ("routed", base_codec::json_bool(false))]),
+  ]
 
   let mut stmt_count = 0
   let mut scans = 0
@@ -380,19 +387,16 @@ test "move-plan-bounded parity: full 7-module combined golden plan dump and boun
     stmt_count += 1
     if sql.starts_with("EXPLAIN ") { return }
   }))
-  let chats = match chat_items(db, "ws1", "ws1", "st-b", "", ("", ""), Map::new(), chats_by_prof, acct_of, fn(_ : String) -> String { "" }) {
+  let chats = match chat_items(
+    dir, db, lang, "st-a", "ws1", "ws1", "st-b", "", ("", ""), Map::new(), profiles, connects_cfg, used, chats_by_prof, chats_by_conn, primary_by_sess, discovered_repos, fn(_ : String) -> String { "" },
+  ) {
     Ok(xs) => xs
     Err(e) => panic(e)
   }
   let empty_lent = LentLog::{ path: "", bases: Map::new(), items: Map::new(), intents: Map::new(), before: "" }
   let accounts = account_items(lang, "st-a", "st-b", profiles, used, empty_lent, Map::new(), chats_by_prof, fn(s : String) -> String { s })
-  let connects_cfg = [
-    base_codec::json_obj([("id", base_codec::json_str("cl")), ("name", base_codec::json_str("cl")), ("kind", base_codec::json_str("slack")), ("routed", base_codec::json_bool(true))]),
-    base_codec::json_obj([("id", base_codec::json_str("gpt")), ("name", base_codec::json_str("gpt")), ("kind", base_codec::json_str("slack")), ("routed", base_codec::json_bool(true))]),
-    base_codec::json_obj([("id", base_codec::json_str("team")), ("name", base_codec::json_str("team")), ("kind", base_codec::json_str("slack")), ("routed", base_codec::json_bool(false))]),
-  ]
-  let connects = match connect_items_of(db, "st-a", "ws1", "ws1", "st-b", base_codec::json_null(), connects_cfg) { Ok(xs) => xs; Err(e) => panic(e) }
-  let jobs = match job_items(dir, db, "ws1", "ws1", "st-b") { Ok(xs) => xs; Err(e) => panic(e) }
+  let connects = match connect_items_of(db, "st-a", "ws1", "ws1", "st-b", base_codec::json_null(), connects_cfg, chats_by_connect=chats_by_conn) { Ok(xs) => xs; Err(e) => panic(e) }
+  let jobs = match job_items(dir, db, "ws1", "ws1", "st-b", primary_by_session=primary_by_sess) { Ok(xs) => xs; Err(e) => panic(e) }
   let vaults = match vault_items(dir, db, "ws1") { Ok(xs) => xs; Err(e) => panic(e) }
   let cfg = base_codec::json_obj([("askToName", base_codec::json_bool(true)), ("autoArchiveKeep", base_codec::json_int(7))])
   let settings = setting_items(dir, lang, cfg, Map::new(), "")

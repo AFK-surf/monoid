@@ -73,6 +73,9 @@ struct AdbState {
   mut pair_host : Option[AdbPairHost]
   mut lend_host : Option[AdbLendHost]
   mut manual_offer : Option[AdbOffer]
+  /// Why the lending the app's switch made ended where it did not end by a press (the station refused it or is from
+  /// before lending, its time ran out: `Lend.#problem` after `#stop(why)`), said until the next lending or a press.
+  mut problem : Option[String]
   grant_offers : Map[String, AdbOffer]
   mut on : Bool
   mut switched : Bool
@@ -128,6 +131,7 @@ fn AdbState::new() -> AdbState {
     pair_host: None,
     lend_host: None,
     manual_offer: None,
+    problem: None,
     grant_offers: Map::new(),
     on: false,
     switched: false,

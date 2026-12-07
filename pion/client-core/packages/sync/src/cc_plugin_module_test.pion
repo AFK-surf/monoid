@@ -476,3 +476,35 @@ test "plugin module: the workspace left through drop_workspace, its modules go" 
   rg_must(pmt_files(sim) == 0 && sim.kept.get(plugin_kept_id("u-alice", LW_WS, crypto::sha256_hex(wasm))).is_none(), "let go")
   core.stop()
 }
+
+test "plugin module: asked `bytes: true`, a module kept as a file comes with its bytes beside the answer and its manifest, read or kept" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let sim = KeptSim::new(rt)
+  let core = pmt_core(rt, "pmt-bytes", st, sim, true)
+  let wasm = pmt_module(0)
+  let sha = crypto::sha256_hex(wasm)
+  let reg_ = pmt_reg(wasm, true, "")
+  let answer = pgt_answer(reg_)
+  let manifest = reg_.entries[0].manifest_json
+  for i in 0..<2 {
+    rg_must(lw_call(core, 1 + i, "plugin.module", pgt_params(",\"id\":\"" + PMT_PLUGIN + "\",\"sha256\":\"" + sha + "\",\"bytes\":true")).is_none(), "later")
+    let _ = core.rt.run_ready()
+    if rg_held(st, "GET /plugins ") > 0 {
+      let _ = rg_answer(st, "GET /plugins ", 200, answer)
+    }
+    if i == 0 {
+      rg_must(pmt_serve(st, wasm, sha, pmt_clean()) == 3, "read")
+    }
+    match ak_said(core, 1 + i) {
+      Some((f, Some(b))) => {
+        let v = rg_at(f, "ok")
+        rg_must(rg_str(v, "path").starts_with("/kept/drive-kept-") && rg_s(rg_at(v, "cached")) == (i == 1).to_string(), "a file still: " + rg_s(v))
+        rg_must(rg_str(v, "manifest") == manifest && rg_str(v, "granted") == reg_.entries[0].granted_caps, "its manifest and grants: " + rg_s(v))
+        rg_must(b.length() == wasm.length() && crypto::sha256_hex(b) == sha, "its bytes beside")
+      }
+      _ => rg_must(false, "no bytes beside the answer of call " + (1 + i).to_string())
+    }
+  }
+  core.stop()
+}

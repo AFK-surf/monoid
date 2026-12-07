@@ -99,7 +99,10 @@ fn ClientCore::evaluate_vault_items_topic(self : ClientCore, id : Int64, topic :
       Some(base_codec::Json::Str(s)) => s
       _ => ""
     }
-    return self.vault_shaped(id, "VaultUsesView", self.vault_uses_view(ws, vault_id, item_id))
+    return match self.vault_uses_view(ws, vault_id, item_id) {
+      Ok(j) => self.vault_shaped(id, "VaultUsesView", j)
+      Err(e) => Some(protocol::CoreEvent::Err(id, e))
+    }
   }
   match self.vault_items_view(ws, vault_id) {
     Ok(j) => self.vault_shaped(id, "VaultItemsView", j)

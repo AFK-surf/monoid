@@ -2,6 +2,7 @@
 // iroh. Only the QUIC response carries the other station's build number.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, truncate, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -606,6 +607,43 @@ test("peers serve chats, skills, search, load and queued tasks over QUIC", async
     const follow = await auto({ action: "get", key: "auto-placed" });
     assert.equal(follow.isError, true);
     assert.match(follow.content[0].text, /places run and prepare alone/);
+    // Live two-station MCP secret_save -> peer mesh vault.capture worker dispatch -> vault.done (vault-elsewhere.test.ts:152-171).
+    const vaultOwnerDb = new DatabaseSync(join(alpha.dir, "stillfail.db"), { timeout: 5000 });
+    let alphaKey;
+    try {
+      alphaKey = vaultOwnerDb.prepare("SELECT key FROM sessions WHERE token=?").get(token).key;
+      vaultOwnerDb.prepare("UPDATE sessions SET created_by='lin@example.com' WHERE key=?").run(alphaKey);
+    } finally { vaultOwnerDb.close(); }
+    const captureTok = "tok-elsewhere-0123456789abcdef";
+    const remoteSaved = await call("secret_save", {
+      name: "1Password item", kind: "token", reason: "keep it", about: "captured on beta",
+      command: `pwd > capture-marker.txt && printf '%s' '${captureTok}'`, station: "beta",
+    });
+    assert.ok(!remoteSaved.includes(captureTok), "MCP secret_save reply must never leak captured secret");
+    const capReqRow = row(alpha, "SELECT id, status, body FROM vault_requests WHERE session=? AND status='pending' ORDER BY rowid DESC LIMIT 1", alphaKey);
+    assert.ok(capReqRow && capReqRow.id, "expected pending vault_requests row from remote capture");
+    assert.ok(!capReqRow.body.includes(captureTok), "vault_requests body must never leak raw captured secret");
+    const capReqBody = JSON.parse(capReqRow.body);
+    assert.deepEqual(capReqBody.runOn, { id: beta.id, name: "beta" });
+    const capCardRow = row(alpha, "SELECT card FROM entries WHERE thread=? AND card IS NOT NULL ORDER BY n DESC LIMIT 1", parentThread);
+    assert.ok(capCardRow && capCardRow.card, "expected save card posted in chat");
+    assert.equal(JSON.parse(capCardRow.card).vault.station, "beta");
+    const roomHash = createHash("sha256").update(JSON.stringify(["team", alpha.id, alphaKey])).digest("hex");
+    const betaMarker = (await readFile(join(beta.dir, "remote", "sessions", roomHash, "work", "capture-marker.txt"), "utf8")).trim();
+    assert.ok(betaMarker.endsWith(`/remote/sessions/${roomHash}/work`), betaMarker);
+    // Failing capture command on beta scrubs the secret from stderr and returns exit code 2.
+    const badCap = await mcp("secret_save", {
+      name: "Bad", kind: "token", reason: "x", about: "fail",
+      command: `printf '${captureTok}'; echo 'oops ${captureTok}' >&2; exit 2`, station: "beta",
+    });
+    assert.equal(badCap.isError, true);
+    assert.match(badCap.content[0].text, /exit code 2/);
+    assert.ok(badCap.content[0].text.includes("oops [已隐藏]"), badCap.content[0].text);
+    assert.ok(!badCap.content[0].text.includes(captureTok), "failing capture error must scrub secret");
+    // Remote save with value instead of command is refused.
+    const noCmdCap = await mcp("secret_save", { name: "V", kind: "token", reason: "x", value: "v", station: "beta" });
+    assert.equal(noCmdCap.isError, true);
+    assert.match(noCmdCap.content[0].text, /give command/);
     // A named describe must have the same top-level fields when the Hub carries it.
     const hub = { url: origin.replace("http:", "ws:") + "/hub", workspaces: ["team"] };
     for (const peer of peers) presence.get(peer.id).send(JSON.stringify({ type: "state", ...place(peer), hub }));

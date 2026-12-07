@@ -259,6 +259,20 @@ class PlanPionUiTest(unittest.TestCase):
         res_test = plan_paths(["pion/app/scripts/test_check_android_java.py"])
         self.assertEqual(res_test, {k: (k == "ui_check") for k in ALL_KEYS})
 
+    def test_git_pruner_and_motion_weights_scoping(self) -> None:
+        for p in (
+            "pion/app/scripts/prune_pion_git_cache.py",
+            "pion/app/scripts/test_prune_pion_git_cache.py",
+        ):
+            self.assertEqual(plan_paths([p]), {k: (k == "ui_check") for k in ALL_KEYS}, msg=p)
+
+        for p in (
+            "pion/app/scripts/ui-motion-weights.json",
+            "pion/app/scripts/pages-motion-weights.json",
+            "pion/app/scripts/replay-motion-weights.json",
+        ):
+            self.assertEqual(plan_paths([p]), {k: (k in ("ui_check", "ui_suites")) for k in ALL_KEYS}, msg=p)
+
     def test_win_warm_and_ps1(self) -> None:
         res_ps1 = plan_paths(["bin/stillfail.ps1"])
         self.assertEqual(res_ps1, {k: (k == "ui_check") for k in ALL_KEYS})
@@ -352,6 +366,60 @@ class PlanPionUiTest(unittest.TestCase):
             self.assertEqual(parsed["ui_check"], "true", f"non-ASCII path missed ui_check: {parsed}")
             self.assertEqual(parsed["ui_suites"], "true", f"non-ASCII path missed ui_suites: {parsed}")
             self.assertEqual(parsed["client_core_test"], "false", f"unexpected client_core_test: {parsed}")
+
+    def test_l4es_linux_runner_routing_guards(self) -> None:
+        """Pure-Pion Linux jobs support optional L4ES runner routing with ubuntu-24.04 fallback;
+        JDK/Android-SDK jobs stay pinned to ubuntu-24.04; every workflow job is explicitly classified."""
+        expected_expr = (
+            "${{ github.repository == 'AFK-surf/monoid' "
+            "&& (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' "
+            "&& (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' "
+            "&& (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}"
+        )
+        with open(WORKFLOW_PATH, encoding="utf-8") as fh:
+            wf_text = fh.read()
+        jobs_match = re.search(r"^jobs:\n([\s\S]*)$", wf_text, re.M)
+        self.assertIsNotNone(jobs_match, "pion-ui.yml missing top-level jobs section")
+        job_blocks = dict(
+            re.findall(r"^  ([a-z0-9_-]+):\n([\s\S]*?)(?=^  [a-z0-9_-]+:|\Z)", jobs_match.group(1), re.M)
+        )
+        routed = {
+            "plan", "pion-app-sfpages", "pion-app-web-build", "pion-app-pages-test",
+            "pion-app-sfapp-smoke", "pion-app-ui-motion", "pion-app-pages-motion",
+            "pion-app-replay-motion", "pion-app-realsize", "pion-app-replay-flows",
+            "pion-client-core-contract",
+        }
+        hosted_linux = {
+            "pion-ui-check", "pion-app-host-build", "pion-client-core-test",
+        }
+        non_linux = {
+            "pion-app-host-windows", "pion-app-host-windows-arm64", "pion-app-ui-windows-arm64",
+        }
+        self.assertEqual(
+            set(job_blocks.keys()),
+            routed | hosted_linux | non_linux,
+            "every job in pion-ui.yml must be classified as routed, hosted_linux, or non_linux",
+        )
+        forbidden_minimal_image_tokens = ("JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "javac")
+        for name in hosted_linux:
+            m = re.search(r"^    runs-on:\s*(.+?)\s*$", job_blocks[name], re.M)
+            self.assertIsNotNone(m, f"{name} missing runs-on")
+            self.assertEqual(m.group(1), "ubuntu-24.04", f"{name} must stay on ubuntu-24.04")
+        for name in non_linux:
+            m = re.search(r"^    runs-on:\s*(.+?)\s*$", job_blocks[name], re.M)
+            self.assertIsNotNone(m, f"{name} missing runs-on")
+            self.assertEqual(m.group(1), "windows-latest", f"{name} must stay on windows-latest")
+        for name in routed:
+            body = job_blocks[name]
+            m = re.search(r"^    runs-on:\s*(.+?)\s*$", body, re.M)
+            self.assertIsNotNone(m, f"{name} missing runs-on")
+            self.assertEqual(m.group(1), expected_expr, f"{name} missing L4ES runner routing")
+            for tok in forbidden_minimal_image_tokens:
+                self.assertNotIn(
+                    tok,
+                    body,
+                    f"routed minimal-image job {name} must not depend on {tok}",
+                )
 
 
 if __name__ == "__main__":

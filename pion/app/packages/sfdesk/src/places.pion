@@ -68,7 +68,18 @@ fn place_route(src : sfbase::Source, w : sfbase::Workspace, place : String) -> O
       } }
     }
     Option::Some(r) if (match r { .Profile(_, _) => true, _ => false }) => { let subject = (src.topic("profiles", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(w.id))]; collections::ordered_map_from_array(pairs) })).get().value); match subject {
-      Option::Some(_) if ({ let v = subject; !has_profile_route(settings::items(v, "items"), r) }) => { let v = subject; place_route_first(src, w, place) }
+      Option::Some(_) if ({ let v = subject; !has_profile_route(settings::items(v, "items"), r) }) => {
+        // (an account moving to another station, or moved: its row there once the list has it, its page held till
+        // then; never the first, as a deleted one's is: sfbase's profile_move.pion)
+        match sfbase::profile_move_holding(w.id, r) {
+          Some(m) =>
+          match sfbase::profile_move_find_in_list(settings::items(subject, "items"), m) {
+            Some(next) => Some(next)
+            Option::None => Some(r)
+          }
+          Option::None => place_route_first(src, w, place)
+        }
+      }
       _ => Some(r)
     } }
     Option::Some(r) => Some(r)
@@ -317,6 +328,51 @@ fn profiles_place_node(v : view::View, src : sfbase::Source, core : settings::Co
         Option::None => ()
       }
     }
+  })
+  // An account moved and answered whose row the list has where it went: picked by that row (its id there whatever was
+  // said of it), what held it let go, so the list taking it away later goes to the first as ever.
+  let moves_found = fn() -> Array[(Int, String, settings::Route)] {
+    match sfbase::workspace_in_view(src).0 {
+      Some(w) => {
+        let moves = sfbase::profile_moves_landed(w.id)
+        if moves.is_empty() {
+          return []
+        }
+        let items = settings::items(src.topic("profiles", collections::ordered_map_from_array([("scope", codec::Json::String(w.id))])).get().value, "items")
+        let out : Array[(Int, String, settings::Route)] = []
+        for m in moves {
+          match sfbase::profile_move_find_in_list(items, m) {
+            Some(r) => out.push((m.seq, w.id, r))
+            Option::None => ()
+          }
+        }
+        out
+      }
+      Option::None => []
+    }
+  }
+  v.reacts(moves_found, fn(found) {
+    if found.is_empty() {
+      return
+    }
+    ui::after_drawn_frame(fn() {
+      for x in found {
+        let (seq, ws, r) = x
+        let landed = sfbase::profile_moves_landed(ws)
+        match collections::arr_search_by(landed, fn(m) { m.seq == seq }) {
+          Some(i) => {
+            let m = landed[i]
+            let k = sfbase::place_key(ws, "profiles")
+            let pick = sfbase::place_pick.get(k)
+            if pick == Some(settings::Route::Profile(m.from_station, m.from_id)) || pick == Some(settings::Route::Profile(m.to_station, m.target_id)) {
+              sfbase::place_pick.put(k, r)
+            }
+            sfbase::profile_move_clear(seq)
+          }
+          Option::None => ()
+        }
+      }
+    })
   })
   let picked = fn() -> ProfilesShown {
     match sfbase::workspace_in_view(src).0 {

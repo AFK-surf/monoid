@@ -8,15 +8,17 @@ struct HeldPhoneOffer {
   ports : base_codec::Json
   may : () -> Bool
   ended : effect::Deferred[AdbOfferEnd]
+  /// The scope its reverse tunnels live in.
+  tunnels : effect::EffectScope
 }
 
 fn phone_lend_host(all : Array[HeldPhoneOffer]) -> AdbLendHost {
   AdbLendHost::{
     transport: fn(_st : String, _may : () -> Bool) -> Option[StationTransport] { None },
-    start: fn(_core : ClientCore, st : String, _lang : String, ports : base_codec::Json, _lifetime : effect::EffectScope, may : () -> Bool, show : (base_codec::Json) -> Unit) -> ((effect::Exit[AdbOfferEnd]) -> Unit) -> Unit {
+    start: fn(_core : ClientCore, st : String, _lang : String, ports : base_codec::Json, tunnels : effect::EffectScope, may : () -> Bool, show : (base_codec::Json) -> Unit) -> ((effect::Exit[AdbOfferEnd]) -> Unit) -> Unit {
       fn(done : (effect::Exit[AdbOfferEnd]) -> Unit) -> Unit {
         let ended : effect::Deferred[AdbOfferEnd] = effect::Deferred::new()
-        all.push(HeldPhoneOffer::{ station: st, ports: ports, may: may, ended: ended })
+        all.push(HeldPhoneOffer::{ station: st, ports: ports, may: may, ended: ended, tunnels: tunnels })
         show(ad_json("{\"offered\":true,\"adb\":\"connected\",\"serial\":\"example-daemon\"}"))
         ended.wait_k(done)
       }
@@ -161,4 +163,119 @@ test "core-flows: ADB rows show each chat once in last-used order and unsigned r
   let rows = ad_rows(value)
   ad_must(rows.length() == 3 && adb_str(rows[0], "id") == Some("new") && adb_str(rows[1], "id") == Some("other") && adb_str(rows[2], "id") == Some("unknown"), "sort by actual use and keep the latest grant per chat")
   ad_must(present::cj_arr(value, "wanted").length() == 0, "unsigned grants never authorize lending")
+}
+
+test "core-flows: the same station offered anew keeps its reverse tunnels; only a stop or another station closes them" {
+  let rt = effect::Runtime::new()
+  let st = ad_station()
+  let (core, _) = ad_core(rt, "phone-tunnels", lw_seed(241), LwStation::new(rt), AdKept::new())
+  let offers : Array[HeldPhoneOffer] = []
+  core.set_adb_lend_host(phone_lend_host(offers))
+  phone_device(core, 1)
+  let _ = ch_ok(core, 2, "adb.share", "{\"station\":\"" + st + "\",\"connect\":41234,\"pair\":41235}")
+  let _ = rt.run_ready()
+  ad_must(offers.length() == 1, "offered")
+  let until = base_codec::json_stringify(base_codec::json_get(phone_topic(core, 3), "until").unwrap_or(base_codec::json_null()))
+  // its connect port changed: offered anew, the tunnels and the time as they were
+  let _ = ch_ok(core, 4, "adb.share", "{\"station\":\"" + st + "\",\"connect\":41299,\"pair\":41235}")
+  let _ = rt.run_ready()
+  ad_must(offers.length() == 2 && proto_int(offers[1].ports, "connect") == Some(41299), "offered anew with its new port")
+  ad_must(physical_equal(offers[1].tunnels, offers[0].tunnels) && !offers[1].tunnels.is_closed(), "its tunnels kept")
+  ad_must(base_codec::json_stringify(base_codec::json_get(phone_topic(core, 5), "until").unwrap_or(base_codec::json_null())) == until, "its time as it was")
+  // paired with its own adbd: offered anew at once, the tunnels kept
+  core.set_adb_pair_host(AdbPairHost::{
+    pair_k: fn(_port : Int, _code : String, k : (Result[Unit, String]) -> Unit) -> Unit { k(Ok(())) },
+    hold_k: fn(_port : Int, k : (Result[Unit, String]) -> Unit) -> Unit { k(Ok(())) },
+  })
+  let _ = ch_call(core, 6, "adb.pair", "{\"code\":\"123456\"}")
+  let _ = rt.run_ready()
+  ad_must(offers.length() == 3 && physical_equal(offers[2].tunnels, offers[0].tunnels) && !offers[0].tunnels.is_closed(), "paired: offered anew, tunnels kept")
+  // another station: the tunnels of the first closed
+  let other = LW_WS + "/" + LW_ST2
+  let _ = ch_ok(core, 7, "adb.share", "{\"station\":\"" + other + "\",\"connect\":41299}")
+  let _ = rt.run_ready()
+  ad_must(offers[0].tunnels.is_closed() && !physical_equal(offers[3].tunnels, offers[0].tunnels), "moved to another station: its tunnels anew")
+  // stopped by a press: closed, nothing said of why
+  let _ = ch_ok(core, 8, "adb.stop", "{}")
+  let _ = rt.run_ready()
+  let off = phone_topic(core, 9)
+  ad_must(offers[3].tunnels.is_closed() && adb_str(off, "phase") == Some("off") && base_codec::json_get(off, "message").is_none(), "stopped: " + base_codec::json_stringify(off))
+}
+
+test "core-flows: a lending refused for good, refused for now or run out says why" {
+  let rt = effect::Runtime::new()
+  let st = ad_station()
+  let (core, _) = ad_core(rt, "phone-refusals", lw_seed(242), LwStation::new(rt), AdKept::new())
+  let offers : Array[HeldPhoneOffer] = []
+  core.set_adb_lend_host(phone_lend_host(offers))
+  phone_device(core, 1)
+  // a station from before lending: stopped, said so
+  let _ = ch_ok(core, 2, "adb.share", "{\"station\":\"" + st + "\",\"connect\":41234}")
+  let _ = rt.run_ready()
+  let _ = offers[0].ended.succeed(AdbOfferEnd::Refused(i18n::tr("zh", "core-misc.adb.station_too_old")))
+  let _ = rt.run_ready()
+  let old = phone_topic(core, 3)
+  ad_must(adb_str(old, "phase") == Some("off") && adb_str(old, "message") == Some(i18n::tr("zh", "core-misc.adb.station_too_old")), "too old: " + base_codec::json_stringify(old))
+  // refused for now (its 403): tried again, its words said meanwhile
+  let _ = ch_ok(core, 4, "adb.share", "{\"station\":\"" + st + "\",\"connect\":41234}")
+  let _ = rt.run_ready()
+  ad_must(base_codec::json_get(phone_topic(core, 5), "message").is_none(), "a new lending says nothing of the last")
+  let _ = offers[1].ended.succeed(AdbOfferEnd::Lost("only a member may lend a phone here"))
+  let _ = rt.run_ready()
+  let refused = phone_topic(core, 6)
+  ad_must(ad_bool(refused, "sharing") && adb_str(refused, "phase") == Some("connecting") && adb_str(refused, "message") == Some("only a member may lend a phone here"), "refused for now: " + base_codec::json_stringify(refused))
+  rt.advance(1000)
+  let _ = rt.run_ready()
+  ad_must(offers.length() == 3, "tried again")
+  // its time run out: stopped, said so
+  rt.advance(60 * 60000)
+  let _ = rt.run_ready()
+  let expired = phone_topic(core, 7)
+  ad_must(adb_str(expired, "phase") == Some("off") && adb_str(expired, "message") == Some(i18n::tr("zh", "core-misc.adb.expired")), "run out: " + base_codec::json_stringify(expired))
+}
+
+test "core-flows: a manual lending found run out before its deadline fires says so too" {
+  let rt = effect::Runtime::new()
+  let st = ad_station()
+  let (core, _) = ad_core(rt, "phone-run-out", lw_seed(243), LwStation::new(rt), AdKept::new())
+  let offers : Array[HeldPhoneOffer] = []
+  core.set_adb_lend_host(phone_lend_host(offers))
+  phone_device(core, 1)
+  let _ = ch_ok(core, 2, "adb.share", "{\"station\":\"" + st + "\",\"connect\":41234}")
+  let _ = rt.run_ready()
+  // (its time run out as the lendings are looked at again, before its deadline's timer)
+  match core.adb.manual_offer {
+    Some(o) => {
+      // (the same lending, its deadline now: the one it stands in for let go of)
+      core.adb.manual_offer = Some(AdbOffer::{ ..o, until: rt.now() })
+      o.live = false
+    }
+    None => ad_must(false, "lent")
+  }
+  core.adb_sync()
+  let _ = rt.run_ready()
+  let off = phone_topic(core, 3)
+  ad_must(adb_str(off, "phase") == Some("off") && adb_str(off, "message") == Some(i18n::tr("zh", "core-misc.adb.expired")), "run out: " + base_codec::json_stringify(off))
+}
+
+test "core-flows: a manual lending found run out as it is offered anew after pairing says so too" {
+  let rt = effect::Runtime::new()
+  let st = ad_station()
+  let (core, _) = ad_core(rt, "phone-run-out-renew", lw_seed(244), LwStation::new(rt), AdKept::new())
+  let offers : Array[HeldPhoneOffer] = []
+  core.set_adb_lend_host(phone_lend_host(offers))
+  phone_device(core, 1)
+  let _ = ch_ok(core, 2, "adb.share", "{\"station\":\"" + st + "\",\"connect\":41234}")
+  let _ = rt.run_ready()
+  match core.adb.manual_offer {
+    Some(o) => {
+      core.adb.manual_offer = Some(AdbOffer::{ ..o, until: rt.now() })
+      o.live = false
+    }
+    None => ad_must(false, "lent")
+  }
+  core.adb_renew_offers()
+  let _ = rt.run_ready()
+  let off = phone_topic(core, 3)
+  ad_must(adb_str(off, "phase") == Some("off") && adb_str(off, "message") == Some(i18n::tr("zh", "core-misc.adb.expired")), "run out: " + base_codec::json_stringify(off))
 }

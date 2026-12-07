@@ -21,6 +21,10 @@ const NAME_BYTES = 64;
 const SUMMARY_BYTES = 280;
 const KEY_BYTES = 64;
 const WHY_BYTES = 1024;
+/// The sidebar applets a row names, at most (the rail shows each; a page of 64 rows stays in its 32 KB).
+export const ROW_VIEWS = 2;
+/// A view's id (`plugin_proto` manifest.pion `is_ident`).
+const VIEW_ID = /^[a-z][a-z0-9_]{0,63}$/;
 const REASON_BYTES = 512;
 
 const STATES = ["ready", "disabled", "quarantined", "needs_reapproval", "invalid"];
@@ -97,16 +101,49 @@ function fits(s: unknown, most: number): string {
   return utf8(s).length <= most ? s : "";
 }
 
-/// What a manifest says of the plugin to show: its name and summary, where they fit.
-function shownOf(manifest: string): { name: string; summary: string } {
+/// The titles of the sidebar applets `granted` (an entry's `granted_caps`) gives: `ui.view` of two words, the slot and
+/// the title (`plugin_registry` effective.pion `grant_key`).
+function appletsGranted(granted: string): Set<string> {
+  const out = new Set<string>();
+  let j: unknown;
+  try {
+    j = JSON.parse(granted);
+  } catch {
+    return out;
+  }
+  for (const g of Array.isArray(j) ? j : []) {
+    const o = obj(g);
+    const params = o?.params;
+    if (o?.key !== "ui.view" || !Array.isArray(params) || params.length !== 2 || params[0] !== "sidebar_applet") continue;
+    if (typeof params[1] === "string") out.add(params[1]);
+  }
+  return out;
+}
+
+/// What a manifest says of the plugin to show: its name and summary, where they fit, and the ids of the sidebar applets
+/// it was granted (`contributes.views[]` of slot `sidebar_applet`, each an id as `plugin_proto`'s manifest has one, as
+/// `plugin_registry` `effective_manifest` cuts them: by its title, none of two that share one), ROW_VIEWS at most.
+function shownOf(manifest: string, granted: string): { name: string; summary: string; views: string[] } {
   let m: unknown;
   try {
     m = JSON.parse(manifest);
   } catch {
-    return { name: "", summary: "" };
+    return { name: "", summary: "", views: [] };
   }
   const o = obj(m);
-  return { name: fits(o?.name, NAME_BYTES), summary: fits(o?.summary, SUMMARY_BYTES) };
+  const views: string[] = [];
+  const all = obj(o?.contributes)?.views;
+  const applets = (Array.isArray(all) ? all : []).map(obj).filter((x) => x?.slot === "sidebar_applet");
+  // (a view that names no title has the empty one)
+  const titleOf = (x: Record<string, unknown> | null): unknown => (x?.title === undefined ? "" : x.title);
+  const given = applets.length === 0 ? new Set<string>() : appletsGranted(granted);
+  for (const x of applets) {
+    if (views.length >= ROW_VIEWS) break;
+    const title = titleOf(x);
+    if (typeof title !== "string" || !given.has(title) || applets.filter((y) => titleOf(y) === title).length !== 1) continue;
+    if (typeof x?.id === "string" && VIEW_ID.test(x.id)) views.push(x.id);
+  }
+  return { name: fits(o?.name, NAME_BYTES), summary: fits(o?.summary, SUMMARY_BYTES), views };
 }
 
 /// The tier a grant needs (`plugin_proto` `permissions`): an unknown one the highest.
@@ -178,13 +215,15 @@ function permissionsOf(granted: string): { permissions: Permission[]; total: num
 // ---- the topics ----
 
 function rowOf(read: PluginsRead, e: PluginRegistry["entries"][number]) {
+  const shown = shownOf(e.manifest_json, e.granted_caps);
   return {
     id: e.id,
-    name: shownOf(e.manifest_json).name,
+    name: shown.name,
     version: e.version,
     tier: e.tier,
     enabled: e.enabled,
     state: read.states.get(e.id)?.state ?? (read.headOk ? "invalid" : "needs_reapproval"),
+    views: shown.views,
   };
 }
 
@@ -224,7 +263,7 @@ export function pluginValue(station: string, read: PluginsRead, viewer: PluginsV
     canWrite: viewer.canWrite,
     canSign: viewer.canSign,
     headOk: read.headOk,
-    summary: shownOf(e.manifest_json).summary,
+    summary: shownOf(e.manifest_json, e.granted_caps).summary,
     why: cut(read.states.get(id)?.why ?? "", WHY_BYTES),
     wasmSha256: e.wasm_sha256,
     wasmSize: e.wasm_size,
