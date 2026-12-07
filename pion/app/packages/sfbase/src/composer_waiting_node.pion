@@ -33,7 +33,7 @@ pub fn file_waiting_node(parent : view::View, tips : sf::TipLayer, name : () -> 
   let opens = match opens { Some(v) => v, None => fn() { false } }
 
   parent.box(made_for=loc, fn(card) {
-    sf::style_node(card, fn() { if named() { card_waiting_node } else { card_waiting_node.then(sf::composer_card()) } }, loc="src/sfbase/composer_waiting_node.pion@stillfail")
+    sf::style_node(card, fn() { if named() { card_waiting_node() } else { card_waiting_node().then(sf::composer_card()) } }, loc="src/sfbase/composer_waiting_node.pion@stillfail")
     // (round as what waits is; one named by its path no ground of its own, its edge dashed in the strong line)
     card
     .radius(.By(corner), loc="src/sfbase/composer_waiting_node.pion@stillfail")

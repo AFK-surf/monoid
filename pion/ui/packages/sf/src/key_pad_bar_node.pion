@@ -146,7 +146,7 @@ pub struct KeyPadKey {
 /// The node.
 
 pub fn key_pad_row_node(parent : view::View, keys : Array[KeyPadKey], turned : signals::Signal[Array[String]], look? : () -> ui::Style, loc~ : String = "") -> view::View {
-  let look = match look { Some(x) => x, None => fn() { key_pad_row_look } }
+  let look = match look { Some(x) => x, None => fn() { key_pad_row_look() } }
 
   let held = fn(k : KeyPadKey) {
     match k.held {

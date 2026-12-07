@@ -141,7 +141,7 @@ pub fn files_places_node(parent : view::View, src : sfbase::Source, ws : String,
         match first {
           PTrouble(_) =>
           line.box(fn(n) {
-            sf::style_node(n, fn() { nav_note }, loc="src/sfpages/files_places_node.pion@stillfail")
+            sf::style_node(n, fn() { nav_note() }, loc="src/sfpages/files_places_node.pion@stillfail")
             drive_err_lines_node(n, fn() { "" }, fn() {
               match now() {
                 PTrouble(e) => e
@@ -153,7 +153,7 @@ pub fn files_places_node(parent : view::View, src : sfbase::Source, ws : String,
           PReading => sf::waiting_node(line, fn(w) { places_sample_node(w, at) }, loc="src/sfpages/files_places_node.pion@stillfail")
           PNone =>
           line.box(fn(n) {
-            sf::style_node(n, fn() { nav_note }, loc="src/sfpages/files_places_node.pion@stillfail")
+            sf::style_node(n, fn() { nav_note() }, loc="src/sfpages/files_places_node.pion@stillfail")
             sf::words_node(n, fn() { sf::t("web-main.rail.filesNone") }, fn() { sf::nav_meta() }, loc="src/sfpages/files_places_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/files_places_node.pion@stillfail")
           |> ignore
@@ -211,7 +211,7 @@ pub fn files_places_node(parent : view::View, src : sfbase::Source, ws : String,
 fn side_row_node(parent : view::View, at : sf::ListAt, on : () -> Bool, label : () -> String, press : () -> Unit, more : () -> Bool, body : (view::View) -> Unit, menu? : (Double, Double, Bool) -> Unit) -> view::View {
   let mut made : Option[view::View] = Option::None
   parent.box(fn(apart) {
-    sf::style_node(apart, fn() { if more() { sf::list_more(.Side) } else { nav_flat } }, loc="src/sfpages/files_places_node.pion@stillfail")
+    sf::style_node(apart, fn() { if more() { sf::list_more(.Side) } else { nav_flat() } }, loc="src/sfpages/files_places_node.pion@stillfail")
     apart.box(fn(r) {
       sf::style_node(r, fn() { sf::side_row_at(at).then(sf::row_least_h()) }, loc="src/sfpages/files_places_node.pion@stillfail")
       sf::nav_ground_node(r, on)
@@ -236,7 +236,7 @@ fn side_row_node(parent : view::View, at : sf::ListAt, on : () -> Bool, label : 
 fn favorite_drop_node(parent : view::View, src : sfbase::Source, ws : String, key : String, body : (view::View) -> Unit) -> Unit {
   parent.box(fn(k) {
     let keeping = drop_target_node(k, src, "keep/" + key, Option::None, "", fn() { true }, fn() { true }, 0, outside=false, ws=ws)
-    sf::style_node(k, fn() { if keeping() is Some(_) { keep_on } else { keep_off } }, loc="src/sfpages/files_places_node.pion@stillfail")
+    sf::style_node(k, fn() { if keeping() is Some(_) { keep_on() } else { keep_off() } }, loc="src/sfpages/files_places_node.pion@stillfail")
     body(k)
   }, loc="src/sfpages/files_places_node.pion@stillfail")
   |> ignore
@@ -250,14 +250,14 @@ fn side_drop_node(parent : view::View, src : sfbase::Source, key : String, into 
     let lit = drop_target_node(d, src, "side/" + key, Some(into), name, write, transfers, 1, outside=false)
     sf::style_node(d, fn() {
       let drop = sf::theme().chat_list.side_drop
-      if lit() is Some(_) { drop.then(fdrag_side_on) } else { drop }
+      if lit() is Some(_) { drop.then(fdrag_side_on()) } else { drop }
     }, loc="src/sfpages/files_places_node.pion@stillfail")
     row(d)
     d.show(fn() { lit() is Some(_) }, at_once=true, fn(o) {
       o.over(.Is(true), loc="src/sfpages/files_places_node.pion@stillfail").presses(.Is(false)) |> ignore
-      sf::style_node(o, fn() { fdrag_says_place }, loc="src/sfpages/files_places_node.pion@stillfail")
+      sf::style_node(o, fn() { fdrag_says_place() }, loc="src/sfpages/files_places_node.pion@stillfail")
       o.box(fn(says) {
-        sf::style_node(says, fn() { fdrag_says }, loc="src/sfpages/files_places_node.pion@stillfail")
+        sf::style_node(says, fn() { fdrag_says() }, loc="src/sfpages/files_places_node.pion@stillfail")
         sf::words_node(says, fn() { sf::t(if lit() == Some("copy") { "web-pages.files.copyHereShort" } else { "web-pages.files.moveHereShort" }) }, fn() {
           fdrag_says_words
         }, loc="src/sfpages/files_places_node.pion@stillfail")
@@ -370,7 +370,7 @@ fn station_row_node(parent : view::View, src : sfbase::Source, ws : String, at :
       |> ignore
       if here {
         r.box(fn(chip) {
-          sf::style_node(chip, fn() { here_chip }, in_row=true, loc="src/sfpages/files_places_node.pion@stillfail")
+          sf::style_node(chip, fn() { here_chip() }, in_row=true, loc="src/sfpages/files_places_node.pion@stillfail")
           sf::words_node(chip, fn() { sf::t("web-pages.files.thisMachine") }, fn() { here_words }, loc="src/sfpages/files_places_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/files_places_node.pion@stillfail")
         |> ignore
@@ -387,7 +387,7 @@ fn station_row_node(parent : view::View, src : sfbase::Source, ws : String, at :
   }
   parent.box(fn(item) {
     // (another station under it: the room between two things that light up, nav_apart's)
-    sf::style_node(item, fn() { if more() { sf::list_more(.Side) } else { station_item } }, loc="src/sfpages/files_places_node.pion@stillfail")
+    sf::style_node(item, fn() { if more() { sf::list_more(.Side) } else { station_item() } }, loc="src/sfpages/files_places_node.pion@stillfail")
     item.pick(fn() { start() }, at_once=true, fn(x, st) {
       match st {
         Some(r) => side_drop_node(x, src, "station/" + station, sfbase::DriveAt::{ station: station, root: Some(r), path: "" }, signals::untracked(s).name, write, transfers, row)
@@ -399,14 +399,14 @@ fn station_row_node(parent : view::View, src : sfbase::Source, ws : String, at :
       under.pick(fn() { places() is Option::None && s().anywhere }, at_once=true, fn(p, reading) {
         if reading {
           p.box(fn(n) {
-            sf::style_node(n, fn() { nav_note }, loc="src/sfpages/files_places_node.pion@stillfail")
+            sf::style_node(n, fn() { nav_note() }, loc="src/sfpages/files_places_node.pion@stillfail")
             sf::words_node(n, fn() { sf::t("web-pages.files.reading") }, fn() { sf::nav_meta() }, loc="src/sfpages/files_places_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/files_places_node.pion@stillfail")
           |> ignore
           return
         }
         p.box(fn(list) {
-          sf::style_node(list, fn() { places_in }, loc="src/sfpages/files_places_node.pion@stillfail")
+          sf::style_node(list, fn() { places_in() }, loc="src/sfpages/files_places_node.pion@stillfail")
           list.each(fn() { places().unwrap_or([]) }, fn(x) { x.1 }, fn(pr, x) {
             let (name, path, disk) = x.untracked()
             let into : sfbase::DriveAt = sfbase::DriveAt::{ station: station, root: Some(path), path: "" }
@@ -462,10 +462,10 @@ fn disk_bar_node(parent : view::View, s : () -> sfbase::DvStation) -> Unit {
     sf::t("web-pages.files.diskLeft", args=[("free", left + " GB"), ("percent", dmath::round_half_up((used() * 100.0)).to_int().to_string())])
   }
   parent.box(fn(track) {
-    sf::style_node(track, fn() { disk_track }, in_row=true, loc="src/sfpages/files_places_node.pion@stillfail")
+    sf::style_node(track, fn() { disk_track() }, in_row=true, loc="src/sfpages/files_places_node.pion@stillfail")
     track.laid_nowhere(.By(fn() { s().disk_total <= 0.0 }), loc="src/sfpages/files_places_node.pion@stillfail").says(.By(fn() { Some(view::said(.Image, label=said())) }), loc="src/sfpages/files_places_node.pion@stillfail") |> ignore
     track.box(fn(part) {
-      sf::style_node(part, fn() { if used() >= disk_full { disk_warn } else { disk_used } }, loc="src/sfpages/files_places_node.pion@stillfail")
+      sf::style_node(part, fn() { if used() >= disk_full { disk_warn() } else { disk_used() } }, loc="src/sfpages/files_places_node.pion@stillfail")
       part.width(.By(fn() { Some(disk_w * used()) }), loc="src/sfpages/files_places_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/files_places_node.pion@stillfail")
     |> ignore
@@ -521,7 +521,7 @@ fn disk_bar_node(parent : view::View, s : () -> sfbase::DvStation) -> Unit {
 fn favorite_remove_key(at : sf::ListAt) -> ui::Style {
   let corner = sf::row_least() / 2.0
   let inset = paint::capsule_in(corner, sf::row_keys_room(1), room=corner)
-  favorite_key_look.then(ui::style(mr=sf::room_of(inset - sf::band_pad_in(at))))
+  favorite_key_look().then(ui::style(mr=sf::room_of(inset - sf::band_pad_in(at))))
 }
 
 ///|
@@ -537,7 +537,7 @@ fn favorite_remove_key(at : sf::ListAt) -> ui::Style {
 /// are the band's pad in: 20 with touch), the chevron in its middle.
 fn disclosure_at(at : sf::ListAt) -> ui::Style {
   let w = sf::dmax(disclosure_side, ui::room_least() - 2.0 * sf::band_pad_in(at))
-  disclosure_look.then(ui::style(w=.Fixed(w)))
+  disclosure_look().then(ui::style(w=.Fixed(w)))
 }
 
 ///|

@@ -230,7 +230,7 @@ fn archive_row_line_node(line : view::View, src : sfbase::Source, tips : sf::Tip
 /// What the core says over the sidebar's list (side_said's) in `line`: its words as they are now, in red where `bad`.
 fn side_said_node(line : view::View, bad : Bool, words : () -> String) -> Unit {
   line.box(fn(b) {
-    sf::style_node(b, fn() { side_said_box }, loc="src/sfdesk/archive_side_node.pion@stillfail")
+    sf::style_node(b, fn() { side_said_box() }, loc="src/sfdesk/archive_side_node.pion@stillfail")
     sf::words_node(b, words, fn() { if bad { side_words_bad } else { side_words } }, loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
   }, loc="src/sfdesk/archive_side_node.pion@stillfail")
   |> ignore
@@ -244,7 +244,7 @@ fn side_said_node(line : view::View, bad : Bool, words : () -> String) -> Unit {
 fn archive_search_side_node(line : view::View, at : sf::ListAt, gap : () -> Bool) -> Unit {
   let own = ui::Field::new(text=archive_side.q.untracked())
   line.box(fn(o) {
-    sf::style_node(o, fn() { if gap() { arch_field_box } else { arch_field_alone } }, loc="src/sfdesk/archive_side_node.pion@stillfail")
+    sf::style_node(o, fn() { if gap() { arch_field_box() } else { arch_field_alone() } }, loc="src/sfdesk/archive_side_node.pion@stillfail")
     o.reacts(fn() { own.text() }, fn(w) {
       let q = utf16::trim(w, chars=" \t\n")
       if q != archive_side.q.untracked() {
@@ -422,7 +422,7 @@ fn archive_menu_from(src : sfbase::Source, it : codec::Json, from : sf::Beside) 
 fn archive_main_node(v : view::View) -> Unit {
   v.grow(.Is(1.0), loc="src/sfdesk/archive_side_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
   v.box(fn(b) {
-    sf::style_node(b, fn() { arch_empty }, loc="src/sfdesk/archive_side_node.pion@stillfail")
+    sf::style_node(b, fn() { arch_empty() }, loc="src/sfdesk/archive_side_node.pion@stillfail")
     sf::words_node(b, fn() { sf::t("web-pages.archive.title") }, fn() { arch_empty_title }, loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
     b.show(fn() { archive_side.note.get() != "" }, fn(n) {
       sf::words_node(n, fn() { archive_side.note.get() }, fn() { arch_empty_words }, loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore

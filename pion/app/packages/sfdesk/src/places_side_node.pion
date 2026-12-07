@@ -699,7 +699,7 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
     ls.show(at_once=true, fn() { st_name() != "" || trouble() != "" }, fn(k) {
       sf::list_row_line_node(k, fn(r) {
         r.show(at_once=true, fn() { st_name() != "" }, fn(st) {
-          sf::style_node(st, fn() { profile_side_station }, loc="src/sfdesk/places_side_node.pion@stillfail")
+          sf::style_node(st, fn() { profile_side_station() }, loc="src/sfdesk/places_side_node.pion@stillfail")
           // No fixed width cap: shrink proportionally with the sibling trouble label when tight.
           st.shrink(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
           sfbase::station_mark_at_node(st, fn() { collections::opt_map(st_info_c.get(), fn(info) { info.address }).unwrap_or("") }, fn() { collections::opt_map(st_info_c.get(), fn(info) { info.emoji }).unwrap_or("") }, fn() { collections::opt_map(st_info_c.get(), fn(info) { info.icon }).unwrap_or("") }, .Inline, faint=fn() { collections::opt_map(st_info_c.get(), fn(info) { !info.online }).unwrap_or(false) }, loc="src/sfdesk/places_side_node.pion@stillfail")
@@ -885,7 +885,7 @@ fn place_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
       let tape = list_at is sf::ListAt::Tape
       sf::style_node(band, fn() { if tape { band_new_tape(at=band_at()) } else { update_band(at=band_at()) } }, loc="src/sfdesk/places_side_node.pion@stillfail")
       band.box(fn(main) {
-        sf::style_node(main, fn() { side_full }, in_row=true, loc="src/sfdesk/places_side_node.pion@stillfail")
+        sf::style_node(main, fn() { side_full() }, in_row=true, loc="src/sfdesk/places_side_node.pion@stillfail")
         if tape {
           // Keep the band's inner height equal to band_row_h() when no add row is shown (e.g. Profiles), so the
           // top corner clearance stays aligned with the 42pt tape corner on touch (38pt row) and mouse (32pt row).

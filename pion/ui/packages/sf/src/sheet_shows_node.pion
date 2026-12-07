@@ -130,7 +130,7 @@ fn sheet_confirm_node(col : view::View, words : String, warning : String, action
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
   col.box(made_for=loc, fn(b) {
-    style_node(b, fn() { sheet_says_at.then(panel_words_in_node(col)) }, loc="src/controls/sheet_shows_node.pion@ui")
+    style_node(b, fn() { sheet_says_at().then(panel_words_in_node(col)) }, loc="src/controls/sheet_shows_node.pion@ui")
     let at = panel_in_of(col)
     match body {
       Some(draw) =>
@@ -180,7 +180,7 @@ fn sheet_ask_node(col : view::View, title : String, line : ui::Field, value : St
     }
   }
   col.box(made_for=loc, fn(b) {
-    style_node(b, fn() { sheet_says_at.then(panel_words_in_node(col)) }, loc="src/controls/sheet_shows_node.pion@ui")
+    style_node(b, fn() { sheet_says_at().then(panel_words_in_node(col)) }, loc="src/controls/sheet_shows_node.pion@ui")
     let field = input_node(b, line, placeholder=placeholder, label=if placeholder == "" { title } else { "" }, secret=secret, submitted=fn(_) {
       go()
     })
@@ -215,9 +215,9 @@ fn sheet_actions_node(parent : view::View, buttons : (view::View) -> Unit, loc~ 
       let ft_x = (p.round_across)()
       if ft > 0.001 || ft_x > 0.001 {
         let at = paint::capsule_in(dialog_r, button_height())
-        sheet_actions_at.then(ui::style(mr=room((at - sheet_panel_sides) * ft_x), mb=room((at - sheet_panel_foot) * ft)))
+        sheet_actions_at().then(ui::style(mr=room((at - sheet_panel_sides) * ft_x), mb=room((at - sheet_panel_foot) * ft)))
       } else {
-        sheet_actions_at
+        sheet_actions_at()
       }
     }, loc="src/controls/sheet_shows_node.pion@ui")
     f.wraps(.By(fn() { Some(ask_foot_lines()) }), reverse=true, loc="src/controls/sheet_shows_node.pion@ui") |> ignore
@@ -246,10 +246,10 @@ fn sheet_menu_node(col : view::View, items : () -> Array[Option[MenuItem]], clos
         }
       }
       match kind {
-        0 => cell.box(fn(r) { style_node(r, fn() { sheet_rule_across }, loc="src/controls/sheet_shows_node.pion@ui") }, loc="src/controls/sheet_shows_node.pion@ui") |> ignore
+        0 => cell.box(fn(r) { style_node(r, fn() { sheet_rule_across() }, loc="src/controls/sheet_shows_node.pion@ui") }, loc="src/controls/sheet_shows_node.pion@ui") |> ignore
         1 =>
         cell.box(fn(h) {
-          style_node(h, fn() { sheet_heading_across }, loc="src/controls/sheet_shows_node.pion@ui")
+          style_node(h, fn() { sheet_heading_across() }, loc="src/controls/sheet_shows_node.pion@ui")
           // (a part of it in the accent where it is marked so: title_accent.mbt, as a sheet's title)
           if title_marked(signals::untracked(fn() { item().label })) {
             h.box(fn(w) {
@@ -319,7 +319,7 @@ fn sheet_pick_node(col : view::View, choices : Array[Choice], chosen : String, l
     if search {
       // (its search, as far in as its rows: sheet_search_at's, entered from its words: Enter picks the first found)
       all.box(fn(s) {
-        style_node(s, fn() { sheet_search_in }, loc="src/controls/sheet_shows_node.pion@ui")
+        style_node(s, fn() { sheet_search_in() }, loc="src/controls/sheet_shows_node.pion@ui")
         input_node(s, line, placeholder_by=fn() { t("common.search") }, submitted=fn(_) {
           match collections::arr_iter(signals::untracked(found)).find_first(fn(x) { !x.disabled }) {
             Some(x) => go(x.key)
@@ -406,7 +406,7 @@ fn sheet_row_node(parent : view::View, label : () -> String, on : () -> Bool, pr
   // (read out by all its words, its value and what it is with them, as a long pick's row is: pick_row_node)
   let said = fn() { collections::arr_filter([label(), value, note], fn(s) { s != "" }).join(" ") }
   headless::choice(made_for=loc, parent, .Button, said, on, fn(_) { press() }, disabled=disabled, fn(r, ch) {
-    style_node(r, fn() { sheet_row_across.then(panel_row_in_node(r)) }, loc="src/controls/sheet_shows_node.pion@ui")
+    style_node(r, fn() { sheet_row_across().then(panel_row_in_node(r)) }, loc="src/controls/sheet_shows_node.pion@ui")
     r
     .min_height(.By(fn() { Some(th().items.least) }), loc="src/controls/sheet_shows_node.pion@ui")
     .lines_up(.Is(Some(if note == "" { .Middle } else { view::Along::Start })), loc="src/controls/sheet_shows_node.pion@ui")

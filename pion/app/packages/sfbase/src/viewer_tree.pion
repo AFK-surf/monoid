@@ -1977,7 +1977,7 @@ fn open_viewer_info(vw : Viewer, src : Source, anchor : Option[view::View]) -> U
       }, loc="src/sfbase/viewer_tree.pion@stillfail")
       let info_row = fn(label_key : String, val_ : () -> String) {
         card.show(at_once=true, fn() { val_() != "" }, fn(slot) {
-          sf::quiet_row_node(slot, fn() { sf::t(label_key) + " " + val_() }, look=viewer_info_row_style, fn(row) {
+          sf::quiet_row_node(slot, fn() { sf::t(label_key) + " " + val_() }, look=viewer_info_row_style(), fn(row) {
             sf::row_label_node(row, sf::t(label_key), label_w, loc="src/sfbase/viewer_tree.pion@stillfail")
             row.box(fn(val_box) {
               val_box.grow(.Is(1.0), loc="src/sfbase/viewer_tree.pion@stillfail").shrink(.Is(1.0), loc="src/sfbase/viewer_tree.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore

@@ -134,3 +134,20 @@ test "outside: reach shrink wakes plane, outside_still checks outside_as and put
   out_normal.outside_owed = true
   debug_assert(outside_still(store, inbox.reach, out_normal, OUT_SECS), "outbound gone notice allowed while owed")
 }
+
+fn outside_ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+test "outside: no station of another workspace is heard for plugin.*, in any workspace, with or without bytes" {
+  let store = outside_store("/outside-plugins", true)
+  for m in ["plugin.registry.head", "plugin.registry.get", "plugin.registry.offer", "plugin.blob.get", "plugin."] {
+    for bytes in [false, true] {
+      outside_ck(!outside_admits(store, OUT_ME, true, "w1", "st-x", m, bytes, OUT_SECS), m + " refused to an outsider")
+      outside_ck(!outside_admits(store, OUT_ME, true, "w1", "st-far", m, bytes, OUT_SECS), m + " refused to another workspace's mate")
+    }
+    outside_ck(!OUTSIDE_METHODS.contains(m), m + " is not open to other workspaces")
+  }
+}

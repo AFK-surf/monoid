@@ -196,9 +196,9 @@ pub fn app_own_icon(w : Int, h : Int, px : FixedArray[Byte]) -> pixels::Canvas {
 pub fn avatar_tiles_node(parent : view::View, all : () -> Array[AppAvatar], picked : () -> String, width : () -> Double, pick : (AppAvatar) -> Unit, tips : sf::TipLayer, loc~ : String = "") -> view::View {
   let side = fn() { (width() - avatar_tile_gap * (avatar_tile_columns - 1).to_double()) / avatar_tile_columns.to_double() }
   parent.box(made_for=loc, fn(p) {
-    sf::style_node(loc=loc, p, fn() { avatar_tiles })
+    sf::style_node(loc=loc, p, fn() { avatar_tiles() })
     p.box(fn(r) {
-      sf::style_node(loc=loc, r, fn() { avatar_tiles_row })
+      sf::style_node(loc=loc, r, fn() { avatar_tiles_row() })
       r.wraps(.Is(Some(avatar_tile_gap)), loc="src/sfbase/app_icon.pion@stillfail") |> ignore
       // (the one picked, by member: a change of it tells the two tiles it concerns)
       let picked_is = r.selected(fn() { Some(picked()) })
@@ -209,7 +209,7 @@ pub fn avatar_tiles_node(parent : view::View, all : () -> Array[AppAvatar], pick
         let on = fn() { picked_is(a.id) }
         let tile = sf::action_box_node(loc=loc, cell, fn() { label }, selected=on, fn(_) { pick(a) }, fn(b) {
           // (its edge: picked, avatar_tile_on's; under the pointer, avatar_tile_lit's, its hovered{border_color=Border})
-          sf::style_node(loc=loc, b, fn() { if on() { avatar_tile_on } else if b.pointed() { avatar_tile_lit } else { avatar_tile } })
+          sf::style_node(loc=loc, b, fn() { if on() { avatar_tile_on() } else if b.pointed() { avatar_tile_lit() } else { avatar_tile() } })
           b
           .width(.By(fn() { Some(side()) }), loc="src/sfbase/app_icon.pion@stillfail")
           .height(.By(fn() { Some(side()) }), loc="src/sfbase/app_icon.pion@stillfail")

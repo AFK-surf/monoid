@@ -23,14 +23,14 @@ import "view"
 fn resources_node(p : view::View, core : settings::Core, here : () -> settings::Here, address : String, table? : RsTable) -> Unit {
   let v = fn() { station_part_read(core, address, resources_ask(here(), address)).value }
   p.box(fn(k) {
-    sf::style_node(k, fn() { rs_processes }, loc="src/sfpages/resources_node.pion@stillfail")
+    sf::style_node(k, fn() { rs_processes() }, loc="src/sfpages/resources_node.pion@stillfail")
     sf::words_node(k, fn() { sf::t("web-pages.stations.processesLead") }, fn() { st_memory }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
     k.pick(fn() { v() is Some(codec::Json::Object(_)) }, fn(b, read) {
       if read {
         resources_body_node(b, core, address, v, table?=table)
       } else {
         sf::waiting_node(b, fn(w) {
-          sf::style_node(w, fn() { rs_page }, loc="src/sfpages/resources_node.pion@stillfail")
+          sf::style_node(w, fn() { rs_page() }, loc="src/sfpages/resources_node.pion@stillfail")
           rs_figures_node(w, core.quiet(), "sample", fn() { Some(rs_sample_view()) })
         }, loc="src/sfpages/resources_node.pion@stillfail")
       }
@@ -56,7 +56,7 @@ fn rs_state(v : Option[codec::Json]) -> Int {
 /// is one of them).
 fn resources_body_node(b : view::View, core : settings::Core, address : String, v : () -> Option[codec::Json], table? : RsTable) -> Unit {
   b.pick(fn() { rs_state(v()) }, fn(r, k) {
-    sf::style_node(r, fn() { rs_page }, loc="src/sfpages/resources_node.pion@stillfail")
+    sf::style_node(r, fn() { rs_page() }, loc="src/sfpages/resources_node.pion@stillfail")
     match k {
       0 => rs_figures_node(r, core, address, v, table?=table)
       1 => sf::waiting_node(r, fn(w) { rs_figures_node(w, core.quiet(), "sample", fn() { Some(rs_sample_view()) }) }, loc="src/sfpages/resources_node.pion@stillfail")
@@ -77,11 +77,11 @@ fn rs_figures_node(r : view::View, core : settings::Core, address : String, v : 
   let tiles_now = signals::computed(fn(_) { settings::items(v(), "tiles") }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.pion@stillfail")
   let tiles = fn() { tiles_now.get() }
   r.box(fn(ts) {
-    sf::style_node(ts, fn() { rs_tiles }, loc="src/sfpages/resources_node.pion@stillfail")
+    sf::style_node(ts, fn() { rs_tiles() }, loc="src/sfpages/resources_node.pion@stillfail")
     ts.wraps(.Is(Some(rs_flow_lines)), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
     ts.each(fn() { collections::arr_makei((tiles().length() + 1) / 2, fn(k) { k }) }, fn(k) { k }, fn(pair, k) {
       let k = k.untracked()
-      sf::style_node(pair, fn() { rs_tile_pair }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
+      sf::style_node(pair, fn() { rs_tile_pair() }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
       // (never narrower than its tiles at their least, so a pair without the room on its line goes under the other)
       pair
       .shrink(.Is(0.0), loc="src/sfpages/resources_node.pion@stillfail")
@@ -103,7 +103,7 @@ fn rs_figures_node(r : view::View, core : settings::Core, address : String, v : 
   |> ignore
   let shown = fn() { rs_shown_of(address) }
   r.box(fn(bar) {
-    sf::style_node(bar, fn() { rs_bar }, loc="src/sfpages/resources_node.pion@stillfail")
+    sf::style_node(bar, fn() { rs_bar() }, loc="src/sfpages/resources_node.pion@stillfail")
     bar.wraps(.Is(Some(rs_flow_lines)), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
     let keys = fn() { collections::arr_concat(["all"], collections::arr_map(settings::items(v(), "kinds"), fn(k) { settings::text(Some(k), "key") })) }
     bar.box(fn(slot) {
@@ -128,7 +128,7 @@ fn rs_figures_node(r : view::View, core : settings::Core, address : String, v : 
     Some(t) =>
     r.pick(fn() { shown().flat }, fn(tt, flat) {
       tt.by_room(fn(heads, room) {
-        sf::style_node(heads, fn() { rs_table }, loc="src/sfpages/resources_node.pion@stillfail")
+        sf::style_node(heads, fn() { rs_table() }, loc="src/sfpages/resources_node.pion@stillfail")
         let lay = rs_lay_in(heads, room, t.lay_at)
         rs_heads_node(heads, address, flat, t.columns, lay)
       }, loc="src/sfpages/resources_node.pion@stillfail")
@@ -157,16 +157,16 @@ fn rs_groups_of(address : String, v : () -> Option[codec::Json]) -> () -> Array[
 /// A total, said, with the last minutes' line under it (rs_tile's), the line as wide as the tile is laid out.
 fn rs_tile_node(t : view::View, tv : () -> Option[codec::Json]) -> Unit {
   t.box(fn(b) {
-    sf::style_node(b, fn() { rs_tile_box }, loc="src/sfpages/resources_node.pion@stillfail")
+    sf::style_node(b, fn() { rs_tile_box() }, loc="src/sfpages/resources_node.pion@stillfail")
     b.box(fn(h) {
-      sf::style_node(h, fn() { rs_tile_head }, loc="src/sfpages/resources_node.pion@stillfail")
+      sf::style_node(h, fn() { rs_tile_head() }, loc="src/sfpages/resources_node.pion@stillfail")
       sf::words_node(h, fn() { settings::text(tv(), "label") }, fn() { rs_tile_label }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
       sf::words_node(h, fn() { settings::text(tv(), "sub") }, fn() { rs_tile_sub }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/resources_node.pion@stillfail")
     |> ignore
     sf::words_node(b, fn() { settings::text(tv(), "value") }, fn() { rs_tile_value }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
     b.box(fn(s) {
-      sf::style_node(s, fn() { rs_spark }, loc="src/sfpages/resources_node.pion@stillfail")
+      sf::style_node(s, fn() { rs_spark() }, loc="src/sfpages/resources_node.pion@stillfail")
       // (drawn across the room it is given)
       s.by_room(fn(line, room) {
         line
@@ -356,7 +356,7 @@ fn rs_table_node(t : view::View, core : settings::Core, address : String, groups
   t.by_room(fn(table, room) {
     // (read out as a table (@sf.grid_table_node): its heads' row and its rows, the node each is drawn by)
     sf::grid_table_node(table, in_node=true, fn(table, tb) {
-      sf::style_node(table, fn() { rs_table }, loc="src/sfpages/resources_node.pion@stillfail")
+      sf::style_node(table, fn() { rs_table() }, loc="src/sfpages/resources_node.pion@stillfail")
       let lay = rs_lay_in(table, room, lay_at)
       rs_heads_node(table, address, flat, columns, lay, tb=tb)
       table.each(read.rows, fn(r) { r }, fn(row, r) {
@@ -390,9 +390,9 @@ fn rs_row_of(row : view::View, core : settings::Core, address : String, read : R
       let on = fn() { rs_open(rs_shown_of(address), groups(), key) }
       rs_row_node(row, lay, opens=(fn() { settings::text(g(), "title") }, on, fn() { rs_open_or_shut(address, groups(), key) }), fn(n) {
         n.box(fn(cell) {
-          sf::style_node(cell, fn() { rs_name_cell }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
+          sf::style_node(cell, fn() { rs_name_cell() }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
           cell.box(fn(name) {
-            sf::style_node(name, fn() { rs_name }, loc="src/sfpages/resources_node.pion@stillfail")
+            sf::style_node(name, fn() { rs_name() }, loc="src/sfpages/resources_node.pion@stillfail")
             sf::icon_node(name, if signals::untracked(on) { "chevron-down" } else { "chevron-right" }, rs_toggle, .By(fn() { sf::theme().p.subtle }), name_now=fn() { if on() { "chevron-down" } else { "chevron-right" } }, loc="src/sfpages/resources_node.pion@stillfail")
             |> ignore
             rs_title_node(name, core, g, rs_name_text)
@@ -409,7 +409,7 @@ fn rs_row_of(row : view::View, core : settings::Core, address : String, read : R
       let p = fn() { p_now.get() }
       rs_row_node(row, lay, fn(n) {
         n.box(fn(cell) {
-          sf::style_node(cell, fn() { rs_process_cell }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
+          sf::style_node(cell, fn() { rs_process_cell() }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
           sf::words_node(cell, fn() { settings::text(p(), "name") }, fn() { rs_process_name }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
           sf::words_node(cell, fn() { settings::number(p(), "pid").to_int().to_string() }, fn() { rs_meta }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/resources_node.pion@stillfail")
@@ -423,9 +423,9 @@ fn rs_row_of(row : view::View, core : settings::Core, address : String, read : R
       let g = fn() { g_now.get() }
       rs_row_node(row, lay, fn(n) {
         n.box(fn(cell) {
-          sf::style_node(cell, fn() { rs_name_cell }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
+          sf::style_node(cell, fn() { rs_name_cell() }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
           cell.box(fn(name) {
-            sf::style_node(name, fn() { rs_name }, loc="src/sfpages/resources_node.pion@stillfail")
+            sf::style_node(name, fn() { rs_name() }, loc="src/sfpages/resources_node.pion@stillfail")
             sf::words_node(name, fn() { settings::text(p(), "name") }, fn() { rs_cell_words }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
             sf::words_node(name, fn() { settings::number(p(), "pid").to_int().to_string() }, fn() { rs_meta }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/resources_node.pion@stillfail")
@@ -433,7 +433,7 @@ fn rs_row_of(row : view::View, core : settings::Core, address : String, read : R
         }, loc="src/sfpages/resources_node.pion@stillfail")
         |> ignore
         n.box(fn(cell) {
-          sf::style_node(cell, fn() { rs_whose_cell }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
+          sf::style_node(cell, fn() { rs_whose_cell() }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
           rs_title_node(cell, core, g, rs_whose)
         }, loc="src/sfpages/resources_node.pion@stillfail")
         |> ignore
@@ -536,7 +536,7 @@ fn rs_block_node(b : view::View, core : settings::Core, address : String, table 
   }
   guard rs_row_of_key(key) is Some(r) else { return }
   b.by_room(fn(t, room) {
-    sf::style_node(t, fn() { rs_table }, loc="src/sfpages/resources_node.pion@stillfail")
+    sf::style_node(t, fn() { rs_table() }, loc="src/sfpages/resources_node.pion@stillfail")
     let lay = rs_lay_in(t, room, table.lay_at)
     t.box(fn(row) { rs_row_of(row, core, address, table.read, table.groups, table.columns, lay, r) }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/resources_node.pion@stillfail")
@@ -551,7 +551,7 @@ fn rs_block_node(b : view::View, core : settings::Core, address : String, table 
 /// A row's end (rs_end_node's, or nothing for a group's) in its cell, in `parent`.
 fn rs_end_cell_node(parent : view::View, end : (view::View) -> Unit) -> Unit {
   parent.box(fn(e) {
-    sf::style_node(e, fn() { rs_end_cell }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
+    sf::style_node(e, fn() { rs_end_cell() }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
     end(e)
   }, loc="src/sfpages/resources_node.pion@stillfail")
   |> ignore
@@ -565,7 +565,7 @@ fn rs_end_cell_node(parent : view::View, end : (view::View) -> Unit) -> Unit {
 fn rs_row_node(row : view::View, lay : () -> RsLayout, opens? : (() -> String, () -> Bool, () -> Unit), names : (view::View) -> Unit, figures : (view::View) -> Unit, end : (view::View) -> Unit) -> Unit {
   match opens {
     Some((label, open, press)) => {
-      sf::style_node(row, fn() { rs_table }, loc="src/sfpages/resources_node.pion@stillfail")
+      sf::style_node(row, fn() { rs_table() }, loc="src/sfpages/resources_node.pion@stillfail")
       sf::action_box_node(row, label, expanded=open, fn(_) { press() }, fn(b) {
         rs_row_body(b, lay, names, figures, end)
         // (round, a list's row's: never a square patch standing in from the pane's sides, the corner rule's lit square)
@@ -581,22 +581,22 @@ fn rs_row_node(row : view::View, lay : () -> RsLayout, opens? : (() -> String, (
 ///|
 /// What a row of the table (rs_row_node's) is in `row`: its names, figures and end as the layout has them.
 fn rs_row_body(row : view::View, lay : () -> RsLayout, names : (view::View) -> Unit, figures : (view::View) -> Unit, end : (view::View) -> Unit) -> Unit {
-  sf::style_node(row, fn() { rs_row.then(sf::row_least_h()) }, loc="src/sfpages/resources_node.pion@stillfail")
+  sf::style_node(row, fn() { rs_row().then(sf::row_least_h()) }, loc="src/sfpages/resources_node.pion@stillfail")
   row.pick(fn() { lay().stacked }, fn(r, stacked) {
     r.row(.Is(true), loc="src/sfpages/resources_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/resources_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/resources_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
     if stacked {
       r.box(fn(s) {
-        sf::style_node(s, fn() { rs_stack }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
+        sf::style_node(s, fn() { rs_stack() }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
         // (its end on its names' line, centred on that line and not on both: what stands beside a block of lines
         // sits on its first, apps/mbui/AGENTS.md)
         s.box(fn(n) {
-          sf::style_node(n, fn() { rs_row }, loc="src/sfpages/resources_node.pion@stillfail")
+          sf::style_node(n, fn() { rs_row() }, loc="src/sfpages/resources_node.pion@stillfail")
           names(n)
           rs_end_cell_node(n, end)
         }, loc="src/sfpages/resources_node.pion@stillfail")
         |> ignore
         s.box(fn(f) {
-          sf::style_node(f, fn() { rs_figures_line }, loc="src/sfpages/resources_node.pion@stillfail")
+          sf::style_node(f, fn() { rs_figures_line() }, loc="src/sfpages/resources_node.pion@stillfail")
           figures(f)
         }, loc="src/sfpages/resources_node.pion@stillfail")
         |> ignore
@@ -622,7 +622,7 @@ fn rs_heads_node(table : view::View, address : String, flat : Bool, columns : ()
     }
   }
   row(fn(h, tr) {
-    sf::style_node(h, fn() { (if lay().stacked { rs_head_row_stacked } else { rs_head_row }).then(sf::row_least_h()) }, loc="src/sfpages/resources_node.pion@stillfail")
+    sf::style_node(h, fn() { (if lay().stacked { rs_head_row_stacked() } else { rs_head_row() }).then(sf::row_least_h()) }, loc="src/sfpages/resources_node.pion@stillfail")
     h.show(fn() { !lay().stacked }, fn(first) {
       first.row(.Is(true), loc="src/sfpages/resources_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/resources_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
       let head_cell = fn(key : String, style : ui::Style) {
@@ -636,10 +636,10 @@ fn rs_heads_node(table : view::View, address : String, flat : Bool, columns : ()
         }
       }
       if flat {
-        head_cell("web-main.resources.column.process", rs_name_cell)
-        head_cell("web-main.resources.column.whose", rs_whose_cell)
+        head_cell("web-main.resources.column.process", rs_name_cell())
+        head_cell("web-main.resources.column.whose", rs_whose_cell())
       } else {
-        head_cell("web-main.resources.column.name", rs_name_cell)
+        head_cell("web-main.resources.column.name", rs_name_cell())
       }
     }, loc="src/sfpages/resources_node.pion@stillfail")
     h.each(fn() { collections::arr_mapi(columns(), fn(k, col) { (k, col.0) }) }, fn(c) { c.1 }, fn(cell, c) {
@@ -650,7 +650,7 @@ fn rs_heads_node(table : view::View, address : String, flat : Bool, columns : ()
       // (its cell as wide as its column, the head pressed in it as wide)
       sf::style_node(cell, fn() { rs_column_room(lay(), k()) }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
       sf::action_box_node(cell, fn() { sf::t("web-main.resources.by", args=[("column", name())]) }, fn(_) { rs_shown.put(address, RsShown::{ ..rs_shown_of(address), by: col }) }, fn(b) {
-        sf::style_node(b, fn() { rs_column(lay(), k()).then(rs_head_pressed) }, loc="src/sfpages/resources_node.pion@stillfail")
+        sf::style_node(b, fn() { rs_column(lay(), k()).then(rs_head_pressed()) }, loc="src/sfpages/resources_node.pion@stillfail")
         sf::words_node(b, fn() { if on() { name() + " ↓" } else { name() } }, fn() {
           if on() || sf::lit_node(b) {
             rs_head_on
@@ -662,7 +662,7 @@ fn rs_heads_node(table : view::View, address : String, flat : Bool, columns : ()
       }, loc="src/sfpages/resources_node.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/resources_node.pion@stillfail")
-    h.box(fn(e) { sf::style_node(e, fn() { rs_end_cell }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail") }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
+    h.box(fn(e) { sf::style_node(e, fn() { rs_end_cell() }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail") }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
   })
   |> ignore
 }
@@ -685,9 +685,9 @@ fn rs_figures_node_of(f : view::View, u : () -> Option[codec::Json], columns : (
         if m > 0.0 { collections::cmp_minimum(1.0, rs_use(u(), by()) / m) } else { 0.0 }
       }
       s.box(fn(bar) {
-        sf::style_node(bar, fn() { rs_share }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
+        sf::style_node(bar, fn() { rs_share() }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
         bar.box(fn(x) {
-          sf::style_node(x, fn() { rs_share_fill }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
+          sf::style_node(x, fn() { rs_share_fill() }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
           x.grow(.By(part), loc="src/sfpages/resources_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
         }, loc="src/sfpages/resources_node.pion@stillfail")
         |> ignore
@@ -756,7 +756,7 @@ fn rs_end_node(e : view::View, core : settings::Core, p : () -> Option[codec::Js
 /// How it is read, what is missing, how it is counted (rs_foot's).
 fn rs_foot_node(r : view::View, v : () -> Option[codec::Json], basis : Bool) -> Unit {
   r.box(fn(f) {
-    sf::style_node(f, fn() { rs_foot_box }, loc="src/sfpages/resources_node.pion@stillfail")
+    sf::style_node(f, fn() { rs_foot_box() }, loc="src/sfpages/resources_node.pion@stillfail")
     f.show(fn() { settings::number(v(), "everyMs") > 0.0 }, fn(x) {
       sf::words_node(x, fn() { sf::t("web-main.resources.every", args=[("n", dmath::round_half_up((settings::number(v(), "everyMs") / 1000.0)).to_int().to_string())]) }, fn() { rs_foot_words }, loc="src/sfpages/resources_node.pion@stillfail")
       |> ignore
@@ -817,7 +817,7 @@ fn station_uses_node(p : view::View, uv : () -> Option[codec::Json], processes :
   // Measure card inner width in column `p` (never inside a flex row) so live resource ticks never probe `room.width()`
   // twice or re-evaluate `floors` / `min_width` bindings.
   p.by_room(fn(b, room) {
-    sf::style_node(b, fn() { rs_uses }, loc="src/sfpages/resources_node.pion@stillfail")
+    sf::style_node(b, fn() { rs_uses() }, loc="src/sfpages/resources_node.pion@stillfail")
     sf::presses_node(b, processes)
     b.says(.By(fn() { Some(view::said(view::Role::Link, label=name())) }), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
     let lit = fn() { sf::lit_node(b) }
@@ -878,25 +878,25 @@ fn station_uses_node(p : view::View, uv : () -> Option[codec::Json], processes :
     // (the line beside its name left out of its row where it has not the room, the one under it there only then:
     // View::drops)
     b.box(fn(ways) {
-      sf::style_node(ways, fn() { rs_uses_ways }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
+      sf::style_node(ways, fn() { rs_uses_ways() }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
       ways.fits(.Is(true), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
       ways.box(fn(beside) {
-        sf::style_node(beside, fn() { rs_uses_beside }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
+        sf::style_node(beside, fn() { rs_uses_beside() }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
         beside.drops(.Is(1), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
         sf::words_node(beside, name, fn() { if lit() { rs_uses_lit } else { rs_uses_words } }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
         beside.box(fn(f) {
-          sf::style_node(f, fn() { rs_uses_one_line }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
+          sf::style_node(f, fn() { rs_uses_one_line() }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
           figures(f)
         }, loc="src/sfpages/resources_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/resources_node.pion@stillfail")
       |> ignore
       ways.box(fn(over) {
-        sf::style_node(over, fn() { rs_uses_over }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
+        sf::style_node(over, fn() { rs_uses_over() }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
         over.drops(.Is(-1), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
         sf::words_node(over, name, fn() { if lit() { rs_uses_lit } else { rs_uses_words } }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
         over.box(fn(f) {
-          sf::style_node(f, fn() { rs_uses_figures }, loc="src/sfpages/resources_node.pion@stillfail")
+          sf::style_node(f, fn() { rs_uses_figures() }, loc="src/sfpages/resources_node.pion@stillfail")
           f.wraps(.Is(Some(rs_uses_gap)), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
           figures(f)
         }, loc="src/sfpages/resources_node.pion@stillfail")

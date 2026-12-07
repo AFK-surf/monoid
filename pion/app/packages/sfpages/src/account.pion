@@ -184,14 +184,14 @@ fn own_face_node(parent : view::View, core : settings::Core, sub : () -> String,
       }),)], from=.Node(f))
     }
   }, fn(f) {
-    sf::style_node(f, fn() { own_face_room }, loc="src/sfpages/account.pion@stillfail")
+    sf::style_node(f, fn() { own_face_room() }, loc="src/sfpages/account.pion@stillfail")
     sf::avatar_node(f, email, name, fn() {
       let p = picture()
       if p == "" { "" } else { (core.picture)(p, stint()) }
     }, acc_picture, loc="src/sfpages/account.pion@stillfail")
     // the camera in its corner (or what turns while a change of it goes), standing off the face
     f.box(fn(badge) {
-      sf::style_node(badge, fn() { own_face_badge }, loc="src/sfpages/account.pion@stillfail")
+      sf::style_node(badge, fn() { own_face_badge() }, loc="src/sfpages/account.pion@stillfail")
       badge.over(.Is(true), loc="src/sfpages/account.pion@stillfail") |> ignore
       badge.offset(.By(fn() { (acc_picture - own_face_badge_side - own_face_badge_out, acc_picture - own_face_badge_side - own_face_badge_out) }), loc="src/sfpages/account.pion@stillfail") |> ignore
       badge.pick(busy, fn(m, turning) {

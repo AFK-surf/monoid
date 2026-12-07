@@ -213,7 +213,7 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
       cap.margin(.Is((-rail_ground_in, 0.0, -rail_ground_in, 0.0)), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
       cap.scrolls(places, fn(body) {
         body.box(fn(col) {
-          sf::style_node(col, fn() { rail_places_col }, loc="src/sfdesk/rail_node.pion@stillfail")
+          sf::style_node(col, fn() { rail_places_col() }, loc="src/sfdesk/rail_node.pion@stillfail")
           col.padding(.Is((rail_ground_in, 0.0, rail_ground_in, 0.0)), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
           // (its places put in another order by the hand, kept as the rail: rail_keep)
           let order = fn() {
@@ -351,7 +351,7 @@ fn rail_key_node(parent : view::View, tips : sf::TipLayer, at : () -> RailAt, on
   // (the library's block pressed as a whole, @headless.button's: read out a button, Enter and Space pressing it, its
   // focus ring round it)
   sf::action_box_node(parent, label, fn(_) { press() }, disabled?=disabled, fn(item) {
-    sf::style_node(item, fn() { if square { rail_sq } else { rail_item } }, loc="src/sfdesk/rail_node.pion@stillfail")
+    sf::style_node(item, fn() { if square { rail_sq() } else { rail_item() } }, loc="src/sfdesk/rail_node.pion@stillfail")
     let able = fn() {
       match disabled {
         Some(d) => !d()
@@ -404,7 +404,7 @@ fn rail_key_node(parent : view::View, tips : sf::TipLayer, at : () -> RailAt, on
       grounded(item)
     } else {
       item.box(fn(sq) {
-        sf::style_node(sq, fn() { rail_sq }, loc="src/sfdesk/rail_node.pion@stillfail")
+        sf::style_node(sq, fn() { rail_sq() }, loc="src/sfdesk/rail_node.pion@stillfail")
         grounded(sq)
       }, loc="src/sfdesk/rail_node.pion@stillfail")
       |> ignore
@@ -440,10 +440,10 @@ fn rail_hung_node(sq : view::View, at : () -> RailAt, shown : () -> Double, mark
   sq.box(fn(o) {
     o.over(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
     o.box(fn(room) {
-      sf::style_node(room, fn() { rail_hung_room }, loc="src/sfdesk/rail_node.pion@stillfail")
+      sf::style_node(room, fn() { rail_hung_room() }, loc="src/sfdesk/rail_node.pion@stillfail")
       room.offset(.By(fn() { (rail_sq_side - rail_hung_side + reach(), -reach()) }), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
       room.box(fn(ring) {
-        sf::style_node(ring, fn() { rail_hung_ring }, loc="src/sfdesk/rail_node.pion@stillfail")
+        sf::style_node(ring, fn() { rail_hung_ring() }, loc="src/sfdesk/rail_node.pion@stillfail")
         let scale = fn() {
           let s = shown()
           if s < 1.0 {
@@ -640,7 +640,7 @@ fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer,
         rail_keep(src, w.id, collections::arr_filter(items, fn(i) { i != place }))
       }
     }, fn(rm) {
-      sf::style_node(rm, fn() { rail_remove }, loc="src/sfdesk/rail_node.pion@stillfail")
+      sf::style_node(rm, fn() { rail_remove() }, loc="src/sfdesk/rail_node.pion@stillfail")
       rm.over(.Is(true), edges=(Some(rail_remove_in), Some(rail_remove_in), Option::None, Option::None), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
       sf::icon_node(rm, "minus", rail_remove_icon, .By(fn() { t().p.sidebar }), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
     }, loc="src/sfdesk/rail_node.pion@stillfail")
@@ -753,7 +753,7 @@ fn rail_workspaces_node(r : view::View, src : sfbase::Source, tips : sf::TipLaye
     cap.shrink(.Is(1.0), loc="src/sfdesk/rail_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/rail_node.pion@stillfail").margin(.Is((-rail_ground_in, 0.0, -rail_ground_in, 0.0)), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
     cap.scrolls(list, fn(body) {
       body.box(fn(col) {
-        sf::style_node(col, fn() { rail_ws_list }, loc="src/sfdesk/rail_node.pion@stillfail")
+        sf::style_node(col, fn() { rail_ws_list() }, loc="src/sfdesk/rail_node.pion@stillfail")
         col.padding(.Is((rail_ground_in + rail_ground_in, rail_ground_in, rail_ground_in, rail_ground_in)), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
         // the ＋
         let add = rail_key_node(col, tips, at, sfpages::workspace_menu_open, fn() { sf::t("web-main.rail.addWorkspace") }, fn() {
@@ -837,7 +837,7 @@ fn rail_workspaces_node(r : view::View, src : sfbase::Source, tips : sf::TipLaye
             k.sq.show(here, fn(m) {
               m.over(.Is(true), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
               m.box(fn(bar) {
-                sf::style_node(bar, fn() { rail_bar }, loc="src/sfdesk/rail_node.pion@stillfail")
+                sf::style_node(bar, fn() { rail_bar() }, loc="src/sfdesk/rail_node.pion@stillfail")
                 bar.offset(.Is((-rail_bar_out, rail_bar_down)), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
               }, loc="src/sfdesk/rail_node.pion@stillfail")
               |> ignore
@@ -878,7 +878,7 @@ fn rail_workspaces_node(r : view::View, src : sfbase::Source, tips : sf::TipLaye
 ///|
 /// An invitation waiting, hung on the ＋'s corner (sfpages' invite_dot): the chats' blue dot, 8 across.
 fn rail_invite_node(ring : view::View) -> Unit {
-  ring.box(fn(d) { sf::style_node(d, fn() { rail_invite_dot }, loc="src/sfdesk/rail_node.pion@stillfail") }, loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+  ring.box(fn(d) { sf::style_node(d, fn() { rail_invite_dot() }, loc="src/sfdesk/rail_node.pion@stillfail") }, loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
 }
 
 ///|

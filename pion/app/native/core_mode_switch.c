@@ -239,7 +239,9 @@ int core_mode_store(const char *dir, const core_mode_state *s) {
 #endif
 
 static int core_mode_desired(const core_mode_state *s, int is_beta) {
-  return s->want == CORE_WANT_PION || (s->want == CORE_WANT_DEFAULT && is_beta);
+  /* Both channels default to Hermes until pion/client-core runs all signed-in accounts concurrently. */
+  (void)is_beta;
+  return s->want == CORE_WANT_PION;
 }
 
 static void core_mode_pend(core_mode_state *s, const char *build) {

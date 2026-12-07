@@ -60,6 +60,17 @@ class PlanPionUiTest(unittest.TestCase):
         ])
         self.assertEqual(res, {k: False for k in ALL_KEYS})
 
+    def test_wasm_vm_outside_its_package_runs_nothing_here(self) -> None:
+        # (its spec runner, benches and fixtures are pion-wasm-vm.yml's; the app links packages/wasm_vm alone)
+        res = plan_paths([
+            "pion/wasm_vm/packages/wasm_spec/src/spec.pion",
+            "pion/wasm_vm/bench/runner/src/main.pion",
+            "pion/wasm_vm/tests/spec/SOURCES.md",
+            "pion/wasm_vm/pion.toml",
+            "pion/wasm_vm/AGENTS.md",
+        ])
+        self.assertEqual(res, {k: False for k in ALL_KEYS})
+
     def test_sched_runs_client_core_test_alone(self) -> None:
         for p in ("pion/sched/packages/sched_core/src/decide.pion", "pion/sched/vectors/conformance.json"):
             res = plan_paths([p])
@@ -90,6 +101,9 @@ class PlanPionUiTest(unittest.TestCase):
         for p in (
             "pion/ui/packages/sf/src/button.pion",
             "pion/app/packages/sfapp/src/home.pion",
+            # (sfbase's path dependency: the VM mini-programs run on)
+            "pion/wasm_vm/packages/wasm_vm/src/exec.pion",
+            "pion/wasm_vm/packages/wasm_vm/pion.toml",
         ):
             res = plan_paths([p])
             self.assertEqual(
@@ -124,6 +138,11 @@ class PlanPionUiTest(unittest.TestCase):
             "cloud/src/push.ts",
             "cloud/src/directory/types.ts",
             "station/src/api/oldest.ts",
+            "station/src/api/runtime-compat.ts",
+            "station/src/api/routes/events.ts",
+            "station/src/read/runtime-view.ts",
+            "station/src/agents/runtime.ts",
+            "pion/station-host/host_sessions/src/runtime_compat.pion",
         ):
             self.assertTrue(workflow_triggers_for(p, patterns), msg=f"outer push.paths missed {p}")
             res = plan_paths([p])

@@ -13,6 +13,11 @@ import "views"
 /// The runtimes a chat can run on, in the order they are offered (`format.ts` `RUNTIMES`).
 let CHOOSE_RUNTIMES : Array[String] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro"]
 
+/// Comma-separated runtime vocabulary advertised to stations (`stillfail-runtimes`, `requests.ts:237`).
+pub fn supported_runtimes_header() -> String {
+  CHOOSE_RUNTIMES.join(",")
+}
+
 // ── reading a value as the TypeScript core reads it ──
 
 /// `get(v, k)`: the field, `None` where it is not there (or `v` is no object).

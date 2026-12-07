@@ -44,7 +44,7 @@ pub fn machine_sessions_offer_node(parent : view::View, core : Core, station : (
   parent.show(fn() { machine_sessions.get(station()).unwrap_or([]).length() > 0 }, fn(o) {
     sf::ripple_button_node(loc=loc, o, words, fn() { open_machine_sessions(core, station(), name()) }, fn(b, state) {
       let lit = fn() { state.hovered() || state.pressed() || state.focus_shown() }
-      sf::style_node(b, fn() { machine_offer_box }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      sf::style_node(b, fn() { machine_offer_box() }, loc="src/sfapp/settings/run_more.pion@stillfail")
       sf::hover_ground_node(b, lit=Some(lit))
       sf::icon_node(b, "monitor", machine_offer_mark, .By(fn() { if lit() { sf::theme().p.text } else { sf::theme().p.muted } }), loc="src/sfapp/settings/run_more.pion@stillfail")
       |> ignore
@@ -198,11 +198,11 @@ pub fn open_machine_sessions(core : Core, station : String, name : String) -> Un
   sf::panel_nodes(tr("android-chat.new.machine.title"), description=if shown != "" { shown + " · " + tr("android-chat.new.machine.text") } else { tr("android-chat.new.machine.text") }, from=.Unanchored, wide=true, tall=0.75, steps=true, fn(v, _) {
     // the filters, in view over the list
     v.box(fn(f) {
-      sf::style_node(f, fn() { sf::panel_words_in_node(f).then(machine_filters) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      sf::style_node(f, fn() { sf::panel_words_in_node(f).then(machine_filters()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
       f.box(fn(line) {
-        sf::style_node(line, fn() { machine_filters_line }, loc="src/sfapp/settings/run_more.pion@stillfail")
+        sf::style_node(line, fn() { machine_filters_line() }, loc="src/sfapp/settings/run_more.pion@stillfail")
         line.box(fn(s) {
-          sf::style_node(s, fn() { machine_search }, in_row=true, loc="src/sfapp/settings/run_more.pion@stillfail")
+          sf::style_node(s, fn() { machine_search() }, in_row=true, loc="src/sfapp/settings/run_more.pion@stillfail")
           s.min_width(.Is(Some(0.0)), loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
           sf::input_node(s, search, placeholder=tr("android-chat.new.machine.search"), small=true) |> ignore
         }, loc="src/sfapp/settings/run_more.pion@stillfail")
@@ -265,7 +265,7 @@ pub fn open_machine_sessions(core : Core, station : String, name : String) -> Un
     |> ignore
     // where none is left by the filters: said in the middle
     v.show(at_once=true, fn() { rows.get().is_empty() }, fn(b) {
-      sf::style_node(b, fn() { sf::panel_words_in_node(b).then(machine_none) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      sf::style_node(b, fn() { sf::panel_words_in_node(b).then(machine_none()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
       sf::words_node(b, fn() { tr("android-chat.new.machine.none") }, fn() { machine_none_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
     let tips = sf::panel_tips_of(v)
@@ -275,7 +275,7 @@ pub fn open_machine_sessions(core : Core, station : String, name : String) -> Un
         if k.starts_with("d") {
           b.box(fn(d) {
             sf::style_node(d, fn() {
-              sf::panel_words_in_node(d).then(if collections::arr_get(rows.get(), 0) == Some(k) { machine_day_first } else { machine_day })
+              sf::panel_words_in_node(d).then(if collections::arr_get(rows.get(), 0) == Some(k) { machine_day_first() } else { machine_day() })
             }, loc="src/sfapp/settings/run_more.pion@stillfail")
             sf::words_node(d, fn() { key }, fn() { machine_day_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
           }, loc="src/sfapp/settings/run_more.pion@stillfail")
@@ -388,15 +388,15 @@ fn look_at_machine_session(core : Core, station : String, s : codec::Json) -> Un
       sf::dialog_facts_card_node(v, [("", session_title)], loc="src/sfapp/settings/run_more.pion@stillfail")
     }
     v.box(fn(main) {
-      sf::style_node(main, fn() { sf::panel_words_in_node(main).then(machine_said_box) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      sf::style_node(main, fn() { sf::panel_words_in_node(main).then(machine_said_box()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
       main.pick(fn() { said.get() is Some(_) }, fn(p, read) {
         if !read {
           p.show(at_once=true, fn() { error.get() == "" }, fn(b) {
-            sf::style_node(b, fn() { machine_said_wait }, loc="src/sfapp/settings/run_more.pion@stillfail")
+            sf::style_node(b, fn() { machine_said_wait() }, loc="src/sfapp/settings/run_more.pion@stillfail")
             sf::wait_line_node(b, fn() { tr("common.reading") }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
           }, loc="src/sfapp/settings/run_more.pion@stillfail")
         } else {
-          sf::style_node(p, fn() { machine_said_box }, loc="src/sfapp/settings/run_more.pion@stillfail")
+          sf::style_node(p, fn() { machine_said_box() }, loc="src/sfapp/settings/run_more.pion@stillfail")
           // (what was said, the one not given said over them, then each: the person's on its right, the agent's
           // under its mark and model; -1 the one over them)
           let blocks = fn() -> Array[Int] {
@@ -419,11 +419,11 @@ fn look_at_machine_session(core : Core, station : String, s : codec::Json) -> Un
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
     |> ignore
     v.show(at_once=true, fn() { error.get() != "" }, fn(b) {
-      sf::style_node(b, fn() { sf::panel_words_in_node(b).then(machine_error_box) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      sf::style_node(b, fn() { sf::panel_words_in_node(b).then(machine_error_box()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
       sf::words_node(b, fn() { error.get() }, machine_error_words, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
     v.box(fn(row) {
-      sf::style_node(row, fn() { sf::panel_words_in_node(row).then(machine_go_row) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      sf::style_node(row, fn() { sf::panel_words_in_node(row).then(machine_go_row()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
       sf::button_node(row, fn() { tr(if has(sv, "session") { "android-chat.new.machine.open" } else { "android-chat.new.machine.continue" }) }, fn() {
         error.set("")
         (core.call)("machineSessions.continue", obj([("station", str(station)), ("runtime", str(text(sv, "runtime"))), ("id", str(text(sv, "id")))]), fn(r) {
@@ -456,7 +456,7 @@ fn machine_said_node(b : view::View, said : signals::Signal[Option[(Array[codec:
   }
   if i < 0 {
     b.box(fn(w) {
-      sf::style_node(w, fn() { machine_said_more }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      sf::style_node(w, fn() { machine_said_more() }, loc="src/sfapp/settings/run_more.pion@stillfail")
       sf::words_node(w, fn() {
         match said.get() {
           Some((list, total)) => fill("android-chat.new.machine.more", [("n", (total - list.length()).to_string())])
@@ -469,19 +469,19 @@ fn machine_said_node(b : view::View, said : signals::Signal[Option[(Array[codec:
     return
   }
   b.box(fn(one) {
-    sf::style_node(one, fn() { machine_said_one }, loc="src/sfapp/settings/run_more.pion@stillfail")
+    sf::style_node(one, fn() { machine_said_one() }, loc="src/sfapp/settings/run_more.pion@stillfail")
     one.pick(fn() { flag(m(), "person") }, fn(p, person) {
       if person {
-        sf::style_node(p, fn() { machine_said_person_row }, loc="src/sfapp/settings/run_more.pion@stillfail")
+        sf::style_node(p, fn() { machine_said_person_row() }, loc="src/sfapp/settings/run_more.pion@stillfail")
         p.box(fn(bubble) {
           sf::style_node(bubble, machine_said_bubble, loc="src/sfapp/settings/run_more.pion@stillfail")
           sf::words_node(bubble, fn() { text(m(), "text") }, fn() { machine_said_person_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
         }, loc="src/sfapp/settings/run_more.pion@stillfail")
         |> ignore
       } else {
-        sf::style_node(p, fn() { machine_said_agent }, loc="src/sfapp/settings/run_more.pion@stillfail")
+        sf::style_node(p, fn() { machine_said_agent() }, loc="src/sfapp/settings/run_more.pion@stillfail")
         p.box(fn(h) {
-          sf::style_node(h, fn() { machine_said_head }, loc="src/sfapp/settings/run_more.pion@stillfail")
+          sf::style_node(h, fn() { machine_said_head() }, loc="src/sfapp/settings/run_more.pion@stillfail")
           sf::maker_mark_node(h, "", runtime, machine_said_mark, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
           sf::words_node(h, fn() { model }, fn() { machine_said_model }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
         }, loc="src/sfapp/settings/run_more.pion@stillfail")
@@ -747,20 +747,20 @@ fn add_people_body(v : view::View, core : Core, here : Here, st : AddPeople) -> 
   v.pick(fn() { st.done.get() != "" }, fn(b, done) {
     if done {
       b.box(fn(n) {
-        sf::style_node(n, fn() { sf::panel_words_in_node(n).then(full_room) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+        sf::style_node(n, fn() { sf::panel_words_in_node(n).then(full_room()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
         sf::words_node(n, fn() { st.done.get() }, fn() { add_people_said }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
       }, loc="src/sfapp/settings/run_more.pion@stillfail")
       |> ignore
       return
     }
     b.box(fn(n) {
-      sf::style_node(n, fn() { sf::panel_words_in_node(n).then(full_room) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      sf::style_node(n, fn() { sf::panel_words_in_node(n).then(full_room()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
       sf::words_node(n, fn() { fill("android-settings.add.note", [("name", text(st.view, "name")), ("app", sf::product())]) }, fn() { add_note_words }, loc="src/sfapp/settings/run_more.pion@stillfail")
       |> ignore
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
     |> ignore
     b.box(fn(n) {
-      sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_block) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_block()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
       sf::words_node(n, fn() { tr("android-settings.add.emails") }, fn() { add_people_label }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
       sf::textarea_node(n, field_of(st.key), rows=1, most=3, placeholder=tr("android-settings.add.emailsPlaceholder"), error=fn() { said.get().wrong }, invalid=fn() { said.get().wrong != "" }, edited=fn(t) { st.typed.set(t) })
       |> ignore
@@ -786,7 +786,7 @@ fn add_people_body(v : view::View, core : Core, here : Here, st : AddPeople) -> 
           add_people_slack_node(p, core, st)
         } else {
           p.box(fn(n) {
-            sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_button_line) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+            sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_button_line()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
             sf::button_node(n, fn() { tr("android-settings.add.fromSlack") }, fn() { add_people_read_slack(core, here, st) }, busy=fn() { st.reading.get() > 0 }, loc="src/sfapp/settings/run_more.pion@stillfail")
             |> ignore
           }, loc="src/sfapp/settings/run_more.pion@stillfail")
@@ -795,7 +795,7 @@ fn add_people_body(v : view::View, core : Core, here : Here, st : AddPeople) -> 
       }, loc="src/sfapp/settings/run_more.pion@stillfail")
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
     b.box(fn(n) {
-      sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_block) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_block()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
       sf::words_node(n, fn() { tr("android-settings.add.role") }, fn() { add_people_label }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
     |> ignore
@@ -806,7 +806,7 @@ fn add_people_body(v : view::View, core : Core, here : Here, st : AddPeople) -> 
       }, loc="src/sfapp/settings/run_more.pion@stillfail")
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
     b.show(fn() { st.error.get() != "" }, fn(n) {
-      sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_block) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+      sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_block()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
       sf::words_node(n, fn() { st.error.get() }, fn() { add_error_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
   }, loc="src/sfapp/settings/run_more.pion@stillfail")
@@ -818,9 +818,9 @@ fn add_people_body(v : view::View, core : Core, here : Here, st : AddPeople) -> 
 fn add_people_slack_node(p : view::View, core : Core, st : AddPeople) -> Unit {
   let list = fn() { st.people.get().unwrap_or([]) }
   p.box(fn(n) {
-    sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_picked_line) }, in_row=true, loc="src/sfapp/settings/run_more.pion@stillfail")
+    sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_picked_line()) }, in_row=true, loc="src/sfapp/settings/run_more.pion@stillfail")
     n.box(fn(w) {
-      sf::style_node(w, fn() { add_people_grow }, in_row=true, loc="src/sfapp/settings/run_more.pion@stillfail")
+      sf::style_node(w, fn() { add_people_grow() }, in_row=true, loc="src/sfapp/settings/run_more.pion@stillfail")
       sf::words_node(w, fn() {
         fill("android-settings.add.picked", [("n", list().length().to_string()), ("picked", collections::arr_filter(st.picked.get(), fn(e) { !st.inside.contains(e) }).length().to_string())])
       }, fn() { add_note_words }, loc="src/sfapp/settings/run_more.pion@stillfail")
@@ -858,7 +858,7 @@ fn add_people_slack_node(p : view::View, core : Core, st : AddPeople) -> Unit {
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
   }, loc="src/sfapp/settings/run_more.pion@stillfail")
   p.show(fn() { st.problems.get().length() > 0 }, fn(n) {
-    sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_block) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+    sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_block()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
     sf::words_node(n, fn() { join(st.problems.get(), tr("android-settings.add.problemSep")) }, fn() { add_error_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
   }, loc="src/sfapp/settings/run_more.pion@stillfail")
 }

@@ -65,6 +65,53 @@ test "parity(long-chat): Codex contextCompaction item/completed dispatches Reque
   debug_assert(!codex_handle_notification(state, started), "item/started contextCompaction ignored")
   debug_assert(!codex_handle_notification(state, am), "item/completed agentMessage ignored")
   debug_assert(!(sessions.try_recv() is Ok(Some(_))), "no Request::Compacted for started/agentMessage")
+  // Missing threadId, missing turnId, or missing both must NEVER match as wildcard!
+  let missing_both = base_codec::json_obj([
+    ("method", base_codec::json_str("item/completed")),
+    ("params", base_codec::json_obj([
+      ("item", base_codec::json_obj([("type", base_codec::json_str("contextCompaction")), ("id", base_codec::json_str("c0"))])),
+    ])),
+  ])
+  let missing_turn = base_codec::json_obj([
+    ("method", base_codec::json_str("item/completed")),
+    ("params", base_codec::json_obj([
+      ("threadId", base_codec::json_str("t")),
+      ("item", base_codec::json_obj([("type", base_codec::json_str("contextCompaction")), ("id", base_codec::json_str("c1"))])),
+    ])),
+  ])
+  let missing_thread = base_codec::json_obj([
+    ("method", base_codec::json_str("item/completed")),
+    ("params", base_codec::json_obj([
+      ("turnId", base_codec::json_str("u")),
+      ("item", base_codec::json_obj([("type", base_codec::json_str("contextCompaction")), ("id", base_codec::json_str("c2"))])),
+    ])),
+  ])
+  debug_assert(!codex_handle_notification(state, missing_both), "missing threadId+turnId must not wildcard-match")
+  debug_assert(!codex_handle_notification(state, missing_turn), "missing turnId must not wildcard-match")
+  debug_assert(!codex_handle_notification(state, missing_thread), "missing threadId must not wildcard-match")
+  debug_assert(!(sessions.try_recv() is Ok(Some(_))), "no Request::Compacted for incomplete IDs")
+
+  // Multi-session isolation: with 2 active sessions on the same CodexState, route strictly to matching threadId+turnId.
+  let input2 = RunnerInput::{ ..input, key: "chat:cx2", turn: "turn-cx2" }
+  state.turns.set("chat:cx2", ThreadTurn::{
+    request: CodexTurn::{ input: input2, options: "{}", prompt: "", stop: host_runtime::CancelToken::new() },
+    thread_id: "t2", turn_id: "u2", fresh: false, restarting: false, cancel_at: 0L, interrupt_sent: false,
+  })
+  let cc2 = base_codec::json_obj([
+    ("method", base_codec::json_str("item/completed")),
+    ("params", base_codec::json_obj([
+      ("threadId", base_codec::json_str("t2")),
+      ("turnId", base_codec::json_str("u2")),
+      ("item", base_codec::json_obj([("type", base_codec::json_str("contextCompaction")), ("id", base_codec::json_str("c3"))])),
+    ])),
+  ])
+  debug_assert(codex_handle_notification(state, cc2), "second session contextCompaction handled")
+  match sessions.try_recv() {
+    Ok(Some(Request::Compacted(k, t))) => debug_assert(k == "chat:cx2" && t == "turn-cx2", "routed strictly to chat:cx2/turn-cx2 without cross-talk")
+    _ => panic("expected Request::Compacted for chat:cx2")
+  }
+  debug_assert(!(sessions.try_recv() is Ok(Some(_))), "must not cross-notify chat:cx")
+
   debug_assert(codex_handle_notification(state, cc), "item/completed contextCompaction handled")
   match sessions.try_recv() {
     Ok(Some(Request::Compacted(k, t))) => debug_assert(k == "chat:cx" && t == "turn-cx", "emitted Request::Compacted for chat:cx/turn-cx")
@@ -99,7 +146,8 @@ test "parity(long-chat): compacted mid-turn in long chat steers once; unsteerabl
   let (_, _, _, next_p) = build_turn_prompt(db, owner, row, "chat:lc", user_line("next"), false)
   debug_assert(!next_p.contains("read back what people said in it"), "must not repeat read-back on next turn after steer")
 
-  // 2. Unsteerable turn: queues one-shot note for next prompt, consumed on first build_turn_prompt only.
+  // 2. Unsteerable turn: queues one-shot note in owner.long_chat_pending, preserved across pre-Written
+  // retries and consumed only once Written removes the pending key.
   let steer2_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let steer2 = match steer2_r { Ok(m) => m; Err(e) => panic(e) }
   owner.active.set("chat:lc", Running::{
@@ -111,6 +159,11 @@ test "parity(long-chat): compacted mid-turn in long chat steers once; unsteerabl
   debug_assert(!(steer2.try_recv() is Ok(Some(_))), "unsteerable turn must not receive steer")
   let (_, _, _, p1) = build_turn_prompt(db, owner, row, "chat:lc", user_line("next"), false)
   debug_assert(p1.contains("This chat is long") && p1.contains("read back what people said in it"), "first next prompt gets long-chat note: " + p1)
+  // Before Written confirms delivery, a retry still receives the note:
+  let (_, _, _, p1_retry) = build_turn_prompt(db, owner, row, "chat:lc", user_line("retry"), false)
+  debug_assert(p1_retry.contains("read back what people said in it"), "pre-Written retry preserves long-chat note")
+  // Once Written confirms delivery, pending is cleared and subsequent prompts do not repeat it:
+  let _ = owner.long_chat_pending.remove("chat:lc")
   let (_, _, _, p2) = build_turn_prompt(db, owner, row, "chat:lc", user_line("after"), false)
   debug_assert(!p2.contains("read back what people said in it"), "second prompt does not repeat long-chat note")
   db.close()

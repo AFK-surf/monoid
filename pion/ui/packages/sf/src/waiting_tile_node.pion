@@ -61,7 +61,7 @@ pub fn waiting_tile_node(parent : view::View, picture : (view::View) -> Unit, go
 /// before it was undone, the ring drawn in the tile's top left corner).
 fn waiting_veil(v : view::View) -> Unit {
   v.over(.Is(true), loc="src/controls/waiting_tile_node.pion@ui") |> ignore
-  style_node(v, fn() { waiting_tile_veil }, loc="src/controls/waiting_tile_node.pion@ui")
+  style_node(v, fn() { waiting_tile_veil() }, loc="src/controls/waiting_tile_node.pion@ui")
 }
 
 ///|

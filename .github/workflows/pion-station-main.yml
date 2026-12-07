@@ -14,6 +14,8 @@ on:
       - "pion/rules/packages/**"
       - "pion/sched/packages/sched_core/**"
       - "pion/base/packages/base_codec/**"
+      - "pion/plugin_registry/packages/plugin_registry/**"
+      - "pion/plugin_sdk/packages/plugin_proto/**"
       - "client/shell/**"
       - "client/Cargo.toml"
       - "client/Cargo.lock"
@@ -156,6 +158,7 @@ jobs:
             "$RUNNER_TEMP/station-slab-rss"
           ) & p_rss=$!
           pionc run pion/station-host/tests/streams & p_st=$!
+          pionc run pion/station-host/tests/hub_rig & p_hr=$!
           pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
           rc=0
           bin_ok=1
@@ -221,6 +224,7 @@ jobs:
           wait "$p_rt" || rc=1
           wait "$p_rss" || rc=1
           wait "$p_st" || rc=1
+          wait "$p_hr" || rc=1
           if [ "$bin_ok" -eq 1 ]; then
             wait "$p_ev" || rc=1
             wait "$p_cd" || rc=1
@@ -500,8 +504,10 @@ jobs:
               pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts pion/station-host/tests/e2e/fault-move-and-connects.test.ts
               pion/station-host/tests/e2e/group-worker.test.ts pion/station-host/tests/e2e/fault-replica-retire-move.test.ts
           - shard: copies
-            pass: 5
-            files: pion/station-host/tests/e2e/copies-handoff.test.ts pion/station-host/tests/e2e/member-parity-final.test.ts
+            pass: 6
+            files: >-
+              pion/station-host/tests/e2e/copies-handoff.test.ts pion/station-host/tests/e2e/member-parity-final.test.ts
+              pion/station-host/tests/e2e/plugins-hub-sync.test.ts
           # Black-box HTTP shards: sorted lexicographically (C order), split by idx % 3.
           # Recompute suites/pass by counting top-level test() per file or running all shards locally.
           - shard: blackbox-0

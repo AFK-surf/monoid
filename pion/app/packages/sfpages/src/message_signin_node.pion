@@ -68,7 +68,7 @@ fn signin_ask_node(v : view::View, here : MessageNodeHere, core : Option[setting
   let title = fn() { sf::t("android-misc.signin.title", args=[("site", ask().site)]) }
   // (ended, the card fades where it stands as its room gives way to how it went, as a rig's: ask_in_place_node; what
   // it asked held as it was while it was answered, nothing of it answered again once it has ended)
-  ask_in_place_node(v, fn() { signin_over(ask()) }, ask, fn(_) { sf::ask_card_room_most.then(ask_card_under_head) }, fn(r, open_ask) { signin_card_node(r, here, core, open_ask, fn() { m().card }) }, fn(p) {
+  ask_in_place_node(v, fn() { signin_over(ask()) }, ask, fn(_) { sf::ask_card_room_most.then(ask_card_under_head()) }, fn(r, open_ask) { signin_card_node(r, here, core, open_ask, fn() { m().card }) }, fn(p) {
     settings::ask_outcome_node(p, fn() { ask().status == "done" }, fn() { [text::span(signin_outcome_words(ask()))] }, fn() { message_inline(here) }, history=Some(fn(from) {
       card_history_node(from, fn(b) { sf::ask_words_node(b, title, fn() { ask().reason }, loc="src/sfpages/message_signin_node.pion@stillfail") |> ignore })
     }))
@@ -110,9 +110,9 @@ fn signin_card_node(v : view::View, here : MessageNodeHere, core : Option[settin
       sf::style_node(what, fn() { sf::ask_what }, loc="src/sfpages/message_signin_node.pion@stillfail")
       what.padding(.Is((sf::card_pad, signin_head_top, sf::card_pad, signin_head_bottom)), loc="src/sfpages/message_signin_node.pion@stillfail") |> ignore
       what.box(fn(head) {
-        sf::style_node(head, fn() { signin_head }, loc="src/sfpages/message_signin_node.pion@stillfail")
+        sf::style_node(head, fn() { signin_head() }, loc="src/sfpages/message_signin_node.pion@stillfail")
         head.box(fn(t) {
-          sf::style_node(t, fn() { signin_head_words }, in_row=true, loc="src/sfpages/message_signin_node.pion@stillfail")
+          sf::style_node(t, fn() { signin_head_words() }, in_row=true, loc="src/sfpages/message_signin_node.pion@stillfail")
           t
           .words_runs(.By(fn() {
             [text::span(sf::t("android-misc.signin.title", args=[("site", ask().site)]), weight=600, color=sf::theme().p.text)]
@@ -320,14 +320,14 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
   }
   let screen = fn() { (core.open_screen)(station, now().screen) }
   v.box(fn(f) {
-    sf::style_node(f, fn() { signin_foot_room }, loc="src/sfpages/message_signin_node.pion@stillfail")
+    sf::style_node(f, fn() { signin_foot_room() }, loc="src/sfpages/message_signin_node.pion@stillfail")
     f.show(fn() { note() != "" }, fn(s) { sf::words_node(s, note, fn() { sf::ask_note }, loc="src/sfpages/message_signin_node.pion@stillfail") |> ignore }, loc="src/sfpages/message_signin_node.pion@stillfail")
     // (reaching out to the foot's corners as the buttons under it do: the field's ends where theirs are, its words
     // where theirs are)
     f.show(fn() { ask().status == "code" }, fn(s) {
       s.width_share(.Is(1.0), loc="src/sfpages/message_signin_node.pion@stillfail") |> ignore
       s.box(fn(b) {
-        sf::style_node(b, fn() { signin_typed.then(sf::over_foot_reach(sf::button_height())) }, loc="src/sfpages/message_signin_node.pion@stillfail")
+        sf::style_node(b, fn() { signin_typed().then(sf::over_foot_reach(sf::button_height())) }, loc="src/sfpages/message_signin_node.pion@stillfail")
         sf::input_node(b, field, placeholder=sf::t("android-misc.signin.codeField"), solid=true, card_words=true, submitted=send)
         |> ignore
       }, loc="src/sfpages/message_signin_node.pion@stillfail")
@@ -341,7 +341,7 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
       s.pick(buttons, leave=msg_part_leave_ms, fn(p, kind) {
         p.width_share(.Is(1.0), loc="src/sfpages/message_signin_node.pion@stillfail") |> ignore
         p.box(fn(col) {
-          sf::style_node(col, fn() { signin_foot_room }, loc="src/sfpages/message_signin_node.pion@stillfail")
+          sf::style_node(col, fn() { signin_foot_room() }, loc="src/sfpages/message_signin_node.pion@stillfail")
           let button = fn(label : () -> String, press : () -> Unit, tone : sf::Tone, busy : () -> Bool, disabled : () -> Bool) -> (view::View, Bool) -> Unit {
             fn(at, across) { sf::button_node(at, label, press, tone=tone, busy=busy, disabled=disabled, across=across, card_words=!across, loc="src/sfpages/message_signin_node.pion@stillfail") |> ignore }
           }
@@ -381,7 +381,7 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
               collections::opt_map(signin_runs.get(id()), fn(r) { collections::arr_mapi(r.choices.get(), fn(i, l) { (i, l) }) }).unwrap_or([])
             }
             col.box(fn(list) {
-              sf::style_node(list, fn() { signin_typed.then(sf::over_foot_reach(sf::button_height())) }, loc="src/sfpages/message_signin_node.pion@stillfail")
+              sf::style_node(list, fn() { signin_typed().then(sf::over_foot_reach(sf::button_height())) }, loc="src/sfpages/message_signin_node.pion@stillfail")
               list.each(choices, fn(p) { ({ let x : SigninChoiceKey = SigninChoiceKey::{ idx: p.0, id: p.1.id }; x }) }, fn(r, item) {
                 let words = fn() {
                   let l = item.get().1
@@ -478,7 +478,7 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
               r.box(fn(w) {
                 w.width_share(.Is(1.0), loc="src/sfpages/message_signin_node.pion@stillfail") |> ignore
                 w.box(fn(o) {
-                  sf::style_node(o, fn() { signin_over_keep_plain }, loc="src/sfpages/message_signin_node.pion@stillfail")
+                  sf::style_node(o, fn() { signin_over_keep_plain() }, loc="src/sfpages/message_signin_node.pion@stillfail")
                   keep_over_chooser(o)
                 }, loc="src/sfpages/message_signin_node.pion@stillfail")
                 |> ignore
@@ -543,7 +543,7 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
 fn signin_cancel_node(h : view::View, tips : sf::TipLayer, busy : () -> Bool, disabled : () -> Bool, press : () -> Unit) -> Unit {
   let label = fn() { sf::t("android-misc.signin.cancel") }
   let box = sf::action_box_node(h, label, fn(_) { press() }, disabled=disabled, fn(b) {
-    sf::style_node(b, fn() { if sf::lit_node(b) && !disabled() { signin_cancel_lit } else { signin_cancel_style } }, in_row=true, loc="src/sfpages/message_signin_node.pion@stillfail")
+    sf::style_node(b, fn() { if sf::lit_node(b) && !disabled() { signin_cancel_lit() } else { signin_cancel_style() } }, in_row=true, loc="src/sfpages/message_signin_node.pion@stillfail")
     b.pick(busy, fn(m, spins) {
       if spins {
         sf::spinner_node(m, size=14.0, loc="src/sfpages/message_signin_node.pion@stillfail") |> ignore

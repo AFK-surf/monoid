@@ -339,7 +339,7 @@ fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f :
   let fe = fn() { settings::field(view(), "feishu") }
   let error = fn() { nc_error(core, f) }
   p.box(fn(b) {
-    sf::style_node(b, fn() { nc_body_box }, loc="src/sfpages/new_connect.pion@stillfail")
+    sf::style_node(b, fn() { nc_body_box() }, loc="src/sfpages/new_connect.pion@stillfail")
     // added on its own (a bot made by scanning): its page, once
     // (the wizard's done shown on the step it was done on: nc_follow)
     b.reacts(fn() {
@@ -359,7 +359,7 @@ fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f :
     })
     b.pick(fn() { nc_kind(step, view()) }, fn(k, kind) {
       // (its parts as far apart as the step's: nc_body_box's)
-      sf::style_node(k, fn() { nc_body_box }, loc="src/sfpages/new_connect.pion@stillfail")
+      sf::style_node(k, fn() { nc_body_box() }, loc="src/sfpages/new_connect.pion@stillfail")
       match kind {
         "" => sf::wait_line_node(k, fn() { sf::t("common.reading") }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
         "platform" => nc_platform_node(k, core, f, view)
@@ -479,7 +479,7 @@ fn nc_platform_node(k : view::View, core : settings::Core, f : NcFlow, view : ()
     out
   }, fn(picked) { nc_edit(core, f, settings::obj([("platform", settings::str(picked))])) }, label=fn() { sf::t("web-pages.connect.feishu.platform") }, disabled=fn(p) { p == "feishu" && !offered() }, icon=fn(m, p) {
     m.box(fn(at) {
-      sf::style_node(at, fn() { nc_platform_mark }, loc="src/sfpages/new_connect.pion@stillfail")
+      sf::style_node(at, fn() { nc_platform_mark() }, loc="src/sfpages/new_connect.pion@stillfail")
       // (Comma's mark is one colour: in the page's ink)
       if p == "comma" {
         sf::drawable_node(at, sf::origin_mark_name(p), nc_platform_size, tint=fn() { Some(sf::theme().p.text) }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
@@ -517,11 +517,11 @@ fn nc_team_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> 
   k.pick(fn() { settings::flag(view(), "gettingToken") }, fn(p, getting) {
     if getting {
       p.box(fn(s) {
-        sf::style_node(s, fn() { nc_token_start }, loc="src/sfpages/new_connect.pion@stillfail")
+        sf::style_node(s, fn() { nc_token_start() }, loc="src/sfpages/new_connect.pion@stillfail")
         sf::words_node(s, fn() { sf::t("web-pages.connect.tokenWhy", args=[("name", sf::product())]) }, fn() { sf::card_muted }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
         config_token_form_node(s, core, f.station, "nc-config/" + f.form, fn() { }, flow=(view, fn() { nc_act(core, f, "config") }, fn(token) { nc_edit(core, f, settings::obj([("config", settings::str(token))])) }))
         s.show(fn() { teams().length() == 0 }, fn(l) {
-          sf::style_node(l, fn() { nc_manual_line }, loc="src/sfpages/new_connect.pion@stillfail")
+          sf::style_node(l, fn() { nc_manual_line() }, loc="src/sfpages/new_connect.pion@stillfail")
           sf::words_node(l, fn() { sf::t("web-pages.connect.noToken") }, fn() { nc_meta }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
           sf::quiet_action_node(l, fn() { sf::t("web-pages.connect.manualApp") }, fn() { nc_go(core, f, "manual", close) }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
         }, loc="src/sfpages/new_connect.pion@stillfail")
@@ -533,7 +533,7 @@ fn nc_team_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> 
     // (the two at its ends while they fit, else one over the other, the button's mark out on the words' line and what
     // goes under it starting there)
     p.box(fn(r) {
-      sf::style_node(r, fn() { nc_team_more }, loc="src/sfpages/new_connect.pion@stillfail")
+      sf::style_node(r, fn() { nc_team_more() }, loc="src/sfpages/new_connect.pion@stillfail")
       r.wraps(.Is(Some(nc_team_more_lines)), loc="src/sfpages/new_connect.pion@stillfail") |> ignore
       r.box(fn(b) {
         sf::style_node(b, fn() { sf::button_start_reach() }, in_row=true, loc="src/sfpages/new_connect.pion@stillfail")
@@ -553,7 +553,7 @@ fn nc_team_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> 
 fn nc_team_icon_node(m : view::View, core : settings::Core, f : NcFlow, owner : () -> Option[codec::Json]) -> Unit {
   let url = fn() { settings::opt_text(owner(), "teamIcon").unwrap_or("") }
   m.box(fn(b) {
-    sf::style_node(b, fn() { nc_team_icon_box }, loc="src/sfpages/new_connect.pion@stillfail")
+    sf::style_node(b, fn() { nc_team_icon_box() }, loc="src/sfpages/new_connect.pion@stillfail")
     b.pick(fn() { url() != "" }, fn(p, has) {
       if has {
         sf::avatar_node(p, url, fn() { "" }, fn() { (core.picture)(url(), f.stint) }, nc_team_icon_size, loc="src/sfpages/new_connect.pion@stillfail")
@@ -570,7 +570,7 @@ fn nc_team_icon_node(m : view::View, core : settings::Core, f : NcFlow, owner : 
 /// muted, 6 apart), `owner` as it is now, in the words' box `m` of its choice.
 fn nc_token_owner_node(m : view::View, core : settings::Core, f : NcFlow, owner : () -> Option[codec::Json]) -> Unit {
   m.show(fn() { owner() is Some(codec::Json::Object(_)) }, fn(l) {
-    sf::style_node(l, fn() { nc_owner_line }, loc="src/sfpages/new_connect.pion@stillfail")
+    sf::style_node(l, fn() { nc_owner_line() }, loc="src/sfpages/new_connect.pion@stillfail")
     // (the workspace's address on a line of its own where the name and email leave it no room: the old row's flow)
     l.wraps(.Is(Some(0.0)), loc="src/sfpages/new_connect.pion@stillfail") |> ignore
     l.show(fn() { settings::opt_text(owner(), "image").unwrap_or("") != "" }, fn(a) {
@@ -672,7 +672,7 @@ fn nc_weixin_scan_node(k : view::View, core : settings::Core, f : NcFlow, wx : (
         return
       }
       p.box(fn(place) {
-        sf::style_node(place, fn() { nc_qr_place }, loc="src/sfpages/new_connect.pion@stillfail")
+        sf::style_node(place, fn() { nc_qr_place() }, loc="src/sfpages/new_connect.pion@stillfail")
         place.pick(fn() { (r() is Option::None || settings::flag(wx(), "creating") || state() == "done") && !failing() }, fn(m, turning) {
           if turning {
             sf::spinner_node(m, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
@@ -703,7 +703,7 @@ fn nc_weixin_scan_node(k : view::View, core : settings::Core, f : NcFlow, wx : (
       }
     })
     w.show(waiting, fn(s) {
-      sf::style_node(s, fn() { nc_scan_waits }, loc="src/sfpages/new_connect.pion@stillfail")
+      sf::style_node(s, fn() { nc_scan_waits() }, loc="src/sfpages/new_connect.pion@stillfail")
       sf::words_node(s, fn() { sf::t("web-pages.connect.weixin.scanHint") }, fn() { sf::card_muted }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
     }, loc="src/sfpages/new_connect.pion@stillfail")
     w.show(fn() { settings::flag(wx(), "needsVerify") }, fn(v) {
@@ -733,7 +733,7 @@ fn nc_scan_node(k : view::View, core : settings::Core, fe : () -> Option[codec::
         return
       }
       p.box(fn(place) {
-        sf::style_node(place, fn() { nc_qr_place }, loc="src/sfpages/new_connect.pion@stillfail")
+        sf::style_node(place, fn() { nc_qr_place() }, loc="src/sfpages/new_connect.pion@stillfail")
         place.pick(fn() { (settings::flag(fe(), "creating") || settings::text(r(), "state") == "done") && !erred() }, fn(m, turning) {
           if turning {
             sf::spinner_node(m, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
@@ -755,7 +755,7 @@ fn nc_scan_node(k : view::View, core : settings::Core, fe : () -> Option[codec::
     |> ignore
     nc_bad_node(w, fn() { settings::opt_text(fe(), "error").unwrap_or("") })
     w.show(waiting, fn(s) {
-      sf::style_node(s, fn() { nc_scan_waits }, loc="src/sfpages/new_connect.pion@stillfail")
+      sf::style_node(s, fn() { nc_scan_waits() }, loc="src/sfpages/new_connect.pion@stillfail")
       sf::words_node(s, fn() { sf::t("web-pages.connect.feishu.scanHint") }, fn() { sf::card_muted }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
       sf::button_node(s, fn() { sf::t("web-pages.connect.feishu.openInFeishu") }, fn() { (core.open_link)(settings::text(r(), "url")) }, icon="external", loc="src/sfpages/new_connect.pion@stillfail")
       |> ignore
@@ -770,7 +770,7 @@ fn nc_scan_node(k : view::View, core : settings::Core, fe : () -> Option[codec::
 fn nc_feishu_app_node(k : view::View, core : settings::Core, f : NcFlow, fe : () -> Option[codec::Json], error : () -> String) -> Unit {
   let lark = fn() { settings::flag(fe(), "lark") }
   k.box(fn(l) {
-    sf::style_node(l, fn() { nc_hint_line }, loc="src/sfpages/new_connect.pion@stillfail")
+    sf::style_node(l, fn() { nc_hint_line() }, loc="src/sfpages/new_connect.pion@stillfail")
     sf::words_node(l, fn() { sf::t("web-pages.connect.feishu.appHint") }, fn() { sf::card_muted }, loc="src/sfpages/new_connect.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/new_connect.pion@stillfail") |> ignore
     sf::link_node(l, fn() { sf::t("web-pages.connect.feishu.openConsole") }, fn() {
       (core.open_link)(if signals::untracked(lark) { "https://open.larksuite.com/app" } else { "https://open.feishu.cn/app" })
@@ -868,7 +868,7 @@ fn nc_foot_node(p : view::View, core : settings::Core, f : NcFlow, view : () -> 
   let fe = fn() { settings::field(view(), "feishu") }
   p.pick(fn() { nc_kind(step, view()) }, fn(row, kind) {
     // (its buttons in a row of their own, at a sheet's foot across it each its share: foot_part_node's)
-    sf::style_node(row, fn() { nc_foot_row }, loc="src/sfpages/new_connect.pion@stillfail")
+    sf::style_node(row, fn() { nc_foot_row() }, loc="src/sfpages/new_connect.pion@stillfail")
     sf::foot_part_node(row, loc="src/sfpages/new_connect.pion@stillfail")
     let cancel = fn(only : Bool) {
       sf::foot_place_node(row, fn() { only || settings::text(view(), "back") == "close" }, fn(s) {

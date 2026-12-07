@@ -88,7 +88,7 @@ fn agent_work_node(v : view::View, src : sfbase::Source, params : collections::O
   let tasks = fn() { settings::items(card(), "tasks") }
   let plan = fn() { settings::items(card(), "plan") }
   v.show(fn() { work_has(card()) }, fn(b) {
-    sf::style_node(b, fn() { work_box }, loc="src/sfpages/agent_work.pion@stillfail")
+    sf::style_node(b, fn() { work_box() }, loc="src/sfpages/agent_work.pion@stillfail")
     b.show(fn() { tasks().length() > 0 }, fn(g) {
       sf::panel_group_node(g, fn() { tasks().length().to_string() }, fn(rows) { rows.each(tasks, fn(t) { settings::text(Some(t), "id") }, fn(row, task) { work_task_node(row, src, task) }, loc="src/sfpages/agent_work.pion@stillfail") }, lead=fn(l) { sf::words_node(l, fn() { sf::t("web-main.chat.agentCard.background") }, fn() { work_head_words }, loc="src/sfpages/agent_work.pion@stillfail") |> ignore }, loc="src/sfpages/agent_work.pion@stillfail")
     }, loc="src/sfpages/agent_work.pion@stillfail")
@@ -96,7 +96,7 @@ fn agent_work_node(v : view::View, src : sfbase::Source, params : collections::O
     b.show(fn() { plan().length() > 0 }, fn(g) {
       sf::panel_group_node(g, fn() { settings::text(card(), "planText") }, fn(p) {
         p.box(fn(l) {
-          sf::style_node(l, fn() { sf::panel_words_in_node(l).then(work_plan) }, loc="src/sfpages/agent_work.pion@stillfail")
+          sf::style_node(l, fn() { sf::panel_words_in_node(l).then(work_plan()) }, loc="src/sfpages/agent_work.pion@stillfail")
           plan_node(l, plan)
         }, loc="src/sfpages/agent_work.pion@stillfail")
         |> ignore
@@ -111,13 +111,13 @@ fn agent_work_node(v : view::View, src : sfbase::Source, params : collections::O
 fn work_task_node(row : view::View, src : sfbase::Source, task : signals::Signal[codec::Json]) -> Unit {
   let tv = fn() { Some(task.get()) }
   row.box(fn(r) {
-    sf::style_node(r, fn() { sf::panel_words_in_node(r).then(work_task) }, loc="src/sfpages/agent_work.pion@stillfail")
+    sf::style_node(r, fn() { sf::panel_words_in_node(r).then(work_task()) }, loc="src/sfpages/agent_work.pion@stillfail")
     let tick = steps_seconds(r, src, signals::untracked(fn() { settings::number(tv(), "since") }), minute_past_hour=true)
     r.box(fn(k) {
-      sf::style_node(k, fn() { work_kind_column }, in_row=true, loc="src/sfpages/agent_work.pion@stillfail")
+      sf::style_node(k, fn() { work_kind_column() }, in_row=true, loc="src/sfpages/agent_work.pion@stillfail")
       k.shrink(.Is(0.0), loc="src/sfpages/agent_work.pion@stillfail") |> ignore
       k.box(fn(chip) {
-        sf::style_node(chip, fn() { work_kind_chip }, in_row=true, loc="src/sfpages/agent_work.pion@stillfail")
+        sf::style_node(chip, fn() { work_kind_chip() }, in_row=true, loc="src/sfpages/agent_work.pion@stillfail")
         sf::words_node(chip, fn() { settings::text(tv(), "kindText") }, fn() { work_kind }, loc="src/sfpages/agent_work.pion@stillfail") |> ignore
       }, loc="src/sfpages/agent_work.pion@stillfail")
       |> ignore
@@ -227,13 +227,13 @@ pub fn work_mark_node(parent : view::View, src : sfbase::Source, station : Strin
   // (each form its separator and what is pressed, left out of the row whole: the separator goes with it)
   let form = fn(r : view::View, drop : Int, shown : () -> Bool, body : (view::View) -> Unit) {
     r.show(shown, fn(f) {
-      sf::style_node(f, fn() { work_mark_form }, in_row=true, loc="src/sfpages/agent_work.pion@stillfail")
+      sf::style_node(f, fn() { work_mark_form() }, in_row=true, loc="src/sfpages/agent_work.pion@stillfail")
       f.drops(.Is(drop), loc="src/sfpages/agent_work.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/agent_work.pion@stillfail") |> ignore
       if lead != "" {
         sf::words_node(f, fn() { lead }, fn() { words }, loc="src/sfpages/agent_work.pion@stillfail") |> ignore
       }
       sf::action_box_node(f, label, fn(p) { open_work(src, params, .Node(p)) }, fn(p) {
-        sf::style_node(p, fn() { work_mark_press }, in_row=true, loc="src/sfpages/agent_work.pion@stillfail")
+        sf::style_node(p, fn() { work_mark_press() }, in_row=true, loc="src/sfpages/agent_work.pion@stillfail")
         body(p)
       }, loc="src/sfpages/agent_work.pion@stillfail")
       |> ignore

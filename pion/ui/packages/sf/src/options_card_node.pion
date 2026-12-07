@@ -27,7 +27,7 @@ pub fn options_card_node(parent : view::View, options : () -> Array[(String, Str
   let free = fn() { enabled() && busy() is Option::None && !history }
   parent.box(made_for=loc, fn(v) {
     // (in the wide frame as wide as what it says and 460 at least)
-    style_node(v, fn() { if wide { options_room_start } else { options_room_across } }, loc="src/controls/options_card_node.pion@ui")
+    style_node(v, fn() { if wide { options_room_start() } else { options_room_across() } }, loc="src/controls/options_card_node.pion@ui")
     v.box(fn(card) {
       style_node(card, fn() {
         let ot = option_type()
@@ -116,7 +116,7 @@ fn option_row_node(r : view::View, i : () -> Int, o : () -> (String, String, Boo
       disc.show(fn() { picked_here() || ticked.shown(disc) > 0.0 }, fn(mark) {
         // (over the disc, taking none of its room)
         mark.over(.Is(true), loc="src/controls/options_card_node.pion@ui") |> ignore
-        style_node(mark, fn() { option_check_room }, loc="src/controls/options_card_node.pion@ui")
+        style_node(mark, fn() { option_check_room() }, loc="src/controls/options_card_node.pion@ui")
         icon_node(mark, "check", option_type().disc * option_check_share, .Is(0xFFFFFFFFL), loc="src/controls/options_card_node.pion@ui") |> ignore
         mark.alpha(.By(fn() { ticked.shown(mark) }), loc="src/controls/options_card_node.pion@ui") |> ignore
       }, loc="src/controls/options_card_node.pion@ui")
@@ -124,7 +124,7 @@ fn option_row_node(r : view::View, i : () -> Int, o : () -> (String, String, Boo
     |> ignore
     // its label and what it leads to
     row.box(fn(col) {
-      style_node(col, fn() { option_words_room }, in_row=true, loc="src/controls/options_card_node.pion@ui")
+      style_node(col, fn() { option_words_room() }, in_row=true, loc="src/controls/options_card_node.pion@ui")
       col.box(fn(w) {
         w
         .words(.By(fn() { o().0 }), loc="src/controls/options_card_node.pion@ui")

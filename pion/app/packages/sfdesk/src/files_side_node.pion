@@ -43,7 +43,7 @@ fn files_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
         }
       }, loc="src/sfdesk/files_side_node.pion@stillfail")
       band.box(fn(full) {
-        sf::style_node(full, fn() { side_full }, in_row=true, loc="src/sfdesk/files_side_node.pion@stillfail")
+        sf::style_node(full, fn() { side_full() }, in_row=true, loc="src/sfdesk/files_side_node.pion@stillfail")
         sf::band_row_node(full, fn() { false }, fn() { sf::t("web-pages.files.addFavorite") }, fn() {
           let can = sfpages::favorite_stations(src, ws)
           if can.length() > 0 {

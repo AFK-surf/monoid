@@ -2109,6 +2109,7 @@ jobs:
           upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-darwin-arm64"
           pionc run pion/station-host/tests/runtime & p_rt=$!
           pionc run pion/station-host/tests/streams & p_st=$!
+          pionc run pion/station-host/tests/hub_rig & p_hr=$!
           pionc run pion/station-host/host_connects/tests -- --terminal-hub & p_hc=$!
           pionc run pion/station-host/host_mesh/integration -- --presence-tools & p_pt=$!
           # (the release build, which refuses a binary linking anything but Apple's own: otool -L)
@@ -2117,6 +2118,7 @@ jobs:
           rc=0
           wait "$p_rt" || { echo "FAILED: tests/runtime"; rc=1; }
           wait "$p_st" || { echo "FAILED: tests/streams"; rc=1; }
+          wait "$p_hr" || { echo "FAILED: tests/hub_rig"; rc=1; }
           wait "$p_hc" || { echo "FAILED: host_connects/tests"; rc=1; }
           wait "$p_pt" || { echo "FAILED: host_mesh presence tools"; rc=1; }
           wait "$p_bin" || { echo "FAILED: build host_main"; rc=1; }
@@ -2238,6 +2240,7 @@ jobs:
             client/pdf-wasm
             pion/ui
             pion/app
+            pion/wasm_vm/packages/wasm_vm
             pion/client-core
             pion/base
             pion/rules

@@ -74,9 +74,15 @@ pub fn Workbench::set_appearance(self : Workbench, appearance : String) -> Unit 
   self.refresh_theme()
 }
 
+pub fn Workbench::inspector_area(self : Workbench, cols : Int, rows : Int) -> cellbuf::Rect {
+  let insp = self.layout.layout(cols, rows).inspector
+  if insp.empty() || insp.w <= 3 || insp.h <= 1 { return cellbuf::Rect::new(0, 0, 0, 0) }
+  cellbuf::Rect::new(insp.x + 2, insp.y + 1, insp.w - 3, insp.h - 1)
+}
+
 pub fn Workbench::inspector_rect(self : Workbench, screen : cellbuf::ScreenBuf) -> cellbuf::Rect {
   if self.ready() && self.overlay is Overlay::None {
-    self.layout.layout(screen.cols, screen.rows).inspector.inset(1, 0)
+    self.inspector_area(screen.cols, screen.rows)
   } else { cellbuf::Rect::new(0, 0, 0, 0) }
 }
 

@@ -51,11 +51,11 @@ fn share_tab_words_node(item : view::View, words : () -> String, it : headless::
 
 pub fn share_tabs_node[K : Eq](parent : view::View, label : () -> String, keys : Array[K], name : (K) -> String, chosen : () -> K, choose : (K) -> Unit, loc~ : String = "") -> view::View {
   headless::radio_group(made_for=loc, parent, label, chosen, choose, kind=headless::GroupKind::Tab, fn(row, rg) {
-    style_node(row, fn() { share_tabs_row }, loc="src/controls/share_tabs_node.pion@ui")
+    style_node(row, fn() { share_tabs_row() }, loc="src/controls/share_tabs_node.pion@ui")
     for key in keys {
       let words = fn() { name(key) }
       rg.item(row, fn() { key }, words, fn(item, it) {
-        style_node(item, fn() { share_tabs_item }, loc="src/controls/share_tabs_node.pion@ui")
+        style_node(item, fn() { share_tabs_item() }, loc="src/controls/share_tabs_node.pion@ui")
         share_tab_words_node(item, words, it, loc="src/controls/share_tabs_node.pion@ui")
       }, loc="src/controls/share_tabs_node.pion@ui")
       |> ignore
@@ -69,19 +69,19 @@ pub fn share_tabs_node[K : Eq](parent : view::View, label : () -> String, keys :
 
 pub fn share_tabs_each_node(parent : view::View, label : () -> String, items : () -> Array[(String, String)], chosen : () -> String, choose : (String) -> Unit, loc~ : String = "") -> view::View {
   parent.box(made_for=loc, fn(host) {
-    style_node(host, fn() { share_tabs_scroll_host }, loc="src/controls/share_tabs_node.pion@ui")
+    style_node(host, fn() { share_tabs_scroll_host() }, loc="src/controls/share_tabs_node.pion@ui")
     host.box(fn(sc) {
       sc.shrink(.Is(1.0), loc="src/controls/share_tabs_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/share_tabs_node.pion@ui") |> ignore
       sc.scrolls(view::Scroll::across(), slop=ui::touch_slop(), fn(inner) {
         headless::radio_group(inner, label, chosen, choose, kind=headless::GroupKind::Tab, fn(row, rg) {
-          style_node(row, fn() { share_tabs_scroll_row }, loc="src/controls/share_tabs_node.pion@ui")
+          style_node(row, fn() { share_tabs_scroll_row() }, loc="src/controls/share_tabs_node.pion@ui")
           row.each(at_once=true, items, fn(e) { e.0 }, fn(slot, entry) {
             slot.shrink(.Is(0.0), loc="src/controls/share_tabs_node.pion@ui") |> ignore
             let words = fn() { entry.get().1 }
             rg.item(slot, fn() { entry.get().0 }, words, fn(item, it) {
               // Inside a horizontal `scrolls` container (`bounds_input=true`), each tab needs at least `theme().items.least`
               // height (44pt on touch, 36pt on mouse) so its press target is never clipped vertically.
-              style_node(item, fn() { share_tabs_scroll_item.then(row_least_h()) }, loc="src/controls/share_tabs_node.pion@ui")
+              style_node(item, fn() { share_tabs_scroll_item().then(row_least_h()) }, loc="src/controls/share_tabs_node.pion@ui")
               share_tab_words_node(item, words, it, loc="src/controls/share_tabs_node.pion@ui")
             }, loc="src/controls/share_tabs_node.pion@ui")
             |> ignore

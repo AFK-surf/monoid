@@ -331,10 +331,10 @@ pub fn progress_key_node(parent : view::View, tips : TipLayer, side : Double, ma
       // (one failed: red's dot hung on its corner, ringed in the ground it stands on)
       k.show(failed, at_once=true, fn(d) {
         d.over(.Is(true), loc="src/controls/side_rows_node.pion@ui").presses(.Is(false)) |> ignore
-        style_node(d, fn() { update_dot_at }, loc="src/controls/side_rows_node.pion@ui")
+        style_node(d, fn() { update_dot_at() }, loc="src/controls/side_rows_node.pion@ui")
         d.box(fn(ring) {
-          style_node(ring, fn() { update_dot_ring }, loc="src/controls/side_rows_node.pion@ui")
-          ring.box(fn(bad) { style_node(bad, fn() { update_dot_bad }, loc="src/controls/side_rows_node.pion@ui") }, loc="src/controls/side_rows_node.pion@ui") |> ignore
+          style_node(ring, fn() { update_dot_ring() }, loc="src/controls/side_rows_node.pion@ui")
+          ring.box(fn(bad) { style_node(bad, fn() { update_dot_bad() }, loc="src/controls/side_rows_node.pion@ui") }, loc="src/controls/side_rows_node.pion@ui") |> ignore
         }, loc="src/controls/side_rows_node.pion@ui")
         |> ignore
       }, loc="src/controls/side_rows_node.pion@ui")

@@ -54,7 +54,7 @@ pub fn code_display_node(parent : view::View, code : () -> String, groups? : Arr
   let groups = match groups { Some(v) => v, None => [3, 3] }
 
   parent.box(made_for=loc, fn(outer) {
-    style_node(outer, fn() { code_display_row }, loc="src/controls/code_display_node.pion@ui")
+    style_node(outer, fn() { code_display_row() }, loc="src/controls/code_display_node.pion@ui")
     outer.wraps(.Is(Some(ui::Space::S2.px())), loc="src/controls/code_display_node.pion@ui") |> ignore
     outer.each(fn() { collections::arr_mapi(code_segments(code(), groups=groups), fn(i, s) { (i, s) }) }, fn(e) { e.0 }, fn(cell, e) {
       cell

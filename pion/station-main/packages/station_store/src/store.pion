@@ -177,12 +177,14 @@ pub fn Store::open(
   path : String,
   wait_ms : Int = 5000,
   now_ms : Int64 = 0.to_int64(),
+  read_archive : Option[(Int64, (String) -> Result[Unit, String]) -> Result[Unit, String]] = None,
+  remove_archive : Option[(Int64) -> Unit] = None,
 ) -> Result[Store, sql_db::SqlError] {
   let db = match sql_db::Db::create(path, wait_ms=wait_ms) {
     Ok(d) => d
     Err(e) => return Err(e)
   }
-  let ver = match init_schema(db, wait_ms=wait_ms, now_ms=now_ms) {
+  let ver = match init_schema(db, wait_ms=wait_ms, now_ms=now_ms, read_archive=read_archive, remove_archive=remove_archive) {
     Ok(v) => v
     Err(e) => {
       db.close()

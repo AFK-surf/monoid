@@ -105,7 +105,7 @@ fn message_files_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
         // and between lines on top of their own, out to the scale's next step: publish.mbt)
         let hung = if place.picture is Some(_) { sf::corner_remove_reach(sf::message_file_corner) } else { 0.0 }
         sf::style_node(files, fn() {
-          let wrap = if mine() { files_wrap_end } else { files_wrap }
+          let wrap = if mine() { files_wrap_end() } else { files_wrap() }
           let o = over() + hung
           if o > 0.0 { wrap.then(ui::style(pt=sf::room_of(o))) } else { wrap }
         }, loc="src/sfpages/message_files_node.pion@stillfail")

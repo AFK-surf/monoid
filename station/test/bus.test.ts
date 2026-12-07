@@ -30,3 +30,22 @@ test("asked before the transport is there, a request waits for it; not there in 
   assert.equal(started, true);
   await assert.rejects(bus().ask("st", { method: "describe" }), /not ready/);
 });
+
+test("a transport gone is let go: requests wait for the next, and only its own run lets it go", async () => {
+  const b = bus();
+  const first = async () => "first";
+  const second = async () => "second";
+  b.attach(first);
+  assert.equal(b.isAttached(), true);
+  b.detach(first);
+  assert.equal(b.isAttached(), false, "off the mesh once its run ended (health.json frontAttached: false)");
+  const asked = b.ask("st", { method: "describe" });
+  b.attach(second);
+  assert.equal(await asked, "second", "asked meanwhile, it went by the next transport");
+  // A run before it, ending late, never takes the newer one away.
+  b.detach(first);
+  assert.equal(b.isAttached(), true);
+  assert.equal(await b.ask("st", { method: "describe" }), "second");
+  b.detach(second);
+  await assert.rejects(b.ask("st", { method: "describe" }), /not ready/);
+});

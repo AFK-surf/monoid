@@ -259,9 +259,9 @@ pub fn field_node(parent : view::View, label : () -> String, body : (view::View)
     // (in a panel's body: lent where it is, panel_in_lent)
     let wide_page = look_node(f) is Look::Wide && f.lent(panel_in_lent) is None
     let in_overlay = f.lent(floating_host_lent) is Some(_)
-    style_node(f, fn() { if wide_page { field_box_wide } else { field_box } }, loc="src/controls/field_node.pion@ui")
+    style_node(f, fn() { if wide_page { field_box_wide() } else { field_box() } }, loc="src/controls/field_node.pion@ui")
     let head = f.box(fn(top) {
-      style_node(top, fn() { field_top }, loc="src/controls/field_node.pion@ui")
+      style_node(top, fn() { field_top() }, loc="src/controls/field_node.pion@ui")
       words_node(top, label, fn() { field_label }, loc="src/controls/field_node.pion@ui") |> ignore
       // (at the row's end, what is left of it before it: field_top's JBetween)
       match aside {

@@ -161,8 +161,8 @@ test "history text opens in a faint card below its header row and short single-l
     ui::set_tree_theme(sf::ui_theme_now)
     let tips = sf::TipLayer::new(fn() { Some(root) })
     root.lines_up(.Is(Option::None), loc="src/sfpages/history_steps_node_wbtest.mbt:209:5-209:28@stillfail") |> ignore
-    steps_box_node(root, steps_row_first, fn(v) { item_node(v, src, "ws1/st1", "s-c1", "short", Some(short_item), false, tips) })
-    steps_box_node(root, steps_row_first, fn(v) { item_node(v, src, "ws1/st1", "s-c1", "long", Some(long_item), false, tips) })
+    steps_box_node(root, steps_row_first(), fn(v) { item_node(v, src, "ws1/st1", "s-c1", "short", Some(short_item), false, tips) })
+    steps_box_node(root, steps_row_first(), fn(v) { item_node(v, src, "ws1/st1", "s-c1", "long", Some(long_item), false, tips) })
   }, loc="src/sfpages/history_steps_node_wbtest.mbt:206:11-212:5@stillfail")
   t.draw()
   let (_, short_y, short_w, _) = collections::opt_unwrap(t.rect_of(short_words))
@@ -190,7 +190,7 @@ test "history text opens in a faint card below its header row and short single-l
     ui::set_tree_theme(sf::ui_theme_now)
     let tips = sf::TipLayer::new(fn() { Some(root) })
     root.lines_up(.Is(Option::None), loc="src/sfpages/history_steps_node_wbtest.mbt:248:5-248:28@stillfail") |> ignore
-    steps_box_node(root, steps_row_first, fn(v) { item_node(v, src, "ws1/st1", "s-c1", "wide-long", Some(single_long_item), false, tips) })
+    steps_box_node(root, steps_row_first(), fn(v) { item_node(v, src, "ws1/st1", "s-c1", "wide-long", Some(single_long_item), false, tips) })
   }, loc="src/sfpages/history_steps_node_wbtest.mbt:245:16-250:5@stillfail")
   wide_t.draw()
   wide_t.tap_text(long_line)
@@ -211,7 +211,7 @@ test "history group thought keeps first-line summary steady when expanded and em
     ui::set_tree_theme(sf::ui_theme_now)
     let tips = sf::TipLayer::new(fn() { Some(root) })
     root.lines_up(.Is(Option::None), loc="src/sfpages/history_steps_node_wbtest.mbt:293:5-293:28@stillfail") |> ignore
-    steps_box_node(root, steps_row_first, fn(v) {
+    steps_box_node(root, steps_row_first(), fn(v) {
       item_node(v, src, "ws1/st1", "s-c1", "g1", Some(item), false, tips)
     })
   }, loc="src/sfpages/history_steps_node_wbtest.mbt:290:11-297:5@stillfail")
@@ -253,7 +253,7 @@ test "history tool step renders borderless dispatch block, full-width stacked lo
       ui::set_tree_theme(sf::ui_theme_now)
       let tips = sf::TipLayer::new(fn() { Some(root) })
       root.lines_up(.Is(Option::None), loc="src/sfpages/history_steps_node_wbtest.mbt:387:9-387:32@stillfail") |> ignore
-      steps_box_node(root, steps_row_first, fn(v) {
+      steps_box_node(root, steps_row_first(), fn(v) {
         item_node(v, src, "ws1/st1", "s-c1", "g-send", Some(item), false, tips)
       })
       sf::presented_nodes(root, loc="src/sfpages/history_steps_node_wbtest.mbt:391:9-391:34@stillfail")

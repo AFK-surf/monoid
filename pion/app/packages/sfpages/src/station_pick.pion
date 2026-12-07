@@ -139,7 +139,7 @@ fn pick_steps() -> Array[(String, Option[PickAt])] {
 ///|
 /// The way to the folder shown in node `v` (pick_steps), its words on the panel's words' line.
 fn station_pick_way(v : view::View) -> Unit {
-  let line = sf::panel_words_out_by_node(v, pick_crumb_in).then(pick_crumbs_row)
+  let line = sf::panel_words_out_by_node(v, pick_crumb_in).then(pick_crumbs_row())
   sf::way_line_node(v, fn() { collections::arr_map(pick_steps(), fn(s) { s.0 }) }, fn() { sf::WayLook::{ ..narrow_way(), line: line } }, fn(i) {
     let steps = signals::untracked(pick_steps)
     if i < steps.length() {
@@ -244,7 +244,7 @@ fn place_line(v : view::View, first : Bool, line : () -> (sfbase::DvStation, Str
   if root == "" && name == "" {
     let words_in = sf::panel_words_in_node(v)
     v.box(fn(h) {
-      sf::style_node(h, fn() { words_in.then(if first { pick_head_first } else { pick_head }) }, loc="src/sfpages/station_pick.pion@stillfail")
+      sf::style_node(h, fn() { words_in.then(if first { pick_head_first() } else { pick_head() }) }, loc="src/sfpages/station_pick.pion@stillfail")
       sf::words_node(h, fn() {
         let s = line().0
         if s.online {

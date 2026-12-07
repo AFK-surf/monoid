@@ -33,7 +33,7 @@ pub fn find_bar_node(parent : view::View, src : sfbase::Source, r : sfbase::Chat
   let bringing = signals::signal(finding.bringing.untracked(), same=fn(a, b) { a == b })
   parent.box(fn(bar) {
     made.v = Some(bar)
-    sf::style_node(bar, fn() { find_bar_style }, in_row=true, loc="src/sfpages/find_bar_node.pion@stillfail")
+    sf::style_node(bar, fn() { find_bar_style() }, in_row=true, loc="src/sfpages/find_bar_node.pion@stillfail")
     // (giving way along the row as an old view's box does, its field first down to its least)
     bar.shrink(.Is(1.0), loc="src/sfpages/find_bar_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/find_bar_node.pion@stillfail") |> ignore
     // (as it comes: faded in from its making, its cause's moment; out as what holds it lets it go, back in as it is
@@ -62,7 +62,7 @@ pub fn find_bar_node(parent : view::View, src : sfbase::Source, r : sfbase::Chat
         Option::None => false
       }
     }, fn(n) {
-      sf::style_node(n, fn() { find_note_box }, in_row=true, loc="src/sfpages/find_bar_node.pion@stillfail")
+      sf::style_node(n, fn() { find_note_box() }, in_row=true, loc="src/sfpages/find_bar_node.pion@stillfail")
       n.shrink(.Is(1.0), loc="src/sfpages/find_bar_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/find_bar_node.pion@stillfail") |> ignore
       sf::words_node(n, fn() {
         let (held, of) = match found.get() {
@@ -126,7 +126,7 @@ pub fn find_bar_node(parent : view::View, src : sfbase::Source, r : sfbase::Chat
       finding.query = typed
       ask(typed)
     }, frame=fn(f) {
-      sf::style_node(f, fn() { find_field_style }, in_row=true, loc="src/sfpages/find_bar_node.pion@stillfail")
+      sf::style_node(f, fn() { find_field_style() }, in_row=true, loc="src/sfpages/find_bar_node.pion@stillfail")
       f.shrink(.Is(1.0), loc="src/sfpages/find_bar_node.pion@stillfail").ground(.Is(0L), loc="src/sfpages/find_bar_node.pion@stillfail") |> ignore
       sf::panel_surface_decorate(f) |> ignore
     }, said_look=fn() { find_meta }, tips=tips, field_in=ui::Space::px(.S3) - paint::capsule_in(find_field_h / 2.0, find_button_w), loc="src/sfpages/find_bar_node.pion@stillfail")

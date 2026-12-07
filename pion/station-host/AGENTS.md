@@ -64,7 +64,7 @@ a list here. Never add a per-file inventory, a "not here yet" list or a wave's p
 - A refusal a core words by its code goes through `host_sessions/src/refusal_reply.pion`: the site's own `error` words
   stay and its `station.refused.*` code follows them, so an older core still shows the words.
 - Peers are admitted by the authenticated mesh station ID. Full stations trust each other for `share.*`, `move.*`,
-  `connect.*` and `sched.policy`; task-only stations and rigs are kept out of those. Rig tunnels are authorized by the
+  `connect.*`, `sched.policy` and `plugin.*`; task-only stations and rigs are kept out of those. Rig tunnels are authorized by the
   peer station ID and partitioned by `(workspace, station)`, cut at once on revoke, detach or leave.
 - A workspace's scheduling policy is kept as `pion/sched` normalizes it and settles between stations by epoch, then
   hash (`sched_core::policy_wire_is_newer`), never by a clock or by which station spoke last; a policy whose hash is not

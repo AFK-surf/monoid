@@ -95,7 +95,7 @@ pub fn toggle_group_node[K](parent : view::View, label : () -> String, items : A
         ToggleGroupShape::Pill => h_now() / 2.0
       }
     }
-    style_node(track, fn() { toggle_group_track }, loc="src/controls/toggle_group_node.pion@ui")
+    style_node(track, fn() { toggle_group_track() }, loc="src/controls/toggle_group_node.pion@ui")
     track
     .radius(.By(outer), loc="src/controls/toggle_group_node.pion@ui")
     .alpha(.By(fn() { if g.disabled() { toggle_group_off_alpha } else { 1.0 } }), loc="src/controls/toggle_group_node.pion@ui")
@@ -110,7 +110,7 @@ pub fn toggle_group_node[K](parent : view::View, label : () -> String, items : A
         b.reacts(at_start=false, fn() { t.on() }, fn(on) { on_way.go_ms(b, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/toggle_group_node.pion@ui") })
         b.reacts(at_start=false, lit, fn(on) { lit_way.go_ms(b, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/toggle_group_node.pion@ui") })
         b.reacts(at_start=false, pressed, fn(on) { press_way.go_ms(b, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/toggle_group_node.pion@ui") })
-        style_node(b, fn() { if item.icon_only { toggle_group_icon_button } else { toggle_group_button } }, loc="src/controls/toggle_group_node.pion@ui")
+        style_node(b, fn() { if item.icon_only { toggle_group_icon_button() } else { toggle_group_button() } }, loc="src/controls/toggle_group_node.pion@ui")
         b
         .focus_ring_theme(loc="src/controls/toggle_group_node.pion@ui")
         .height(view::Live::By(fn() { Some(h_now()) }), loc="src/controls/toggle_group_node.pion@ui")

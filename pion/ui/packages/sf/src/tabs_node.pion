@@ -51,17 +51,17 @@ pub fn tabs_node[K : Eq](parent : view::View, label : () -> String, tabs : Array
     TabsLook::Pill => tabs_pill_h
   }
   parent.box(made_for=loc, fn(col) {
-    style_node(col, fn() { tabs_column }, loc="src/controls/tabs_node.pion@ui")
+    style_node(col, fn() { tabs_column() }, loc="src/controls/tabs_node.pion@ui")
     let panel_way = motion::NodeWay::new(1.0)
     let panel_dir : signals::Ref[Double] = signals::ref_new(1.0)
     // its tab list (a row as wide as where it is, its track as wide as its tabs)
     col.box(fn(line) {
-      style_node(line, fn() { tabs_line }, loc="src/controls/tabs_node.pion@ui")
+      style_node(line, fn() { tabs_line() }, loc="src/controls/tabs_node.pion@ui")
       headless::Tabs::list(t, line, label, made_for=loc, fn(list, rg) {
         style_node(list, fn() {
           match look {
-            .Underline => tabs_list_line
-            TabsLook::Pill => tabs_list_pill
+            .Underline => tabs_list_line()
+            TabsLook::Pill => tabs_list_pill()
           }
         }, loc="src/controls/tabs_node.pion@ui")
         // (underlined, across its line, its hairline under the room after its tabs too; a pill's track as wide as its
@@ -70,7 +70,7 @@ pub fn tabs_node[K : Eq](parent : view::View, label : () -> String, tabs : Array
           list.grow(.Is(1.0), loc="src/controls/tabs_node.pion@ui") |> ignore
         }
         list.box(fn(strip) {
-          style_node(strip, fn() { tabs_strip }, loc="src/controls/tabs_node.pion@ui")
+          style_node(strip, fn() { tabs_strip() }, loc="src/controls/tabs_node.pion@ui")
           // (each tab as wide as its words, 500, at the system's size of words, with its sides: measured again as all
           // words are, the size of words changed)
           let w_of = fn(i : Int) {
@@ -541,7 +541,7 @@ pub fn tabs_node[K : Eq](parent : view::View, label : () -> String, tabs : Array
         }, loc="src/controls/tabs_node.pion@ui")
         |> ignore
         if look is .Underline {
-          list.box(fn(rule) { style_node(rule, fn() { tabs_rule }, loc="src/controls/tabs_node.pion@ui") }, loc="src/controls/tabs_node.pion@ui") |> ignore
+          list.box(fn(rule) { style_node(rule, fn() { tabs_rule() }, loc="src/controls/tabs_node.pion@ui") }, loc="src/controls/tabs_node.pion@ui") |> ignore
         }
       }, loc="src/controls/tabs_node.pion@ui")
       |> ignore
@@ -549,11 +549,11 @@ pub fn tabs_node[K : Eq](parent : view::View, label : () -> String, tabs : Array
     |> ignore
     // the panels: the chosen one's laid out, the others (kept) taking no room
     col.box(fn(panels) {
-      style_node(panels, fn() { tabs_panels }, loc="src/controls/tabs_node.pion@ui")
+      style_node(panels, fn() { tabs_panels() }, loc="src/controls/tabs_node.pion@ui")
       for tab in tabs {
         let (key, words) = tab
         t.panel(panels, key, words, made_for=loc, keep_mounted=keep_mounted, fn(p, shown) {
-          style_node(p, fn() { tabs_panel }, loc="src/controls/tabs_node.pion@ui")
+          style_node(p, fn() { tabs_panel() }, loc="src/controls/tabs_node.pion@ui")
           p
           .laid_nowhere(view::Live::By(fn() { !shown.selected() }), loc="src/controls/tabs_node.pion@ui")
           .offset(view::Live::By(fn() {

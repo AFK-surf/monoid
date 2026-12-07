@@ -235,7 +235,7 @@ fn new_profile_stations_node(b : view::View, core : settings::Core, src : sfbase
   let pressed : signals::Signal[String] = signals::signal("")
   let waiting : signals::Ref[Option[sfbase::PressWait]] = signals::ref_new(Option::None)
   b.box(fn(r) {
-    sf::style_node(r, fn() { ap_stations }, loc="src/sfpages/new_profile.pion@stillfail")
+    sf::style_node(r, fn() { ap_stations() }, loc="src/sfpages/new_profile.pion@stillfail")
     sf::field_node(r, fn() { sf::t("web-pages.addProfile.station") }, fn(f) {
       sf::page_choice_node(f, fn() { collections::arr_map(list(), fn(s) { settings::text(Some(s), "name") }) }, fn() {
         let at = match pressed.get() {
@@ -380,7 +380,7 @@ fn new_profile_plan_node(b : view::View, core : settings::Core, station : String
   let failed = fn() { n.error.get() != "" || state() == "failed" || state() == "cancelled" }
   let copied : signals::Signal[Bool] = signals::signal(false)
   b.box(fn(f) {
-    sf::style_node(f, fn() { ap_form }, loc="src/sfpages/new_profile.pion@stillfail")
+    sf::style_node(f, fn() { ap_form() }, loc="src/sfpages/new_profile.pion@stillfail")
     f.pick(fn() { if install() is Some(codec::Json::Object(_)) { 0 } else if failed() { 1 } else { 2 } }, fn(q, what) {
       q.gap(.Is(pf_card_gap), loc="src/sfpages/new_profile.pion@stillfail") |> ignore
       match what {
@@ -448,7 +448,7 @@ fn new_profile_plan_node(b : view::View, core : settings::Core, station : String
       })
     }, loc="src/sfpages/new_profile.pion@stillfail")
     f.show(fn() { settings::text(d(), "usesLine") != "" }, fn(u) {
-      sf::style_node(u, fn() { ap_uses_below }, loc="src/sfpages/new_profile.pion@stillfail")
+      sf::style_node(u, fn() { ap_uses_below() }, loc="src/sfpages/new_profile.pion@stillfail")
       sf::words_node(u, fn() { settings::text(d(), "usesLine") }, fn() { pf_muted }, loc="src/sfpages/new_profile.pion@stillfail") |> ignore
     }, loc="src/sfpages/new_profile.pion@stillfail")
   }, loc="src/sfpages/new_profile.pion@stillfail")
@@ -475,7 +475,7 @@ fn install_step_node(b : view::View, core : settings::Core, station : String, in
         }
       }, bad=fn() { settings::opt_text(install(), "detail").unwrap_or("") }, loc="src/sfpages/new_profile.pion@stillfail")
       k.show(fn() { settings::text(install(), "state") == "installing" }, fn(bar) {
-        sf::style_node(bar, fn() { ap_bar }, loc="src/sfpages/new_profile.pion@stillfail")
+        sf::style_node(bar, fn() { ap_bar() }, loc="src/sfpages/new_profile.pion@stillfail")
         sf::progress_node(bar, fn() {
           if settings::has(install(), "percent") && !(settings::field(install(), "percent") is Some(codec::Json::Null)) {
             Some(settings::number(install(), "percent") / 100.0)
@@ -545,7 +545,7 @@ fn new_profile_form_node(b : view::View, core : settings::Core, station : String
   typed(endpoint, "endpoint")
   typed(key, "key")
   b.box(fn(f) {
-    sf::style_node(f, fn() { ap_form }, loc="src/sfpages/new_profile.pion@stillfail")
+    sf::style_node(f, fn() { ap_form() }, loc="src/sfpages/new_profile.pion@stillfail")
     f.show(fn() { settings::flag(d(), "showEndpoint") }, fn(x) {
       sf::field_node(x, fn() { sf::t("common.provider.endpoint") }, hint=fn() { settings::text(d(), "endpointHint") }, fn(c) {
         sf::input_node(c, endpoint, placeholder_by=fn() {
@@ -610,7 +610,7 @@ fn new_profile_form_node(b : view::View, core : settings::Core, station : String
       }, loc="src/sfpages/new_profile.pion@stillfail")
     }, loc="src/sfpages/new_profile.pion@stillfail")
     f.box(fn(r) {
-      sf::style_node(r, fn() { ap_submit }, loc="src/sfpages/new_profile.pion@stillfail")
+      sf::style_node(r, fn() { ap_submit() }, loc="src/sfpages/new_profile.pion@stillfail")
       r.pick(fn() { settings::flag(d(), "showKey") }, fn(y, keyed) {
         sf::button_node(y, fn() { settings::text(d(), "submitLabel") }, submit, tone=.Primary, icon=if keyed { "" } else { "plus" }, busy=fn() { submitting() || pending() }, disabled=fn() { !settings::flag(d(), "canSubmit") }, loc="src/sfpages/new_profile.pion@stillfail")
         |> ignore
@@ -633,7 +633,7 @@ fn machine_offers_node(b : view::View, core : settings::Core, station : String, 
   machine_offers_list_node(b, core, station, fn() {
     sf::t("web-pages.profiles.machineSignedIn", args=[("station", if settings::text(s(), "name") != "" { settings::text(s(), "name") } else { sf::t("web-main.machine.this") })])
   }, logins, fn(id) { (core.in_place)(.Profile(station, id)) }, sign_in, tips, frame=fn(x, heading, body) {
-    sf::style_node(x, fn() { ap_offers }, loc="src/sfpages/new_profile.pion@stillfail")
+    sf::style_node(x, fn() { ap_offers() }, loc="src/sfpages/new_profile.pion@stillfail")
     sf::pick_group_node(x, heading, body, loc="src/sfpages/new_profile.pion@stillfail")
   })
 }
@@ -654,14 +654,14 @@ pub fn profiles_first_node(v : view::View, core : settings::Core, here : () -> s
   sf::page_node(v, fn() { "Profile" }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, fn() { ["first"] }, fn(b, _) {
     sf::first_one_node(b, fn() { sf::t("web-pages.settings.profiles.addFirst") }, lead=fn() { sf::t("web-pages.settings.profiles.lead", args=[("name", sf::product())]) }, art=fn(a) { a.pick(fn() { sf::theme().dark }, fn(x, dark) { sf::drawable_node(x, if dark { "illus_no_profile_dark" } else { "illus_no_profile" }, pf_first_art_w, loc="src/sfpages/new_profile.pion@stillfail") |> ignore }, loc="src/sfpages/new_profile.pion@stillfail") }, fn(a) {
       a.box(fn(l) {
-        sf::style_node(l, fn() { pf_first_stations }, loc="src/sfpages/new_profile.pion@stillfail")
+        sf::style_node(l, fn() { pf_first_stations() }, loc="src/sfpages/new_profile.pion@stillfail")
         l.each(stations, fn(st) { settings::text(Some(st), "station") }, fn(row, st) {
           let address = signals::untracked(fn() { settings::text(Some(st.get()), "station") })
           let sv = fn() { Some(st.get()) }
           let online = fn() { settings::flag(sv(), "online") }
-          sf::style_node(row, fn() { pf_first_station }, loc="src/sfpages/new_profile.pion@stillfail")
+          sf::style_node(row, fn() { pf_first_station() }, loc="src/sfpages/new_profile.pion@stillfail")
           row.box(fn(line) {
-            sf::style_node(line, fn() { pf_first_row }, loc="src/sfpages/new_profile.pion@stillfail")
+            sf::style_node(line, fn() { pf_first_row() }, loc="src/sfpages/new_profile.pion@stillfail")
             sf::state_dot_node(line, fn() { if online() { "online" } else { "offline" } }, loc="src/sfpages/new_profile.pion@stillfail")
             sf::words_node(line, fn() { settings::text(sv(), "name") }, fn() { pf_first_name }, loc="src/sfpages/new_profile.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/new_profile.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/new_profile.pion@stillfail") |> ignore
             line.pick(fn() { if online() { Some(stations().length() == 1) } else { None } }, fn(e, at) {

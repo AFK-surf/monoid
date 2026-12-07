@@ -169,7 +169,7 @@ fn adb_block(b : view::View, core : Core, view : () -> Option[codec::Json], phon
           k.box(fn(t) {
             t.min_width(.Is(Some(0.0)), loc="src/sfapp/settings/adb_node.pion@stillfail").gap(.Is(adb_step_lines_gap), loc="src/sfapp/settings/adb_node.pion@stillfail") |> ignore
             t.box(fn(head) {
-              sf::style_node(head, fn() { adb_step_head }, loc="src/sfapp/settings/adb_node.pion@stillfail")
+              sf::style_node(head, fn() { adb_step_head() }, loc="src/sfapp/settings/adb_node.pion@stillfail")
               // (its pill after its title, as card_lines' `title_after` has it: not off in the card's corner)
               head.box(fn(w) {
                 w.shrink(.Is(1.0), loc="src/sfapp/settings/adb_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/adb_node.pion@stillfail") |> ignore
@@ -378,9 +378,9 @@ pub fn personal_join_node(j : view::View, core : Core, p : () -> Option[codec::J
         // says it, where to look once the device showing the code asks its person there; how long the code holds
         // otherwise)
         s.show(fn() { state() == "checking" }, fn(c) {
-          sf::style_node(c, fn() { personal_checking }, loc="src/sfapp/settings/adb_node.pion@stillfail")
+          sf::style_node(c, fn() { personal_checking() }, loc="src/sfapp/settings/adb_node.pion@stillfail")
           c.box(fn(row) {
-            sf::style_node(row, fn() { personal_checking_row }, loc="src/sfapp/settings/adb_node.pion@stillfail")
+            sf::style_node(row, fn() { personal_checking_row() }, loc="src/sfapp/settings/adb_node.pion@stillfail")
             row.box(fn(g) {
               g
               .width(.Is(Some(personal_spin)), loc="src/sfapp/settings/adb_node.pion@stillfail")
@@ -421,9 +421,9 @@ pub fn personal_join_node(j : view::View, core : Core, p : () -> Option[codec::J
 /// The trusted devices on this account's own lock (`list()`, LockApprover rows) on a quiet card under the action,
 /// matching `lock_wait_node.mbt` `lock_devices_node`.
 fn personal_approvers_node(room : view::View, list : () -> Array[codec::Json]) -> Unit {
-  sf::style_node(room, fn() { personal_approvers }, loc="src/sfapp/settings/adb_node.pion@stillfail")
+  sf::style_node(room, fn() { personal_approvers() }, loc="src/sfapp/settings/adb_node.pion@stillfail")
   room.box(fn(card) {
-    sf::style_node(card, fn() { personal_approvers_card }, loc="src/sfapp/settings/adb_node.pion@stillfail")
+    sf::style_node(card, fn() { personal_approvers_card() }, loc="src/sfapp/settings/adb_node.pion@stillfail")
     card.max_width(.Is(Some(personal_approvers_most)), within=true, loc="src/sfapp/settings/adb_node.pion@stillfail") |> ignore
     card.each(fn() { collections::arr_mapi(list(), fn(i, x) { (i, x) }) }, fn(e) { e.0 }, fn(row, e) {
       let d = fn() { Some(e.get().1) }

@@ -227,7 +227,7 @@ fn App::refresh_side(self : App) -> Array[HostEffect] {
   if self.side_name != "" && visible && wb.target is Some(_) && self.side_key == key && self.side is Some(_) { return out }
   if let Some(side) = self.side { self.side = None; append(out, self.retire(side)) }
   if self.side_name == "" || !visible || wb.target is None { return out }
-  let area = wb.layout.layout(self.cols, self.rows).inspector.inset(1, 0)
+  let area = wb.inspector_area(self.cols, self.rows)
   let context = self.context(params, area.w, area.h)
   if let Some(surfaces::PageBinding::Professional(surface)) = surfaces::open_surface(self.side_name, params, context, []) {
     let page = self.make_page(surface)
@@ -288,7 +288,7 @@ pub fn App::handle(self : App, event : input::Event) -> Array[HostEffect] {
       if let input::Event::Key(key, mods, _) = event {
         if key == 27 && mods == 0 { self.workbench.layout.pane = widgets::Pane::Chat; return self.refresh_side() }
         if mods == 0 && key != 9 {
-          let area = self.workbench.layout.layout(self.cols, self.rows).inspector.inset(1, 0)
+          let area = self.workbench.inspector_area(self.cols, self.rows)
           return self.surface_effects(side, side.surface.handle(event, area.w, area.h))
         }
       }
@@ -323,7 +323,12 @@ pub fn App::render(self : App, screen : cellbuf::ScreenBuf) -> Unit {
   if let Some(side) = self.side {
     let area = self.workbench.inspector_rect(screen)
     if !area.empty() {
-      side.surface.render(screen, area, light=light)
+      let insp = self.workbench.layout.layout(screen.cols, screen.rows).inspector
+      if insp.w > 1 {
+        let theme = self.workbench.theme
+        screen.fill(cellbuf::Rect::new(insp.x + 1, insp.y, insp.w - 1, insp.h), widgets::style(theme.text, theme.panel, 0))
+      }
+      side.surface.render(screen, area, light=light, embedded=true)
     }
   }
 }
@@ -335,7 +340,7 @@ pub fn App::resize(self : App, cols : Int, rows : Int, restore : Bool = false) -
   for terminal in self.terminals() {
     let (page, view) = terminal
     let embedded = self.side is Some(side) && side.owner == page.owner
-    let area = if embedded { self.workbench.layout.layout(cols, rows).inspector.inset(1, 0) }
+    let area = if embedded { self.workbench.inspector_area(cols, rows) }
     else { cellbuf::Rect::new(0, 0, cols, rows) }
     if restore && view.passthrough() { append(out, self.surface_effects(page, view.restore_view())) }
     append(out, self.surface_effects(page, view.resize(area.w, surfaces::terminal_viewport_rows(area.h))))

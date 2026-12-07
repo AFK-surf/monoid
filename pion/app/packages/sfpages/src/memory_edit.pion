@@ -304,17 +304,17 @@ fn MemoryEdit::save(self : MemoryEdit, core : settings::Core, address : String, 
 fn memory_edit_node(v : view::View, core : settings::Core, address : String, edit : MemoryEdit, target : () -> Option[(String, String)], name : String, cancel : () -> Unit) -> Unit {
   let over = fn() { edit.bytes.get() > memory_file_most }
   v.box(fn(col) {
-    sf::style_node(col, fn() { me_col }, loc="src/sfpages/memory_edit.pion@stillfail")
+    sf::style_node(col, fn() { me_col() }, loc="src/sfpages/memory_edit.pion@stillfail")
     sf::words_node(col, fn() { edit.path.get() + " · " + size_words(edit.bytes.get()) }, fn() { me_meta }, loc="src/sfpages/memory_edit.pion@stillfail") |> ignore
     col.show(over, fn(w) {
       sf::words_node(w, fn() { sf::t("web-main.memory.edit.tooLarge") }, fn() { me_danger }, loc="src/sfpages/memory_edit.pion@stillfail") |> ignore
     }, loc="src/sfpages/memory_edit.pion@stillfail")
     col.show(fn() { !over() && edit.path.get() == "MEMORY.md" && edit.bytes.get() > memory_injected_most }, fn(w) { sf::words_node(w, fn() { sf::t("web-main.memory.edit.big") }, fn() { me_warn }, loc="src/sfpages/memory_edit.pion@stillfail") |> ignore }, loc="src/sfpages/memory_edit.pion@stillfail")
     col.show(fn() { edit.conflict.get() }, fn(cf) {
-      sf::style_node(cf, fn() { me_conflict }, loc="src/sfpages/memory_edit.pion@stillfail")
+      sf::style_node(cf, fn() { me_conflict() }, loc="src/sfpages/memory_edit.pion@stillfail")
       sf::words_node(cf, fn() { sf::t("web-main.memory.edit.conflict") }, fn() { me_warn }, loc="src/sfpages/memory_edit.pion@stillfail") |> ignore
       cf.box(fn(btns) {
-        sf::style_node(btns, fn() { me_buttons }, loc="src/sfpages/memory_edit.pion@stillfail")
+        sf::style_node(btns, fn() { me_buttons() }, loc="src/sfpages/memory_edit.pion@stillfail")
         btns.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="src/sfpages/memory_edit.pion@stillfail") |> ignore
         sf::button_node(btns, fn() { sf::t("web-main.memory.edit.overwrite") }, fn() { edit.save(core, address, true) }, tone=sf::Tone::Primary, busy=fn() { edit.saving.get() }, disabled=fn() { edit.saving.get() || edit.reloading.get() || over() }, loc="src/sfpages/memory_edit.pion@stillfail")
         |> ignore
@@ -329,7 +329,7 @@ fn memory_edit_node(v : view::View, core : settings::Core, address : String, edi
       sf::words_node(w, fn() { edit.failed.get() }, fn() { me_danger }, loc="src/sfpages/memory_edit.pion@stillfail") |> ignore
     }, loc="src/sfpages/memory_edit.pion@stillfail")
     col.box(fn(foot) {
-      sf::style_node(foot, fn() { me_buttons }, loc="src/sfpages/memory_edit.pion@stillfail")
+      sf::style_node(foot, fn() { me_buttons() }, loc="src/sfpages/memory_edit.pion@stillfail")
       foot.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="src/sfpages/memory_edit.pion@stillfail") |> ignore
       sf::button_node(foot, fn() { sf::t("common.save") }, fn() { edit.save(core, address, false) }, tone=sf::Tone::Primary, busy=fn() { edit.saving.get() && !edit.conflict.get() }, disabled=fn() { !edit.changed.get() || edit.saving.get() || edit.conflict.get() || over() }, loc="src/sfpages/memory_edit.pion@stillfail")
       |> ignore

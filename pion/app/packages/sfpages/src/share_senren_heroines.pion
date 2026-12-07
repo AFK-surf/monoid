@@ -150,9 +150,9 @@ fn hero_gap(c : Pen, h : Double) -> Unit {
 ///|
 /// A line of dashes across what holds it, in `ink`.
 fn hero_dashes(c : Pen, ink : Int64) -> Unit {
-  c.box(style=hero_dash_row, fn(c) {
+  c.box(style=hero_dash_row(), fn(c) {
     for _ in 0..<hero_dash_count {
-      c.box(style=hero_dash.then(ui::style(bg=.Data(ink))), fn(_) { }) |> ignore
+      c.box(style=hero_dash().then(ui::style(bg=.Data(ink))), fn(_) { }) |> ignore
     }
   })
   |> ignore
@@ -178,7 +178,7 @@ fn hero_chars(words : String) -> Array[String] {
 /// still.fail's line and when, at either end of a line.
 fn hero_foot(c : Pen, fleet : () -> Option[codec::Json], style : ui::Style, words : ui::TextStyle) -> Unit {
   c.box(style=style, fn(c) {
-    c.box(style=hero_grow, fn(c) { sr_words(c, fn() { sf::t("web-main.stations.shareTagline") }, words) }) |> ignore
+    c.box(style=hero_grow(), fn(c) { sr_words(c, fn() { sf::t("web-main.stations.shareTagline") }, words) }) |> ignore
     sr_words(c, fn() { settings::text(fleet(), "at") }, words)
   })
   |> ignore
@@ -231,20 +231,20 @@ fn sr_adv(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
     hero_gap(c, adv_rest_h)
     c.box(left=hero_zero, right=hero_zero, top=adv_shade_top, fn(c) { hero_fade(c, adv_ground, adv_shade_h, adv_shade) })
     |> ignore
-    c.box(style=adv_chip, left=adv_edge, top=adv_edge, fn(c) {
+    c.box(style=adv_chip(), left=adv_edge, top=adv_edge, fn(c) {
       sr_words(c, fn() { hero_t("adv.day") }, adv_chip_day)
       sr_words(c, fn() { sr_arg(args(), "at") }, adv_chip_words)
       sr_words(c, fn() { hero_t("adv.place") }, adv_chip_words)
     })
     |> ignore
     c.box(right=adv_brand_r, top=adv_brand_t, fn(c) { sr_brand(c, adv_brand) }) |> ignore
-    c.box(style=adv_choices, left=adv_choices_x, right=adv_choices_x, top=adv_choices_t, fn(c) {
+    c.box(style=adv_choices(), left=adv_choices_x, right=adv_choices_x, top=adv_choices_t, fn(c) {
       adv_choice(c, fn() { hero_t("adv.pat") }, false)
       adv_choice(c, fn() { hero_t("adv.go", args=[("chats", sr_arg(args(), "chats"))]) }, true)
     })
     |> ignore
-    c.box(style=adv_box, left=adv_box_x, right=adv_box_x, top=adv_box_t, fn(c) {
-      c.box(style=adv_hair, left=adv_hair_x, right=adv_hair_x, top=adv_hair_t, fn(_) { }) |> ignore
+    c.box(style=adv_box(), left=adv_box_x, right=adv_box_x, top=adv_box_t, fn(c) {
+      c.box(style=adv_hair(), left=adv_hair_x, right=adv_hair_x, top=adv_hair_t, fn(_) { }) |> ignore
       sr_rich(c, fn() {
         let plain = [("accounts", sr_arg(args(), "accounts")), ("kind", sr_arg(args(), "kind")), ("model", sr_arg(args(), "model"))]
         hero_said("adv.line", plain, [hi("tokens"), hi("cost")])
@@ -253,13 +253,13 @@ fn sr_adv(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
       c.box(right=adv_next_r, bottom=adv_next_b, fn(c) { sr_words(c, fn() { "▼" }, adv_next) }) |> ignore
     })
     |> ignore
-    c.box(style=adv_name, left=adv_name_x, top=adv_name_t, fn(c) { sr_words(c, fn() { hero_t("adv.name") }, adv_name_words) })
+    c.box(style=adv_name(), left=adv_name_x, top=adv_name_t, fn(c) { sr_words(c, fn() { hero_t("adv.name") }, adv_name_words) })
     |> ignore
-    c.box(style=adv_menu, left=hero_zero, right=hero_zero, top=adv_menu_t, fn(c) {
+    c.box(style=adv_menu(), left=hero_zero, right=hero_zero, top=adv_menu_t, fn(c) {
       sr_each_words(c, fn() { hero_words("adv.menu") }, fn(k) { if k == adv_menu_on_at { adv_menu_on } else { adv_menu_words } })
     })
     |> ignore
-    c.box(style=adv_foot_row, left=hero_zero, right=hero_zero, top=adv_foot_t, fn(c) {
+    c.box(style=adv_foot_row(), left=hero_zero, right=hero_zero, top=adv_foot_t, fn(c) {
       sr_words(c, fn() { sf::t("web-main.stations.shareTagline") }, adv_foot)
     })
     |> ignore
@@ -269,12 +269,12 @@ fn sr_adv(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
 ///|
 /// A choice: a capsule of white (the chosen one's pink), a flower at its start, its words in its middle.
 fn adv_choice(c : Pen, words : () -> String, on : Bool) -> Unit {
-  c.box(style=if on { adv_pill_on } else { adv_pill }, fn(c) {
-    c.box(style=if on { adv_ring_on } else { adv_ring }, fn(c) {
-      c.box(style=adv_side, fn(c) { sr_words(c, fn() { "❀" }, if on { adv_flower_on } else { adv_flower }) }) |> ignore
-      c.box(style=adv_choice_mid, fn(c) { sr_words(c, words, if on { adv_choice_on } else { adv_choice_words }) })
+  c.box(style=if on { adv_pill_on() } else { adv_pill() }, fn(c) {
+    c.box(style=if on { adv_ring_on() } else { adv_ring() }, fn(c) {
+      c.box(style=adv_side(), fn(c) { sr_words(c, fn() { "❀" }, if on { adv_flower_on } else { adv_flower }) }) |> ignore
+      c.box(style=adv_choice_mid(), fn(c) { sr_words(c, words, if on { adv_choice_on } else { adv_choice_words }) })
       |> ignore
-      c.box(style=adv_side, fn(_) { }) |> ignore
+      c.box(style=adv_side(), fn(_) { }) |> ignore
     })
     |> ignore
   })
@@ -588,15 +588,15 @@ fn sr_omikuji(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
     hero_top(c, "a2-yoshino-omikuji", omi_art_h, omi_art_at, omi_ground, omi_fade)
     c.box(left=omi_brand_x, top=omi_brand_y, fn(c) { sr_brand(c, omi_brand) }) |> ignore
     hero_gap(c, omi_lift)
-    c.box(style=omi_slip, fn(c) {
-      c.box(style=omi_frame, fn(c) {
-        c.box(style=omi_head, fn(c) {
+    c.box(style=omi_slip(), fn(c) {
+      c.box(style=omi_frame(), fn(c) {
+        c.box(style=omi_head(), fn(c) {
           sr_words(c, fn() { hero_t("omikuji.shrine") }, omi_shrine)
-          c.box(style=hero_grow, fn(_) { }) |> ignore
+          c.box(style=hero_grow(), fn(_) { }) |> ignore
           sr_words(c, no, omi_no)
         })
         |> ignore
-        c.box(style=omi_mid, fn(c) {
+        c.box(style=omi_mid(), fn(c) {
           sr_words(c, fn() { hero_t("omikuji.title") }, omi_title)
           // (a fortune of a word or two as large as the slip holds; said longer, as a line)
           let short = fn() { utf16::len(luck()) <= omi_luck_short }
@@ -605,12 +605,12 @@ fn sr_omikuji(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
           sr_words(c, fn() { hero_t("omikuji.why" + grade(), args=[("days", days().to_string())]) }, omi_why)
         })
         |> ignore
-        c.box(style=omi_rule, fn(_) { }) |> ignore
-        c.box(style=omi_lines, fn(c) {
+        c.box(style=omi_rule(), fn(_) { }) |> ignore
+        c.box(style=omi_lines(), fn(c) {
           for i in 0..<omi_line_count {
-            c.box(style=omi_line, fn(c) {
-              c.box(style=omi_key, fn(c) { sr_words(c, fn() { hero_t(lines()[i].0) }, omi_key_words) }) |> ignore
-              c.box(style=hero_grow, fn(c) { sr_rich(c, fn() { lines()[i].1 }, omi_words) }) |> ignore
+            c.box(style=omi_line(), fn(c) {
+              c.box(style=omi_key(), fn(c) { sr_words(c, fn() { hero_t(lines()[i].0) }, omi_key_words) }) |> ignore
+              c.box(style=hero_grow(), fn(c) { sr_rich(c, fn() { lines()[i].1 }, omi_words) }) |> ignore
             })
             |> ignore
           }
@@ -619,16 +619,16 @@ fn sr_omikuji(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
       })
       |> ignore
       // the shrine's seal, in its four characters two by two
-      c.box(style=omi_seal, right=omi_seal_r, top=omi_seal_t, fn(c) { hero_seal(c, fn() { hero_t("omikuji.seal") }, omi_seal_words) })
+      c.box(style=omi_seal(), right=omi_seal_r, top=omi_seal_t, fn(c) { hero_seal(c, fn() { hero_t("omikuji.seal") }, omi_seal_words) })
       |> ignore
     })
     |> ignore
-    c.box(style=omi_say, fn(c) {
-      c.box(style=omi_who, fn(c) { sr_words(c, fn() { hero_t("omikuji.who") }, omi_who_words) }) |> ignore
-      c.box(style=hero_grow, fn(c) { sr_words(c, fn() { hero_t("omikuji.say", args=[("luck", luck())]) }, omi_say_words) }) |> ignore
+    c.box(style=omi_say(), fn(c) {
+      c.box(style=omi_who(), fn(c) { sr_words(c, fn() { hero_t("omikuji.who") }, omi_who_words) }) |> ignore
+      c.box(style=hero_grow(), fn(c) { sr_words(c, fn() { hero_t("omikuji.say", args=[("luck", luck())]) }, omi_say_words) }) |> ignore
     })
     |> ignore
-    hero_foot(c, fleet, omi_foot, omi_foot_words)
+    hero_foot(c, fleet, omi_foot(), omi_foot_words)
   })
 }
 
@@ -914,38 +914,38 @@ fn sr_ninja(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
   sr_box(c, flat, nin_ground, fn(c) {
     hero_top(c, "a3-mako-roof", nin_art_h, nin_art_at, nin_ground, nin_fade)
     for s in nin_stars {
-      c.box(style=nin_star, left=s.0, top=s.1, fn(_) { }) |> ignore
+      c.box(style=nin_star(), left=s.0, top=s.1, fn(_) { }) |> ignore
     }
     c.box(left=nin_brand_x, top=nin_brand_y, fn(c) { sr_brand(c, nin_brand) }) |> ignore
     hero_gap(c, nin_lift)
     nin_rod(c)
-    c.box(style=nin_paper, fn(c) {
+    c.box(style=nin_paper(), fn(c) {
       // a band of navy and gold across its top
-      c.box(style=nin_band, left=hero_zero, right=hero_zero, top=nin_band_t, fn(c) {
+      c.box(style=nin_band(), left=hero_zero, right=hero_zero, top=nin_band_t, fn(c) {
         for _ in 0..<nin_band_count {
-          c.box(style=nin_band_navy, fn(_) { }) |> ignore
-          c.box(style=nin_band_gold, fn(_) { }) |> ignore
+          c.box(style=nin_band_navy(), fn(_) { }) |> ignore
+          c.box(style=nin_band_gold(), fn(_) { }) |> ignore
         }
       })
       |> ignore
       sr_rich(c, fn() { hero_said("ninja.to", [], [("arichi", text::span(hero_t("ninja.arichi"), color=nin_navy, bold=true))]) }, nin_to)
       sr_words(c, fn() { hero_t("ninja.title") }, nin_title)
       sr_words(c, fn() { hero_t("ninja.sub") }, nin_sub)
-      c.box(style=nin_rows, fn(c) {
+      c.box(style=nin_rows(), fn(c) {
         hero_rule(c, nin_navy, nin_rule_h)
         // (which mission each is and whether it is under way: the same whatever the figures)
         for i, x in signals::untracked(missions) {
           let (key, under_way) = (x.0, x.4)
           let m = fn() { missions()[i] }
-          c.box(style=nin_row, fn(c) {
+          c.box(style=nin_row(), fn(c) {
             sr_words(c, fn() { "✦" }, nin_mark)
-            c.box(style=nin_key, fn(c) { sr_words(c, fn() { hero_t("ninja." + key + "K") }, nin_key_words) }) |> ignore
-            c.box(style=hero_grow, fn(c) {
+            c.box(style=nin_key(), fn(c) { sr_words(c, fn() { hero_t("ninja." + key + "K") }, nin_key_words) }) |> ignore
+            c.box(style=hero_grow(), fn(c) {
               sr_rich(c, fn() { hero_said("ninja." + key, [], [("count", hero_hi(m().1, nin_red, scale=nin_big_scale))]) }, nin_value)
               sr_words(c, fn() { m().2 }, nin_note)
             })
             |> ignore
-            c.box(style=if under_way { nin_state_on } else { nin_state_ok }, fn(c) {
+            c.box(style=if under_way { nin_state_on() } else { nin_state_ok() }, fn(c) {
               sr_words(c, fn() { m().3 }, if under_way { nin_state_on_words } else { nin_state_ok_words })
             })
             |> ignore
@@ -955,34 +955,34 @@ fn sr_ninja(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
         }
       })
       |> ignore
-      c.box(style=nin_ps_room, fn(c) {
+      c.box(style=nin_ps_room(), fn(c) {
         sr_rich(c, fn() { [text::span(hero_t("ninja.who"), color=nin_red, bold=true), text::span(hero_t("ninja.ps"))] }, nin_ps)
       })
       |> ignore
-      c.box(style=nin_sig, fn(c) {
+      c.box(style=nin_sig(), fn(c) {
         sr_words(c, fn() { hero_t("ninja.sig") }, nin_sig_words)
-        c.box(style=nin_seal, fn(c) { hero_seal(c, fn() { hero_t("ninja.seal") }, nin_seal_words) }) |> ignore
+        c.box(style=nin_seal(), fn(c) { hero_seal(c, fn() { hero_t("ninja.seal") }, nin_seal_words) }) |> ignore
       })
       |> ignore
       // 极秘, stamped over its corner
-      c.box(style=nin_secret, right=nin_secret_r, top=nin_secret_t, fn(c) {
-        c.box(style=nin_secret_in, fn(c) { sr_words(c, fn() { hero_t("ninja.secret") }, nin_secret_words) }) |> ignore
+      c.box(style=nin_secret(), right=nin_secret_r, top=nin_secret_t, fn(c) {
+        c.box(style=nin_secret_in(), fn(c) { sr_words(c, fn() { hero_t("ninja.secret") }, nin_secret_words) }) |> ignore
       })
       |> ignore
     })
     |> ignore
     nin_rod(c)
-    hero_foot(c, fleet, nin_foot, nin_foot_words)
+    hero_foot(c, fleet, nin_foot(), nin_foot_words)
   })
 }
 
 ///|
 /// A rod of the scroll: navy, round, a gold cap at either end.
 fn nin_rod(c : Pen) -> Unit {
-  c.box(style=nin_rod_room, fn(c) {
-    c.box(style=nin_rod_bar, left=nin_rod_x, right=nin_rod_x, top=hero_zero, fn(_) { }) |> ignore
-    c.box(style=nin_cap, left=nin_cap_x, top=nin_cap_t, fn(_) { }) |> ignore
-    c.box(style=nin_cap, right=nin_cap_x, top=nin_cap_t, fn(_) { }) |> ignore
+  c.box(style=nin_rod_room(), fn(c) {
+    c.box(style=nin_rod_bar(), left=nin_rod_x, right=nin_rod_x, top=hero_zero, fn(_) { }) |> ignore
+    c.box(style=nin_cap(), left=nin_cap_x, top=nin_cap_t, fn(_) { }) |> ignore
+    c.box(style=nin_cap(), right=nin_cap_x, top=nin_cap_t, fn(_) { }) |> ignore
   })
   |> ignore
 }
@@ -1287,58 +1287,58 @@ fn sr_ryokan(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
     hero_top(c, "a4-lena-ryokan", ryo_art_h, ryo_art_at, ryo_ground, ryo_fade)
     c.box(left=ryo_brand_x, top=ryo_brand_y, fn(c) { sr_brand(c, ryo_brand) }) |> ignore
     hero_gap(c, ryo_lift)
-    c.box(style=ryo_rod_room, fn(c) { c.box(style=ryo_rod, fn(_) { }) |> ignore }) |> ignore
-    c.box(style=ryo_bill, fn(c) {
+    c.box(style=ryo_rod_room(), fn(c) { c.box(style=ryo_rod(), fn(_) { }) |> ignore }) |> ignore
+    c.box(style=ryo_bill(), fn(c) {
       hero_gap(c, ryo_under_noren)
-      c.box(style=ryo_paper_under, fn(c) {
-        c.box(style=ryo_paper, fn(c) {
+      c.box(style=ryo_paper_under(), fn(c) {
+        c.box(style=ryo_paper(), fn(c) {
           sr_rich(c, fn() { [text::span(hero_t("ryokan.title"), scale=ryo_title_scale)] }, ryo_title)
           sr_words(c, stay, ryo_stay)
-          c.box(style=ryo_head, fn(c) {
-            c.box(style=hero_grow, fn(c) { sr_words(c, fn() { hero_t("ryokan.guest") }, ryo_head_words) }) |> ignore
-            c.box(style=ryo_tk_col, fn(c) { sr_words(c, fn() { hero_t("ryokan.tokens") }, ryo_head_words) }) |> ignore
-            c.box(style=ryo_ct_col, fn(c) { sr_words(c, fn() { hero_t("ryokan.room") }, ryo_head_words) }) |> ignore
+          c.box(style=ryo_head(), fn(c) {
+            c.box(style=hero_grow(), fn(c) { sr_words(c, fn() { hero_t("ryokan.guest") }, ryo_head_words) }) |> ignore
+            c.box(style=ryo_tk_col(), fn(c) { sr_words(c, fn() { hero_t("ryokan.tokens") }, ryo_head_words) }) |> ignore
+            c.box(style=ryo_ct_col(), fn(c) { sr_words(c, fn() { hero_t("ryokan.room") }, ryo_head_words) }) |> ignore
           })
           |> ignore
           hero_rule(c, ryo_indigo, ryo_rule_h)
           // (each guest its line and the dots under it, kept by its place: the first the guest of honour)
-          c.each(fn() { placed(sr_models(fleet())) }, fn(m) { m.0 }, style_of=fn(_) { sr_whole }, fn(c, m) {
+          c.each(fn() { placed(sr_models(fleet())) }, fn(m) { m.0 }, style_of=fn(_) { sr_whole() }, fn(c, m) {
             let vip = signals::untracked(m).0 == 0
             let m = fn() { m().1 }
-            c.box(style=ryo_guest, fn(c) {
-              c.box(style=hero_grow, fn(c) {
+            c.box(style=ryo_guest(), fn(c) {
+              c.box(style=hero_grow(), fn(c) {
                 sr_rich(c, fn() { [text::span(m().0 + " "), text::span(hero_t("ryokan.sama"), color=ryo_purple, scale=ryo_sama_scale)] }, if vip { ryo_name_vip } else { ryo_name })
               })
               |> ignore
-              c.box(style=ryo_tk_col, fn(c) { sr_words(c, fn() { m().1 }, ryo_tokens) }) |> ignore
-              c.box(style=ryo_ct_col, fn(c) { sr_words(c, fn() { m().2 }, if vip { ryo_cost_vip } else { ryo_cost }) }) |> ignore
+              c.box(style=ryo_tk_col(), fn(c) { sr_words(c, fn() { m().1 }, ryo_tokens) }) |> ignore
+              c.box(style=ryo_ct_col(), fn(c) { sr_words(c, fn() { m().2 }, if vip { ryo_cost_vip } else { ryo_cost }) }) |> ignore
             })
             |> ignore
             hero_dashes(c, ryo_dots)
           })
-          c.box(style=ryo_double, fn(c) {
+          c.box(style=ryo_double(), fn(c) {
             hero_rule(c, ryo_indigo, ryo_rule_thin)
             hero_rule(c, ryo_indigo, ryo_rule_thin)
           })
           |> ignore
-          c.box(style=ryo_sum, fn(c) {
+          c.box(style=ryo_sum(), fn(c) {
             sr_words(c, fn() { hero_t("ryokan.total") }, ryo_sum_words)
-            c.box(style=hero_grow, fn(c) { sr_words(c, fn() { hero_t("ryokan.nights", args=[("nights", nights())]) }, ryo_stay) })
+            c.box(style=hero_grow(), fn(c) { sr_words(c, fn() { hero_t("ryokan.nights", args=[("nights", nights())]) }, ryo_stay) })
             |> ignore
             sr_words(c, fn() { sr_arg(args(), "weekCost") }, ryo_total)
           })
           |> ignore
-          c.box(style=ryo_outs, fn(c) {
-            c.box(style=ryo_out, fn(c) { sr_rich(c, fn() { count("ryokan.out", sr_num(sr_arg(args(), "archived"))) }, ryo_out_words) })
+          c.box(style=ryo_outs(), fn(c) {
+            c.box(style=ryo_out(), fn(c) { sr_rich(c, fn() { count("ryokan.out", sr_num(sr_arg(args(), "archived"))) }, ryo_out_words) })
             |> ignore
-            c.box(style=ryo_out, fn(c) { sr_rich(c, fn() { count("ryokan.in", sr_arg(args(), "chats")) }, ryo_out_words) }) |> ignore
-            c.box(style=ryo_out, fn(c) { sr_rich(c, fn() { count("ryokan.rooms", sr_arg(args(), "devices")) }, ryo_out_words) })
+            c.box(style=ryo_out(), fn(c) { sr_rich(c, fn() { count("ryokan.in", sr_arg(args(), "chats")) }, ryo_out_words) }) |> ignore
+            c.box(style=ryo_out(), fn(c) { sr_rich(c, fn() { count("ryokan.rooms", sr_arg(args(), "devices")) }, ryo_out_words) })
             |> ignore
           })
           |> ignore
           // the inn's stamp
-          c.box(style=ryo_stamp, right=ryo_stamp_r, top=ryo_stamp_t, fn(c) {
-            c.box(style=ryo_stamp_in, fn(c) { hero_seal(c, fn() { hero_t("ryokan.stamp") }, ryo_stamp_words) }) |> ignore
+          c.box(style=ryo_stamp(), right=ryo_stamp_r, top=ryo_stamp_t, fn(c) {
+            c.box(style=ryo_stamp_in(), fn(c) { hero_seal(c, fn() { hero_t("ryokan.stamp") }, ryo_stamp_words) }) |> ignore
           })
           |> ignore
         })
@@ -1346,18 +1346,18 @@ fn sr_ryokan(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
       })
       |> ignore
       // the noren over the paper's top, one character of the inn on each panel
-      c.box(style=ryo_noren, left=hero_zero, right=hero_zero, top=hero_zero, fn(c) {
-        c.each(fn() { placed(hero_chars(hero_t("ryokan.noren"))) }, fn(ch) { ch.0 }, style_of=fn(_) { ryo_panel }, fn(c, ch) {
-          c.box(style=ryo_panel_top, left=hero_zero, right=hero_zero, top=hero_zero, fn(_) { }) |> ignore
+      c.box(style=ryo_noren(), left=hero_zero, right=hero_zero, top=hero_zero, fn(c) {
+        c.each(fn() { placed(hero_chars(hero_t("ryokan.noren"))) }, fn(ch) { ch.0 }, style_of=fn(_) { ryo_panel() }, fn(c, ch) {
+          c.box(style=ryo_panel_top(), left=hero_zero, right=hero_zero, top=hero_zero, fn(_) { }) |> ignore
           sr_words(c, fn() { ch().1 }, ryo_panel_words)
-          c.box(style=ryo_panel_line, left=ryo_panel_in, right=ryo_panel_in, bottom=ryo_panel_in, fn(_) { }) |> ignore
+          c.box(style=ryo_panel_line(), left=ryo_panel_in, right=ryo_panel_in, bottom=ryo_panel_in, fn(_) { }) |> ignore
         })
       })
       |> ignore
     })
     |> ignore
-    c.box(style=ryo_say_under, fn(c) {
-      c.box(style=ryo_say, fn(c) {
+    c.box(style=ryo_say_under(), fn(c) {
+      c.box(style=ryo_say(), fn(c) {
         sr_rich(c, fn() {
           let marks = [
             ("ciallo", text::span(hero_t("ryokan.ciallo"), color=ryo_pink, bold=true)),
@@ -1373,8 +1373,8 @@ fn sr_ryokan(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
       |> ignore
     })
     |> ignore
-    c.box(style=ryo_note, fn(c) { sr_words(c, fn() { hero_t("ryokan.note") }, ryo_note_words) }) |> ignore
-    hero_foot(c, fleet, ryo_foot, ryo_foot_words)
+    c.box(style=ryo_note(), fn(c) { sr_words(c, fn() { hero_t("ryokan.note") }, ryo_note_words) }) |> ignore
+    hero_foot(c, fleet, ryo_foot(), ryo_foot_words)
   })
 }
 
@@ -1706,9 +1706,9 @@ fn sr_menu(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
     hero_top(c, "a5-koharu-sweets", menu_art_h, menu_art_at, menu_ground, menu_fade)
     c.box(left=menu_brand_x, top=menu_brand_y, fn(c) { sr_brand(c, menu_brand) }) |> ignore
     hero_gap(c, menu_lift)
-    c.box(style=menu_board, fn(c) {
-      c.box(style=menu_washi, fn(c) {
-        c.box(style=menu_title_row, fn(c) {
+    c.box(style=menu_board(), fn(c) {
+      c.box(style=menu_washi(), fn(c) {
+        c.box(style=menu_title_row(), fn(c) {
           sr_rich(c, fn() { [text::span(hero_t("menu.title"), scale=menu_title_scale)] }, menu_title)
           sr_words(c, fn() { hero_t("menu.sub") }, menu_sub)
         })
@@ -1716,17 +1716,17 @@ fn sr_menu(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
         c.box(style=menu_items, fn(c) {
           hero_rule(c, menu_ink, menu_rule_h)
           // (each sweet its line and the dashes under it, kept by its place: the first the one in fashion)
-          c.each(fn() { placed(sr_models(fleet())) }, fn(m) { m.0 }, style_of=fn(_) { sr_whole }, fn(c, m) {
+          c.each(fn() { placed(sr_models(fleet())) }, fn(m) { m.0 }, style_of=fn(_) { sr_whole() }, fn(c, m) {
             let k = signals::untracked(m).0
             let top = k == 0
             let m = fn() { m().1 }
-            c.box(style=menu_item, fn(c) {
+            c.box(style=menu_item(), fn(c) {
               menu_icon(c, k % menu_icons.length())
-              c.box(style=menu_name_col, fn(c) {
-                c.box(style=menu_name_row, fn(c) {
+              c.box(style=menu_name_col(), fn(c) {
+                c.box(style=menu_name_row(), fn(c) {
                   sr_words(c, fn() { hero_t("menu.sweet" + (k % menu_icons.length()).to_string()) }, menu_name)
                   if top {
-                    c.box(style=menu_hot, fn(c) { sr_words(c, fn() { hero_t("menu.hot") }, menu_hot_words) }) |> ignore
+                    c.box(style=menu_hot(), fn(c) { sr_words(c, fn() { hero_t("menu.hot") }, menu_hot_words) }) |> ignore
                   }
                 })
                 |> ignore
@@ -1734,7 +1734,7 @@ fn sr_menu(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
               })
               |> ignore
               menu_leader(c)
-              c.box(style=menu_price, fn(c) {
+              c.box(style=menu_price(), fn(c) {
                 sr_words(c, fn() { m().2 }, if top { menu_cost_top } else { menu_cost })
                 sr_words(c, fn() { hero_t("menu.tokens", args=[("count", m().1)]) }, menu_tokens)
               })
@@ -1745,9 +1745,9 @@ fn sr_menu(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
           })
         })
         |> ignore
-        c.box(style=menu_tally, fn(c) {
-          c.box(style=menu_sold, fn(c) {
-            c.box(style=menu_sold_in, fn(c) {
+        c.box(style=menu_tally(), fn(c) {
+          c.box(style=menu_sold(), fn(c) {
+            c.box(style=menu_sold_in(), fn(c) {
               sr_words(c, fn() { hero_t("menu.sold") }, menu_sold_words)
               sr_rich(c, fn() { hero_said("menu.soldN", [], [("count", hero_hi(sr_num(sr_arg(args(), "todayArchived")), menu_red, scale=menu_sold_scale))], scale=menu_unit_scale) }, menu_sold_count)
               sr_words(c, fn() { sr_arg(args(), "todayCost") }, menu_sold_words)
@@ -1755,7 +1755,7 @@ fn sr_menu(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
             |> ignore
           })
           |> ignore
-          c.box(style=menu_rev, fn(c) {
+          c.box(style=menu_rev(), fn(c) {
             sr_words(c, fn() { hero_t("menu.rev") }, menu_rev_label)
             sr_words(c, fn() { sr_arg(args(), "weekCost") }, menu_rev_value)
             sr_words(c, fn() { hero_t("menu.waiting", args=[("chats", sr_arg(args(), "chats"))]) }, menu_rev_label)
@@ -1764,7 +1764,7 @@ fn sr_menu(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
         })
         |> ignore
         // 营业中, on its red tag
-        c.box(style=menu_open_under, right=menu_open_r, top=menu_open_t, fn(c) {
+        c.box(style=menu_open_under(), right=menu_open_r, top=menu_open_t, fn(c) {
           c.box(style=menu_open, fn(c) { sr_words(c, fn() { hero_t("menu.open") }, menu_open_words) }) |> ignore
         })
         |> ignore
@@ -1773,18 +1773,18 @@ fn sr_menu(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
     })
     |> ignore
     // the board's two hooks over its top
-    c.box(style=menu_hook, left=menu_hook_x, top=menu_hook_t, fn(_) { }) |> ignore
-    c.box(style=menu_hook, right=menu_hook_x, top=menu_hook_t, fn(_) { }) |> ignore
-    c.box(style=menu_say_under, fn(c) {
-      c.box(style=menu_say, fn(c) {
+    c.box(style=menu_hook(), left=menu_hook_x, top=menu_hook_t, fn(_) { }) |> ignore
+    c.box(style=menu_hook(), right=menu_hook_x, top=menu_hook_t, fn(_) { }) |> ignore
+    c.box(style=menu_say_under(), fn(c) {
+      c.box(style=menu_say(), fn(c) {
         sr_words(c, fn() { hero_t("menu.who") }, menu_who)
         sr_rich(c, fn() { hero_said("menu.say", [], [("model", hero_hi(model(), menu_green))]) }, menu_say_words)
       })
       |> ignore
     })
     |> ignore
-    c.box(style=menu_note, fn(c) { sr_words(c, fn() { hero_t("menu.note") }, menu_note_words) }) |> ignore
-    hero_foot(c, fleet, menu_foot, menu_foot_words)
+    c.box(style=menu_note(), fn(c) { sr_words(c, fn() { hero_t("menu.note") }, menu_note_words) }) |> ignore
+    hero_foot(c, fleet, menu_foot(), menu_foot_words)
   })
 }
 
@@ -1792,7 +1792,7 @@ fn sr_menu(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
 /// Sweet `k` drawn small, 30 square: its pieces each a box where the table says (left, top, width, height, colour, and
 /// whether it is round).
 fn menu_icon(c : Pen, k : Int) -> Unit {
-  c.box(style=menu_icon_box, fn(c) {
+  c.box(style=menu_icon_box(), fn(c) {
     for p in menu_icons[k] {
       let (x, y, wide, high, ink, round) = p
       c.box(style=ui::style(w=.Fixed(wide), h=.Fixed(high), bg=.Data(ink), radius=if round { ui::Radius::Full } else { .Sm }), left=x, top=y, fn(_) { })
@@ -1805,9 +1805,9 @@ fn menu_icon(c : Pen, k : Int) -> Unit {
 ///|
 /// The dots from a sweet's name to its price.
 fn menu_leader(c : Pen) -> Unit {
-  c.box(style=menu_dots, fn(c) {
+  c.box(style=menu_dots(), fn(c) {
     for _ in 0..<menu_dot_count {
-      c.box(style=menu_dot, fn(_) { }) |> ignore
+      c.box(style=menu_dot(), fn(_) { }) |> ignore
     }
   })
   |> ignore
@@ -2125,12 +2125,12 @@ fn sr_ledger(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
     hero_top(c, "a6-roka-ledger", led_art_h, led_art_at, led_ground, led_fade)
     c.box(left=led_brand_x, top=led_brand_y, fn(c) { sr_brand(c, led_brand) }) |> ignore
     hero_gap(c, led_lift)
-    c.box(style=led_book, fn(c) {
-      c.box(style=led_bind, left=hero_zero, right=hero_zero, top=hero_zero, fn(_) { }) |> ignore
-      c.box(style=led_head, fn(c) {
+    c.box(style=led_book(), fn(c) {
+      c.box(style=led_bind(), left=hero_zero, right=hero_zero, top=hero_zero, fn(_) { }) |> ignore
+      c.box(style=led_head(), fn(c) {
         sr_words(c, fn() { hero_t("ledger.title") }, led_title)
-        c.box(style=hero_grow, fn(_) { }) |> ignore
-        c.box(style=led_side, fn(c) {
+        c.box(style=hero_grow(), fn(_) { }) |> ignore
+        c.box(style=led_side(), fn(c) {
           sr_words(c, fn() { hero_t("ledger.sub") }, led_sub)
           sr_words(c, range, led_range)
         })
@@ -2138,22 +2138,22 @@ fn sr_ledger(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
       })
       |> ignore
       // the table: its heads, a line a day
-      c.box(style=led_table, fn(c) {
-        c.box(style=led_heads, fn(c) {
-          c.box(style=led_date, fn(c) { sr_words(c, fn() { hero_t("ledger.date") }, led_head_words) }) |> ignore
-          c.box(style=led_vline, fn(_) { }) |> ignore
-          c.box(style=led_marks, fn(c) { sr_words(c, fn() { hero_t("ledger.chats") }, led_head_words) }) |> ignore
-          c.box(style=led_vline, fn(_) { }) |> ignore
-          c.box(style=led_count, fn(c) { sr_words(c, fn() { hero_t("ledger.sum") }, led_head_words) }) |> ignore
+      c.box(style=led_table(), fn(c) {
+        c.box(style=led_heads(), fn(c) {
+          c.box(style=led_date(), fn(c) { sr_words(c, fn() { hero_t("ledger.date") }, led_head_words) }) |> ignore
+          c.box(style=led_vline(), fn(_) { }) |> ignore
+          c.box(style=led_marks(), fn(c) { sr_words(c, fn() { hero_t("ledger.chats") }, led_head_words) }) |> ignore
+          c.box(style=led_vline(), fn(_) { }) |> ignore
+          c.box(style=led_count(), fn(c) { sr_words(c, fn() { hero_t("ledger.sum") }, led_head_words) }) |> ignore
         })
         |> ignore
         hero_rule(c, led_red_rule, led_rule_h)
         // (each day its line and the rule under it, kept by its place in the week)
-        c.each(fn() { placed(days()) }, fn(d) { d.0 }, style_of=fn(_) { sr_whole }, fn(c, d) {
+        c.each(fn() { placed(days()) }, fn(d) { d.0 }, style_of=fn(_) { sr_whole() }, fn(c, d) {
           let d = fn() { d().1 }
           let today = fn() { d().4 }
-          c.box(style_by=fn() { if today() { led_day_today } else { led_day } }, fn(c) {
-            c.box(style=led_date, fn(c) {
+          c.box(style_by=fn() { if today() { led_day_today() } else { led_day() } }, fn(c) {
+            c.box(style=led_date(), fn(c) {
               sr_words(c, fn() { if today() { hero_t("ledger.today") } else { d().0 } }, led_date_words, style_by=fn() {
                 if today() {
                   led_date_today
@@ -2163,9 +2163,9 @@ fn sr_ledger(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
               })
             })
             |> ignore
-            c.box(style=led_vline, fn(_) { }) |> ignore
-            c.box(style=led_marks, fn(c) {
-              c.box(style=led_tally, fn(c) {
+            c.box(style=led_vline(), fn(_) { }) |> ignore
+            c.box(style=led_marks(), fn(c) {
+              c.box(style=led_tally(), fn(c) {
                 // (正 a five, each written to as far as its share of the day's chats, kept by its place)
                 let glyphs = fn() {
                   let n = match utf16::parse_int(d().2) { Ok(v2) => v2, Err(_) => 0 }
@@ -2177,13 +2177,13 @@ fn sr_ledger(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
                   }
                   out
                 }
-                c.each(glyphs, fn(g) { g.0 }, style_of=fn(_) { led_glyph_box }, fn(c, g) { led_glyph(c, fn() { g().1 }) })
+                c.each(glyphs, fn(g) { g.0 }, style_of=fn(_) { led_glyph_box() }, fn(c, g) { led_glyph(c, fn() { g().1 }) })
               })
               |> ignore
             })
             |> ignore
-            c.box(style=led_vline, fn(_) { }) |> ignore
-            c.box(style=led_count, fn(c) {
+            c.box(style=led_vline(), fn(_) { }) |> ignore
+            c.box(style=led_count(), fn(c) {
               sr_rich(c, fn() { hero_said("ledger.count", [], [("count", hero_hi(d().2, if today() { led_red } else { led_ink }))], scale=led_unit_scale) }, led_count_words, style_by=fn() { if today() { led_count_today } else { led_count_words } })
             })
             |> ignore
@@ -2193,10 +2193,10 @@ fn sr_ledger(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
         })
       })
       |> ignore
-      c.box(style=led_sum, fn(c) {
-        c.box(style=led_big, fn(c) {
+      c.box(style=led_sum(), fn(c) {
+        c.box(style=led_big(), fn(c) {
           sr_words(c, fn() { hero_t("ledger.rev") }, led_label)
-          c.box(style=led_under, fn(c) {
+          c.box(style=led_under(), fn(c) {
             sr_words(c, fn() { sr_arg(args(), "weekCost") }, led_total)
             hero_rule(c, led_red_rule, led_hair)
             hero_rule(c, led_red_rule, led_hair)
@@ -2207,20 +2207,20 @@ fn sr_ledger(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
         led_soroban(c, fn() { sr_arg(args(), "weekCost") })
       })
       |> ignore
-      c.box(style=led_vip, fn(c) {
-        c.box(style=led_vip_tag, fn(c) { sr_words(c, fn() { hero_t("ledger.vip") }, led_vip_tag_words) }) |> ignore
+      c.box(style=led_vip(), fn(c) {
+        c.box(style=led_vip_tag(), fn(c) { sr_words(c, fn() { hero_t("ledger.vip") }, led_vip_tag_words) }) |> ignore
         sr_words(c, fn() { sr_arg(args(), "model") }, led_vip_words)
-        c.box(style=hero_grow, fn(_) { }) |> ignore
+        c.box(style=hero_grow(), fn(_) { }) |> ignore
         sr_rich(c, fn() { hero_said("ledger.vipLine", [], [("tokens", figure(sr_arg(args(), "tokens"), led_vip_scale)), ("cost", figure(sr_arg(args(), "cost"), led_vip_scale))]) }, led_vip_words)
       })
       |> ignore
       hero_rule(c, led_row_rule, led_hair)
-      c.box(style=led_minis, fn(c) {
-        c.box(style=led_mini, fn(c) {
+      c.box(style=led_minis(), fn(c) {
+        c.box(style=led_mini(), fn(c) {
           sr_rich(c, fn() { hero_said("ledger.todayCost", [], [("cost", figure(sr_arg(args(), "todayCost"), led_mini_scale))]) }, led_mini_words)
         })
         |> ignore
-        c.box(style=led_mini, fn(c) {
+        c.box(style=led_mini(), fn(c) {
           sr_rich(c, fn() { hero_said("ledger.guests", [], [("chats", figure(sr_arg(args(), "chats"), led_mini_scale))]) }, led_mini_words)
         })
         |> ignore
@@ -2230,10 +2230,10 @@ fn sr_ledger(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
     |> ignore
     // the binding's thread over the book's top
     for x in led_threads {
-      c.box(style=led_thread, left=x, top=led_thread_t, fn(_) { }) |> ignore
+      c.box(style=led_thread(), left=x, top=led_thread_t, fn(_) { }) |> ignore
     }
-    c.box(style=led_say_under, fn(c) {
-      c.box(style=led_say, fn(c) {
+    c.box(style=led_say_under(), fn(c) {
+      c.box(style=led_say(), fn(c) {
         sr_rich(c, fn() {
           let who = text::span(" " + hero_t("ledger.who") + " ", color=led_white, bg=led_who_bg, scale=led_who_scale)
           [who, text::span(" " + hero_t("ledger.say"))]
@@ -2243,7 +2243,7 @@ fn sr_ledger(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
       |> ignore
     })
     |> ignore
-    hero_foot(c, fleet, led_foot, led_foot_words)
+    hero_foot(c, fleet, led_foot(), led_foot_words)
   })
 }
 
@@ -2273,12 +2273,12 @@ fn led_soroban(c : Pen, cost : () -> String) -> Unit {
     }
     ({ let xs = digits; collections::array_slice_clamp(xs, digits.length() - led_rods, xs.length()) })
   }
-  c.box(style=led_soro, fn(c) {
-    c.box(style=led_soro_in, left=led_soro_edge, top=led_soro_edge, fn(_) { }) |> ignore
+  c.box(style=led_soro(), fn(c) {
+    c.box(style=led_soro_in(), left=led_soro_edge, top=led_soro_edge, fn(_) { }) |> ignore
     for i in 0..<led_rods {
       let x = led_rod_x + i.to_double() * led_rod_gap
       let v = fn() { set()[i] }
-      c.box(style=led_rod, left=x - led_hair / 2.0, top=led_soro_edge, fn(_) { }) |> ignore
+      c.box(style=led_rod(), left=x - led_hair / 2.0, top=led_soro_edge, fn(_) { }) |> ignore
       led_bead(c, x, fn() {
         let five = v() >= led_five
         (if five { led_heaven_on } else { led_heaven_off }, five)
@@ -2293,7 +2293,7 @@ fn led_soroban(c : Pen, cost : () -> String) -> Unit {
         })
       }
     }
-    c.box(style=led_bar, left=led_soro_edge, top=led_bar_t, fn(_) { }) |> ignore
+    c.box(style=led_bar(), left=led_soro_edge, top=led_bar_t, fn(_) { }) |> ignore
   })
   |> ignore
 }
@@ -2301,7 +2301,7 @@ fn led_soroban(c : Pen, cost : () -> String) -> Unit {
 ///|
 /// A bead with its middle where `at` says (`x`, and how far down), dark where it counts.
 fn led_bead(c : Pen, x : Double, at : () -> (Double, Bool)) -> Unit {
-  c.box(style_by=fn() { if at().1 { led_bead_on } else { led_bead_off } }, edges_by=fn() { (Some(x - led_bead_w / 2.0), Some(at().0 - led_bead_h / 2.0), Option::None, Option::None) }, fn(_) { })
+  c.box(style_by=fn() { if at().1 { led_bead_on() } else { led_bead_off() } }, edges_by=fn() { (Some(x - led_bead_w / 2.0), Some(at().0 - led_bead_h / 2.0), Option::None, Option::None) }, fn(_) { })
   |> ignore
 }
 
@@ -2747,27 +2747,27 @@ fn sr_night(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
     hero_gap(c, nite_rest_h)
     c.box(left=hero_zero, right=hero_zero, top=nite_shade_top, fn(c) { hero_fade(c, nite_ground, nite_shade_h, nite_shade) })
     |> ignore
-    c.box(style=nite_sign, left=nite_edge, top=nite_edge, fn(c) {
-      c.box(style=nite_dot, fn(_) { }) |> ignore
+    c.box(style=nite_sign(), left=nite_edge, top=nite_edge, fn(c) {
+      c.box(style=nite_dot(), fn(_) { }) |> ignore
       sr_words(c, fn() { hero_t("night.sign") }, nite_sign_words)
       sr_words(c, fn() { hero_t("night.open") }, nite_sign_open)
     })
     |> ignore
     c.box(right=nite_brand_r, top=nite_brand_t, fn(c) { sr_brand(c, nite_brand) }) |> ignore
-    c.box(style=nite_panel, left=nite_x, right=nite_panel_r, top=nite_panel_t, fn(c) {
+    c.box(style=nite_panel(), left=nite_x, right=nite_panel_r, top=nite_panel_t, fn(c) {
       sr_words(c, fn() {
         let day = hero_but_last(parts())
         when() + " " + clock() + (if day != "" { " · " + day } else { "" })
       }, nite_kick)
       sr_rich(c, fn() { hero_said(if night() { "night.big" } else { "night.bigDay" }, [], [("chats", hero_hi(sr_arg(args(), "chats"), nite_amber, scale=nite_big_scale))], scale=nite_big_words) }, nite_big)
-      c.box(style=nite_rows, fn(c) {
+      c.box(style=nite_rows(), fn(c) {
         sr_rich(c, fn() { hero_said("night.rev", [], [hi("weekCost"), hi("todayCost")]) }, nite_row)
         sr_rich(c, fn() { hero_said("night.top", [("model", sr_arg(args(), "model"))], [hi("tokens"), hi("cost")]) }, nite_row)
       })
       |> ignore
-      c.box(style=nite_say, fn(c) {
-        c.box(style=nite_bar, fn(_) { }) |> ignore
-        c.box(style=nite_say_words, fn(c) {
+      c.box(style=nite_say(), fn(c) {
+        c.box(style=nite_bar(), fn(_) { }) |> ignore
+        c.box(style=nite_say_words(), fn(c) {
           sr_words(c, fn() { hero_t("night.who") }, nite_who)
           sr_words(c, fn() { hero_t("night.say", args=[("chats", sr_arg(args(), "chats"))]) }, nite_line)
         })
@@ -2776,8 +2776,8 @@ fn sr_night(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
       |> ignore
     })
     |> ignore
-    c.box(style=nite_foot, left=nite_x, right=nite_x, bottom=nite_foot_b, fn(c) {
-      c.box(style=hero_grow, fn(c) { sr_words(c, fn() { sf::t("web-main.stations.shareTagline") }, nite_small) }) |> ignore
+    c.box(style=nite_foot(), left=nite_x, right=nite_x, bottom=nite_foot_b, fn(c) {
+      c.box(style=hero_grow(), fn(c) { sr_words(c, fn() { sf::t("web-main.stations.shareTagline") }, nite_small) }) |> ignore
       sr_words(c, fn() { hero_t("night.adult") }, nite_small)
     })
     |> ignore

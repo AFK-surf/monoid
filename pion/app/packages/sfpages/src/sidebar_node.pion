@@ -1224,7 +1224,7 @@ fn list_empty_node(v : view::View, read : () -> (Option[sfbase::ChatsView], Opti
     match which {
       0 =>
       p.box(fn(b) {
-        sf::style_node(b, fn() { said_box }, loc="src/sfpages/sidebar_node.mbt:1436:11-1436:47@stillfail")
+        sf::style_node(b, fn() { said_box() }, loc="src/sfpages/sidebar_node.mbt:1436:11-1436:47@stillfail")
         match filter {
           "mine" => sf::words_node(b, fn() { sf::t("web-main.sidebar.noneMine") }, fn() { said_words }, loc="src/sfpages/sidebar_node.mbt:1438:23-1438:106@stillfail") |> ignore
           "watching" => sf::words_node(b, fn() { sf::t("web-main.sidebar.noneWatching") }, fn() { said_words }, loc="src/sfpages/sidebar_node.mbt:1439:27-1439:114@stillfail") |> ignore
@@ -1244,7 +1244,7 @@ fn list_empty_node(v : view::View, read : () -> (Option[sfbase::ChatsView], Opti
       |> ignore
       1 =>
       p.box(fn(b) {
-        sf::style_node(b, fn() { empty_first }, loc="src/sfpages/sidebar_node.mbt:1456:11-1456:50@stillfail")
+        sf::style_node(b, fn() { empty_first() }, loc="src/sfpages/sidebar_node.mbt:1456:11-1456:50@stillfail")
         sf::drawable_node(b, if sf::theme().dark { "illus_no_station_dark" } else { "illus_no_station" }, illustration_w, loc="src/sfpages/sidebar_node.mbt:1457:11-1457:124@stillfail") |> ignore
         sf::words_node(b, fn() { sf::t("android-settings.station.first") }, fn() { empty_title }, loc="src/sfpages/sidebar_node.mbt:1458:11-1458:100@stillfail") |> ignore
         sf::words_node(b, fn() { sf::t("android-settings.station.firstNote") }, fn() { empty_note }, loc="src/sfpages/sidebar_node.mbt:1459:11-1459:103@stillfail") |> ignore
@@ -1252,20 +1252,20 @@ fn list_empty_node(v : view::View, read : () -> (Option[sfbase::ChatsView], Opti
       |> ignore
       3 =>
       p.box(fn(b) {
-        sf::style_node(b, fn() { said_box }, loc="src/sfpages/sidebar_node.mbt:1464:11-1464:47@stillfail")
+        sf::style_node(b, fn() { said_box() }, loc="src/sfpages/sidebar_node.mbt:1464:11-1464:47@stillfail")
         sf::words_node(b, fn() { sf::t("web-main.filter.unreadEmpty") }, fn() { said_words }, loc="src/sfpages/sidebar_node.mbt:1465:11-1465:96@stillfail") |> ignore
       }, loc="src/sfpages/sidebar_node.mbt:1463:9-1466:11@stillfail")
       |> ignore
       4 =>
       p.box(fn(b) {
-        sf::style_node(b, fn() { empty_box }, loc="src/sfpages/sidebar_node.mbt:1470:11-1470:48@stillfail")
+        sf::style_node(b, fn() { empty_box() }, loc="src/sfpages/sidebar_node.mbt:1470:11-1470:48@stillfail")
         sf::drawable_node(b, if sf::theme().dark { "illus_new_chat_dark" } else { "illus_new_chat" }, illustration_w, loc="src/sfpages/sidebar_node.mbt:1471:11-1471:120@stillfail") |> ignore
         sf::words_node(b, fn() { sf::t("web-main.filter.unreadEmpty") }, fn() { empty_words }, loc="src/sfpages/sidebar_node.mbt:1472:11-1472:97@stillfail") |> ignore
       }, loc="src/sfpages/sidebar_node.mbt:1469:9-1473:11@stillfail")
       |> ignore
       _ =>
       p.box(fn(b) {
-        sf::style_node(b, fn() { empty_box }, loc="src/sfpages/sidebar_node.mbt:1477:11-1477:48@stillfail")
+        sf::style_node(b, fn() { empty_box() }, loc="src/sfpages/sidebar_node.mbt:1477:11-1477:48@stillfail")
         sf::drawable_node(b, if sf::theme().dark { "illus_new_chat_dark" } else { "illus_new_chat" }, illustration_w, loc="src/sfpages/sidebar_node.mbt:1478:11-1478:120@stillfail") |> ignore
         match filter {
           "mine" => sf::words_node(b, fn() { sf::t("android-chat.home.empty.mine") }, fn() { empty_words }, loc="src/sfpages/sidebar_node.mbt:1480:23-1480:110@stillfail") |> ignore

@@ -315,7 +315,7 @@ fn mcp_station_card_node(slot : view::View, core : settings::Core, address : Str
                 r.note(fn() { settings::text(sv(), "error") }, tone=.NoteBad)
                 r.tail(fn(t) {
                   t.box(fn(st) {
-                    sf::style_node(st, fn() { st_mcp_status_wrap }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+                    sf::style_node(st, fn() { st_mcp_status_wrap() }, loc="src/sfpages/station_mcp_node.pion@stillfail")
                     sf::state_dot_node(st, fn() { mcp_dot_state(sv()) }, loc="src/sfpages/station_mcp_node.pion@stillfail")
                     st.pick(fn() { settings::text(sv(), "status") == "failed" }, fn(sp, is_err) {
                       sf::words_node(sp, fn() { mcp_status_text(sv()) }, fn() { if is_err { st_mcp_status_err } else { st_mcp_status } }, loc="src/sfpages/station_mcp_node.pion@stillfail")
@@ -407,7 +407,7 @@ fn open_mcp_server_dialog(core : settings::Core, address : String, editing : Opt
       |> ignore
     }, loc="src/sfpages/station_mcp_node.pion@stillfail")
     v.pick(fn() { transport.get() == "stdio" }, fn(p, is_stdio) {
-      sf::style_node(p, fn() { st_mcp_dialog_fields }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+      sf::style_node(p, fn() { st_mcp_dialog_fields() }, loc="src/sfpages/station_mcp_node.pion@stillfail")
       if is_stdio {
         sf::field_node(p, fn() { sf::t("web-pages.stations.mcpCommand") }, fn(f) {
           sf::input_node(f, f_cmd, placeholder=sf::t("web-pages.stations.mcpCommandPh"), label=sf::t("web-pages.stations.mcpCommand"))
@@ -433,7 +433,7 @@ fn open_mcp_server_dialog(core : settings::Core, address : String, editing : Opt
       }
     }, loc="src/sfpages/station_mcp_node.pion@stillfail")
     v.box(fn(sw) {
-      sf::style_node(sw, fn() { st_mcp_dialog_switches }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+      sf::style_node(sw, fn() { st_mcp_dialog_switches() }, loc="src/sfpages/station_mcp_node.pion@stillfail")
       sf::switch_row_node(sw, fn() { sf::t("web-pages.stations.mcpEnable") }, fn() { enabled.get() }, fn(next) { enabled.set(next) }, in_words=true, loc="src/sfpages/station_mcp_node.pion@stillfail")
       sf::switch_row_node(sw, fn() { sf::t("web-pages.stations.mcpShared") }, fn() { shared.get() }, fn(next) { shared.set(next) }, note=fn() { sf::t("web-pages.stations.mcpSharedHint") }, in_words=true, loc="src/sfpages/station_mcp_node.pion@stillfail")
     }, loc="src/sfpages/station_mcp_node.pion@stillfail")
@@ -466,7 +466,7 @@ fn open_mcp_server_dialog(core : settings::Core, address : String, editing : Opt
         }, tone=.Ghost, loc="src/sfpages/station_mcp_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/station_mcp_node.pion@stillfail")
-      v.box(fn(sp) { sf::style_node(sp, fn() { st_mcp_dialog_foot_spacer }, loc="src/sfpages/station_mcp_node.pion@stillfail") }, loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
+      v.box(fn(sp) { sf::style_node(sp, fn() { st_mcp_dialog_foot_spacer() }, loc="src/sfpages/station_mcp_node.pion@stillfail") }, loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
     }
     sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
     sf::button_node(v, fn() { sf::t("common.save") }, fn() {

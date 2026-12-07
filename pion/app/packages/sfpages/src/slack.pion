@@ -172,7 +172,7 @@ fn token_fields_node(b : view::View, core : settings::Core, tk : SlackTokens, ma
     }
   }
   b.box(fn(f) {
-    sf::style_node(f, fn() { sk_fields }, loc="src/sfpages/slack.pion@stillfail")
+    sf::style_node(f, fn() { sk_fields() }, loc="src/sfpages/slack.pion@stillfail")
     sf::field_node(f, fn() { "App-Level Token" }, fn(l) {
       sf::input_node(l, tk.app, placeholder_by=fn() { kept(masked.0, "xapp-…") }, secret=true, label="App-Level Token") |> ignore
     }, loc="src/sfpages/slack.pion@stillfail")
@@ -203,7 +203,7 @@ fn token_fields_node(b : view::View, core : settings::Core, tk : SlackTokens, ma
     }
     f.show(fn() { verified() != "" }, fn(o) { sf::verify_ok_node(o, verified, loc="src/sfpages/slack.pion@stillfail") }, loc="src/sfpages/slack.pion@stillfail")
     f.show(fn() { settings::strings(view(), "errors").length() > 0 }, fn(l) {
-      sf::style_node(l, fn() { sk_errors }, loc="src/sfpages/slack.pion@stillfail")
+      sf::style_node(l, fn() { sk_errors() }, loc="src/sfpages/slack.pion@stillfail")
       l.each(fn() { collections::arr_mapi(settings::strings(view(), "errors"), fn(i, w) { (i, w) }) }, fn(x) { x.0 }, fn(w, x) {
         sf::words_node(w, fn() { "• " + x.get().1 }, fn() { sk_error }, loc="src/sfpages/slack.pion@stillfail") |> ignore
       }, loc="src/sfpages/slack.pion@stillfail")

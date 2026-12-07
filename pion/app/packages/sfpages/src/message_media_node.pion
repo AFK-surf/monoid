@@ -118,7 +118,7 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
     let start_crop = fn() { kept().4 }
     let likeness = fn() { kept().5 }
     sf::style_node(f, fn() {
-      (if key() != "!" || letterbox() { image_frame } else { image_frame_waiting })
+      (if key() != "!" || letterbox() { image_frame() } else { image_frame_waiting() })
       .then(ui::style(w=.Fixed(w()), h=.Fixed(h())))
       .then(frame_corner_node(corner))
     }, loc="src/sfpages/message_media_node.pion@stillfail")
@@ -183,7 +183,7 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
       if none {
         // one that cannot be had: its mark over 无法预览 (加载失败，点按重试 where its station was not reached)
         p.box(fn(n) {
-          sf::style_node(n, fn() { no_preview_box }, loc="src/sfpages/message_media_node.pion@stillfail")
+          sf::style_node(n, fn() { no_preview_box() }, loc="src/sfpages/message_media_node.pion@stillfail")
           sf::icon_node(n, "read", no_preview_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/message_media_node.pion@stillfail") |> ignore
           sf::words_node(n, fn() { sf::t(if unreached() { "web-main.file.loadAgain" } else { "web-main.file.noPreview" }) }, fn() { no_preview_words }, loc="src/sfpages/message_media_node.pion@stillfail")
           |> ignore
@@ -196,9 +196,9 @@ fn message_image_node(parent : view::View, src : sfbase::Source, place : Message
           // either way, so its data told anew changes what shows of it alone: letterbox_room's, in this node itself)
           sf::style_node(s, fn() {
             if key() != "" || letterbox() || likeness() != "" {
-              letterbox_room
+              letterbox_room()
             } else {
-              letterbox_room_waiting
+              letterbox_room_waiting()
             }
           }, loc="src/sfpages/message_media_node.pion@stillfail")
           sf::breathe_node(s, waits=asked, low=image_breath_low, loc="src/sfpages/message_media_node.pion@stillfail")
@@ -300,27 +300,27 @@ fn image_coming_node(parent : view::View, src : sfbase::Source, place : MessageF
     sf::style_node(room, fn() {
       let h = coming_pill_high(room.words_scale())
       if corner == sf::message_file_corner && h == coming_pill_h {
-        coming_room
+        coming_room()
       } else if corner == sf::message_file_corner {
-        coming_room.then(ui::style(p=sf::room_of(paint::capsule_in(sf::message_file_corner, h))))
+        coming_room().then(ui::style(p=sf::room_of(paint::capsule_in(sf::message_file_corner, h))))
       } else {
-        coming_room.then(ui::style(p=sf::capsule_fit_room(corner, h, coming_alone_in)))
+        coming_room().then(ui::style(p=sf::capsule_fit_room(corner, h, coming_alone_in)))
       }
     }, loc="src/sfpages/message_media_node.pion@stillfail")
     room.show(at_once=true, fn() { shown.get() && how_far() is Some(_) }, fn(pill) {
       sf::style_node(pill, fn() {
         let h = coming_pill_high(pill.words_scale())
         if h == coming_pill_h {
-          coming_pill
+          coming_pill()
         } else {
           let (pl, pr) = sf::media_badge_pad_for(h)
-          coming_pill.then(ui::style(h=.Fixed(h), pl=pl, pr=pr))
+          coming_pill().then(ui::style(h=.Fixed(h), pl=pl, pr=pr))
         }
       }, loc="src/sfpages/message_media_node.pion@stillfail")
       pill.alpha(.By(fn() { fade.shown(pill) }), loc="src/sfpages/message_media_node.pion@stillfail") |> ignore
       pill.pick(at_once=true, fn() { collections::opt_map_or(how_far(), false, fn(c) { c.1 is Some(_) }) }, fn(q, known) {
         // (its ring and its words along the pill, as the pill lays them)
-        sf::style_node(q, fn() { coming_pill_row }, loc="src/sfpages/message_media_node.pion@stillfail")
+        sf::style_node(q, fn() { coming_pill_row() }, loc="src/sfpages/message_media_node.pion@stillfail")
         if known {
           let part = fn() {
             match how_far() {

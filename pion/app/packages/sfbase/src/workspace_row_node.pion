@@ -15,7 +15,7 @@ import "view"
 
 pub fn workspace_label_node(parent : view::View, label : () -> String, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(l) {
-    sf::style_node(l, fn() { ws_label_box.then(sf::panel_words_in_node(l)) }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+    sf::style_node(l, fn() { ws_label_box().then(sf::panel_words_in_node(l)) }, loc="src/sfbase/workspace_row_node.pion@stillfail")
     sf::words_node(l, label, fn() { ws_label_words }, loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
   }, loc="src/sfbase/workspace_row_node.pion@stillfail")
   |> ignore
@@ -38,9 +38,9 @@ pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () ->
   // (a row of the panel's own `panel_card_in` from its sides: its mark and words on the panel's words' line, every
   // row's on one)
   parent.box(made_for=loc, fn(o) {
-    sf::style_node(o, fn() { ws_row_in.then(sf::panel_card_out_node(o)) }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+    sf::style_node(o, fn() { ws_row_in().then(sf::panel_card_out_node(o)) }, loc="src/sfbase/workspace_row_node.pion@stillfail")
     o.box(fn(r) {
-      sf::style_node(r, fn() { ws_row }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+      sf::style_node(r, fn() { ws_row() }, loc="src/sfbase/workspace_row_node.pion@stillfail")
       // (what stands beside its words on their first line, under a line under it as well: from its top, each on that
       // line (first_line_node); a row of one line in its middle, its least height's)
       r.lines_up(.By(fn() { Some(if sub() != "" { .Start } else { .Middle }) }), loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
@@ -56,7 +56,7 @@ pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () ->
       let lead_square = fn(make : (view::View) -> Unit) {
         sf::first_line_node(r, .Ui, fn(f) {
           f.box(fn(l) {
-            sf::style_node(l, fn() { ws_row_lead }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+            sf::style_node(l, fn() { ws_row_lead() }, loc="src/sfbase/workspace_row_node.pion@stillfail")
             l.shrink(.Is(0.0), loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
             make(l)
           }, loc="src/sfbase/workspace_row_node.pion@stillfail")
@@ -121,7 +121,7 @@ pub fn workspace_mark_node(parent : view::View, emoji : () -> String, icon : () 
 
 pub fn invitation_line_node(parent : view::View, words : () -> String, account : () -> String, join : () -> Unit, decline : () -> Unit, joining~ : () -> Bool, ignoring~ : () -> Bool, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(line) {
-    sf::style_node(line, fn() { invite_line }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+    sf::style_node(line, fn() { invite_line() }, loc="src/sfbase/workspace_row_node.pion@stillfail")
     // (where its words and its buttons have not the room side by side, the buttons go on under its words, never
     // pressing them into a narrow column: only where its words at their least and the buttons whole have not the room)
     line.wraps(.Is(Some(invite_lines)), loc="src/sfbase/workspace_row_node.pion@stillfail").wraps_at_least(.Is(true), loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
@@ -184,7 +184,7 @@ pub fn provider_badge_node(parent : view::View, runtime : String, kind : String,
   let mark = match mark { Some(v) => v, None => "" }
 
   parent.box(made_for=loc, fn(m) {
-    sf::style_node(m, fn() { provider_badge }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+    sf::style_node(m, fn() { provider_badge() }, loc="src/sfbase/workspace_row_node.pion@stillfail")
     sf::provider_logo_node(m, runtime, kind, size, mark, loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
   }, loc="src/sfbase/workspace_row_node.pion@stillfail")
   |> ignore

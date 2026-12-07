@@ -29,7 +29,7 @@ pub fn quota_chips_node(parent : view::View, q : () -> Option[codec::Json], smal
     }
   }
   parent.show(fn() { has_quota(q()) }, fn(r) {
-    sf::style_node(r, fn() { quota_chips_row }, in_row=true, loc="src/sfbase/quota_node.pion@stillfail")
+    sf::style_node(r, fn() { quota_chips_row() }, in_row=true, loc="src/sfbase/quota_node.pion@stillfail")
     r.gap(.Is(gap), loc="src/sfbase/quota_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfbase/quota_node.pion@stillfail") |> ignore
     r.each(fn() { collections::arr_makei(windows().length(), fn(i) { i }) }, fn(i) { i }, fn(c, i) {
       let k = i.untracked()
@@ -54,7 +54,7 @@ pub fn quota_chips_node(parent : view::View, q : () -> Option[codec::Json], smal
 
 pub fn meter_chips_node(parent : view::View, meters : () -> Array[codec::Json], tips? : sf::TipLayer, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(r) {
-    sf::style_node(r, fn() { meter_line_way }, in_row=true, loc="src/sfbase/quota_node.pion@stillfail")
+    sf::style_node(r, fn() { meter_line_way() }, in_row=true, loc="src/sfbase/quota_node.pion@stillfail")
     r.shrink(.Is(0.0), loc="src/sfbase/quota_node.pion@stillfail") |> ignore
     r.each(fn() { collections::arr_makei(meters().length(), fn(i) { i }) }, fn(i) { i }, fn(c, i) {
       let k = i.untracked()
@@ -186,14 +186,14 @@ pub fn quota_worded_node(parent : view::View, q : () -> Option[codec::Json], gap
             // (a pool's line: its name in a column as wide as the widest pool's, its short capsules beside it)
             let k = k.untracked()
             c.width_share(.Is(1.0), loc="src/sfbase/quota_node.pion@stillfail") |> ignore
-            sf::style_node(c, fn() { quota_chips_part }, loc="src/sfbase/quota_node.pion@stillfail")
+            sf::style_node(c, fn() { quota_chips_part() }, loc="src/sfbase/quota_node.pion@stillfail")
             c.gap(.Is(gap), loc="src/sfbase/quota_node.pion@stillfail") |> ignore
             c.show(fn() { part(k).0 != "" }, fn(l) {
               l.width(.By(fn() { Some(label_w()) }), loc="src/sfbase/quota_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfbase/quota_node.pion@stillfail") |> ignore
               sf::words_node(l, fn() { part(k).0 }, fn() { nav_quota_group }, loc="src/sfbase/quota_node.pion@stillfail") |> ignore
             }, loc="src/sfbase/quota_node.pion@stillfail")
             c.box(fn(cs) {
-              sf::style_node(cs, fn() { quota_chips_row }, loc="src/sfbase/quota_node.pion@stillfail")
+              sf::style_node(cs, fn() { quota_chips_row() }, loc="src/sfbase/quota_node.pion@stillfail")
               cs.gap(.Is(gap), loc="src/sfbase/quota_node.pion@stillfail").grow(.Is(1.0), loc="src/sfbase/quota_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfbase/quota_node.pion@stillfail").wraps(.Is(Some(quota_chips_part_lines)), loc="src/sfbase/quota_node.pion@stillfail") |> ignore
               let ws = fn() { part(k).1 }
               cs.each(fn() { collections::arr_makei(ws().length(), fn(j) { j }) }, fn(j) { j }, fn(d, j) {
@@ -594,7 +594,7 @@ pub fn nav_quota_chips_node(parent : view::View, q : () -> Option[codec::Json], 
                   sf::words_node(l, fn() { part(k).0 }, fn() { nav_quota_group }, loc="src/sfbase/quota_node.pion@stillfail") |> ignore
                 }, loc="src/sfbase/quota_node.pion@stillfail")
                 p.box(fn(r) {
-                  sf::style_node(r, fn() { quota_chips_row.then(ui::style(gap=.S1)) }, in_row=true, loc="src/sfbase/quota_node.pion@stillfail")
+                  sf::style_node(r, fn() { quota_chips_row().then(ui::style(gap=.S1)) }, in_row=true, loc="src/sfbase/quota_node.pion@stillfail")
                   chips(r, fn() { part(k).1 }, fn() { part(k).0 })
                 }, loc="src/sfbase/quota_node.pion@stillfail")
                 |> ignore
@@ -613,7 +613,7 @@ pub fn nav_quota_chips_node(parent : view::View, q : () -> Option[codec::Json], 
                   sf::words_node(n, fn() { part(k).0 }, fn() { nav_quota_group }, loc="src/sfbase/quota_node.pion@stillfail") |> ignore
                 }, loc="src/sfbase/quota_node.pion@stillfail")
                 p.box(fn(r) {
-                  sf::style_node(r, fn() { quota_chips_part.then(ui::style(gap=.S1)) }, loc="src/sfbase/quota_node.pion@stillfail")
+                  sf::style_node(r, fn() { quota_chips_part().then(ui::style(gap=.S1)) }, loc="src/sfbase/quota_node.pion@stillfail")
                   r.wraps(.Is(Some(ui::Space::S1.px())), loc="src/sfbase/quota_node.pion@stillfail") |> ignore
                   chips(r, fn() { part(k).1 }, fn() { part(k).0 })
                 }, loc="src/sfbase/quota_node.pion@stillfail")
@@ -629,7 +629,7 @@ pub fn nav_quota_chips_node(parent : view::View, q : () -> Option[codec::Json], 
           |> ignore
           b.each(fn() { collections::arr_makei((windows().length() + per() - 1) / sf::dmax(1.0, per().to_double()).to_int(), fn(i) { i }) }, fn(i) { i }, at_once=true, fn(r, i) {
             let i = i.untracked()
-            sf::style_node(r, fn() { quota_chips_part.then(ui::style(gap=.S1)) }, loc="src/sfbase/quota_node.pion@stillfail")
+            sf::style_node(r, fn() { quota_chips_part().then(ui::style(gap=.S1)) }, loc="src/sfbase/quota_node.pion@stillfail")
             chips(r, fn() { collections::arr_iter(windows()).drop(i * per()).take(per()).collect() }, fn() { "" })
           }, loc="src/sfbase/quota_node.pion@stillfail")
         }
@@ -864,20 +864,20 @@ pub fn quota_compact_node(parent : view::View, q : () -> Option[codec::Json], gr
     x.width_share(.Is(1.0), loc="src/sfbase/quota_node.pion@stillfail") |> ignore
     x.pick(at_once=true, pooled, fn(r, is_pooled) {
       if is_pooled {
-        sf::style_node(r, fn() { quota_compact_pools }, loc="src/sfbase/quota_node.pion@stillfail")
+        sf::style_node(r, fn() { quota_compact_pools() }, loc="src/sfbase/quota_node.pion@stillfail")
         let label_w = fn() {
           let g = grp().pool_label_w
           if g > 0.0 { g } else { nav_quota_label_w(r, parts()) }
         }
         r.each(fn() { collections::arr_makei(parts().length(), fn(k) { k }) }, fn(k) { k }, fn(c, k) {
           let k = k.untracked()
-          sf::style_node(c, fn() { quota_compact_pool_row }, loc="src/sfbase/quota_node.pion@stillfail")
+          sf::style_node(c, fn() { quota_compact_pool_row() }, loc="src/sfbase/quota_node.pion@stillfail")
           c.show(at_once=true, fn() { part(k).0 != "" }, fn(l) {
             l.min_width(.By(fn() { Some(label_w()) }), loc="src/sfbase/quota_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfbase/quota_node.pion@stillfail") |> ignore
             sf::words_node(l, fn() { part(k).0 }, fn() { nav_quota_group }, loc="src/sfbase/quota_node.pion@stillfail") |> ignore
           }, loc="src/sfbase/quota_node.pion@stillfail")
           c.box(fn(cs) {
-            sf::style_node(cs, fn() { quota_compact_row }, loc="src/sfbase/quota_node.pion@stillfail")
+            sf::style_node(cs, fn() { quota_compact_row() }, loc="src/sfbase/quota_node.pion@stillfail")
             cs.grow(.Is(1.0), loc="src/sfbase/quota_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfbase/quota_node.pion@stillfail").wraps(.Is(Some(2.0)), loc="src/sfbase/quota_node.pion@stillfail") |> ignore
             let aligned_sig = signals::computed(fn(_) {
               let p = part(k)
@@ -902,7 +902,7 @@ pub fn quota_compact_node(parent : view::View, q : () -> Option[codec::Json], gr
           |> ignore
         }, loc="src/sfbase/quota_node.pion@stillfail")
       } else {
-        sf::style_node(r, fn() { quota_compact_row }, loc="src/sfbase/quota_node.pion@stillfail")
+        sf::style_node(r, fn() { quota_compact_row() }, loc="src/sfbase/quota_node.pion@stillfail")
         let side = ui::Space::S3.px()
         let clear = sf::dmax(0.0, sf::row_corner - side)
         r
@@ -982,7 +982,7 @@ fn quota_absent_slot_node(c : view::View, mark : () -> String, col_w : () -> Dou
     let look = ui::style_words(sf::chip_text)
     let scale = c.words_scale()
     let line = if look.line < 0.0 { -look.line * ui::sp_at(scale, look.size) } else { ui::sp_at(scale, look.line) }
-    quota_absent_slot.then(ui::style(h=.Fixed(sf::dmax(sf::fill_chip_small_h, line))))
+    quota_absent_slot().then(ui::style(h=.Fixed(sf::dmax(sf::fill_chip_small_h, line))))
   }, loc="src/sfbase/quota_node.pion@stillfail")
   c
   .min_width(.By(fn() {
@@ -1146,7 +1146,7 @@ pub fn quota_table_chips_node(parent : view::View, q : () -> Option[codec::Json]
             sf::words_node(l, fn() { part(k).0 }, fn() { nav_quota_group }, loc="src/sfbase/quota_node.pion@stillfail") |> ignore
           }, loc="src/sfbase/quota_node.pion@stillfail")
           p.box(fn(r) {
-            sf::style_node(r, fn() { quota_chips_row.then(ui::style(gap=.S1)) }, in_row=true, loc="src/sfbase/quota_node.pion@stillfail")
+            sf::style_node(r, fn() { quota_chips_row().then(ui::style(gap=.S1)) }, in_row=true, loc="src/sfbase/quota_node.pion@stillfail")
             r.grow(.Is(1.0), loc="src/sfbase/quota_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfbase/quota_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfbase/quota_node.pion@stillfail").wraps(.Is(Some(ui::Space::S1.px())), loc="src/sfbase/quota_node.pion@stillfail") |> ignore
             match group {
               Some(_) => {
@@ -1164,7 +1164,7 @@ pub fn quota_table_chips_node(parent : view::View, q : () -> Option[codec::Json]
         }, loc="src/sfbase/quota_node.pion@stillfail")
       } else {
         b.box(fn(r) {
-          sf::style_node(r, fn() { quota_chips_part.then(ui::style(gap=.S1)) }, loc="src/sfbase/quota_node.pion@stillfail")
+          sf::style_node(r, fn() { quota_chips_part().then(ui::style(gap=.S1)) }, loc="src/sfbase/quota_node.pion@stillfail")
           r.wraps(.Is(Some(ui::Space::S1.px())), loc="src/sfbase/quota_node.pion@stillfail") |> ignore
           match group {
             Some(_) => {

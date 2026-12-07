@@ -277,6 +277,7 @@ export const WAKE_METHODS: ReadonlySet<string> = new Set([
 export const STREAM_ONLY_METHODS: ReadonlySet<string> = new Set([
   "file.get", "file.put", "task.file", "task.files", "session.file", "drive.walk", "drive.part", "drive.release",
   "replica.put", "replica.get", "replica.chat", "move.repo.bundle", "move.open", "handover.put", "handover.rows",
+  "plugin.registry.get", "plugin.blob.get",
 ]);
 
 /// Requests asked of each station online at once through one `fanout.ask` (search, devices, describe).
