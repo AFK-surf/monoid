@@ -12,12 +12,19 @@ pub let JOB_OOM_SCORE : Int = 500
 pub let JOB_FENCE : String = "{ echo 500 >/proc/self/oom_score_adj; } 2>/dev/null\n" +
 "n=$0 c=$1 e=$2 l=$3 i=$4 m=$5 k=$6\n" +
 "shift 6\n" +
-"\"$@\" /bin/sh -c ': >\"$0\"; exec \"$@\"' \"$m\" /bin/sh -c \"$i\" \"$n\" \"$c\" \"$e\" \"$l\"\n" +
+"\"$@\" /bin/sh -c ': >\"$0\" && exec \"$@\"' \"$m\" /bin/sh -c \"$i\" \"$n\" \"$c\" \"$e\" \"$l\"\n" +
 "code=$?\n" +
-"if [ -e \"$m\" ]; then rm -f \"$m\"; if [ \"$code\" = 137 ]; then printf '%s\\n' \"$k\" >>\"$l\"; fi; exit \"$code\"; fi\n" +
+"if [ -e \"$m\" ]; then rm -f \"$m\"; if [ ! -e \"$e\" ]; then if [ \"$code\" = 137 ]; then printf '%s\\n' \"$k\" >>\"$l\"; fi; printf '%s' \"$code\" >\"$e.tmp\" && mv -f \"$e.tmp\" \"$e\"; fi; exit \"$code\"; fi\n" +
 "exec /bin/sh -c \"$i\" \"$n\" \"$c\" \"$e\" \"$l\""
 
-/// A job's memory limits: `high` none where the machine has no swap.
+/// linux-cgroup.ts LIMIT_ALIGN: the kernel keeps memory.max and memory.high in whole pages (4, 16 or 64 KiB).
+pub let JOB_LIMIT_ALIGN : Int64 = 65536L
+
+fn limit_aligned(bytes : Int64) -> Int64 {
+  bytes - bytes % JOB_LIMIT_ALIGN
+}
+
+/// A job's memory limits: `high` none where swap cannot hold what lies between it and `max`.
 pub struct JobMemoryLimits {
   pub max : Int64
   pub high : Option[Int64]
@@ -40,9 +47,10 @@ fn parse_bytes(s : String) -> Option[Int64] {
   Some(n)
 }
 
-/// linux-cgroup.ts memoryLimits: what leaves the machine max(4 GiB, a quarter), 1 GiB at least; MemoryHigh at 85% of
-/// it only with swap. `asked`: STILLFAIL_JOB_MEMORY_LIMIT_BYTES ("" when unset; "0": none).
-pub fn job_memory_limits(total : Int64, asked : String, swap : Bool) -> Option[JobMemoryLimits] {
+/// linux-cgroup.ts memoryLimits: what leaves the machine max(4 GiB, a quarter), 1 GiB at least, in whole pages;
+/// MemoryHigh at 85% of it only where `swap_bytes` holds the rest. `asked`: STILLFAIL_JOB_MEMORY_LIMIT_BYTES ("" when
+/// unset; "0": none), taken as it is.
+pub fn job_memory_limits(total : Int64, asked : String, swap_bytes : Int64) -> Option[JobMemoryLimits] {
   let gib : Int64 = 1073741824L
   let max = match parse_bytes(asked) {
     Some(n) => {
@@ -55,10 +63,14 @@ pub fn job_memory_limits(total : Int64, asked : String, swap : Bool) -> Option[J
       let quarter = total / 4.to_int64()
       let keep = if quarter > gib * 4.to_int64() { quarter } else { gib * 4.to_int64() }
       let left = total - keep
-      if left > gib { left } else { gib }
+      limit_aligned(if left > gib { left } else { gib })
     }
   }
-  Some(JobMemoryLimits::{ max: max, high: if swap { Some(max * 85.to_int64() / 100.to_int64()) } else { None } })
+  let high = limit_aligned(max * 85.to_int64() / 100.to_int64())
+  Some(JobMemoryLimits::{
+    max: max,
+    high: if high > 0.to_int64() && swap_bytes >= max - high { Some(high) } else { None },
+  })
 }
 
 /// linux-cgroup.ts scopeArgv.
@@ -94,18 +106,23 @@ pub fn fenced_job_args(base : Array[String], argv : Array[String], marker : Stri
 
 test "job memory limits follow the Node station's" {
   let gib : Int64 = 1073741824L
-  match job_memory_limits(gib * 16.to_int64(), "", true) {
+  let swap : Int64 = gib * 8.to_int64()
+  match job_memory_limits(gib * 16.to_int64(), "", swap) {
     Some(l) => {
       if l.max != gib * 12.to_int64() {
         panic("16 GiB: 12 GiB")
       }
-      if l.high != Some(gib * 12.to_int64() * 85.to_int64() / 100.to_int64()) {
+      if l.high != Some(limit_aligned(gib * 12.to_int64() * 85.to_int64() / 100.to_int64())) {
         panic("high 85%")
       }
     }
     None => panic("limits")
   }
-  match job_memory_limits(gib * 2.to_int64(), "", false) {
+  match job_memory_limits(gib * 16.to_int64(), "", gib) {
+    Some(l) => if l.high is Some(_) { panic("no high without swap for the rest") }
+    None => panic("limits")
+  }
+  match job_memory_limits(gib * 2.to_int64(), "", 0L) {
     Some(l) => {
       if l.max != gib || l.high is Some(_) {
         panic("1 GiB at least, no high without swap")
@@ -113,10 +130,22 @@ test "job memory limits follow the Node station's" {
     }
     None => panic("limits")
   }
-  if job_memory_limits(gib, "0", true) is Some(_) {
+  match job_memory_limits(22561415168L, "", swap) {
+    Some(l) => {
+      if l.max != 16921061376L - 16921061376L % 65536L || l.max % 65536L != 0L {
+        panic("whole pages: " + l.max.to_string())
+      }
+    }
+    None => panic("limits")
+  }
+  match job_memory_limits(gib * 16.to_int64(), "2000000000", swap) {
+    Some(l) => if l.max != 2000000000L || l.high != Some(1699938304L) { panic("override as it is, high in whole pages") }
+    None => panic("limits")
+  }
+  if job_memory_limits(gib, "0", swap) is Some(_) {
     panic("0: none")
   }
-  match job_memory_limits(gib * 16.to_int64(), "2G", true) {
+  match job_memory_limits(gib * 16.to_int64(), "2G", swap) {
     Some(l) => if l.max != gib * 12.to_int64() { panic("bad override not taken") }
     None => panic("limits")
   }

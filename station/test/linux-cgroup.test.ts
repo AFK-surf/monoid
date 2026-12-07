@@ -3,14 +3,15 @@
 // systemd-run (one that runs the command, one that fails before it): the job runs once, its exit code passed on, its
 // group the leader's, and stopped by it whole (jobs.ts `stop`).
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { writeFile } from "node:fs/promises";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { Jobs, WRAPPER } from "../src/jobs/jobs.ts";
 import {
-  FENCE, type Fence, JOB_OOM_SCORE, killedNote, PROBE_SCRIPT, fencedShell, lowerOomScore, memoryLimits, probeFence, type ProbeIo, scopeArgv,
+  FENCE, type Fence, JOB_OOM_SCORE, LIMIT_ALIGN, killedNote, PROBE_SCRIPT, fencedShell, lowerOomScore, memoryLimits, probeFence, type ProbeIo, scopeArgv,
 } from "../src/jobs/linux-cgroup.ts";
 import { OOM_FIRST } from "../src/jobs/memory.ts";
 import { groupAlive } from "../src/ops/group.ts";
@@ -48,7 +49,7 @@ function standIn(dir: string, ok: boolean): string {
   return path;
 }
 
-const fenceOf = (systemdRun: string): Fence => ({ argv: [systemdRun, "--user", "--scope", "--"], limits: { max: GiB, high: 0.85 * GiB } });
+const fenceOf = (systemdRun: string): Fence => ({ argv: [systemdRun, "--user", "--scope", "--"], limits: { max: GiB, high: null } });
 
 /// The job's shell as jobs.ts `spawn` makes it.
 const jobShell = (command: string, exit: string, log: string): [string, string[]] =>
@@ -64,19 +65,34 @@ function runGrouped([program, args]: [string, string[]], cwd: string): Promise<{
 }
 
 describe("the memory ceiling", () => {
-  test("leaves the machine max(4 GiB, a quarter), 1 GiB at least; throttled from 85% only with swap", () => {
-    assert.deepEqual(memoryLimits(16 * GiB, {}, true), { max: 12 * GiB, high: Math.floor(12 * GiB * 0.85) });
-    assert.deepEqual(memoryLimits(16 * GiB, {}, false), { max: 12 * GiB, high: null });
-    assert.equal(memoryLimits(64 * GiB, {}, true)!.max, 48 * GiB);
-    assert.equal(memoryLimits(8 * GiB, {}, true)!.max, 4 * GiB);
-    assert.equal(memoryLimits(4 * GiB, {}, true)!.max, GiB);
-    assert.equal(memoryLimits(2 * GiB, {}, true)!.max, GiB);
+  const swap = 8 * GiB;
+
+  test("leaves the machine max(4 GiB, a quarter), 1 GiB at least; throttled from 85% only with swap for the rest", () => {
+    assert.deepEqual(memoryLimits(16 * GiB, {}, swap), { max: 12 * GiB, high: (12 * GiB * 85) / 100 - ((12 * GiB * 85) / 100) % LIMIT_ALIGN });
+    assert.deepEqual(memoryLimits(16 * GiB, {}, 0), { max: 12 * GiB, high: null });
+    // (swap that cannot hold what lies between MemoryHigh and MemoryMax: a job held at MemoryHigh would stay there)
+    assert.equal(memoryLimits(16 * GiB, {}, GiB)!.high, null);
+    assert.notEqual(memoryLimits(16 * GiB, {}, 2 * GiB)!.high, null);
+    assert.equal(memoryLimits(64 * GiB, {}, swap)!.max, 48 * GiB);
+    assert.equal(memoryLimits(8 * GiB, {}, swap)!.max, 4 * GiB);
+    assert.equal(memoryLimits(4 * GiB, {}, swap)!.max, GiB);
+    assert.equal(memoryLimits(2 * GiB, {}, swap)!.max, GiB);
   });
 
-  test("STILLFAIL_JOB_MEMORY_LIMIT_BYTES sets it, 0 turns it off, anything else is not taken", () => {
-    assert.deepEqual(memoryLimits(16 * GiB, { STILLFAIL_JOB_MEMORY_LIMIT_BYTES: "2000000000" }, true), { max: 2e9, high: 1.7e9 });
-    assert.equal(memoryLimits(16 * GiB, { STILLFAIL_JOB_MEMORY_LIMIT_BYTES: "0" }, true), null);
-    for (const bad of ["", "-1", "1.5", "2G", "x"]) assert.equal(memoryLimits(16 * GiB, { STILLFAIL_JOB_MEMORY_LIMIT_BYTES: bad }, true)!.max, 12 * GiB, bad);
+  test("in whole pages of any size the kernel has, on a machine of pages not a multiple of 4", () => {
+    // (os.totalmem() of a 21 GiB machine: 5508158 pages of 4 KiB; a quarter of it is not a whole page)
+    const total = 22561415168;
+    const limits = memoryLimits(total, {}, 64 * GiB)!;
+    assert.equal(limits.max, 16921061376 - (16921061376 % LIMIT_ALIGN));
+    assert.equal(limits.max % LIMIT_ALIGN, 0);
+    assert.equal(limits.high! % LIMIT_ALIGN, 0);
+    assert.equal(limits.high, Math.floor((limits.max * 85) / 100) - (Math.floor((limits.max * 85) / 100) % LIMIT_ALIGN));
+  });
+
+  test("STILLFAIL_JOB_MEMORY_LIMIT_BYTES sets it as it is, 0 turns it off, anything else is not taken", () => {
+    assert.deepEqual(memoryLimits(16 * GiB, { STILLFAIL_JOB_MEMORY_LIMIT_BYTES: "2000000000" }, swap), { max: 2e9, high: 1699938304 });
+    assert.equal(memoryLimits(16 * GiB, { STILLFAIL_JOB_MEMORY_LIMIT_BYTES: "0" }, swap), null);
+    for (const bad of ["", "-1", "1.5", "2G", "x"]) assert.equal(memoryLimits(16 * GiB, { STILLFAIL_JOB_MEMORY_LIMIT_BYTES: bad }, swap)!.max, 12 * GiB, bad);
   });
 
   test("the scope's arguments", () => {
@@ -105,7 +121,7 @@ describe("the probe", () => {
     const asked: string[][] = [];
     return {
       asked,
-      os: "linux", env: {}, total: () => 16 * GiB, swapBytes: async () => GiB,
+      os: "linux", env: {}, total: () => 16 * GiB, swapBytes: async () => 8 * GiB,
       find: async () => "/usr/bin/systemd-run",
       run: async (program, args) => {
         asked.push([program, ...args]);
@@ -118,8 +134,22 @@ describe("the probe", () => {
   test("fences where a probe scope reads back its memory.max", async () => {
     const i = io();
     const { fence } = await probeFence(i);
-    assert.deepEqual(fence, { argv: scopeArgv("/usr/bin/systemd-run", memoryLimits(16 * GiB, {}, true)!), limits: memoryLimits(16 * GiB, {}, true) });
+    assert.deepEqual(fence, { argv: scopeArgv("/usr/bin/systemd-run", memoryLimits(16 * GiB, {}, 8 * GiB)!), limits: memoryLimits(16 * GiB, {}, 8 * GiB) });
     assert.deepEqual(i.asked, [[...fence!.argv, "/bin/sh", "-c", PROBE_SCRIPT]]);
+  });
+
+  test("takes memory.max as the kernel keeps it, rounded down to its page", async () => {
+    const env = { STILLFAIL_JOB_MEMORY_LIMIT_BYTES: "2000000000" };
+    // (the kernel's 4 KiB page: 2000000000 kept as 1999998976; 64 KiB: 1999962112)
+    for (const kept of ["1999998976", "1999962112", "2000000000"]) {
+      const { fence, why } = await probeFence(io({ env, run: async () => `${kept}\n` }));
+      assert.equal(fence?.limits.max, 2e9, `${kept}: ${why}`);
+    }
+    for (const kept of ["1999934464", "2000065536", "0", "-1", "max", "1e9", " "]) {
+      const { fence, why } = await probeFence(io({ env, run: async () => `${kept}\n` }));
+      assert.equal(fence, null, kept);
+      assert.match(why, /not delegated/);
+    }
   });
 
   test("sets no MemoryHigh on a machine without swap", async () => {
@@ -205,10 +235,22 @@ describe("the leader's shell", { skip: WINDOWS ? "a POSIX shell's" : false }, ()
     const { code } = await runGrouped(shell, dir);
     assert.equal(code, 137);
     assert.equal(readFileSync(runs, "utf8"), "ran\n");
-    assert.ok(!existsSync(join(dir, "exit")));
+    assert.equal(readFileSync(join(dir, "exit"), "utf8"), "137", "its exit file written for it, whole");
+    assert.ok(!existsSync(join(dir, "exit.tmp")));
     assert.equal(readFileSync(join(dir, "log"), "utf8"), `${killedNote(fenceOf("x").limits)}\n`, "its log says why");
     assert.match(killedNote(fenceOf("x").limits), /memory ceiling of 1024 MiB$/);
     assert.equal(readFileSync(join(dir, "scoped"), "utf8"), "scoped\n");
+  });
+});
+
+describe("the leader's shell, a job's own 137", { skip: WINDOWS ? "a POSIX shell's" : false }, () => {
+  test("is the job's to say: no word of a memory ceiling", async () => {
+    const dir = scratch();
+    const shell = fencedShell(jobShell("echo mine; exit 137", join(dir, "exit"), join(dir, "log")), fenceOf(standIn(dir, true)), join(dir, "m"));
+    const { code } = await runGrouped(shell, dir);
+    assert.equal(code, 137);
+    assert.equal(readFileSync(join(dir, "exit"), "utf8"), "137");
+    assert.equal(readFileSync(join(dir, "log"), "utf8"), "mine\n");
   });
 });
 
@@ -223,8 +265,13 @@ describe("fenced jobs", { skip: WINDOWS ? "a POSIX shell's" : false }, () => {
     mkdirSync(work, { recursive: true });
     return { dir, store, jobs, work };
   }
+  /// What a real process does has no event here: looked at every 5 ms, failed after 10 s.
   const until = async (check: () => boolean) => {
-    while (!check()) await new Promise((r) => setTimeout(r, 5));
+    const by = Date.now() + 10_000;
+    while (!check()) {
+      if (Date.now() > by) throw new Error("not within 10 s");
+      await new Promise((r) => setTimeout(r, 5));
+    }
   };
 
   for (const ok of [true, false]) {
@@ -243,6 +290,26 @@ describe("fenced jobs", { skip: WINDOWS ? "a POSIX shell's" : false }, () => {
       assert.throws(() => process.kill(sleeper!, 0));
     });
   }
+
+  test("a job the scope killed while no station ran is told as ended, not run again", async () => {
+    const before = rig(true);
+    const fifo = join(before.dir, "go");
+    execFileSync("mkfifo", [fifo]);
+    // (its shell killed as the scope's OOM kill would, once let go)
+    const job = await before.jobs.start("s1", "hog", `cat '${fifo}' >/dev/null; kill -9 $PPID`, before.work, null, false);
+    await before.jobs.shutdown();
+    const pgid = before.store.getJob(job.id)!.pgid!;
+    await writeFile(fifo, "go");
+    await until(() => existsSync(before.jobs.exitFile(job.id)) && !groupAlive(pgid));
+    assert.equal(before.store.getJob(job.id)!.state, "running", "still running on record");
+    const after = new Jobs({ store: before.store, data: before.dir, notify: () => {}, link: () => null, fence: async () => fenceOf(standIn(before.dir, true)) });
+    all.push(after);
+    await after.relaunch();
+    await until(() => before.store.getJob(job.id)!.state === "exited");
+    const ended = before.store.getJob(job.id)!;
+    assert.deepEqual([ended.exitCode, ended.restarts], [137, 0]);
+    assert.ok(readFileSync(job.log, "utf8").includes("memory ceiling"));
+  });
 
   test("a job that ends has its exit code taken in", async () => {
     const r = rig(true);

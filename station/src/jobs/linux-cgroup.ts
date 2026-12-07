@@ -1,6 +1,6 @@
 // A job's memory fenced by the kernel (Linux, cgroup v2): each job runs in a transient systemd scope of the station's
 // user manager with a hard memory ceiling (MemoryMax), throttled before it (MemoryHigh, only where the machine has
-// swap), and killed whole when it goes over (OOMPolicy=kill: memory.oom.group). Without swap, MemoryHigh holds a job
+// swap enough), and killed whole when it goes over (OOMPolicy=kill: memory.oom.group). Without swap, MemoryHigh holds a job
 // that reaches it in the kernel's reclaim (D state, `mem_cgroup_handle_over_high`) for good instead of letting it reach
 // the ceiling and be killed: its anonymous memory has nowhere to go. The memory watch (jobs/memory.ts) looks every few seconds and asks agents to
 // act; a job that takes all the machine's memory in less time than that is stopped by the kernel at its ceiling instead
@@ -37,22 +37,30 @@ export const JOB_OOM_SCORE = 500;
 /// How long the probe scope may take before the station runs jobs unfenced.
 export const PROBE_MS = 5000;
 
-/// `high`: null where it is not set (no swap).
+/// What the limits are aligned down to: the kernel keeps memory.max and memory.high in whole pages (4, 16 or 64 KiB) and
+/// rounds what it is given down to one.
+export const LIMIT_ALIGN = 64 * 1024;
+
+const aligned = (bytes: number): number => bytes - (bytes % LIMIT_ALIGN);
+
+/// `high`: null where it is not set (not swap enough to hold what is between it and `max`).
 export type MemoryLimits = { max: number; high: number | null };
 
 /// A job's memory ceiling on a machine of `total` bytes: what leaves the machine max(4 GiB, a quarter of it), 1 GiB at
-/// least; throttled from 85% of that where the machine has swap. `STILLFAIL_JOB_MEMORY_LIMIT_BYTES` (a whole number of
-/// bytes) in place of it; 0: none (null).
-export function memoryLimits(total: number, env: NodeJS.ProcessEnv, swap: boolean): MemoryLimits | null {
+/// least, in whole LIMIT_ALIGN; `STILLFAIL_JOB_MEMORY_LIMIT_BYTES` (a whole number of bytes, taken as it is) in place of
+/// it; 0: none (null). Throttled from 85% of it only where `swapBytes` holds the rest: anonymous memory has nowhere
+/// else to go, and a job held at MemoryHigh with no room left stays in the kernel's reclaim for good.
+export function memoryLimits(total: number, env: NodeJS.ProcessEnv, swapBytes: number): MemoryLimits | null {
   const asked = env.STILLFAIL_JOB_MEMORY_LIMIT_BYTES?.trim();
   let max: number;
   if (asked !== undefined && asked !== "" && /^\d+$/.test(asked) && Number.isSafeInteger(Number(asked))) {
     max = Number(asked);
     if (max === 0) return null;
   } else {
-    max = Math.max(GiB, Math.floor(total - Math.max(4 * GiB, total / 4)));
+    max = aligned(Math.max(GiB, Math.floor(total - Math.max(4 * GiB, Math.floor(total / 4)))));
   }
-  return { max, high: swap ? Math.floor(max * 0.85) : null };
+  const high = aligned(Math.floor((max * 85) / 100));
+  return { max, high: high > 0 && swapBytes >= max - high ? high : null };
 }
 
 /// How a job is fenced: systemd-run and its arguments up to and including `--`, the job's shell after them.
@@ -71,14 +79,17 @@ export function scopeArgv(systemdRun: string, limits: MemoryLimits): string[] {
 /// log), $4 the job shell's script, $5 the marker the scope writes once it runs, $6 what the log is told when the scope
 /// was killed (SIGKILL: its OOM kill takes the whole scope, the job's shell too, so nothing else says it), then the
 /// fence's argv. The scope's first shell writes the marker and execs the job's shell: no marker after systemd-run means
-/// it never ran there, and runs here instead. (A stop signals the whole group, this shell too: it says nothing then.)
+/// it never ran there, and runs here instead. Where the job's shell ended without writing its exit file (the scope
+/// killed), this one writes it as the shell would (moved into place whole), so a station that took the job up after a
+/// restart reads how it ended rather than starting it again. (A stop or the machine's restart ends this shell too: it
+/// writes nothing then, and a job gone without a word still runs again.)
 export const FENCE = [
   `{ echo ${JOB_OOM_SCORE} >/proc/self/oom_score_adj; } 2>/dev/null`,
   `n=$0 c=$1 e=$2 l=$3 i=$4 m=$5 k=$6`,
   `shift 6`,
-  `"$@" /bin/sh -c ': >"$0"; exec "$@"' "$m" /bin/sh -c "$i" "$n" "$c" "$e" "$l"`,
+  `"$@" /bin/sh -c ': >"$0" && exec "$@"' "$m" /bin/sh -c "$i" "$n" "$c" "$e" "$l"`,
   `code=$?`,
-  `if [ -e "$m" ]; then rm -f "$m"; if [ "$code" = 137 ]; then printf '%s\\n' "$k" >>"$l"; fi; exit "$code"; fi`,
+  `if [ -e "$m" ]; then rm -f "$m"; if [ ! -e "$e" ]; then if [ "$code" = 137 ]; then printf '%s\\n' "$k" >>"$l"; fi; printf '%s' "$code" >"$e.tmp" && mv -f "$e.tmp" "$e"; fi; exit "$code"; fi`,
   `exec /bin/sh -c "$i" "$n" "$c" "$e" "$l"`,
 ].join("\n");
 
@@ -112,7 +123,7 @@ export type ProbeIo = {
 export async function probeFence(io: ProbeIo): Promise<{ fence: Fence | null; why: string }> {
   if (io.os !== "linux") return { fence: null, why: "not Linux" };
   if (io.env.STILLFAIL_JOB_CGROUP === "0") return { fence: null, why: "STILLFAIL_JOB_CGROUP=0" };
-  const limits = memoryLimits(io.total(), io.env, (await io.swapBytes()) > 0);
+  const limits = memoryLimits(io.total(), io.env, await io.swapBytes());
   if (limits === null) return { fence: null, why: "STILLFAIL_JOB_MEMORY_LIMIT_BYTES=0" };
   const systemdRun = await io.find("systemd-run");
   if (systemdRun === null) return { fence: null, why: "no systemd-run" };
@@ -123,7 +134,11 @@ export async function probeFence(io: ProbeIo): Promise<{ fence: Fence | null; wh
   } catch (error) {
     return { fence: null, why: `no user scope: ${((error as Error).message.split("\n")[0] ?? "").slice(0, 200)}` };
   }
-  if (said.trim() !== String(limits.max)) return { fence: null, why: `memory controller not delegated (memory.max ${said.trim().slice(0, 40) || "missing"})` };
+  // (as the kernel keeps it: rounded down to its page)
+  const got = /^\d+$/.test(said.trim()) ? Number(said.trim()) : NaN;
+  if (!(got > 0 && got <= limits.max && limits.max - got < LIMIT_ALIGN)) {
+    return { fence: null, why: `memory controller not delegated (memory.max ${said.trim().slice(0, 40) || "missing"})` };
+  }
   return { fence: { argv, limits }, why: "" };
 }
 
