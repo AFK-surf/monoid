@@ -3,6 +3,7 @@
 // `station_store::update_job_state` observing `processes` VM steps invariance across 40 vs 400 rows.
 
 import "base_codec"
+import "host_http"
 import "host_runtime"
 import "sql_db"
 import "station_jobs"
@@ -281,6 +282,104 @@ test "parity(remote-jobs-ends): Remoting start_jobs_ends offloads SQLite read to
   })
   debug_assert(busy_err.is_some(), "expected busy refusal when WaitPool is full")
 
+  desk.close()
+  let _ = db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "parity(remote-jobs-ends): rig_remoting attach_rig_jobs_ends + drain_rig_requests handles JobNotify while jobsEnds is pending and replies once on completion" {
+  let dir = "/tmp/sf-rje-rig-" + station_sys::random_hex(6).unwrap_or("test")
+  let _ = station_sys::mkdir_p(dir)
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    t.exec(station_store::core_schema_ddl())?
+    let _ = t.run("INSERT INTO jobs(id,token,session_key,state,name,command,cwd,started_at,ended_at,log) VALUES('j-rig-1','t1','s1','exited','r','','',100,888,'')", [])?
+    Ok(())
+  })
+  let jobs = abp_jobs(dir)
+  let req_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let requests = match req_r {
+    Ok(b) => b
+    Err(e) => panic("mailbox: " + e)
+  }
+  let desk = RemoteJobsEndsDesk::new()
+  let waits = attach_rig_jobs_ends(desk)
+
+  let mut reply_count = 0
+  let mut reply_res : Option[Result[base_codec::Json, station_sessions_host::RpcError]] = None
+  desk.start(
+    dir,
+    db,
+    jobs,
+    requests,
+    [base_codec::json_arr([base_codec::json_str("j-rig-1")])],
+    fn(res) {
+      reply_count += 1
+      reply_res = Some(res)
+    },
+  )
+  debug_assert(reply_count == 0, "rig jobsEnds must offload to WaitPool and not reply synchronously")
+
+  // While jobsEnds DB read is still pending in WaitPool, rig mailbox must still process JobNotify.
+  let notice_ch : Channel[host_http::Reply] = Channel::new(1)
+  debug_assert(
+    requests.try_send(Request::Http(Command::JobNotify("Bearer tok", "progress"), host_http::Pending::waiting(notice_ch))),
+    "rig mailbox accepts JobNotify while jobsEnds is pending",
+  )
+  let mut notices_seen = 0
+  drain_rig_requests(
+    requests,
+    fn(_auth : String, text : String, done : host_http::Pending) -> Unit {
+      notices_seen += 1
+      let _ = done.send(reply(200, text))
+    },
+    fn(req_id : Int64, res : Result[String, String]) -> Unit { desk.finish(jobs, req_id, res) },
+  )
+  debug_assert(notices_seen == 1, "JobNotify processed while jobsEnds DB read is in flight")
+  debug_assert(reply_count == 0, "jobsEnds still pending until worker completes")
+  match notice_ch.try_recv() {
+    Ok(Some(r)) => debug_assert(r.status == 200 && r.body == "progress", "JobNotify reply delivered")
+    _ => panic("expected JobNotify reply")
+  }
+
+  // Now run the queued off-actor WaitPool job and drain rig requests -> RPC replies exactly once.
+  let queued = match waits.queue.try_recv() {
+    Ok(Some(Job::RemoteJobsEnds(j))) => j
+    _ => panic("expected RemoteJobsEnds job in rig WaitPool")
+  }
+  queued.run()
+  drain_rig_requests(
+    requests,
+    fn(_auth : String, _text : String, _done : host_http::Pending) -> Unit { () },
+    fn(req_id : Int64, res : Result[String, String]) -> Unit { desk.finish(jobs, req_id, res) },
+  )
+  debug_assert(reply_count == 1, "jobsEnds must reply exactly once on rig completion, got " + reply_count.to_string())
+  match reply_res {
+    Some(Ok(v)) => {
+      let e1 = base_codec::json_get(v, "j-rig-1").unwrap_or(base_codec::json_null())
+      debug_assert(field(e1, "state") == "exited", "rig off-actor read returned DB state")
+      match base_codec::json_get(e1, "endedAt") {
+        Some(base_codec::Json::Num(n, _)) => debug_assert(n == 888.0, "rig off-actor read returned endedAt 888")
+        _ => panic("expected endedAt 888")
+      }
+    }
+    Some(Err(e)) => panic("unexpected rig jobsEnds error: " + e.message)
+    None => panic("expected rig jobsEnds result")
+  }
+
+  // Subsequent drain does not double-reply.
+  drain_rig_requests(
+    requests,
+    fn(_auth : String, _text : String, _done : host_http::Pending) -> Unit { () },
+    fn(req_id : Int64, res : Result[String, String]) -> Unit { desk.finish(jobs, req_id, res) },
+  )
+  debug_assert(reply_count == 1, "no duplicate reply after completion")
+
+  waits.stop()
   desk.close()
   let _ = db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)

@@ -485,7 +485,7 @@ pub fn RemoteCtx::task_k(
                 if present {
                   self.remote_now_k(fn(nex : effect::Exit[Double]) -> Unit {
                     bind_k(nex, k, fn(now) {
-                      self.mirrors_of_k(workspace, room_peer, session, now, fn(mex : effect::Exit[Array[MirrorUse]]) -> Unit {
+                      self.mirrors_of_k(workspace, room_peer, session, now, true, fn(mex : effect::Exit[Array[MirrorUse]]) -> Unit {
                         bind_k(mex, k, fn(ms) { after_mirrors(ms) })
                       })
                     })
@@ -2304,6 +2304,7 @@ pub fn RemoteCtx::mirrors_of_k(
   peer : String,
   session : String,
   now : Double,
+  interactive : Bool,
   k : (effect::Exit[Array[MirrorUse]]) -> Unit,
 ) -> Unit {
   let room = self.room(workspace, peer, session)
@@ -2312,7 +2313,7 @@ pub fn RemoteCtx::mirrors_of_k(
   let ended : Map[String, Double] = Map::new()
   self.tasks_of_k(workspace, peer, session, fn(tex : effect::Exit[Array[IncomingTask]]) -> Unit {
     bind_k(tex, k, fn(tasks) {
-      self.jobs_ends_map_k(self.task_job_ids(tasks), false, fn(eex : effect::Exit[Map[String, base_codec::Json]]) -> Unit {
+      self.jobs_ends_map_k(self.task_job_ids(tasks), interactive, fn(eex : effect::Exit[Map[String, base_codec::Json]]) -> Unit {
         bind_k(eex, k, fn(ends) {
           for i in 0..<tasks.length() {
             let t = tasks[i]
@@ -2795,7 +2796,7 @@ pub fn RemoteCtx::sweep_k(self : RemoteCtx, now : Double, k : (effect::Exit[Unit
                               let rec = match as_i64(sessions_core::field_of(again, "seen")) { Some(n) => n; None => now }
                               let seen = if rec > seen_here { rec } else { seen_here }
                               let sweep_mirrors = fn() -> Unit {
-                                self.mirrors_of_k(workspace, peer, session, now, fn(mex) {
+                                self.mirrors_of_k(workspace, peer, session, now, false, fn(mex) {
                                   bind_k(mex, lk, fn(ms) {
                                     let remaining : Array[MirrorUse] = []
                                     for_each_k(ms, fn(_j, m, mk) {

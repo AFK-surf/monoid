@@ -498,10 +498,10 @@ test "remote-budget parity: mirrors_of_k, slot_busy_reason_k, room_has_exclusive
     }
   }
 
-  // 1. mirrors_of_k loads tasks + jobsEnds ONCE across all 3 mirrors (no O(M*N) getJob loop).
+  // 1. Background mirrors_of_k loads tasks + jobsEnds ONCE across all 3 mirrors (no O(M*N) getJob loop) with background priority.
   let mirrors_out : Array[Option[Array[MirrorUse]]] = [None]
   fork_test(host, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    ctx.mirrors_of_k(ws, peer, sess, now, fn(ex : effect::Exit[Array[MirrorUse]]) -> Unit {
+    ctx.mirrors_of_k(ws, peer, sess, now, false, fn(ex : effect::Exit[Array[MirrorUse]]) -> Unit {
       match ex {
         effect::Exit::Succeeded(v) => mirrors_out[0] = Some(v)
         effect::Exit::Failed(e) => panic("mirrors_of_k failed: " + sessions_core::error_message(e))
@@ -514,11 +514,67 @@ test "remote-budget parity: mirrors_of_k, slot_busy_reason_k, room_has_exclusive
   let ms = match mirrors_out[0] { Some(v) => v; None => panic("mirrors_of_k produced no result") }
   rbp_must(get_job_calls[0] == 0, "mirrors_of_k must never call store.getJob")
   rbp_must(batch_sizes.length() == 1 && batch_sizes[0] == 4, "mirrors_of_k must make 1 batched jobsEnds call for 4 tasks, got " + batch_sizes.length().to_string())
-  rbp_must(batch_interactive.length() == 1 && !batch_interactive[0], "mirrors_of_k must use background priority")
+  rbp_must(batch_interactive.length() == 1 && !batch_interactive[0], "background mirrors_of_k must use background priority")
   rbp_must(ms.length() == 3, "expected 3 mirrors")
   for i in 0..<ms.length() {
     rbp_must(ms[i].busy, "expected mirror " + ms[i].name + " to be busy (running / uncollected / upload lease)")
   }
+
+  // 1b. Foreground manual `task.mirrors` and `task.clean` call mirrors_of_k with interactive=true (args[1] == true).
+  fs.add_file(room + "/session.json", "{\"workspace\":\"" + ws + "\",\"station\":\"" + peer + "\",\"session\":\"" + sess + "\",\"seen\":" + now.to_int64().to_string() + "}")
+  batch_sizes.clear()
+  batch_interactive.clear()
+  let tm_out : Array[Option[base_codec::Json]] = [None]
+  fork_test(host, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    ctx.remote_called_k(
+      "handle",
+      [
+        sessions_core::jstr(ws),
+        sessions_core::jstr(peer),
+        base_codec::json_obj([("method", sessions_core::jstr("task.mirrors")), ("session", sessions_core::jstr(sess))]),
+      ],
+      fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(v) => tm_out[0] = Some(v)
+          effect::Exit::Failed(e) => panic("task.mirrors failed: " + sessions_core::error_message(e))
+          effect::Exit::Interrupted => panic("task.mirrors interrupted")
+        }
+        fk(effect::Exit::Succeeded(()))
+      },
+    )
+  })
+  pump_all(host, gen, mem, fs, cur, rpc)
+  rbp_must(tm_out[0] is Some(_), "task.mirrors returned result")
+  rbp_must(batch_interactive.length() == 1 && batch_interactive[0], "manual task.mirrors must send interactive=true jobsEnds RPC")
+
+  batch_sizes.clear()
+  batch_interactive.clear()
+  let tc_out : Array[Option[base_codec::Json]] = [None]
+  fork_test(host, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    ctx.remote_called_k(
+      "handle",
+      [
+        sessions_core::jstr(ws),
+        sessions_core::jstr(peer),
+        base_codec::json_obj([
+          ("method", sessions_core::jstr("task.clean")),
+          ("session", sessions_core::jstr(sess)),
+          ("mirror", sessions_core::jstr("no-such-mirror")),
+        ]),
+      ],
+      fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(v) => tc_out[0] = Some(v)
+          effect::Exit::Failed(e) => panic("task.clean failed: " + sessions_core::error_message(e))
+          effect::Exit::Interrupted => panic("task.clean interrupted")
+        }
+        fk(effect::Exit::Succeeded(()))
+      },
+    )
+  })
+  pump_all(host, gen, mem, fs, cur, rpc)
+  rbp_must(tc_out[0] is Some(_), "task.clean returned result")
+  rbp_must(batch_interactive.length() == 1 && batch_interactive[0], "manual task.clean must send interactive=true jobsEnds RPC")
 
   // 2. room_has_exclusive_lease_k makes 1 jobsEnds call and detects active/slot lease without getJob.
   batch_sizes.clear()

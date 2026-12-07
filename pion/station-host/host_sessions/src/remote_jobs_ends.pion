@@ -128,7 +128,7 @@ fn RemoteJobsEndsJob::run_with(
     Ok(v) => Ok(base_codec::json_stringify(v))
     Err(e) => Err(e)
   }
-  let _ = self.box.send(Request::RemoteJobsEndsDone(self.id, res))
+  if self.box.send(Request::RemoteJobsEndsDone(self.id, res)) { wake() }
 }
 
 fn RemoteJobsEndsJob::run(self : RemoteJobsEndsJob) -> Unit {
@@ -139,7 +139,7 @@ fn RemoteJobsEndsJob::run(self : RemoteJobsEndsJob) -> Unit {
 }
 
 fn RemoteJobsEndsJob::refuse(self : RemoteJobsEndsJob) -> Unit {
-  let _ = self.box.try_send(Request::RemoteJobsEndsDone(self.id, Err("station is stopping")))
+  if self.box.try_send(Request::RemoteJobsEndsDone(self.id, Err("station is stopping"))) { wake() }
 }
 
 fn RemoteJobsEndsDesk::start(
