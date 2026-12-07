@@ -236,7 +236,7 @@ test "R2 top-level: actor_handle_ended_with 402 15s->30s->failover, auth recheck
   let cx_notice_row = ma_row(db, "SELECT text, notice FROM entries WHERE thread=(SELECT id FROM threads WHERE home='s-cx' LIMIT 1) ORDER BY n DESC LIMIT 1")
   let cx_notice_json = text_column(cx_notice_row, "notice")
   debug_assert(cx_notice_json.contains("station.notice.modelWhy") && cx_notice_json.contains(raw_provider_msg), "Codex driver delivery preserves raw provider reason in station.notice.modelWhy: " + cx_notice_json)
-  debug_assert(!cx_notice_json.contains("authExpired"), "model_unsupported never posts authExpired")
+  debug_assert(!cx_notice_json.contains("\"station.notice.auth\""), "model_unsupported never posts station.notice.auth")
 
   engine.close()
   store.close()

@@ -321,8 +321,8 @@ fn failure_notice_coded(words : host_upkeep::Words, reason : String, message : S
     return (text, code)
   }
   if reason == "auth" {
-    let text = "⚠️ " + words.tr("station.notice.authExpired", [])
-    let code = station_ops::notice_code("station.notice.authExpired", failed=true)
+    let text = "⚠️ " + words.tr("station.notice.auth", [])
+    let code = station_ops::notice_code("station.notice.auth", failed=true)
     return (text, code)
   }
   let why = if first_line != "" { first_line } else { reason }
