@@ -34,7 +34,7 @@ fn pr_lock_me(sess : RuntimeSession, ws : String) -> base_codec::Json {
 
 /// The session's one mesh (the stations' and the pairing endpoint).
 fn pr_sm(sess : RuntimeSession) -> sync::StationMesh {
-  match sess.station_mesh {
+  match sess.slots.station_mesh {
     Some(sm) => sm
     None => panic("check failed: no station mesh")
   }

@@ -132,6 +132,8 @@ struct Harness {
   mut dead_uses : Int
   // (databases whose `account_doc` is their own, by name: every other's is `docs`; and versions a database says)
   own_docs : Map[String, Map[String, String]]
+  // (databases whose `workspace` table is their own, by name: every other's is `workspaces`)
+  own_workspaces : Map[String, Map[String, String]]
   // (what each `account_doc` was last written as confirmed at, by its name: its third parameter)
   confirmed : Map[String, String]
   versions : Map[String, Int]
@@ -151,6 +153,14 @@ fn Harness::docs_of(self : Harness, args : base_codec::Json) -> Map[String, Stri
   match self.own_docs.get(name) {
     Some(d) => d
     None => self.docs
+  }
+}
+
+/// The `workspace` rows of the database a statement goes to.
+fn Harness::workspaces_of(self : Harness, args : base_codec::Json) -> Map[String, String] {
+  match self.own_workspaces.get(self.db_name_of(args)) {
+    Some(w) => w
+    None => self.workspaces
   }
 }
 
@@ -309,6 +319,7 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
     }
   }
   let docs = self.docs_of(args)
+  let wss = self.workspaces_of(args)
   for f in self.extra_sql {
     match f(stmt, p) {
       Some(rs) => return if op == "sql.run" { shell::AskResult::Ok(base_codec::json_int(rs.length())) } else { shell::AskResult::Ok(base_codec::json_arr(rs)) }
@@ -327,9 +338,9 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
   } else if stmt.starts_with("DELETE FROM account_doc WHERE name = ?") {
     docs.remove(param_text(p, 0))
   } else if stmt.starts_with("INSERT OR REPLACE INTO workspace (") {
-    self.workspaces.set(param_text(p, 0), param_text(p, 1))
+    wss.set(param_text(p, 0), param_text(p, 1))
   } else if stmt == "SELECT id, json, confirmed FROM workspace WHERE id = ?" {
-    match self.workspaces.get(param_text(p, 0)) {
+    match wss.get(param_text(p, 0)) {
       Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(param_text(p, 0)), base_codec::json_str(j), base_codec::json_null()]))
       None => ()
     }
@@ -442,10 +453,10 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
       None => ()
     }
   } else if stmt == "SELECT id, json, confirmed FROM workspace ORDER BY id" {
-    let ids = self.workspaces.keys()
+    let ids = wss.keys()
     ids.sort()
     for i in 0..<ids.length() {
-      match self.workspaces.get(ids[i]) {
+      match wss.get(ids[i]) {
         Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(ids[i]), base_codec::json_str(j), base_codec::json_null()]))
         None => ()
       }
@@ -520,7 +531,7 @@ fn Harness::new(
     },
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
-  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], open_error: Map::new(), fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_fits: Map::new(), station_docs: Map::new(), canned: Map::new(), extra_sql: [], fail_sql: [], db_names: Map::new(), next_db: 1, opens: [], closes: [], deleted: [], db_log: [], closed_ids: Map::new(), dead_ids: Map::new(), writes_to: [], dangling: 0, dead_uses: 0, own_docs: Map::new(), confirmed: Map::new(), versions: Map::new(), fail_delete: [] }
+  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], open_error: Map::new(), fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_fits: Map::new(), station_docs: Map::new(), canned: Map::new(), extra_sql: [], fail_sql: [], db_names: Map::new(), next_db: 1, opens: [], closes: [], deleted: [], db_log: [], closed_ids: Map::new(), dead_ids: Map::new(), writes_to: [], dangling: 0, dead_uses: 0, own_docs: Map::new(), own_workspaces: Map::new(), confirmed: Map::new(), versions: Map::new(), fail_delete: [] }
   holder.push(h)
   h
 }

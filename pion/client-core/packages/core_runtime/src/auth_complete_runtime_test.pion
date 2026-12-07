@@ -1,6 +1,6 @@
 // `auth.complete` of a second account while one is mounted, through a whole `RuntimeSession` on the stood-in shell
-// (`runtime_integration_test.pion`'s harness): kept beside the first, mounted in its place and first in
-// `<dir>/accounts`; a sign-in that fails after the first was torn down mounts the first again.
+// (`runtime_integration_test.pion`'s harness): signed in on a slot of its own beside the first, which runs on as it
+// was (`account_slots.pion`), after it in `<dir>/accounts`; a sign-in that fails leaves the first as it was.
 
 import "base_codec"
 import "store"
@@ -34,16 +34,31 @@ fn ac_disk() -> String {
   }
 }
 
-test "runtime: auth.complete of a second account keeps the first, mounts the second in its place, first on disk" {
-  let h = Harness::new()
-  let sess = signed_in_session(h)
-  ac_complete(h, sess, 31, "st-b", ac_token_b())
-  ac_must(sess.core.db_account_sub.is_none() && sess.core.membership.is_unauthenticated(), "u-a torn down first, nothing of it shown")
-  // u-b's database staged: its host reads answered (no pending purges, no person lock)
+/// `u-b`'s slot, made by its sign-in.
+fn ac_slot_b(sess : RuntimeSession) -> RuntimeSession {
+  match slot_of(sess, "u-b") {
+    Some(s) => s
+    None => panic("u-b has no slot of its own")
+  }
+}
+
+fn ac_stage_b(h : Harness) -> Unit {
   reply_storage(h, sync::host_pending_purges_key_for_sub("u-b"), None)
   reply_storage(h, sync::HOST_PENDING_PURGES_KEY, None)
   reply_storage(h, sync::person_lock_storage_key("u-b"), None)
-  ac_must(sess.core.db_account_sub == Some("u-b") && !sess.core.membership.is_unauthenticated(), "u-b mounted")
+}
+
+test "runtime: auth.complete of a second account keeps the first mounted and running, the second on a slot of its own after it on disk" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  let a_db = sess.db.id
+  ac_complete(h, sess, 31, "st-b", ac_token_b())
+  ac_must(sess.core.db_account_sub == Some("u-a") && !sess.core.membership.is_unauthenticated() && sess.db.id == a_db, "u-a mounted as it was, nothing of it torn down")
+  // u-b's database staged on its slot: its host reads answered (no pending purges, no person lock)
+  ac_stage_b(h)
+  let b = ac_slot_b(sess)
+  ac_must(!physical_equal(b, sess) && !b.core.membership.is_unauthenticated() && b.db.id != a_db, "u-b mounted on its own slot and database")
+  ac_must(sess.core.db_account_sub == Some("u-a"), "u-a still mounted on the primary")
   ac_must(emitted("\"id\":31") == 0, "sign-in waits for its best-effort profile")
   let profile = match h.take_fetch(IT_ORIGIN + "/v1/me") {
     Some(c) => c
@@ -57,39 +72,41 @@ test "runtime: auth.complete of a second account keeps the first, mounts the sec
   ac_must(emitted("\"sub\":\"u-b\"") > 0, "answered with the account signed in")
   ac_must(emitted("acc-b1") == 0 && emitted("ref-b1") == 0 && emitted("code-st-b") == 0, "no token or code in any frame")
   let disk = ac_disk()
-  ac_must(disk.contains("\"u-a\"") && disk.contains("\"u-b\"") && disk.index_of("u-b") < disk.index_of("u-a"), "both kept, u-b first: " + disk)
+  ac_must(disk.contains("\"u-a\"") && disk.contains("\"u-b\"") && disk.index_of("u-a") < disk.index_of("u-b"), "both kept, u-b after u-a: " + disk)
   ac_must(sess.accounts.length() == 2, "both signed in here")
-  // the cloud reads as u-b now
-  match sess.cloud {
-    Some(cs) => {
-      cs.trigger_me_reconcile()
+  // each account's cloud reads as its own
+  match (sess.cloud, b.cloud) {
+    (Some(ca), Some(cb)) => {
+      ca.trigger_me_reconcile()
+      cb.trigger_me_reconcile()
       let _ = h.rt.run_ready()
-      match h.take_fetch(IT_ORIGIN + "/v1/me") {
-        Some(c) => ac_must(call_header(c, "authorization") == "Bearer acc-b1", "u-b's token: " + call_header(c, "authorization"))
-        None => panic("no /v1/me as u-b")
+      let bearers : Array[String] = []
+      for _ in 0..<2 {
+        match h.take_fetch(IT_ORIGIN + "/v1/me") {
+          Some(c) => bearers.push(call_header(c, "authorization"))
+          None => ()
+        }
       }
+      ac_must(bearers.contains("Bearer acc-a") && bearers.contains("Bearer acc-b1"), "each its own token: " + bearers.join(","))
     }
-    None => panic("no cloud bound to u-b")
+    _ => panic("not every account's cloud bound")
   }
-  // and back to u-a by account.switch: both still there
-  send(h, sess, "{\"id\":32,\"call\":\"account.switch\",\"params\":{\"account\":\"u-a\"}}")
-  reply_storage(h, sync::host_pending_purges_key_for_sub("u-a"), None)
-  reply_storage(h, sync::HOST_PENDING_PURGES_KEY, None)
-  reply_storage(h, sync::person_lock_storage_key("u-a"), None)
-  ac_must(sess.core.db_account_sub == Some("u-a") && sess.accounts.length() == 2, "u-a mounted again, u-b kept")
+  // account.switch either way answers at once: both run, nothing torn down or mounted again
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":32,\"call\":\"account.switch\",\"params\":{\"account\":\"u-b\"}}")
+  ac_must(emitted("\"id\":32,\"ok\"") == 1 && sess.core.db_account_sub == Some("u-a") && physical_equal(ac_slot_b(sess), b), "u-b running already: " + emitted_text())
+  ac_must(sess.accounts.length() == 2 && sess.db.id == a_db, "u-a as it was")
 }
 
-test "runtime: a second account's sign-in that fails after the first was torn down mounts the first again" {
+test "runtime: a second account's sign-in that fails leaves the first mounted as it was" {
   let h = Harness::new()
   h.fail_open.push(encode_account_db_name("u-b"))
   let sess = signed_in_session(h)
+  let a_db = sess.db.id
   ac_complete(h, sess, 41, "st-b2", ac_token_b())
   ac_must(emitted("\"id\":41,\"error\"") > 0 || (emitted("\"id\":41") > 0 && emitted("sql_error") > 0), "the sign-in refused: " + emitted_text())
-  // u-a's database mounted again
-  reply_storage(h, sync::host_pending_purges_key_for_sub("u-a"), None)
-  reply_storage(h, sync::HOST_PENDING_PURGES_KEY, None)
-  reply_storage(h, sync::person_lock_storage_key("u-a"), None)
-  ac_must(sess.core.db_account_sub == Some("u-a") && !sess.core.membership.is_unauthenticated(), "u-a mounted again")
+  ac_must(sess.core.db_account_sub == Some("u-a") && !sess.core.membership.is_unauthenticated() && sess.db.id == a_db, "u-a mounted as it was")
+  ac_must(slot_of(sess, "u-b").is_none() && sess.slots.others.length() == 0, "no slot left of u-b")
   let disk = ac_disk()
   ac_must(disk.contains("\"u-a\"") && !disk.contains("\"u-b\""), "u-b never written: " + disk)
   ac_must(emitted("acc-b1") == 0 && emitted("ref-b1") == 0, "no token in any frame")
@@ -108,7 +125,7 @@ test "B6c-2e a failed sign-in profile leaves the account signed in and the retur
   }
   h.reply(profile, 503, "{}")
   ac_must(emitted("\"id\":52,\"ok\"") > 0 && emitted("\"returnTo\":\"/\"") > 0, "sign-in answered with a safe return target")
-  ac_must(sess.core.db_account_sub == Some("u-b") && ac_disk().contains("ref-b1"), "the signed-in account stays kept")
+  ac_must(slot_of(sess, "u-b").is_some() && ac_disk().contains("ref-b1"), "the signed-in account stays kept")
 }
 
 fn r2_sign_in_profile(h : Harness, sess : RuntimeSession, id : Int) -> HeldCall {
@@ -139,6 +156,7 @@ test "B6c-2e R2 stopping a sign-in profile prevents replies and refresh frames" 
   let h = Harness::new()
   let sess = signed_in_session(h)
   let profile = r2_sign_in_profile(h, sess, 206)
+  ac_slot_b(sess).stopped = true
   sess.stopped = true
   pion_rt_test_emitted_clear()
   h.reply(profile, 200, "{\"user\":{\"name\":\"Late Bob\",\"picture\":\"https://pic.example/late\"}}")
@@ -146,7 +164,7 @@ test "B6c-2e R2 stopping a sign-in profile prevents replies and refresh frames" 
   ac_must(!ac_disk().contains("Late Bob") && !ac_disk().contains("pic.example/late"), "a stopped profile is not kept")
 }
 
-test "B6c-2e R2 account mount refreshes prefs and vaults before its held profile is answered" {
+test "B6c-2e R2 a second account's mount leaves the first's prefs and vaults as they are, its sign-in answered after its profile" {
   let h = Harness::new()
   let next_docs : Map[String, String] = Map::new()
   next_docs.set("prefs", "{\"appearance\":\"light\"}")
@@ -161,10 +179,8 @@ test "B6c-2e R2 account mount refreshes prefs and vaults before its held profile
   send(h, sess, "{\"id\":208,\"subscribe\":{\"topic\":\"vaults\",\"workspace\":\"" + IT_WS1 + "\"}}")
   pion_rt_test_emitted_clear()
   let profile = r2_sign_in_profile(h, sess, 209)
-  ac_must(sess.core.db_account_sub == Some("u-b") && emitted("\"id\":209") == 0, "the switched account is mounted with its sign-in waiting for the profile")
-  ac_must(emitted("\"id\":207,") > 0 && emitted("\"appearance\":\"light\"") > 0, "prefs refresh while the profile is held")
-  ac_must(emitted("\"id\":208,") > 0, "vaults refresh while the profile is held")
-
+  ac_must(slot_of(sess, "u-b").is_some() && sess.core.db_account_sub == Some("u-a") && emitted("\"id\":209") == 0, "u-b mounted on its slot with its sign-in waiting for the profile")
+  ac_must(emitted("\"appearance\":\"light\"") == 0, "the device's prefs stay the primary's: " + emitted_text())
   h.reply(profile, 503, "{}")
   ac_must(emitted("\"id\":209,\"ok\"") > 0, "the best-effort profile still settles the sign-in")
 }

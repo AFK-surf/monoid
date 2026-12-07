@@ -212,6 +212,21 @@ fn handle_account_switch_call(sess : RuntimeSession, id : Int64, params : base_c
     SwitchPlan::ByCore => return false
     SwitchPlan::Mount(a) => a
   }
+  // (every account running at once, each in its slot: nothing torn down, the one asked for running, `client/core-ts`
+  // has no switch; `account_slots.pion`)
+  if slots_multi(sess) || slot_of(sess, target.sub).is_some() {
+    open_account_slot_k(sess, target.sub, fn(s : Option[RuntimeSession]) -> Unit {
+      match s {
+        Some(_) => emit_reply(protocol::CoreEvent::Ok(id, base_codec::json_obj([
+          ("ok", base_codec::json_bool(true)),
+          ("account", account_view_json(target)),
+        ]), None))
+        None => emit_call_err(id, "sql_error", "account " + target.sub + " not opened")
+      }
+      let _ = drain_and_emit(sess)
+    })
+    return true
+  }
   switch_mounted_account_k(sess, target, fn(r : Result[Unit, (String, String)]) -> Unit {
     match r {
       Ok(_) =>
@@ -358,7 +373,17 @@ fn sign_out_found(sess : RuntimeSession, id : Int64, acct : AccountInfo) -> Unit
       let answered = fn() -> Unit {
         k_over()
         emit_reply(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
-        emit_account_mount_refresh(sess)
+        emit_account_mount_refresh(slot_dev(sess))
+      }
+      // (one account among several each running in its own slot: its slot alone let go of, the others running on,
+      // the primary handed on where it was the primary: `account_slots.pion`)
+      if sign_out_slot(sess, sub) {
+        forget_db()
+        for s in all_slots(sess) {
+          persist_accounts_doc(s.db, s.core)
+        }
+        answered()
+        return
       }
       match next {
         None => {

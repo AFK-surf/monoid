@@ -291,7 +291,7 @@ fn sign_out_with_mesh(stop_during_withdrawal : Bool) -> Unit {
   rsm_answer_me(h, rsm_me([IT_WS1], ["https://relay.example.com"], [], []))
   answer_workspace(h, IT_WS1, [IT_ST1])
   let addr = IT_WS1 + "/" + IT_ST1
-  let old_mesh = match sess.station_mesh {
+  let old_mesh = match sess.slots.station_mesh {
     Some(mesh) => mesh
     None => panic("the departing account has a mesh")
   }
@@ -352,7 +352,7 @@ fn sign_out_with_mesh(stop_during_withdrawal : Bool) -> Unit {
   rv_must(!old_mesh.is_closed(), "the departing station mesh stays open for withdrawal")
 
   if stop_during_withdrawal {
-    rv_must(sess.mesh_transports.length() == 0 && sess.hub_pool.is_none() && sess.station_mesh.is_none(), "the signed-out context has no live mesh or Hub pool")
+    rv_must(sess.mesh_transports.length() == 0 && sess.hub_pool.is_none() && sess.slots.station_mesh.is_none(), "the signed-out context has no live mesh or Hub pool")
     stop_runtime_session(sess)
     rv_must(old_mesh.is_closed() && !sess.sign_out_routes.contains(epoch), "stop closes the detached routes immediately")
     return
@@ -379,7 +379,7 @@ fn sign_out_with_mesh(stop_during_withdrawal : Bool) -> Unit {
   phone_shell_reply(h, phone_shell_take(h, "istream.read", 7102), base_codec::json_obj([]))
   rv_must(!sess.core.prereg_blocked("u-a"), "the station reply releases the final block")
   rv_must(old_mesh.is_closed() && !sess.sign_out_routes.contains(epoch), "withdrawal closes and releases the detached routes")
-  if sess.station_mesh is Some(next_mesh) {
+  if sess.slots.station_mesh is Some(next_mesh) {
     rv_must(!next_mesh.is_closed(), "closing the departing routes leaves the next account's mesh open")
   }
 }
