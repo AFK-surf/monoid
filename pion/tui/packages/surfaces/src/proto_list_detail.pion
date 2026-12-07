@@ -68,11 +68,11 @@ pub fn ListDetail::render(self : ListDetail, buf : cellbuf::ScreenBuf, area : ce
   if wide || !self.detail {
     let start = clamp(self.at - max(0, list.h - 2), 0, self.rows.length())
     if self.rows.is_empty() { row(buf, list, 0, empty, muted, light=light, embedded=embedded) }
+    let list_row = if wide { cellbuf::Rect::new(list.x, list.y, max(0, list.w - 1), list.h) } else { list }
     for y in 0..<min(list.h, self.rows.length() - start) {
       let item = self.rows[start + y]
       let on = start + y == self.at
-      if on { buf.fill(cellbuf::Rect::new(list.x, list.y + y, max(0, list.w - 1), 1), surface_style(selected, light, embedded=embedded)) }
-      row(buf, list, y, (if on { "› " } else { "  " }) + item.label, if on { selected } else { cellbuf::Style::plain() }, light=light, embedded=embedded)
+      row(buf, list_row, y, (if on { "› " } else { "  " }) + item.label, if on { selected } else { cellbuf::Style::plain() }, light=light, embedded=embedded, fill_row=on)
     }
   }
   if wide || self.detail {

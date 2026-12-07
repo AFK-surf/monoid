@@ -226,6 +226,14 @@ test "history opening, jump, failures and tool payloads use transcript entries" 
   let qr_y = 2 + max(4, 21 - (form.qr.length() + 9) / 2)
   require(qr_buf.cell(0, qr_y).2.bg == 0xffffff && qr_buf.cell(form.qr.length() + 8, qr_y).2.bg == dark_theme.background,
     "QR quiet zone must not smear white across the rest of the row")
+
+  // Embedded ListDetail fills the full inner width on short selected labels.
+  let sub = Inspector::new("example/station-a", "agent", 1L, InspectorTab::Subchats)
+  sub.list.replace([DetailRow::{ id: "s1", label: "Short", note: "", lines: [], open: None }])
+  let sub_buf = cellbuf::ScreenBuf::new(28, 12)
+  Surface::Side(sub).render(sub_buf, cellbuf::Rect::new(0, 0, 28, 12), light=false, embedded=true)
+  require(sub_buf.cell(27, 2).2.bg == dark_theme.selection_bg,
+    "embedded ListDetail selected short label must fill the rightmost cell")
 }
 
 test "Drive actions stay on the chosen station and respect editor versions" {
