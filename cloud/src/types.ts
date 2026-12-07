@@ -176,7 +176,7 @@ export interface AdminUser extends UserView {
   workspaces: { id: string; name: string; role: Role }[];
   /** Let into the test channel (app.youdid.wtf). Missing from a cloud from before it. */
   beta?: boolean;
-  /** Whether they are on the standard plan (create up to 5 workspaces of 6 people); `creator`: kept it by having made one (before the free plan). Missing from a cloud from before. */
+  /** Whether they are on the standard plan (create up to 5 workspaces of 5 people); `creator`: kept it by having made one (before the free plan). Missing from a cloud from before. */
   may_create?: boolean;
   /** may_create as a plan. Missing from a cloud from before; creator is false from the free plan on. */
   plan?: PlanName;

@@ -327,10 +327,10 @@ test "新建 workspace asked for an invite code: its field under the name, its h
     t.frame()
     t.run_for(ui::move_most_ms)
     if !(t.find("邀请码") is Some(_)) { panic("assertion failed at new_workspace_wbtest.mbt:320: " + at) }
-    let hint = "免费版仅可创建 1 个 workspace，此账号已创建。输入邀请码升级到标准版即可创建更多。"
+    let hint = "免费版可创建 2 个 workspace，此账号已用完。输入邀请码升级到标准版即可创建更多。"
     if !(t.find(hint) is Some(_)) { panic("assertion failed at new_workspace_wbtest.mbt:322: " + at) }
     // (why it was not made said under the code's field, not on its own as well)
-    if !(t.find("免费版仅可创建 1 个 workspace，继续创建需要邀请码") is Option::None) { panic("assertion failed at new_workspace_wbtest.mbt:324: " + at) }
+    if !(t.find("免费版仅可创建 2 个 workspace，继续创建需要邀请码") is Option::None) { panic("assertion failed at new_workspace_wbtest.mbt:324: " + at) }
     // Enter in the code's field while it is empty: nothing
     t.tap_text("XXXX-XXXX-XXXX")
     t.frame()
@@ -340,7 +340,7 @@ test "新建 workspace asked for an invite code: its field under the name, its h
     t.type_text("AAAA-BBBB-CCCC")
     t.frame()
     // a code typed: why it was refused in the hint's place
-    if !(t.find("免费版仅可创建 1 个 workspace，继续创建需要邀请码") is Some(_)) { panic("assertion failed at new_workspace_wbtest.mbt:334: " + at) }
+    if !(t.find("免费版仅可创建 2 个 workspace，继续创建需要邀请码") is Some(_)) { panic("assertion failed at new_workspace_wbtest.mbt:334: " + at) }
     if !(t.find(hint) is Option::None) { panic("assertion failed at new_workspace_wbtest.mbt:335: " + at) }
     t.key(ui::key_code_enter)
     t.frame()

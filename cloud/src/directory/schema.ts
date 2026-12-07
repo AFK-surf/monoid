@@ -98,7 +98,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
     if (!marked.has(column.split(" ")[0]!)) db.run(`ALTER TABLE workspaces ADD COLUMN ${column}`);
   }
   // Nor had workspaces limits of their own (people, stations; both or neither), before the admin could make one for
-  // a company. max_stations stays for old clients and records; the current cap is shared by all workspaces.
+  // a company. max_stations is its full station cap (its rigs keep the shared one).
   for (const column of ["max_members INTEGER", "max_stations INTEGER", "lock_strict INTEGER", "hub_enabled INTEGER"]) {
     if (!marked.has(column.split(" ")[0]!)) db.run(`ALTER TABLE workspaces ADD COLUMN ${column}`);
   }

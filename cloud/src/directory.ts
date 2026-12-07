@@ -95,6 +95,8 @@ export class Directory extends DurableObject<Env> {
       removeWorkspace: (id) => this.#workspaces.remove(id),
       standard: (sub) => this.#workspaces.standard(sub),
       memberCap: (workspace) => this.#workspaces.memberCap(workspace),
+      stationCap: (workspace) => this.#workspaces.stationCap(workspace),
+      rigCap: (workspace) => this.#workspaces.rigCap(workspace),
       seats: (workspace, invited) => this.#workspaces.seats(workspace, invited),
       addEmails: (by, workspace, role, wanted) => this.#members.addEmails(by, workspace, role, wanted),
       toMail: (by, workspace, joined, added, already, reportsSent) => this.#members.toMail(by, workspace, joined, added, already, reportsSent),

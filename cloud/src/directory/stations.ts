@@ -1,5 +1,4 @@
 import { ulid } from "ulid";
-import { RIGS_PER_WORKSPACE, STATIONS_PER_WORKSPACE } from "../../../client/limits.ts";
 import { b64url, digest, nowSeconds, pastedSecret } from "../auth";
 import { publicOrigins } from "../compat";
 import { langOf, type Lang } from "../i18n.ts";
@@ -143,12 +142,12 @@ export class DirectoryStations {
 
   #stationsFull(workspace: string): boolean {
     const stations = this.#db.one("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig IS NULL", workspace)!.n as number;
-    return stations >= STATIONS_PER_WORKSPACE;
+    return stations >= this.#host.stationCap(workspace);
   }
 
   #rigsFull(workspace: string): boolean {
     const rigs = this.#db.one("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig = 1", workspace)!.n as number;
-    return rigs >= RIGS_PER_WORKSPACE;
+    return rigs >= this.#host.rigCap(workspace);
   }
 
   /**

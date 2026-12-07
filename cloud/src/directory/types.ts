@@ -1,4 +1,4 @@
-import { STATIONS_PER_WORKSPACE } from "../../../client/limits.ts";
+import { RIGS_PER_WORKSPACE, STATIONS_PER_WORKSPACE } from "../../../client/limits.ts";
 import type { Env } from "../env";
 import type { Lang } from "../i18n.ts";
 import { isIconUrl } from "../icons";
@@ -21,13 +21,14 @@ export const ENROLLMENT_TTL_SEC = 60 * 60;
 export const LOCK_REQUEST_TTL_SEC = 7 * 24 * 60 * 60;
 export const LIMITS = { openInvitations: 50, pushPerUser: 32 };
 /**
- * What an account may create and how many people each workspace it created may hold (its creator among them). A code
- * or the admin's say makes an account standard (#standard); the admin's own go up to the old bounds.
+ * What an account may create, and how many people, full stations and rigs each workspace it created may hold (its
+ * creator among the people). A code or the admin's say makes an account standard (#standard); the admin's own go up
+ * to the old bounds. A lower cap never removes what a workspace already holds: it only refuses what would be added.
  */
 export const PLANS = {
-  free: { workspaces: 1, members: 1 },
-  standard: { workspaces: 5, members: 6 },
-  admin: { workspaces: 32, members: 200 },
+  free: { workspaces: 2, members: 2, stations: 3, rigs: 3 },
+  standard: { workspaces: 5, members: 5, stations: 10, rigs: 10 },
+  admin: { workspaces: 32, members: 200, stations: STATIONS_PER_WORKSPACE, rigs: RIGS_PER_WORKSPACE },
 } as const;
 export type Plan = keyof typeof PLANS;
 
@@ -186,15 +187,15 @@ export function emailsOf(value: unknown): string[] {
   return wanted;
 }
 
-/** The largest member limit and the largest legacy station argument accepted from older clients. */
+/** The largest member and full station limits a workspace of its own may have. */
 export const LIMITS_MAX = { members: 1000, stations: 256 } as const;
 
-/** A workspace's member limit; accept the older station argument but use the shared cap. */
+/** A workspace's own member and full station limits (its rigs keep RIGS_PER_WORKSPACE). */
 export function limitsOf(input: { members?: unknown; stations?: unknown }): { members: number; stations: number } {
   const whole = (v: unknown, max: number) => (typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= max ? v : fail(400, "invalid_limits"));
   const members = whole(input.members, LIMITS_MAX.members);
-  whole(input.stations, LIMITS_MAX.stations);
-  return { members, stations: STATIONS_PER_WORKSPACE };
+  const stations = whole(input.stations, LIMITS_MAX.stations);
+  return { members, stations };
 }
 
 /**
