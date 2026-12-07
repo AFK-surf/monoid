@@ -1,0 +1,85 @@
+// Tests for production `wal_checkpoint_if_over_cap` wired into `host_upkeep::UpkeepHandle::start_forewarn_patrol`.
+
+test "parity(storage-classes): host_upkeep wal_checkpoint_if_over_cap skips within cap, fails on active reader BUSY, and truncates WAL once clear" {
+  let dir = station_sys::tmpdir() + "/host-upkeep-wal-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  fw_assert(station_sys::mkdir_p(dir), "mkdir tmp")
+  let db_path = dir + "/stillfail.db"
+  let wal_path = dir + "/stillfail.db-wal"
+
+  let writer = match sql_db::Db::create(db_path) {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  match writer.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; CREATE TABLE items (id INTEGER PRIMARY KEY, body TEXT);") {
+    Ok(_) => ()
+    Err(e) => panic("setup db: " + e.message)
+  }
+  for i in 0..<120 {
+    let sql = "INSERT INTO items (id, body) VALUES (" + i.to_string() + ", 'payload-" + i.to_string() + "-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx');"
+    match writer.exec(sql) {
+      Ok(_) => ()
+      Err(e) => panic("insert: " + e.message)
+    }
+  }
+  let wal_before = wal_file_size(wal_path).unwrap_or(0L)
+  fw_assert(wal_before > 0L, "wal grew after inserts")
+
+  let ckpt_db = match sqlite_ffi::Db::open(db_path, sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_NO_MUTEX, 0) {
+    Ok(d) => d
+    Err(e) => panic("open ckpt_db: " + e.message)
+  }
+
+  // 1. Within station_jobs::WAL_CAP: no checkpoint triggered.
+  match wal_checkpoint_if_over_cap(ckpt_db, dir) {
+    Ok(ran) => fw_assert(!ran, "should not checkpoint within station_jobs::WAL_CAP")
+    Err(e) => panic("within cap: " + e)
+  }
+  fw_assert(wal_file_size(wal_path).unwrap_or(0L) == wal_before, "wal size unchanged within cap")
+
+  // 2. Second SQLite connection holding an active read transaction: TRUNCATE must NOT report Ok(true).
+  let reader = match sqlite_ffi::Db::open(db_path, sqlite_ffi::OPEN_READONLY | sqlite_ffi::OPEN_NO_MUTEX, 0) {
+    Ok(d) => d
+    Err(e) => panic("open reader: " + e.message)
+  }
+  let _ = reader.exec("BEGIN;")
+  let stmt = match reader.prepare("SELECT COUNT(*) FROM items;") {
+    Ok(s) => s
+    Err(e) => panic("prepare reader: " + e.message)
+  }
+  let _ = stmt.step()
+
+  match wal_checkpoint_if_over_cap(ckpt_db, dir, cap=1L, temp_busy_ms=20) {
+    Ok(_) => panic("active reader BUSY must not report Ok(true)")
+    Err(msg) => fw_assert(msg.contains("wal checkpoint incomplete"), "expected incomplete error, got: " + msg)
+  }
+  fw_assert(wal_file_size(wal_path).unwrap_or(0L) > 0L, "wal must remain non-empty while reader holds read mark")
+
+  // Release the reader's read mark and close it.
+  stmt.finalize()
+  let _ = reader.exec("END;")
+  reader.close()
+
+  // 3. Past cap once reader is clear: truncates WAL to 0 bytes while preserving all 120 rows.
+  match wal_checkpoint_if_over_cap(ckpt_db, dir, cap=1L, temp_busy_ms=100) {
+    Ok(ran) => fw_assert(ran, "should checkpoint past cap once clear")
+    Err(e) => panic("past cap: " + e)
+  }
+  fw_assert(wal_file_size(wal_path).unwrap_or(0L) == 0L, "wal truncated to 0")
+  let row = match writer.first("SELECT COUNT(*) AS n FROM items", []) {
+    Ok(Some(r)) => r
+    Ok(None) => panic("missing count row")
+    Err(e) => panic("count: " + e.message)
+  }
+  let count = match row.get("n") {
+    Some(base_codec::Json::Num(d, _)) => d.to_int64()
+    _ => 0L
+  }
+  fw_assert(count == 120L, "all 120 rows preserved")
+
+  ckpt_db.close()
+  writer.close()
+  let _ = station_sys::unlink(db_path)
+  let _ = station_sys::unlink(wal_path)
+  let _ = station_sys::unlink(dir + "/stillfail.db-shm")
+  let _ = station_sys::rmdir(dir)
+}
