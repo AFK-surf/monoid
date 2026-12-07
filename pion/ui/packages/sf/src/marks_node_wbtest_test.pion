@@ -29,6 +29,7 @@ test "at work's ink as nodes: the amber #e08a00 by day, #f2b01e at night, follow
   t.draw()
   if !(inks().contains(0xF2B01EFFL)) { panic("assertion failed at marks_node_wbtest.mbt:24: at night: \{repr_array(collections::arr_map(inks(), fn(x) { (x).to_string() }))}") }
   if !(!inks().contains(0xE08A00FFL)) { panic("assertion failed at marks_node_wbtest.mbt:25: expected true") }
+  set_dark(Option::None)
 }
 
 ///|

@@ -29,8 +29,8 @@ fn link_rig(platform? : Int, bare_b? : Bool) -> LinkRig {
   let platform = match platform { Some(v2) => v2, None => 0 }
   let bare_b = match bare_b { Some(v2) => v2, None => false }
 
-  set_words(fn(key, _) { key })
   let t = ui::Tester::new(fn(_c) { }, w=800.0, h=500.0, platform=platform, loc="src/controls/link_cards_node_wbtest.mbt:23:11-23:68@ui")
+  set_words(fn(key, _) { key })
   t.check_looks(false)
   let held : collections::OrderedMap[String, Int] = collections::ordered_map_new()
   let reads : Array[(String, Bool)] = []

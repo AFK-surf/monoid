@@ -29,11 +29,11 @@ fn either_player(node : Bool, narrow : Bool, name : String, backs : Array[Int], 
   }
   let (w, h, platform) = window.unwrap_or(if narrow { (390.0, 844.0, 1) } else { (1280.0, 800.0, 0) })
   set_viewer_host(viewer_host_default())
+  let file = film(name, kind=kind, facts=facts)
+  let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=w, h=h, platform=platform, finish=finish, loc="src/controls/player_parity_wbtest.mbt:35:11-35:84@ui")
   set_words(fn(key, args) {
     collections::arr_fold(args, collections::ordered_map_get_mapkey(test_words, key).unwrap_or(key), fn(said, a) { said.replace("{" + a.0 + "}", a.1) })
   })
-  let file = film(name, kind=kind, facts=facts)
-  let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=w, h=h, platform=platform, finish=finish, loc="src/controls/player_parity_wbtest.mbt:35:11-35:84@ui")
   // (opened as a chat's viewer opens it, once there is a host to tell: Viewer::fetch)
   let m = new_media("parity-node")
   m.open(player::MediaTrack::{ name: name, mime: file.mime, audio: kind == "audio", read: player_read(file), direct: "" })

@@ -67,3 +67,8 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   no session's lease stands behind an event. It is told the least that names what happened, never a message or an
   error's detail, and a chat's title only under `workspaceRead: chats.meta`. Its traps count with its tool calls': a
   quarantined plugin's tools and hooks stop alike. Whatever a hook comes to, the write it followed stands.
+- `GET /plugins` says each plugin's diagnostics, to every member of the workspace, from the one reckoning it reads
+  its states from (no module read): what the effective manifest grants, the secrets' keys, the KV store's size and
+  the traps `local-state.json` keeps now, never a secret's value or a KV key or value. It runs on the syncing thread,
+  so a KV store is `lstat`ed and read only when small, within a budget for the answer; one that cannot be read is said
+  for that plugin, never failing the whole answer.
