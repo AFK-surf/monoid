@@ -134,6 +134,11 @@ pub fn main(w : World) -> Int {
     ("relay-conversation-wave4", suite_relay_conversation_wave4),
     ("hub-tools-live-wave4", suite_hub_tools_live_wave4),
     ("hub-routes-live-wave4", suite_hub_routes_live_wave4),
+    ("wave5-chat-history-pending-card", suite_wave5_chat_history_pending_card),
+    ("wave5-chat-history-reader", suite_wave5_chat_history_reader),
+    ("wave5-chat-list-reader-worker", suite_wave5_chat_list_reader_worker),
+    ("wave5-conversation-extra-cc", suite_wave5_conversation_extra_cc),
+    ("wave5-handover-recovery-launcher", suite_wave5_handover_recovery_launcher),
   ]
   let mut ran = 0
   for item in suites {
