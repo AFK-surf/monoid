@@ -1363,7 +1363,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
             self.woke.auth_rotate_streak = if lasted < STREAM_HELD_MS { self.woke.auth_rotate_streak + 1 } else { 1 }
             self.woke.costly_streak = if lasted < STREAM_HELD_MS && afresh { self.woke.costly_streak + 1 } else { 0 }
             auth_fast = self.woke.auth_rotate_streak <= AUTH_ROTATE_FAST_MAX && self.woke.costly_streak <= AUTH_ROTATE_COSTLY_MAX
-          } else {
+          } else if opened_box[0] {
             self.woke.auth_rotate_streak = 0
           }
           let again = auth_fast || self.again_at_once(rt, start_wake_gen, ended[0], ended_err[0])
