@@ -10,9 +10,9 @@
 //     client/i18n/catalog/<lang> says (a count's: its `other`, then its `one`). A word is added by adding its key to
 //     `words_keys` (this writes its words in the five), and changed in the catalog alone. A key of the catalog that the
 //     app's or pion/ui's sources name as a string and the tables it is looked up in lack fails it (the app would show
-//     the key itself): `sf::t` looks in both packages' tables, what settings' own `tr`, `fill`,
-//     `fill_named`, `said` and `localized` are given in settings' alone (a key they get by a name is held to both). A
-//     key put together as it runs is not seen here.
+//     the key itself): `sf::t` looks in both packages' tables, what settings' own `tr`, `fill`, `fill_named`, `said`,
+//     `said_in`, `localized` and `localized_in` are given in settings' alone (a key they get by a name is held to
+//     both). A key put together as it runs is not seen here.
 //   - the web's own files a page of the app's carries (packages/sfbase/src/00_init_order.pion, each as `#|` lines):
 //     viz_css web/src/viz/viz.css, viz_bridge web/src/viz/bridge.js, viz_components web/src/viz/components.js,
 //     page_js pion/app/assets/preview/page.js, viz_icons design/icons/*.svg (each one's inside by its name, as JSON).
@@ -174,7 +174,7 @@ for (const pkg of PACKAGES) {
 }
 
 // what settings looks its own words up by (settings/src/strings.pion): its table alone, never sfbase's
-const OWN = new Set(["tr", "fill", "fill_named", "said", "localized"]);
+const OWN = new Set(["tr", "fill", "fill_named", "said", "said_in", "localized", "localized_in"]);
 
 // A Pion source's strings that could be a key, each [text, line, the innermost call it is in an argument of that looks
 // words up, or ""]: `"…"` (in another's `\{…}` too) and a `#|` line alone; nothing in a comment.

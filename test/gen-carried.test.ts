@@ -241,7 +241,7 @@ test("settings' own tr looks in settings' table alone, sf::t in both", () => {
     // (said by a name: held to both tables)
     writeFileSync(source, `fn made_up() -> String { let k = "web-pages.connect.auto"; sf::t(k) }\n`);
     assert.equal(run(dir, "--check").status, 0);
-    for (const call of ["tr(KEY)", "fill(KEY, [])", "fill_named(KEY, [], named, words)", "said(KEY, [])", "localized(KEY)"]) {
+    for (const call of ["tr(KEY)", "fill(KEY, [])", "fill_named(KEY, [], named, words)", "said(KEY, [])", "said_in(lang, KEY, [])", "localized(KEY)", "localized_in(\"en\", KEY, [])"]) {
       writeFileSync(source, `fn made_up() -> Unit { ${call.replace("KEY", `"${key}"`)} |> ignore }\n`);
       refused(dir, call, `${SETTINGS_SOURCE}:1 says ${key}, which settings' words_keys lacks`);
     }
