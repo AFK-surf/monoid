@@ -442,6 +442,8 @@ pub struct Account {
   share_all : Bool
   share_auto : Bool
   share_stations : Array[String]
+  ///| The share selector of its `shareScope` (`share_selector_of`), `Null` for none.
+  share_selector : form::Json
   taints : Array[Taint]
   circuit : String
   quota_exhausted : Bool
@@ -458,11 +460,12 @@ pub fn account_of(v : form::Json) -> Account {
   let h = jfield(v, "health")
   let id = jstr(v, "id", "")
   let (all, auto, stations) = share_scope_of(jfield(v, "shareScope"))
+  let selector = share_selector_of(jfield(v, "shareScope"))
   let billing = jstr(v, "billing", "prepaid")
   let priority = jnum(v, "priority", -1.0)
   let taints = taints_of(jfield(v, "taints"))
   Account::{
-    raw: effective_raw(v, billing, priority, all, auto, stations, taints),
+    raw: effective_raw(v, billing, priority, all, auto, stations, selector, taints),
     id: id,
     profile_id: jstr(v, "profileId", id),
     runtime: jstr(v, "runtime", ""),
@@ -474,6 +477,7 @@ pub fn account_of(v : form::Json) -> Account {
     share_all: all,
     share_auto: auto,
     share_stations: stations,
+    share_selector: selector,
     taints: taints,
     circuit: jstr(h, "circuit", "closed"),
     quota_exhausted: jbool(h, "quotaExhausted", false),
@@ -487,7 +491,8 @@ pub fn account_of(v : form::Json) -> Account {
   }
 }
 
-///| `shareScope`: "all", "auto", "host" (default) or `{all?, auto?, stations?}` → (all, auto, stations).
+///| `shareScope`: "all", "auto", "host" (default) or `{all?, auto?, stations?}` → (all, auto, stations); an object
+///| may also carry a share selector (`share_selector_of`), which lends to the targets it selects besides.
 pub fn share_scope_of(v : form::Json) -> (Bool, Bool, Array[String]) {
   match v {
     form::Json::Str("all") => (true, false, [])
@@ -499,6 +504,28 @@ pub fn share_scope_of(v : form::Json) -> (Bool, Bool, Array[String]) {
 
 pub fn share_scope_json(all : Bool, auto : Bool, stations : Array[String]) -> form::Json {
   form::Json::Obj([("all", form::Json::Bool(all)), ("auto", form::Json::Bool(auto)), ("stations", str_list_json(stations))])
+}
+
+///| `share_scope_json` with the share selector (`share_selector_of`) as `selector` when there is one.
+pub fn share_scope_selector_json(all : Bool, auto : Bool, stations : Array[String], selector : form::Json) -> form::Json {
+  let e : Array[(String, form::Json)] = [
+    ("all", form::Json::Bool(all)),
+    ("auto", form::Json::Bool(auto)),
+    ("stations", str_list_json(stations)),
+  ]
+  match selector {
+    form::Json::Null => ()
+    s => e.push(("selector", s))
+  }
+  form::Json::Obj(e)
+}
+
+///| Whether an account's share selector lends it to a target.
+pub fn share_selector_holds(a : Account, t : Target) -> Bool {
+  match a.share_selector {
+    form::Json::Null => false
+    s => matches_share_selector_json(s, t.labels, t.egress)
+  }
 }
 
 pub fn account_no_borrow(a : Account, now_ms : Double) -> Bool {
@@ -664,6 +691,8 @@ pub struct AccountPolicy {
   billing : String
   priority : Double
   share : Option[(Bool, Bool, Array[String])]
+  ///| The share selector of the policy's `shareScope` (`Null` for none), in force with `share`.
+  share_selector : form::Json
   no_borrow : Bool
 }
 
@@ -765,6 +794,7 @@ pub fn policy_of(v : form::Json) -> Policy {
         Some(s) => Some(share_scope_of(s))
         None => None
       },
+      share_selector: share_selector_of(jfield(x, "shareScope")),
       no_borrow: jbool(x, "noBorrow", false),
     })
     i = i + 1
@@ -811,9 +841,13 @@ pub fn apply_account_policy(a : Account, aps : Array[AccountPolicy]) -> Account 
         Some(s) => s
         None => (a.share_all, a.share_auto, a.share_stations)
       }
+      let selector = match p.share {
+        Some(_) => p.share_selector
+        None => a.share_selector
+      }
       let billing = if p.billing != "" { p.billing } else { a.billing }
       let priority = if p.priority >= 0.0 { p.priority } else { a.priority }
-      let raw = effective_raw(a.raw, billing, priority, all, auto, stations, taints)
+      let raw = effective_raw(a.raw, billing, priority, all, auto, stations, selector, taints)
       return Account::{
         raw: raw,
         id: a.id,
@@ -827,6 +861,7 @@ pub fn apply_account_policy(a : Account, aps : Array[AccountPolicy]) -> Account 
         share_all: all,
         share_auto: auto,
         share_stations: stations,
+        share_selector: selector,
         taints: taints,
         circuit: a.circuit,
         quota_exhausted: a.quota_exhausted,
@@ -869,11 +904,11 @@ pub fn with_fields(v : form::Json, fields : Array[(String, form::Json)]) -> form
 ///| The account as CEL and plugins read it: its own JSON with the fields the filters judge by (billing, priority,
 ///| share scope, taints) written as they are in force, defaults and policy included, so an account that leaves
 ///| `billing` out and one a policy sets to its default read the same.
-pub fn effective_raw(v : form::Json, billing : String, priority : Double, all : Bool, auto : Bool, stations : Array[String], taints : Array[Taint]) -> form::Json {
+pub fn effective_raw(v : form::Json, billing : String, priority : Double, all : Bool, auto : Bool, stations : Array[String], selector : form::Json, taints : Array[Taint]) -> form::Json {
   with_fields(v, [
     ("billing", form::Json::Str(billing)),
     ("priority", if priority >= 0.0 { form::Json::Num(priority) } else { form::Json::Null }),
-    ("shareScope", share_scope_json(all, auto, stations)),
+    ("shareScope", share_scope_selector_json(all, auto, stations, selector)),
     ("taints", taints_json(taints)),
   ])
 }

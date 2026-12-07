@@ -1,0 +1,164 @@
+///| Label selectors (Kubernetes' `LabelSelector`) and the share selector of an account's `shareScope`.
+///|
+///| A label selector is `{matchLabels?: {key: value}, matchExpressions?: [{key, operator, values?}]}`: every label
+///| of `matchLabels` equal and every expression true (`In` and `NotIn` over a non-empty `values`, `Exists`,
+///| `DoesNotExist`). A share selector is a label selector given as the `shareScope` itself or wrapped
+///| (`{selector: {...}}`), with an optional `egressGroup` beside it that the target's must equal. Both fail closed:
+///| an unknown operator, a value not a string or a selector that names nothing selects no target.
+
+import "form"
+
+pub let selector_operators : Array[String] = ["In", "NotIn", "Exists", "DoesNotExist"]
+
+fn label_of(labels : form::Json, key : String) -> Option[String] {
+  match jget(labels, key) {
+    Some(form::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+fn expression_holds(e : form::Json, labels : form::Json) -> Bool {
+  let key = jstr(e, "key", "")
+  if key == "" {
+    return false
+  }
+  let have = label_of(labels, key)
+  let op = jstr(e, "operator", "")
+  if op == "Exists" {
+    return have is Some(_)
+  }
+  if op == "DoesNotExist" {
+    return have is None
+  }
+  let values = match jget(e, "values") {
+    Some(form::Json::Arr(xs)) => xs
+    _ => return false
+  }
+  if values.length() == 0 {
+    return false
+  }
+  let mut found = false
+  let mut i = 0
+  while i < values.length() {
+    match (values[i], have) {
+      (form::Json::Str(v), Some(h)) => if v == h { found = true }
+      (form::Json::Str(_), None) => ()
+      _ => return false
+    }
+    i = i + 1
+  }
+  if op == "In" {
+    found
+  } else if op == "NotIn" {
+    !found
+  } else {
+    false
+  }
+}
+
+///| Whether `labels` (an object of string labels) satisfy a label selector. A selector that is not an object, or a
+///| `matchLabels` or `matchExpressions` of the wrong type, selects nothing; an empty one selects everything (as
+///| Kubernetes reads it: `share_selector_holds` refuses one that names nothing).
+pub fn label_selector_matches(selector : form::Json, labels : form::Json) -> Bool {
+  match selector {
+    form::Json::Obj(_) => ()
+    _ => return false
+  }
+  match jget(selector, "matchLabels") {
+    None | Some(form::Json::Null) => ()
+    Some(form::Json::Obj(e)) => {
+      let mut i = 0
+      while i < e.length() {
+        match (e[i].1, label_of(labels, e[i].0)) {
+          (form::Json::Str(want), Some(have)) => if want != have { return false }
+          _ => return false
+        }
+        i = i + 1
+      }
+    }
+    Some(_) => return false
+  }
+  match jget(selector, "matchExpressions") {
+    None | Some(form::Json::Null) => ()
+    Some(form::Json::Arr(xs)) => {
+      let mut i = 0
+      while i < xs.length() {
+        if !expression_holds(xs[i], labels) {
+          return false
+        }
+        i = i + 1
+      }
+    }
+    Some(_) => return false
+  }
+  true
+}
+
+///| The share selector of a `shareScope` as one object `{matchLabels, matchExpressions, egressGroup?}`, or `Null`
+///| when it has none: `{selector: {...}}` (its `egressGroup` beside the wrapper or inside it) or `matchLabels` /
+///| `matchExpressions` given directly. Parts of the wrong type are kept as they came, so matching refuses them.
+pub fn share_selector_of(share_scope : form::Json) -> form::Json {
+  match share_scope {
+    form::Json::Obj(_) => ()
+    _ => return form::Json::Null
+  }
+  let (sel, inner) = match jget(share_scope, "selector") {
+    Some(form::Json::Null) | None =>
+    if jget(share_scope, "matchLabels") is Some(_) || jget(share_scope, "matchExpressions") is Some(_) {
+      (share_scope, false)
+    } else {
+      return form::Json::Null
+    }
+    Some(s) => (s, true)
+  }
+  let labels = match jget(sel, "matchLabels") {
+    None | Some(form::Json::Null) => form::Json::Obj([])
+    Some(x) => x
+  }
+  let exprs = match jget(sel, "matchExpressions") {
+    None | Some(form::Json::Null) => form::Json::Arr([])
+    Some(x) => x
+  }
+  let e : Array[(String, form::Json)] = [("matchLabels", labels), ("matchExpressions", exprs)]
+  // (a wrapper that is not an object is said as such: it can select nothing)
+  match sel {
+    form::Json::Obj(_) => ()
+    _ => e.push(("invalid", form::Json::Bool(true)))
+  }
+  let egress = match jget(share_scope, "egressGroup") {
+    Some(g) => g
+    None => if inner { jfield(sel, "egressGroup") } else { form::Json::Null }
+  }
+  match egress {
+    form::Json::Null => ()
+    g => e.push(("egressGroup", g))
+  }
+  form::Json::Obj(e)
+}
+
+///| Whether a share selector (a `shareScope`, raw or as `share_selector_of` gives it) lends to a target with these
+///| labels and egress group: it names at least one label, expression or egress group, and all of them hold.
+pub fn matches_share_selector_json(selector : form::Json, target_labels : form::Json, target_egress : String) -> Bool {
+  let sel = share_selector_of(selector)
+  if sel is form::Json::Null || jbool(sel, "invalid", false) {
+    return false
+  }
+  let named = jarr(sel, "matchExpressions").length() +
+  (match jget(sel, "matchLabels") {
+    Some(form::Json::Obj(e)) => e.length()
+    _ => 1
+  }) +
+  (match jget(sel, "egressGroup") {
+    Some(_) => 1
+    None => 0
+  })
+  if named == 0 {
+    return false
+  }
+  match jget(sel, "egressGroup") {
+    None => ()
+    Some(form::Json::Str(g)) => if g == "" || g != target_egress { return false }
+    Some(_) => return false
+  }
+  label_selector_matches(sel, target_labels)
+}

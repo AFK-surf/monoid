@@ -22,6 +22,17 @@ matches; `packages/sched_cli` (`stillfail-sched`) is a thin native CLI over it.
   `expect`; `stillfail-sched conformance <file> --update` rewrites `expect` from this build (review the diff, never
   update to make a failing assert pass). `packages/sched_core/conformance_vectors_test.pion` is generated from it:
   `stillfail-sched embed-vectors pion/sched/vectors/conformance.json > pion/sched/packages/sched_core/conformance_vectors_test.pion`.
+- `project_world_json` is the one projection of stations' rows (the Pion station's directory, Monoid Hub's `describe`
+  rows, the client core's) into the world a decision takes; every side calls it or matches `vectors/projection.json`
+  byte for byte (`stillfail-sched projection <file> [--update]`, embedded as
+  `packages/sched_core/projection_vectors_test.pion` by `embed-vectors`). A fact a station does not say stays
+  unsaid (never a 0 turns, sessions or cap), and an account is never made up wider than its own station: a missing
+  `accountSummary` gets a host-only `legacy:` account only where the caller allows it, `[]` gets none.
+- Selectors fail closed: a share selector that names no label, expression or egress group, an unknown operator or a
+  value not a string selects no station.
+- A policy record's canonical bytes, SHA-256, size bound and which of two stands are
+  `packages/sched_core/src/policy_wire.pion`'s alone: stations, the client core and the Hub call or match it, never a
+  copy of their own.
 - Test data uses made-up people, stations and accounts (`lin@example.com`, `edge-east-1`, `prover-acct`), never real ones.
 - No package calls `debug_assert`, which `pionc test --release` leaves out: tests check with `sched_must` (a `panic`).
 - Use the pionc of `pion/app/TOOLCHAIN` (what `pion-ui.yml` runs); an older pionc may refuse `test --release`.
@@ -33,4 +44,6 @@ matches; `packages/sched_cli` (`stillfail-sched`) is a thin native CLI over it.
 - `pionc test --release --jobs 4 --json pion/sched`
 - `pionc build --release --jobs 4 -p sched_cli -o /tmp/stillfail-sched pion/sched`, then
   `/tmp/stillfail-sched conformance pion/sched/vectors/conformance.json` and
-  `/tmp/stillfail-sched embed-vectors pion/sched/vectors/conformance.json --check pion/sched/packages/sched_core/conformance_vectors_test.pion`
+  `/tmp/stillfail-sched embed-vectors pion/sched/vectors/conformance.json --check pion/sched/packages/sched_core/conformance_vectors_test.pion`,
+  `/tmp/stillfail-sched projection pion/sched/vectors/projection.json` and
+  `/tmp/stillfail-sched embed-vectors pion/sched/vectors/projection.json --check pion/sched/packages/sched_core/projection_vectors_test.pion`

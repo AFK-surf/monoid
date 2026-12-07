@@ -527,6 +527,99 @@ fn Checker::fair_share(self : Checker, v : form::Json) -> form::Json {
   ])
 }
 
+let share_scope_keys : Array[String] = [
+  "all", "auto", "stations", "selector", "matchLabels", "matchExpressions", "egressGroup",
+]
+
+///| A share selector's parts (`selector.pion`): a label selector, given directly or as `selector`, and an egress
+///| group; one given names at least one label, expression or egress group, so it never selects every station.
+fn Checker::share_selector(self : Checker, s : form::Json, sp : String) -> Unit {
+  let wrapped = match jget(s, "selector") {
+    None | Some(form::Json::Null) => false
+    Some(_) => true
+  }
+  let direct = jget(s, "matchLabels") is Some(_) || jget(s, "matchExpressions") is Some(_)
+  if wrapped && direct {
+    self.err(sp, "E_SELECTOR", "a share selector is given directly or as selector, not both")
+  }
+  if !wrapped && !direct {
+    if jget(s, "egressGroup") is Some(_) {
+      self.err(at(sp, "egressGroup"), "E_SELECTOR", "egressGroup goes with a label selector")
+    }
+    return
+  }
+  let sel = if wrapped { jfield(s, "selector") } else { s }
+  let path = if wrapped { at(sp, "selector") } else { sp }
+  if wrapped {
+    let _ = self.object(sel, path, "selector", ["matchLabels", "matchExpressions", "egressGroup"])
+    if jget(s, "egressGroup") is Some(_) && jget(sel, "egressGroup") is Some(_) {
+      self.err(at(path, "egressGroup"), "E_SELECTOR", "egressGroup is given once")
+    }
+  }
+  let _ = self.str_field(s, sp, "egressGroup", "")
+  if wrapped {
+    let _ = self.str_field(sel, path, "egressGroup", "")
+  }
+  match jget(sel, "matchLabels") {
+    None | Some(form::Json::Null) => ()
+    Some(x) => {
+      let _ = self.labels(x, at(path, "matchLabels"))
+      ()
+    }
+  }
+  match jget(sel, "matchExpressions") {
+    None | Some(form::Json::Null) => ()
+    Some(form::Json::Arr(xs)) => {
+      let mut i = 0
+      while i < xs.length() {
+        self.selector_expression(xs[i], idx(at(path, "matchExpressions"), i))
+        i = i + 1
+      }
+    }
+    Some(_) => self.err(at(path, "matchExpressions"), "E_TYPE", "matchExpressions is a list of {key, operator, values}")
+  }
+  let n = share_selector_of(s)
+  let named = jarr(n, "matchExpressions").length() +
+  (match jget(n, "matchLabels") {
+    Some(form::Json::Obj(e)) => e.length()
+    _ => 1
+  }) +
+  (match jget(n, "egressGroup") {
+    Some(form::Json::Str("")) | None => 0
+    Some(_) => 1
+  })
+  if named == 0 {
+    self.err(path, "E_SELECTOR", "a share selector names a label, an expression or an egress group")
+  }
+}
+
+fn Checker::selector_expression(self : Checker, x : form::Json, p : String) -> Unit {
+  if !self.object(x, p, "selector expression", ["key", "operator", "values"]) {
+    return
+  }
+  if self.str_field(x, p, "key", "") == "" {
+    self.err(at(p, "key"), "E_REQUIRED", "an expression names a label key")
+  }
+  let op = self.str_field(x, p, "operator", "")
+  if !has_str(selector_operators, op) {
+    self.err(at(p, "operator"), "E_SELECTOR", "operator is In, NotIn, Exists or DoesNotExist")
+  }
+  let values = match jget(x, "values") {
+    None | Some(form::Json::Null) => []
+    Some(form::Json::Arr(_)) => self.str_list(jfield(x, "values"), at(p, "values"))
+    Some(_) => {
+      self.err(at(p, "values"), "E_TYPE", "values is a list of strings")
+      []
+    }
+  }
+  if (op == "In" || op == "NotIn") && values.length() == 0 {
+    self.err(at(p, "values"), "E_SELECTOR", op + " takes at least one value")
+  }
+  if (op == "Exists" || op == "DoesNotExist") && values.length() > 0 {
+    self.err(at(p, "values"), "E_SELECTOR", op + " takes no values")
+  }
+}
+
 fn Checker::account_policies(self : Checker, v : form::Json) -> form::Json {
   let xs = self.list(v, "accountPolicies")
   let out : Array[form::Json] = []
@@ -568,19 +661,19 @@ fn Checker::account_policies(self : Checker, v : form::Json) -> form::Json {
         match s {
           form::Json::Str(t) =>
           if t != "all" && t != "auto" && t != "host" {
-            self.err(sp, "E_TYPE", "shareScope is all, auto, host or {all, auto, stations}")
+            self.err(sp, "E_TYPE", "shareScope is all, auto, host or {all, auto, stations, selector}")
           }
           form::Json::Obj(_) => {
-            let _ = self.object(s, sp, "shareScope", ["all", "auto", "stations"])
+            let _ = self.object(s, sp, "shareScope", share_scope_keys)
             let _ = self.bool_field(s, sp, "all", false)
             let _ = self.bool_field(s, sp, "auto", false)
             let _ = self.str_list(jfield(s, "stations"), at(sp, "stations"))
-            ()
+            self.share_selector(s, sp)
           }
-          _ => self.err(sp, "E_TYPE", "shareScope is all, auto, host or {all, auto, stations}")
+          _ => self.err(sp, "E_TYPE", "shareScope is all, auto, host or {all, auto, stations, selector}")
         }
         let (all, auto, stations) = share_scope_of(s)
-        e.push(("shareScope", share_scope_json(all, auto, stations)))
+        e.push(("shareScope", share_scope_selector_json(all, auto, stations, share_selector_of(s))))
       }
     }
     e.push(("noBorrow", form::Json::Bool(self.bool_field(x, p, "noBorrow", false))))

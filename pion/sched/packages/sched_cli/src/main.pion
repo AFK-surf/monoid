@@ -1,15 +1,20 @@
 ///| `stillfail-sched`: a thin native CLI over `sched_core` for operators, debugging and cross-language parity runs.
 ///|
-///|   stillfail-sched decide | validate | compile-legacy | explain | cel-check     (JSON on stdin, JSON on stdout)
+///|   stillfail-sched decide | validate | compile-legacy | explain | cel-check | project | policy-wire
+///|                                                                              (JSON on stdin, JSON on stdout)
 ///|   stillfail-sched conformance <vectors.json> [--update]
+///|   stillfail-sched projection <projection.json> [--update]
 ///|   stillfail-sched embed-vectors <vectors.json> [--check <generated.pion>]
 ///|
 ///| `decide` takes `{policy, world, request, nowMs, seed?}`; `validate` a policy; `compile-legacy` legacy settings;
 ///| `explain` the input of `decide`, answering `{ok, lines, result}` with the trace told in words; `cel-check`
-///| `{expr}`. Each prints one line of JSON and exits 1 when its answer says `"ok": false`.
-///| `conformance` runs the golden vectors (exit 1 on any failure); `--update` prints the file with every `expect`
-///| replaced by this build's output instead (review the diff before keeping it). `embed-vectors` prints the Pion
-///| source `sched_core`'s tests embed the vectors through, or with `--check` exits 1 when that file is out of date.
+///| `{expr}`; `project` stations' rows (`project_world_json`), answering the world `decide` takes; `policy-wire` a
+///| `{epoch, policyHash, policy}` record, answering `{ok, kept, epoch?, policyHash?, policy?}` or why it is refused.
+///| Each prints one line of JSON and exits 1 when its answer says `"ok": false`.
+///| `conformance` runs the golden vectors and `projection` the projection vectors (exit 1 on any failure); `--update`
+///| prints the file with every expected output replaced by this build's instead (review the diff before keeping it).
+///| `embed-vectors` prints the Pion source `sched_core`'s tests embed a vectors file through (`<name>.json` as
+///| `<name>_vectors_test.pion`'s `<name>_vectors_text()`), or with `--check` exits 1 when that file is out of date.
 
 import "form"
 import "sched_core"
@@ -63,8 +68,9 @@ fn bad(w : World, why : String) -> Unit {
 }
 
 fn usage(w : World) -> Unit {
-  io_eprintln(w, "usage: stillfail-sched decide|validate|compile-legacy|explain|cel-check < input.json")
+  io_eprintln(w, "usage: stillfail-sched decide|validate|compile-legacy|explain|cel-check|project|policy-wire < input.json")
   io_eprintln(w, "       stillfail-sched conformance <vectors.json> [--update]")
+  io_eprintln(w, "       stillfail-sched projection <projection.json> [--update]")
   io_eprintln(w, "       stillfail-sched embed-vectors <vectors.json> [--check <generated.pion>]")
   exit(2)
 }
@@ -76,7 +82,7 @@ fn main(w : World) -> Unit {
     return
   }
   let cmd = args[1]
-  if cmd == "conformance" || cmd == "embed-vectors" {
+  if cmd == "conformance" || cmd == "projection" || cmd == "embed-vectors" {
     if args.length() < 3 {
       usage(w)
       return
@@ -88,10 +94,13 @@ fn main(w : World) -> Unit {
         return
       }
     }
+    let update = args.length() > 3 && args[3] == "--update"
     if cmd == "conformance" {
-      conformance(w, src, args.length() > 3 && args[3] == "--update")
+      conformance(w, src, update, false)
+    } else if cmd == "projection" {
+      conformance(w, src, update, true)
     } else {
-      embed(w, src, if args.length() > 4 && args[3] == "--check" { args[4] } else { "" })
+      embed(w, src, vectors_name(args[2]), if args.length() > 4 && args[3] == "--check" { args[4] } else { "" })
     }
     return
   }
@@ -119,6 +128,10 @@ fn main(w : World) -> Unit {
     finish(w, sched_core::validate_policy_json(input))
   } else if cmd == "compile-legacy" {
     finish(w, sched_core::compile_legacy_json(input))
+  } else if cmd == "project" {
+    io_println(w, form::json_stringify(sched_core::project_world_json(input)))
+  } else if cmd == "policy-wire" {
+    finish(w, policy_wire(input))
   } else if cmd == "cel-check" {
     finish(w, sched_core::cel_check_json(sched_core::jstr(input, "expr", "")))
   } else if cmd == "explain" {
@@ -136,7 +149,28 @@ fn main(w : World) -> Unit {
   }
 }
 
-fn conformance(w : World, src : String, update : Bool) -> Unit {
+///| What `policy-wire` answers for a record.
+fn policy_wire(input : form::Json) -> form::Json {
+  match sched_core::validate_policy_wire(input) {
+    Ok(None) => form::Json::Obj([("ok", form::Json::Bool(true)), ("kept", form::Json::Bool(false))])
+    Ok(Some(p)) => {
+      let policy = match form::parse_json(p.text) {
+        Ok(v) => v
+        Err(_) => form::Json::Null
+      }
+      form::Json::Obj([
+        ("ok", form::Json::Bool(true)),
+        ("kept", form::Json::Bool(true)),
+        ("epoch", form::Json::Num(p.epoch.to_double())),
+        ("policyHash", form::Json::Str(p.hash)),
+        ("policy", policy),
+      ])
+    }
+    Err(e) => form::Json::Obj([("ok", form::Json::Bool(false)), ("error", form::Json::Str(e))])
+  }
+}
+
+fn conformance(w : World, src : String, update : Bool, projection : Bool) -> Unit {
   let vectors = match form::parse_json(src) {
     Ok(v) => v
     Err(e) => {
@@ -144,7 +178,11 @@ fn conformance(w : World, src : String, update : Bool) -> Unit {
       return
     }
   }
-  let report = sched_core::run_conformance(vectors, update)
+  let report = if projection {
+    sched_core::run_projection_vectors(vectors, update)
+  } else {
+    sched_core::run_conformance(vectors, update)
+  }
   if update {
     io_println(w, pretty(sched_core::jfield(report, "vectors")))
     match sched_core::jget(report, "ok") {
@@ -252,18 +290,42 @@ fn minify(src : String) -> String {
 
 let chunk : Int = 100
 
-///| The Pion source of `conformance_vectors_test.pion`: the vectors' compact JSON as string chunks of `chunk` bytes,
-///| each ending away from an escape so the literal stays exact.
-fn embed_source(src : String) -> Result[String, String] {
+///| A vectors file's name without its directory and `.json` (`pion/sched/vectors/projection.json`: `projection`).
+fn vectors_name(path : String) -> String {
+  let mut start = 0
+  let mut i = 0
+  while i < path.length() {
+    if path.code_unit_at(i) == 47 {
+      start = i + 1
+    }
+    i = i + 1
+  }
+  let base = path.slice(start, path.length())
+  if base.length() > 5 && base.slice(base.length() - 5, base.length()) == ".json" {
+    base.slice(0, base.length() - 5)
+  } else {
+    base
+  }
+}
+
+///| The Pion source of `<name>_vectors_test.pion`: the vectors' compact JSON as string chunks of `chunk` bytes, each
+///| ending away from an escape so the literal stays exact.
+fn embed_source(src : String, name : String) -> Result[String, String] {
   match form::parse_json(src) {
     Ok(_) => ()
     Err(e) => return Err("vectors are not JSON: " + e)
   }
   let text = minify(src)
   let sb = StringBuilder::new()
-  sb.write_string("///| GENERATED by `stillfail-sched embed-vectors pion/sched/vectors/conformance.json`; do not edit.\n")
-  sb.write_string("///| The golden vectors, embedded so `pionc test` runs them with no file IO.\n\n")
-  sb.write_string("fn conformance_vectors_text() -> String {\n  let parts : Array[String] = [\n")
+  sb.write_string("///| GENERATED by `stillfail-sched embed-vectors pion/sched/vectors/" + name + ".json`; do not edit.\n")
+  sb.write_string(
+    if name == "conformance" {
+      "///| The golden vectors, embedded so `pionc test` runs them with no file IO.\n\n"
+    } else {
+      "///| The " + name + " vectors, embedded so `pionc test` runs them with no file IO.\n\n"
+    },
+  )
+  sb.write_string("fn " + name + "_vectors_text() -> String {\n  let parts : Array[String] = [\n")
   let mut at = 0
   while at < text.length() {
     let mut end = if at + chunk < text.length() { at + chunk } else { text.length() }
@@ -289,8 +351,8 @@ fn embed_source(src : String) -> Result[String, String] {
   Ok(sb.to_string())
 }
 
-fn embed(w : World, src : String, check : String) -> Unit {
-  let out = match embed_source(src) {
+fn embed(w : World, src : String, name : String, check : String) -> Unit {
+  let out = match embed_source(src, name) {
     Ok(s) => s
     Err(e) => {
       bad(w, e)
@@ -303,7 +365,7 @@ fn embed(w : World, src : String, check : String) -> Unit {
   }
   match fs_read(w, check) {
     Ok(have) => if have != out {
-      io_eprintln(w, check + " is out of date: run stillfail-sched embed-vectors pion/sched/vectors/conformance.json > " +
+      io_eprintln(w, check + " is out of date: run stillfail-sched embed-vectors pion/sched/vectors/" + name + ".json > " +
         check)
       exit(1)
     }

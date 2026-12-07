@@ -369,3 +369,241 @@ test "conformance refuses a count that is not a whole number" {
   let half = parse("{\"version\":1,\"cases\":[{\"name\":\"c\",\"fn\":\"cel_check\",\"input\":{\"expr\":\"nowMs > 0\"},\"assert\":[{\"path\":\"ok\",\"count\":1.5}],\"expect\":{\"ok\":true}}]}")
   sched_must(path_str(run_conformance(half, false), "ok") == "false", "a fractional count")
 }
+
+test "projection vectors hold byte for byte" {
+  let report = run_projection_vectors(parse(projection_vectors_text()), false)
+  let failures = jarr(report, "failures")
+  if failures.length() > 0 {
+    panic("projection failures: " + form::json_stringify(form::Json::Arr(failures)))
+  }
+  sched_must(jnum(report, "cases", 0.0) >= 15.0, "at least 15 projection cases")
+}
+
+test "projection vectors refuse a case that differs" {
+  let v = parse(projection_vectors_text())
+  let first = jarr(v, "cases")[0]
+  let bent = with_fields(first, [("expectedWorld", parse("{\"targets\":[],\"accounts\":[]}"))])
+  let report = run_projection_vectors(form::Json::Obj([("version", form::Json::Num(1.0)), ("cases", form::Json::Arr([bent, bent]))]), false)
+  let problems = form::json_stringify(jfield(report, "failures"))
+  sched_must(jbool(report, "ok", true) == false, "a bent world fails")
+  sched_must(problems.contains("world differs from expectedWorld") && problems.contains("duplicate case id"), problems)
+}
+
+fn tgt(json : String) -> form::Json {
+  jarr(project_world_json(parse("{\"stations\":[" + json + "]}")), "targets")[0]
+}
+
+test "projection: wake state, turns and sessions as every side says them" {
+  sched_must(jstr(tgt("{\"id\":\"s\",\"here\":true}"), "wakeState", "") == "hot", "here with no load is hot")
+  sched_must(jstr(tgt("{\"id\":\"s\"}"), "wakeState", "") == "offline", "another with no load and no online is offline")
+  sched_must(jstr(tgt("{\"id\":\"s\",\"online\":true}"), "wakeState", "") == "hot", "online is hot")
+  sched_must(jstr(tgt("{\"id\":\"s\",\"online\":false}"), "wakeState", "") == "offline", "online false is offline")
+  sched_must(jstr(tgt("{\"id\":\"s\",\"online\":false,\"wakeState\":\"sleeping\"}"), "wakeState", "") == "sleeping", "asleep")
+  sched_must(jstr(tgt("{\"id\":\"s\",\"online\":true,\"load\":{},\"unanswered\":5}"), "wakeState", "") == "offline", "unanswered")
+  let t = tgt("{\"id\":\"s\",\"online\":true,\"inflight\":-3,\"load\":{\"running\":{\"turns\":2}}}")
+  sched_must(path_str(t, "usage.turns") == "2", "a negative inflight adds nothing: " + form::json_stringify(t))
+  let u = tgt("{\"id\":\"s\",\"online\":true,\"load\":{\"running\":{\"sessions\":4}},\"scheduling\":{\"maxSessions\":0}}")
+  sched_must(path_str(u, "usage.activeSessions") == "4" && json_path(u, "capacity").length() == 0, form::json_stringify(u))
+  let v = tgt("{\"id\":\"s\",\"online\":true,\"load\":{\"memory\":{\"availableBytes\":10,\"totalBytes\":100}}}")
+  sched_must(path_str(v, "usage.memPressure") == "warn", "10% available is warn")
+  let w = tgt("{\"id\":\"s\",\"online\":true,\"load\":{\"memory\":{\"availableBytes\":10,\"totalBytes\":0}}}")
+  sched_must(json_path(w, "usage").length() == 0, "no total says nothing: " + form::json_stringify(w))
+}
+
+test "projection: accounts of a summary stay on their station" {
+  let world = project_world_json(parse(
+    "{\"stations\":[{\"id\":\"s1\",\"online\":true,\"scheduling\":{\"egressGroup\":\"e1\",\"accountSummary\":[{\"runtime\":\"codex\",\"usableCount\":0},{\"runtime\":\"codex\",\"usableCount\":2,\"billing\":\"metered\",\"maxConcurrent\":0,\"quotaExhausted\":true,\"circuit\":\"open\"}]}},{\"id\":\"s2\",\"online\":true,\"scheduling\":{\"accountSummary\":{\"runtime\":\"codex\"}}},{\"id\":\"\"},{\"id\":\"sandbox:x\"}],\"allowLegacyFallback\":true,\"requestRuntime\":\"codex\"}",
+  ))
+  sched_must(
+    form::json_stringify(jfield(world, "accounts")) ==
+    "[{\"id\":\"summary:s1:1\",\"profileId\":\"summary:s1:1\",\"runtime\":\"codex\",\"billing\":\"metered\",\"hostStationId\":\"s1\",\"shareScope\":\"host\",\"egressGroup\":\"e1\",\"health\":{\"circuit\":\"open\",\"quotaExhausted\":true}}]",
+    form::json_stringify(world),
+  )
+  sched_must(jarr(world, "targets").length() == 2, "no id and a sandbox are left out")
+  let a = account_of(jarr(world, "accounts")[0])
+  sched_must(!a.share_all && a.share_stations.length() == 0 && a.share_selector is form::Json::Null, "shared with no one")
+}
+
+test "sha-256 known answers across block boundaries" {
+  let want = [
+    (0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+    (55, "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318"),
+    (56, "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a"),
+    (63, "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34"),
+    (64, "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"),
+    (65, "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0"),
+    (119, "31eba51c313a5c08226adf18d4a359cfdfd8d2e816b13f4af952f7ea6584dcfb"),
+    (120, "2f3d335432c70b580af0e8e1b3674a7c020d683aa5f73aaaedfdc55af904c21c"),
+    (1000, "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3"),
+  ]
+  let mut i = 0
+  while i < want.length() {
+    let sb = StringBuilder::new()
+    let mut k = 0
+    while k < want[i].0 {
+      sb.write_string("a")
+      k = k + 1
+    }
+    let got = sha256_hex(sb.to_string())
+    sched_must(got == want[i].1, want[i].0.to_string() + " bytes: " + got)
+    i = i + 1
+  }
+  sched_must(sha256_hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "abc")
+  sched_must(
+    sha256_hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") ==
+    "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+    "448 bits",
+  )
+  sched_must(sha256_hex("é漢") == "3ba0cfb6375ec7f89cbc6db1796df175f359576a44a64538b9189402291da6f9", "UTF-8 bytes")
+}
+
+test "a policy's canonical bytes and hash ignore key order" {
+  let a = "{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"edge\",\"labels\":{\"region\":\"east\",\"pool\":\"edge\"}}],\"rules\":[]}"
+  let b = "{\"rules\":[],\"pools\":[{\"labels\":{\"pool\":\"edge\",\"region\":\"east\"},\"name\":\"edge\"}],\"mode\":\"enforce\",\"version\":1}"
+  let (ta, ha) = match canonical_policy_json(parse(a)) {
+    Ok(c) => c
+    Err(e) => panic(form::json_stringify(e))
+  }
+  let (tb, hb) = match canonical_policy_json(parse(b)) {
+    Ok(c) => c
+    Err(e) => panic(form::json_stringify(e))
+  }
+  sched_must(ta == tb && ha == hb, ta + " / " + tb)
+  sched_must(ta.length() == 444, "canonical length " + ta.length().to_string())
+  // (the SHA-256 of the canonical bytes as Python's json.dumps(sort_keys=True) writes them)
+  sched_must(ha == "d06666ad5c5b8e36dac3867c3ccbc9af5ac856199cd8a8e097dcce46f0e67cfd", ha)
+  sched_must(policy_hash_hex(parse(ta)) == ha, "the hash of the normalized policy")
+  sched_must(canonicalize_json(parse("{\"b\":[{\"d\":1,\"c\":2}],\"a\":null}")) == "{\"a\":null,\"b\":[{\"c\":2,\"d\":1}]}", "nested")
+  sched_must(canonical_policy_json(parse("{\"version\":2}")) is Err(_), "version 2 refused")
+}
+
+fn wire(epoch : String, hash : String, policy : String) -> form::Json {
+  parse("{\"epoch\":" + epoch + ",\"policyHash\":\"" + hash + "\",\"policy\":" + policy + "}")
+}
+
+test "a policy record is read whole or refused whole" {
+  let p = "{\"version\":1,\"mode\":\"shadow\"}"
+  let (text, h) = match canonical_policy_json(parse(p)) {
+    Ok(c) => c
+    Err(_) => panic("refused")
+  }
+  sched_must(validate_policy_wire(parse("{}")) is Ok(None), "nothing is none")
+  sched_must(validate_policy_wire(parse("{\"epoch\":0,\"policyHash\":\"\",\"policy\":null}")) is Ok(None), "epoch 0 is none")
+  match validate_policy_wire(wire("7", h, p)) {
+    Ok(Some(w)) => sched_must(w.epoch == 7L && w.hash == h && w.text == text, "kept as normalized")
+    _ => panic("a good record refused")
+  }
+  sched_must(validate_policy_wire(wire("9007199254740991", h, p)) is Ok(Some(_)), "2^53 - 1 taken")
+  let refused = [
+    wire("9007199254740992", h, p),
+    wire("0", h, p),
+    wire("1.5", h, p),
+    wire("-1", h, p),
+    wire("1", "00" + h.slice(2, 64), p),
+    wire("1", h, "{\"version\":2}"),
+    parse("{\"epoch\":\"1\",\"policyHash\":\"" + h + "\",\"policy\":" + p + "}"),
+    parse("{\"epoch\":1,\"policy\":" + p + "}"),
+  ]
+  let mut i = 0
+  while i < refused.length() {
+    sched_must(validate_policy_wire(refused[i]) is Err(_), "refused #" + i.to_string())
+    i = i + 1
+  }
+  sched_must(policy_wire_is_newer(2L, "a", 1L, "f") && !policy_wire_is_newer(1L, "f", 2L, "a"), "epoch first")
+  sched_must(policy_wire_is_newer(1L, "b", 1L, "a") && !policy_wire_is_newer(1L, "a", 1L, "b"), "then the hash")
+  sched_must(!policy_wire_is_newer(1L, "a", 1L, "a"), "the same is not newer")
+}
+
+test "a policy record's canonical bytes are bounded at 196608" {
+  let pad = fn(n : Int) -> String {
+    let sb = StringBuilder::new()
+    let mut i = 0
+    while i < n {
+      sb.write_string("x")
+      i = i + 1
+    }
+    sb.to_string()
+  }
+  let make = fn(n : Int) -> String { "{\"version\":1,\"pools\":[{\"name\":\"p\",\"members\":[\"" + pad(n) + "\"]}]}" }
+  let base = match canonical_policy_json(parse(make(0))) {
+    Ok((t, _)) => t.length()
+    Err(_) => panic("refused")
+  }
+  let at = policy_canonical_most - base
+  let (t1, h1) = match canonical_policy_json(parse(make(at))) {
+    Ok(c) => c
+    Err(_) => panic("refused")
+  }
+  sched_must(t1.length() == policy_canonical_most, "exactly at the bound")
+  sched_must(validate_policy_wire(wire("1", h1, make(at))) is Ok(Some(_)), "at the bound: taken")
+  let (_, h2) = match canonical_policy_json(parse(make(at + 1))) {
+    Ok(c) => c
+    Err(_) => panic("refused")
+  }
+  match validate_policy_wire(wire("1", h2, make(at + 1))) {
+    Err(e) => sched_must(e.contains("larger than 196608"), e)
+    Ok(_) => panic("one byte over taken")
+  }
+}
+
+test "label and share selectors fail closed" {
+  let labels = parse("{\"pool\":\"gpu\",\"tier\":\"reserved\"}")
+  let holds = [
+    "{}",
+    "{\"matchLabels\":{\"pool\":\"gpu\"}}",
+    "{\"matchExpressions\":[{\"key\":\"tier\",\"operator\":\"In\",\"values\":[\"spare\",\"reserved\"]}]}",
+    "{\"matchExpressions\":[{\"key\":\"zone\",\"operator\":\"NotIn\",\"values\":[\"a\"]},{\"key\":\"zone\",\"operator\":\"DoesNotExist\"}]}",
+    "{\"matchExpressions\":[{\"key\":\"pool\",\"operator\":\"Exists\"}]}",
+  ]
+  let fails = [
+    "[]",
+    "{\"matchLabels\":{\"pool\":\"cpu\"}}",
+    "{\"matchLabels\":{\"pool\":1}}",
+    "{\"matchLabels\":[]}",
+    "{\"matchExpressions\":[{\"key\":\"tier\",\"operator\":\"NotIn\",\"values\":[\"reserved\"]}]}",
+    "{\"matchExpressions\":[{\"key\":\"tier\",\"operator\":\"In\",\"values\":[]}]}",
+    "{\"matchExpressions\":[{\"key\":\"tier\",\"operator\":\"In\",\"values\":[1]}]}",
+    "{\"matchExpressions\":[{\"key\":\"tier\",\"operator\":\"Near\",\"values\":[\"reserved\"]}]}",
+    "{\"matchExpressions\":[{\"operator\":\"Exists\"}]}",
+    "{\"matchExpressions\":{}}",
+  ]
+  let mut i = 0
+  while i < holds.length() {
+    sched_must(label_selector_matches(parse(holds[i]), labels), "holds: " + holds[i])
+    i = i + 1
+  }
+  i = 0
+  while i < fails.length() {
+    sched_must(!label_selector_matches(parse(fails[i]), labels), "fails: " + fails[i])
+    i = i + 1
+  }
+  sched_must(!matches_share_selector_json(parse("{\"selector\":{}}"), labels, "edge"), "an empty selector lends to none")
+  sched_must(!matches_share_selector_json(parse("{\"all\":true}"), labels, "edge"), "no selector lends to none")
+  sched_must(!matches_share_selector_json(parse("{\"selector\":\"auto\"}"), labels, "edge"), "a selector not an object")
+  sched_must(matches_share_selector_json(parse("{\"selector\":{},\"egressGroup\":\"edge\"}"), labels, "edge"), "egress alone")
+  sched_must(matches_share_selector_json(parse("{\"selector\":{\"egressGroup\":\"edge\"}}"), labels, "edge"), "egress inside")
+  sched_must(!matches_share_selector_json(parse("{\"selector\":{},\"egressGroup\":\"edge\"}"), labels, "global"), "egress differs")
+  sched_must(!matches_share_selector_json(parse("{\"selector\":{},\"egressGroup\":\"\"}"), labels, ""), "an empty egress")
+  sched_must(matches_share_selector_json(parse("{\"matchLabels\":{\"pool\":\"gpu\"}}"), labels, ""), "given directly")
+  // (as `share_selector_of` gives it back, it reads the same)
+  let n = share_selector_of(parse("{\"selector\":{\"matchLabels\":{\"pool\":\"gpu\"}},\"egressGroup\":\"edge\"}"))
+  sched_must(matches_share_selector_json(n, labels, "edge") && !matches_share_selector_json(n, labels, "x"), "normalized")
+}
+
+test "an account policy's share selector replaces the account's" {
+  let pol = parse(
+    "{\"version\":1,\"pools\":[{\"name\":\"gpu\",\"labels\":{\"pool\":\"gpu\"}}],\"rules\":[{\"id\":\"r\",\"tiers\":[{\"name\":\"t\",\"pool\":\"gpu\"}]}],\"accountPolicies\":[{\"profileId\":\"lent\",\"shareScope\":{\"matchLabels\":{\"pool\":\"gpu\"}}}]}",
+  )
+  let world = parse(
+    "{\"targets\":[{\"id\":\"gpu-1\",\"labels\":{\"pool\":\"gpu\"}}],\"accounts\":[{\"id\":\"lent\",\"hostStationId\":\"node-a\",\"shareScope\":{\"selector\":{\"matchLabels\":{\"pool\":\"cpu\"}}}}]}",
+  )
+  let input = form::Json::Obj([("policy", pol), ("world", world), ("request", parse("{\"kind\":\"chat_placement\"}"))])
+  let out = decide_json(input)
+  sched_must(path_str(out, "decision.selected.accountId") == "lent", form::json_stringify(out))
+  let constrained = with_fields(input, [
+    ("policy", parse(
+      "{\"version\":1,\"pools\":[{\"name\":\"gpu\",\"labels\":{\"pool\":\"gpu\"}}],\"rules\":[{\"id\":\"r\",\"tiers\":[{\"name\":\"t\",\"pool\":\"gpu\",\"constraints\":[\"account.shareScope.selector.matchLabels.pool == \\\"gpu\\\"\"]}]}],\"accountPolicies\":[{\"profileId\":\"lent\",\"shareScope\":{\"matchLabels\":{\"pool\":\"gpu\"}}}]}",
+    )),
+  ])
+  sched_must(path_str(decide_json(constrained), "decision.action") == "admit_now", "CEL reads the selector in force")
+}
