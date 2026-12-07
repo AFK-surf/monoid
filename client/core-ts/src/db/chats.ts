@@ -719,6 +719,11 @@ export class ChatsStore {
     return this.chatFound(CHAT_READS.thread, { station, thread })[0]?.record;
   }
 
+  /// The sidebar rows of an external connect's thread (before it has a still.fail chat thread).
+  chatsOfOriginThread(station: string, thread: number): J[] {
+    return this.chatFound(CHAT_READS.originThread, { station, thread }).map((r) => r.record);
+  }
+
   /// The sidebar rows a thread's or an agent's session's changes touch: the thread's chat's; the rows the session is
   /// among the agents of (its own, and the chats it takes part in).
   chatsOf(station: string, of: { thread: number } | { session: string }): J[] {
@@ -1240,9 +1245,10 @@ export class ChatsStore {
           const picked = new Set<string>();
           for (const id of diff.ids) if (!touched.has(id)) picked.add(id);
           if (diff.threads.size > 0) {
+            const threadList = JSON.stringify([...diff.threads]);
             for (const r of this.#env.sql.all(
-              "SELECT c.id FROM json_each(?) AS k CROSS JOIN chat AS c WHERE c.station = ? AND c.archived = 0 AND c.thread = k.value",
-              [JSON.stringify([...diff.threads]), station],
+              "SELECT c.id FROM json_each(?) AS k CROSS JOIN chat AS c WHERE c.station = ? AND c.archived = 0 AND c.thread = k.value UNION SELECT c.id FROM json_each(?) AS k CROSS JOIN chat AS c INDEXED BY chat_origin_thread WHERE c.station = ? AND c.archived = 0 AND c.thread IS NULL AND c.origin_thread = k.value",
+              [threadList, station, threadList, station],
             )) {
               const id = String(r[0]);
               if (!touched.has(id)) picked.add(id);

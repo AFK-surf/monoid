@@ -2423,6 +2423,11 @@ export class Data {
     return this.of(station)?.chatOfThread(station, thread);
   }
 
+  chatsOfOriginThread(station: string, thread: number): unknown[] {
+    if (!Number.isInteger(thread)) return [];
+    return this.of(station)?.chatsOfOriginThread(station, thread) ?? [];
+  }
+
   /// The sidebar rows a thread's or a session's changes touch (account.ts `chatsOf`), for what the station's stream tells.
   chatsOf(station: string, of: { thread: number } | { session: string }): unknown[] {
     return this.of(station)?.chatsOf(station, of) ?? [];

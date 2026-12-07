@@ -291,6 +291,7 @@ fn work_key(work : ReadIndexWork) -> String {
     SessionChat(s) => KEY_CHAT_PREFIX + s
     LatestThread(s) => KEY_LATEST_THREAD_PREFIX + s
     SessionDir => KEY_SESSION_DIR
+    ProcessJobs => KEY_PROCESS_JOBS
     JobEnds => KEY_JOB_ENDS
     JobEndedTime => KEY_JOB_ENDED_TIME
     WorkspaceActivity => KEY_WORKSPACE_ACTIVITY

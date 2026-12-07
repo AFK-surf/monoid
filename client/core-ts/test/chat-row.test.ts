@@ -8,6 +8,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { conform } from "../src/conform.ts";
+import { reprojectChatRow, rowFor, sidecarOf } from "../src/chat-row.ts";
 import { holdLanguage } from "../src/i18n.ts";
 import type { Topic } from "../src/protocol.ts";
 import { work, workSince } from "../src/work.ts";
@@ -248,3 +249,38 @@ test("a_lists_row_is_made_as_what_it_holds_its_records_values_shared_none_cloned
 /// its viewer, chat-stage.ts `stage`: 待处理's card, the watch and the run, 2026-11-16; 242 since one ended that the viewer
 /// may put away with 归档已读 says so, `archiveRead`, 2026-11-17).
 const LEAVES = 242;
+
+test("external_connect_row_without_chat_thread_projects_hidden_from_origin_thread", async () => {
+  const shared = {
+    id: "wx:user1:t1",
+    session: "wx:user1:t1",
+    thread: null,
+    title: "微信会话",
+    agents: [agent("wx:user1:t1")],
+    last: null,
+    lastActiveAt: 1_000,
+    connect: "c3",
+    origin: { thread: 27, surface: "weixin:c3", channel: "user1@im.wechat", channelName: "微信好友", threadTs: "t1", teamName: null },
+    mineOf: [],
+    said: { n: 0, authorKind: "agent", author: "", other: 0 },
+    answeredBy: [],
+  };
+  const ownVisible = { mine: () => false, reads: new Map(), dismissed: new Set<string>(), kept: new Set<number>(), hidden: new Set<number>(), muted: new Set<number>(), pins: new Map<string, number>() };
+  const ownHidden = { ...ownVisible, hidden: new Set([27]) };
+  const visibleRow = rowFor(shared, ownVisible);
+  assert.equal(visibleRow.hidden, false);
+  const hiddenRow = rowFor(shared, ownHidden);
+  assert.equal(hiddenRow.hidden, true);
+  const reprojected = reprojectChatRow(visibleRow, sidecarOf(shared, "d1"), ownHidden, { untitled: "未命名", directMessage: "私聊", quotedOnly: "引用", admin: "管理员" });
+  assert.equal(reprojected.hidden, true);
+
+  const { t, u } = await listed();
+  const now = t.host.nowMs();
+  t.set(rows("ws/a"), [...chatsOf(now), visibleRow]);
+  await t.read(u, 1);
+  const wx = (items(u.value) as J[]).find((r) => r.id === "wx:user1:t1");
+  assert.equal(wx.thread, undefined);
+  assert.equal(wx.originThread, 27);
+  assert.equal(wx.hidden, false);
+});
+

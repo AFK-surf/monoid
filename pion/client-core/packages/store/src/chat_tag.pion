@@ -19,6 +19,7 @@ pub fn chat_columns(j : String) -> Array[(String, String)] {
       "    WHEN json_type(" + j + ", '$.archived.at') IN ('integer', 'real') THEN json_extract(" + j + ", '$.archived.at') END)",
     ),
     ("project", "(CASE json_type(" + j + ", '$.project') WHEN 'text' THEN json_extract(" + j + ", '$.project') END)"),
+    ("origin_thread", "(CASE WHEN json_type(" + j + ", '$.origin.thread') IN ('integer', 'real') THEN json_extract(" + j + ", '$.origin.thread') END)"),
   ]
 }
 
@@ -174,6 +175,7 @@ pub fn sql_chat_tag_ddl() -> String {
   "CREATE INDEX IF NOT EXISTS chat_session ON chat (station, session, archived, id, ord, title, thread, mine, archived_mark);\n" +
   "CREATE INDEX IF NOT EXISTS chat_named_id ON chat (station, archived, id, ord, title, thread, mine, archived_mark);\n" +
   "CREATE INDEX IF NOT EXISTS chat_thread ON chat (station, thread, archived, ord, id) WHERE thread IS NOT NULL;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_origin_thread ON chat (station, origin_thread, archived, ord, id, thread) WHERE thread IS NULL AND origin_thread IS NOT NULL;\n" +
   "CREATE TABLE IF NOT EXISTS chat_agent (station TEXT NOT NULL, session TEXT NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, PRIMARY KEY (station, session, archived, id)) WITHOUT ROWID;\n" +
   "CREATE INDEX IF NOT EXISTS chat_agent_row ON chat_agent (station, archived, id);\n" +
   "CREATE TABLE IF NOT EXISTS chat_tag (\n" +
@@ -191,7 +193,7 @@ pub fn sql_chat_tag_ddl() -> String {
 
 /// The rows not derived by the TypeScript core (schema.ts `ensureChatColumns` `unmade`).
 pub fn sql_chat_unmade() -> String {
-  "made IS NULL OR made NOT IN (3, -3)"
+  "made IS NULL OR made NOT IN (4, -4)"
 }
 
 /// Derive `chat_columns` of every row not derived yet (once, as the columns are added).
@@ -218,7 +220,7 @@ pub fn sql_chat_agent_refill() -> String {
 }
 
 fn chat_indexes_checked() -> Array[String] {
-  ["chat_unread","chat_watched","chat_hidden","chat_tag_unread","chat_listed","chat_archive","chat_station_archive","chat_archived_at","chat_unmade","chat_named_id","chat_session","chat_thread"]
+  ["chat_unread","chat_watched","chat_hidden","chat_tag_unread","chat_listed","chat_archive","chat_station_archive","chat_archived_at","chat_unmade","chat_named_id","chat_session","chat_thread","chat_origin_thread"]
 }
 
 /// The indexes of a schema from before that `client/core-ts` drops (schema.ts `ensureChatColumns`' `legacyIndexes`, but
@@ -510,7 +512,7 @@ fn derive_chat_rows(b : sql::Burst) -> sql::SqlResult[Int] {
       }
       let state = match row_state(agents) { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
       let watched = base_codec::json_int(if has_active_watch(agents) { 1 } else { 0 })
-      match b.run("UPDATE chat SET state = ?, watched = ?, made = 3 WHERE rowid = ?", params=[state, watched, row[0]]) {
+      match b.run("UPDATE chat SET state = ?, watched = ?, made = 4 WHERE rowid = ?", params=[state, watched, row[0]]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }

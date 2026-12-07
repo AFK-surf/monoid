@@ -300,6 +300,15 @@ fn suite_accounts_kimi_live(w : World) -> Unit {
     rig_assert(w5_json_str(r2, "state") == "login", "revoked kimi refresh returns state=login, got " + base_codec::json_stringify(r2))
     rig_assert(refresh_calls.load() == 2, "expected 2 kimi refresh calls")
 
+    // 4. profiles-service parity: unmatched runtime-less subscription calls top-level check_quota_full -> state:"unsupported" (never codex).
+    let orphan_sub = base_codec::json_obj([
+      ("id", base_codec::json_str("orphan")),
+      ("home", base_codec::json_str("homes/orphan")),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+    ])
+    let q_orphan = host_sessions::check_quota_full(w, check_stop, dir, orphan_sub)
+    rig_assert(w5_json_str(q_orphan, "state") == "unsupported", "runtime-less subscription quota must be unsupported: " + base_codec::json_stringify(q_orphan))
+
     host_runtime::cancel(http_stop)
     pub_box.stop()
   })

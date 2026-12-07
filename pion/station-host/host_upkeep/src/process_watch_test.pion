@@ -200,3 +200,75 @@ test "parity(resources-watch): followed stream keeps looking past WANTED_MS and 
   let _ = ch
   h.stop()
 }
+
+test "parity(process-jobs-index): load_running_jobs_with bypasses small queues, answers immediately, signals >32, and stops after ready" {
+  let st = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  let add_job = fn(i : Int, pgid : Option[Int]) -> Unit {
+    let id = "j" + i.to_string()
+    let pg = match pgid { Some(p) => base_codec::json_int(p); None => base_codec::json_null() }
+    let _ = db.run("INSERT INTO jobs(id, token, session_key, state, pgid, name, command, cwd, port, started_at, log) VALUES(?1, ?1, 's1', 'running', ?2, 'job', '', '', NULL, ?3, '')", [base_codec::json_str(id), pg, base_codec::json_int(i)])
+  }
+  // 1) Small queue (<= 32 running jobs): returns immediate answer and does NOT trigger backfill or install process_job_meta.
+  add_job(1, Some(101))
+  let h = ProcessWatchHandle::new(8)
+  let mut triggered = 0
+  let (small_jobs, _) = match load_running_jobs_with(db, fn() -> Unit { triggered += 1; h.signal_need_process_jobs() }) {
+    Ok(v) => v
+    Err(e) => panic(e.message)
+  }
+  debug_assert(small_jobs.length() == 1 && small_jobs[0].1 == 101, "small queue immediate answer")
+  debug_assert(triggered == 0, "small queue <= 32 must NOT trigger process_jobs backfill")
+  debug_assert(!db.has_schema("table", "process_job_meta").unwrap_or(true), "small queue must not install process_job_meta")
+
+  // 2) Large queue (> 32 running jobs): returns immediate answer AND signals need_process_jobs on demand.
+  for i in 2..=40 { add_job(i, None) }
+  let (large_jobs, _) = match load_running_jobs_with(db, fn() -> Unit { triggered += 1; h.signal_need_process_jobs() }) {
+    Ok(v) => v
+    Err(e) => panic(e.message)
+  }
+  debug_assert(large_jobs.length() == 1 && large_jobs[0].1 == 101, "large queue immediate answer before backfill")
+  debug_assert(triggered == 1, "large queue > 32 triggers on_need_process_jobs once")
+  debug_assert(h.next_need_process_jobs(), "signalled need_process_jobs channel")
+
+  // 3) Once process_jobs backfill completes, subsequent checks answer from index and do NOT re-signal.
+  debug_assert(builders_legacy::process_jobs_install(db).is_ok(), "install process_jobs")
+  let mut steps = 0
+  while steps < 50 {
+    steps += 1
+    match builders_legacy::process_jobs_step(db, limit=16) {
+      Ok(true) => break
+      Ok(false) => ()
+      Err(_) => panic("process_jobs_step failed")
+    }
+  }
+  let (ready_jobs, _) = match load_running_jobs_with(db, fn() -> Unit { triggered += 1 }) {
+    Ok(v) => v
+    Err(e) => panic(e.message)
+  }
+  debug_assert(ready_jobs.length() == 1 && ready_jobs[0].1 == 101, "post-backfill answer matches")
+  debug_assert(triggered == 1, "no re-signal once process_job_meta is ready")
+
+  // 4) Fail-open fallback: incompatible process_job_meta version (99) or missing meta row still returns running jobs
+  //    from fallback scan (even when process_job_rows is empty/stale) without dropping them or re-signaling backfill.
+  let _ = db.run("DELETE FROM process_job_rows", [])
+  let _ = db.run("UPDATE process_job_meta SET version = 99 WHERE id = 1", [])
+  let (incompat_jobs, _) = match load_running_jobs_with(db, fn() -> Unit { triggered += 1 }) {
+    Ok(v) => v
+    Err(e) => panic("incompatible process_job_meta must fail open: " + e.message)
+  }
+  debug_assert(incompat_jobs.length() == 1 && incompat_jobs[0].1 == 101, "incompatible version fail-open returns j1 from fallback scan")
+  debug_assert(triggered == 1, "incompatible version must not spin backfill")
+
+  let _ = db.run("DELETE FROM process_job_meta", [])
+  let (empty_meta_jobs, _) = match load_running_jobs_with(db, fn() -> Unit { triggered += 1 }) {
+    Ok(v) => v
+    Err(e) => panic("missing process_job_meta row must fail open: " + e.message)
+  }
+  debug_assert(empty_meta_jobs.length() == 1 && empty_meta_jobs[0].1 == 101, "missing meta row fail-open returns j1 from fallback scan")
+  debug_assert(triggered == 1, "missing meta row must not spin backfill")
+
+  h.stop()
+  debug_assert(!h.next_need_process_jobs(), "closed need_pj channel returns false after stop")
+  db.close()
+}

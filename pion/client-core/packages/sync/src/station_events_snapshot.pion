@@ -512,15 +512,10 @@ fn StationEvents::write_chat_listing_in_burst(
       sql::SqlResult::Ok(put) => {
         self.note_chat_put(put)
         if put.changed { changed_chats.push(put.id) }
-        match j_opt_str(item, "clientKey") {
-          Some(ck) => {
-            let cb = self.on_chat_client_key
-            match cb(b, put.id, ck) {
-              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(_) => ()
-            }
-          }
-          None => ()
+        let cb = self.on_chat_client_key
+        match cb(b, put.id, j_opt_str(item, "clientKey").unwrap_or("")) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
         }
       }
     }
@@ -934,15 +929,10 @@ fn StationEvents::apply_shared_delta_in_burst(
               self.woke.shared_delta_written += 1
               affected.push(cid)
             }
-            match j_opt_str(newer, "clientKey") {
-              Some(ck) => {
-                let cb = self.on_chat_client_key
-                match cb(b, put.id, ck) {
-                  sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-                  sql::SqlResult::Ok(_) => ()
-                }
-              }
-              None => ()
+            let cb = self.on_chat_client_key
+            match cb(b, put.id, j_opt_str(newer, "clientKey").unwrap_or("")) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(_) => ()
             }
             count += 1
           }
@@ -961,15 +951,10 @@ fn StationEvents::apply_shared_delta_in_burst(
           self.woke.shared_delta_written += 1
           affected.push(cid)
         }
-        match j_opt_str(row, "clientKey") {
-          Some(ck) => {
-            let cb = self.on_chat_client_key
-            match cb(b, put.id, ck) {
-              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(_) => ()
-            }
-          }
-          None => ()
+        let cb = self.on_chat_client_key
+        match cb(b, put.id, j_opt_str(row, "clientKey").unwrap_or("")) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
         }
         count += 1
       }
@@ -991,15 +976,10 @@ fn StationEvents::apply_shared_delta_in_burst(
               self.woke.shared_delta_written += 1
               affected.push(id)
             }
-            match j_opt_str(row, "clientKey") {
-              Some(ck) => {
-                let cb = self.on_chat_client_key
-                match cb(b, put.id, ck) {
-                  sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-                  sql::SqlResult::Ok(_) => ()
-                }
-              }
-              None => ()
+            let cb = self.on_chat_client_key
+            match cb(b, put.id, j_opt_str(row, "clientKey").unwrap_or("")) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(_) => ()
             }
             count += 1
           }
