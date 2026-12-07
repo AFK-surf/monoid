@@ -378,18 +378,28 @@ pub fn RemoteCtx::task_k(
           bind_k(rnex, k, fn(_) {
             self.there_k(sess_file, fn(tex : effect::Exit[Bool]) -> Unit {
               bind_k(tex, k, fn(present) {
-                let after_mirrors = fn(mirrors : Array[MirrorUse]) -> Unit {
+                let after_mirrors = fn(mirrors : Array[MirrorUse], now : Double) -> Unit {
                   let syncing_now : Map[String, Bool] = Map::new()
                   for_each_k(
                     mirrors,
                     fn(_i : Int, m : MirrorUse, mk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                      self.there_k(self.rjoin([room, "sync", m.name]), fn(sex : effect::Exit[Bool]) -> Unit {
+                      let sdir = self.rjoin([room, "sync", m.name])
+                      self.there_k(sdir, fn(sex : effect::Exit[Bool]) -> Unit {
                         match sex {
                           effect::Exit::Failed(e) => mk(effect::Exit::Failed(e))
                           effect::Exit::Interrupted => mk(effect::Exit::Interrupted)
                           effect::Exit::Succeeded(true) => {
-                            syncing_now.set(m.name, true)
-                            mk(effect::Exit::Succeeded(()))
+                            self.syncing_recently_k(sdir, now, fn(rce : effect::Exit[Bool]) -> Unit {
+                              match rce {
+                                effect::Exit::Failed(e) => mk(effect::Exit::Failed(e))
+                                effect::Exit::Interrupted => mk(effect::Exit::Interrupted)
+                                effect::Exit::Succeeded(true) => {
+                                  syncing_now.set(m.name, true)
+                                  mk(effect::Exit::Succeeded(()))
+                                }
+                                effect::Exit::Succeeded(false) => mk(effect::Exit::Succeeded(()))
+                              }
+                            })
                           }
                           effect::Exit::Succeeded(false) => mk(effect::Exit::Succeeded(()))
                         }
@@ -486,12 +496,12 @@ pub fn RemoteCtx::task_k(
                   self.remote_now_k(fn(nex : effect::Exit[Double]) -> Unit {
                     bind_k(nex, k, fn(now) {
                       self.mirrors_of_k(workspace, room_peer, session, now, true, fn(mex : effect::Exit[Array[MirrorUse]]) -> Unit {
-                        bind_k(mex, k, fn(ms) { after_mirrors(ms) })
+                        bind_k(mex, k, fn(ms) { after_mirrors(ms, now) })
                       })
                     })
                   })
                 } else {
-                  after_mirrors([])
+                  after_mirrors([], 0.0)
                 }
               })
             })
@@ -828,7 +838,30 @@ fn RemoteCtx::task_existing_k(
           if bad {
             ok(effect::Exit::Failed(refusal("this sync is over or another one began; start again")))
           } else {
-            verify_sync_slot_owner_k(fn(vex) { bind_k(vex, ok, fn(_) { ok(effect::Exit::Succeeded(state)) }) })
+            verify_sync_slot_owner_k(fn(vex) {
+              bind_k(vex, ok, fn(_) {
+                self.remote_now_k(fn(nex) {
+                  match nex {
+                    effect::Exit::Interrupted => ok(effect::Exit::Interrupted)
+                    effect::Exit::Failed(_) => ok(effect::Exit::Succeeded(state))
+                    effect::Exit::Succeeded(now) => {
+                      let upd = (as_i64(sessions_core::field_of(state, "updatedAt"))).unwrap_or(0.0)
+                      if upd <= 0.0 || now - upd >= SYNC_TOUCH_MS {
+                        let next_st = with_field(state, "updatedAt", sessions_core::jnum(now))
+                        self.write_json_k(self.rjoin([syncing, "state.json"]), next_st, fn(wex) {
+                          match wex {
+                            effect::Exit::Interrupted => ok(effect::Exit::Interrupted)
+                            _ => ok(effect::Exit::Succeeded(next_st))
+                          }
+                        })
+                      } else {
+                        ok(effect::Exit::Succeeded(state))
+                      }
+                    }
+                  }
+                })
+              })
+            })
           }
         }
       }
@@ -1133,6 +1166,7 @@ fn RemoteCtx::task_existing_k(
                                                 ("key", sessions_core::jstr(key)),
                                                 ("version", sessions_core::jnum(version)),
                                                 ("handoff", sessions_core::jbool(handoff)),
+                                                ("updatedAt", sessions_core::jnum(now)),
                                               ])
                                               self.write_json_k(self.rjoin([syncing, "state.json"]), st_json, fn(wex) {
                                                 bind_k(wex, k, fn(_) {
@@ -1416,6 +1450,32 @@ fn RemoteCtx::task_existing_k(
     return
   }
 
+  if method == "sync.abort" {
+    let req_id = sessions_core::text_of(request, "id")
+    self.read_json_k(self.rjoin([syncing, "state.json"]), fn(sex : effect::Exit[base_codec::Json]) -> Unit {
+      match sex {
+        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+        effect::Exit::Failed(_) => k(effect::Exit::Succeeded(base_codec::json_obj([("key", sessions_core::jstr(key)), ("aborted", sessions_core::jbool(false))])))
+        effect::Exit::Succeeded(state) => {
+          let matches = match state {
+            base_codec::Json::Null => false
+            _ => sessions_core::text_of(state, "key") == key && (req_id == "" || sessions_core::text_of(state, "id") == req_id)
+          }
+          if !matches {
+            k(effect::Exit::Succeeded(base_codec::json_obj([("key", sessions_core::jstr(key)), ("aborted", sessions_core::jbool(false))])))
+            return
+          }
+          self.remove_k(syncing, true, fn(rem) {
+            bind_k(rem, k, fn(_) {
+              k(effect::Exit::Succeeded(base_codec::json_obj([("key", sessions_core::jstr(key)), ("aborted", sessions_core::jbool(true))])))
+            })
+          })
+        }
+      }
+    })
+    return
+  }
+
   if method == "sync.changes" {
     let not_done = match job {
       base_codec::Json::Null => true
@@ -1578,7 +1638,28 @@ fn RemoteCtx::task_existing_k(
   if method == "task.stop" {
     match job {
       base_codec::Json::Null => {
-        k(effect::Exit::Failed(refusal("task has not started")))
+        match mirror {
+          Some(_) => {
+            self.read_json_k(self.rjoin([syncing, "state.json"]), fn(sex : effect::Exit[base_codec::Json]) -> Unit {
+              match sex {
+                effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+                effect::Exit::Succeeded(state) if sessions_core::text_of(state, "key") == key => {
+                  self.remove_k(syncing, true, fn(rem) {
+                    bind_k(rem, k, fn(_) {
+                      k(effect::Exit::Succeeded(base_codec::json_obj([
+                        ("key", sessions_core::jstr(key)),
+                        ("job", base_codec::json_null()),
+                        ("syncAborted", sessions_core::jbool(true)),
+                      ])))
+                    })
+                  })
+                }
+                _ => k(effect::Exit::Failed(refusal("task has not started")))
+              }
+            })
+          }
+          None => k(effect::Exit::Failed(refusal("task has not started")))
+        }
         return
       }
       _ => ()
@@ -2265,35 +2346,48 @@ pub fn RemoteCtx::syncing_recently_k(
   now : Double,
   k : (effect::Exit[Bool]) -> Unit,
 ) -> Unit {
-  let mut latest = 0.0
-  self.readdir_names_k(dir, fn(rex : effect::Exit[Array[String]]) -> Unit {
-    bind_k(rex, k, fn(names) {
-      let paths : Array[String] = [dir]
-      for i in 0..<names.length() {
-        paths.push(self.rjoin([dir, names[i]]))
+  self.read_json_k(self.rjoin([dir, "state.json"]), fn(stex : effect::Exit[base_codec::Json]) -> Unit {
+    match stex {
+      effect::Exit::Interrupted => { k(effect::Exit::Interrupted); return }
+      effect::Exit::Succeeded(st) => {
+        let upd = (as_i64(sessions_core::field_of(st, "updatedAt"))).unwrap_or(0.0)
+        if upd > 0.0 {
+          k(effect::Exit::Succeeded(now - upd < SYNC_LEASE_MS))
+          return
+        }
       }
-      for_each_k(
-        paths,
-        fn(_i : Int, p : String, pk : (effect::Exit[Unit]) -> Unit) -> Unit {
-          self.fs_k("fs.lstat", [("path", sessions_core::jstr(p))], None, fn(lex : effect::Exit[base_codec::Json]) -> Unit {
-            match lex {
-              effect::Exit::Failed(e) => pk(effect::Exit::Failed(e))
-              effect::Exit::Interrupted => pk(effect::Exit::Interrupted)
-              effect::Exit::Succeeded(base_codec::Json::Null) => pk(effect::Exit::Succeeded(()))
-              effect::Exit::Succeeded(st) => {
-                let at = match sessions_core::num_of(sessions_core::jget(st, "mtimeMs")) { Some(n) => n; None => 0.0 }
-                if at > latest {
-                  latest = at
+      effect::Exit::Failed(_) => ()
+    }
+    let mut latest = 0.0
+    self.readdir_names_k(dir, fn(rex : effect::Exit[Array[String]]) -> Unit {
+      bind_k(rex, k, fn(names) {
+        let paths : Array[String] = [dir]
+        for i in 0..<names.length() {
+          paths.push(self.rjoin([dir, names[i]]))
+        }
+        for_each_k(
+          paths,
+          fn(_i : Int, p : String, pk : (effect::Exit[Unit]) -> Unit) -> Unit {
+            self.fs_k("fs.lstat", [("path", sessions_core::jstr(p))], None, fn(lex : effect::Exit[base_codec::Json]) -> Unit {
+              match lex {
+                effect::Exit::Failed(e) => pk(effect::Exit::Failed(e))
+                effect::Exit::Interrupted => pk(effect::Exit::Interrupted)
+                effect::Exit::Succeeded(base_codec::Json::Null) => pk(effect::Exit::Succeeded(()))
+                effect::Exit::Succeeded(st) => {
+                  let at = match sessions_core::num_of(sessions_core::jget(st, "mtimeMs")) { Some(n) => n; None => 0.0 }
+                  if at > latest {
+                    latest = at
+                  }
+                  pk(effect::Exit::Succeeded(()))
                 }
-                pk(effect::Exit::Succeeded(()))
               }
-            }
-          })
-        },
-        fn(fex : effect::Exit[Unit]) -> Unit {
-          bind_k(fex, k, fn(_) { k(effect::Exit::Succeeded(now - latest < MIRROR_RECENT_MS)) })
-        },
-      )
+            })
+          },
+          fn(fex : effect::Exit[Unit]) -> Unit {
+            bind_k(fex, k, fn(_) { k(effect::Exit::Succeeded(latest > 0.0 && now - latest < SYNC_LEASE_MS)) })
+          },
+        )
+      })
     })
   })
 }

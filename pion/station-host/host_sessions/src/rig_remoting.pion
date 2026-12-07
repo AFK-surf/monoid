@@ -31,7 +31,7 @@ pub fn is_rig_ungated_method(method : String) -> Bool {
   method == "describe" || method == "task.get" || method == "task.gets" ||
   method == "task.log" || method == "task.list" || method == "task.stop" ||
   method == "task.files" || method == "task.collected" || method == "task.mirrors" ||
-  method == "task.clean" || method == "file.get" || method == "sync.changes" ||
+  method == "task.clean" || method == "file.get" || method == "sync.abort" || method == "sync.changes" ||
   method == "session.close" || method == "session.size" || method == "vault.capabilities" ||
   method == "vault.revoke"
 }

@@ -435,7 +435,7 @@ fn Plane::hub_peer_result(self : Plane, frame : base_codec::Json, kind : String,
   let code = hub_text(frame, "code")
   let why = station_common::json_str_field(frame, "error").unwrap_or(code)
   if ask.telling { ask.answer.tell(Err(why)); return }
-  match station_mesh::hub_failure_route(code, hub_text(ask.request, "method"), ask.fallback) {
+  match station_mesh::hub_failure_route(code, hub_text(ask.request, "method"), ask.fallback, why=why) {
     Iroh => self.hub_fallback(ask, now, secs, why, false)
     IrohThenTell => self.hub_fallback(ask, now, secs, why, true)
     Tell => self.hub_peer_tell(ask, now)
@@ -593,7 +593,16 @@ fn Plane::hub_peer_reply(self : Plane, work : HubPeerWork, result : Result[PeerA
       Err(why) => Err((why, true))
     }
   }
-  self.hub_send_text(station_mesh::hub_reply(work.id, r))
+  let reply_frame = station_mesh::hub_reply(work.id, r)
+  match station_mesh::hub_encode(reply_frame) {
+    Ok(text) => { let _ = self.hub_enqueue(HubText(text), text.length()) }
+    Err((bytes, most)) => {
+      // Never drop an oversized reply silently (which would hang the caller until timeout):
+      // report the exact size error so callers with fallback retry over direct iroh (matches hub-client.ts).
+      let err_msg = "a reply of " + bytes.to_string() + " bytes is past the hub's " + most.to_string()
+      self.hub_send_text(station_mesh::hub_reply(work.id, Err((err_msg, false))))
+    }
+  }
 }
 
 fn Plane::hub_ack(self : Plane, seq : Option[Int64]) -> Unit {

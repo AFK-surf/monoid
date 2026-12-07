@@ -136,6 +136,23 @@ test "requests go by the hub, iroh or the mirror as hub-transport.ts sends them"
   check(failure(hub_failure_route("sleeping", "session.message", true)) == "tell", "tell to the mailbox")
   check(failure(hub_failure_route("sleeping", "session.read", true)) == "nolink", "ask to one asleep")
   check(failure(hub_failure_route("too_large", "session.read", false)) == "nolink", "too large, no fallback")
+  check(
+    hub_is_reply_too_large("a reply of 524308 bytes is past the hub's 262144"),
+    "recognizes oversized reply message",
+  )
+  check(!hub_is_reply_too_large("some other peer failure"), "ordinary error is not oversized reply")
+  check(
+    failure(hub_failure_route("error", "sync.manifest", true, why="a reply of 524308 bytes is past the hub's 262144")) == "iroh",
+    "oversized reply error falls back to iroh when fallback is on",
+  )
+  check(
+    failure(hub_failure_route("error", "sync.manifest", false, why="a reply of 524308 bytes is past the hub's 262144")) == "nolink",
+    "oversized reply error becomes nolink when fallback is off",
+  )
+  check(
+    failure(hub_failure_route("error", "sync.manifest", true, why="unexpected error")) == "other",
+    "ordinary error stays other",
+  )
 }
 
 test "frames: checked as the hub sends them, refused past their caps" {

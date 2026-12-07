@@ -340,7 +340,7 @@ const ARCH = ({ arm64: "aarch64", x64: "x86_64", ia32: "x86", arm: "arm" } as Re
 /// (stopping in-flight tasks, fetching results, or cleaning up on session close).
 const REMOTE_SANDBOX_READ_OR_CLEANUP = new Set([
   "task.get", "task.gets", "task.log", "task.stop", "task.files", "task.collected",
-  "task.list", "task.mirrors", "task.clean", "sync.changes", "file.get", "session.close", "session.size",
+  "task.list", "task.mirrors", "task.clean", "sync.abort", "sync.changes", "file.get", "session.close", "session.size",
 ]);
 
 /// Refusal returned to callers attempting to prepare/start remote tasks, write mirrors, or upload
