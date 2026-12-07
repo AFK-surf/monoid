@@ -33,11 +33,14 @@ test "hub p2p reclaim: the device's identity is read of its base key alone, no e
   sm.retune(["https://r1.example"], [])
   let ids : Array[StationIdentity] = []
   for _ in 0..<2 {
-    sm.identity_k(fn(ex : effect::Exit[StationIdentity]) -> Unit {
-      match ex {
-        effect::Exit::Succeeded(id) => ids.push(id)
-        _ => ()
-      }
+    let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      sm.identity_k(fn(ex : effect::Exit[StationIdentity]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(id) => ids.push(id)
+          _ => ()
+        }
+        fk(effect::Exit::Succeeded(()))
+      })
     })
   }
   net.settle()
@@ -203,6 +206,81 @@ test "hub p2p reclaim: a web client's mesh (no pairing taken) pings an idle stat
   net.settle()
   let active = net.count("istream.write") - w1
   hp_must(idle * 3 <= active, "idle pinged far less: " + idle.to_string() + " vs " + active.to_string())
+  sm.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
+  net.settle()
+}
+
+test "hub p2p reclaim: identity_k stays on caller fiber across async continuation and async store.set_k" {
+  let net = sm_net()
+  let kept : Map[String, Bytes] = Map::new()
+  let set_gate : effect::Deferred[Unit] = effect::Deferred::new()
+  let store = mesh::Store::{
+    get_k: fn(key : String, k : (effect::Exit[Option[Bytes]]) -> Unit) -> Unit { k(effect::Exit::Succeeded(kept.get(key))) },
+    set_k: fn(key : String, v : Bytes, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      // Simulate an async secure-store write on first install before any device key exists.
+      set_gate.wait_k(fn(ex : effect::Exit[Unit]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(_) => {
+            kept.set(key, v)
+            k(effect::Exit::Succeeded(()))
+          }
+          effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+        }
+      })
+    },
+  }
+  let sm = StationMesh::new(net.sh, store)
+  let cont_gate : effect::Deferred[String] = effect::Deferred::new()
+  let resumed : Array[String] = []
+  let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sm.identity_k(fn(ex : effect::Exit[StationIdentity]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(id) => {
+          // Caller continuation suspends on an async op (like ws.send in SharedHubLink::exchange_k).
+          cont_gate.wait_k(fn(cex : effect::Exit[String]) -> Unit {
+            match cex {
+              effect::Exit::Succeeded(tag) => resumed.push(id.device_id + ":" + tag)
+              _ => ()
+            }
+            fk(effect::Exit::Succeeded(()))
+          })
+        }
+        _ => fk(effect::Exit::Succeeded(()))
+      }
+    })
+  })
+  net.settle()
+  hp_must(resumed.length() == 0, "waiting on async store.set_k")
+  let _ = set_gate.succeed(())
+  net.settle()
+  hp_must(kept.get(mesh::device_key).is_some(), "async store.set_k completed before seed fiber ended")
+  hp_must(resumed.length() == 0, "still parked on caller continuation's async deferred")
+  let _ = cont_gate.succeed("ws-sent")
+  net.settle()
+  hp_must(resumed.length() == 1 && resumed[0].ends_with(":ws-sent"), "caller continuation resumed after async wait")
+  // Second call hits the resolved keying Deferred synchronously; its async continuation must also resume.
+  let cont_gate2 : effect::Deferred[String] = effect::Deferred::new()
+  let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sm.identity_k(fn(ex : effect::Exit[StationIdentity]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(id) => {
+          cont_gate2.wait_k(fn(cex : effect::Exit[String]) -> Unit {
+            match cex {
+              effect::Exit::Succeeded(tag) => resumed.push(id.device_id + ":" + tag)
+              _ => ()
+            }
+            fk(effect::Exit::Succeeded(()))
+          })
+        }
+        _ => fk(effect::Exit::Succeeded(()))
+      }
+    })
+  })
+  net.settle()
+  let _ = cont_gate2.succeed("ws-sent-2")
+  net.settle()
+  hp_must(resumed.length() == 2 && resumed[1].ends_with(":ws-sent-2"), "cached identity_k continuation also resumed")
   sm.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
   net.settle()
 }

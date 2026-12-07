@@ -115,23 +115,26 @@ fn StationMesh::seed_k(self : StationMesh, k : (effect::Exit[Bytes]) -> Unit) ->
     }
   }
   let _ = sh.rt.fork_quiet_named("station-mesh key", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    let finish = fn(ex : effect::Exit[Bytes]) -> Unit {
+      done(ex)
+      fk(effect::Exit::Succeeded(()))
+    }
     (store.get_k)(mesh::device_key, fn(gex : effect::Exit[Option[Bytes]]) -> Unit {
       match gex {
-        effect::Exit::Succeeded(Some(b)) if b.length() == 32 => done(effect::Exit::Succeeded(b))
+        effect::Exit::Succeeded(Some(b)) if b.length() == 32 => finish(effect::Exit::Succeeded(b))
         effect::Exit::Succeeded(_) => {
           let drawn = sh.random(32)
           (store.set_k)(mesh::device_key, drawn, fn(sex : effect::Exit[Unit]) -> Unit {
             match sex {
-              effect::Exit::Succeeded(_) => done(effect::Exit::Succeeded(drawn))
-              effect::Exit::Failed(e) => done(effect::Exit::Failed(e))
-              effect::Exit::Interrupted => done(effect::Exit::Interrupted)
+              effect::Exit::Succeeded(_) => finish(effect::Exit::Succeeded(drawn))
+              effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+              effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
             }
           })
         }
-        effect::Exit::Failed(e) => done(effect::Exit::Failed(e))
-        effect::Exit::Interrupted => done(effect::Exit::Interrupted)
+        effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+        effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
       }
-      fk(effect::Exit::Succeeded(()))
     })
   })
   d.wait_k(k)
@@ -140,14 +143,10 @@ fn StationMesh::seed_k(self : StationMesh, k : (effect::Exit[Bytes]) -> Unit) ->
 /// This device's identity without bringing the mesh up (`meshWire`'s `identity`): the mesh's own where it is up, else
 /// of its base key alone (read, or drawn and kept once), never binding an endpoint, dialling a relay or looking up an
 /// address. What signs a Hub's member credential needs no more.
+/// Runs on the caller's fiber so continuations that suspend (`ws.send`, `fetch`) stay attached to the caller's task
+/// and interruption scope; callers outside any task should fork around it as with `get_k`.
 pub fn StationMesh::identity_k(self : StationMesh, k : (effect::Exit[StationIdentity]) -> Unit) -> Unit {
-  // (in a task of its own: asked from the host's turn too, outside any)
-  let _ = self.sh.rt.fork_quiet_named("station-mesh identity", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    self.identity_now_k(fn(ex : effect::Exit[StationIdentity]) -> Unit {
-      k(ex)
-      fk(effect::Exit::Succeeded(()))
-    })
-  })
+  self.identity_now_k(k)
 }
 
 fn StationMesh::identity_now_k(self : StationMesh, k : (effect::Exit[StationIdentity]) -> Unit) -> Unit {
@@ -299,6 +298,13 @@ pub fn StationMesh::get_k(self : StationMesh, k : (effect::Exit[mesh::Mesh]) -> 
     Some(m) => {
       k(effect::Exit::Succeeded(m))
       return
+    }
+    None => ()
+  }
+  match self.keying {
+    Some(d) => {
+      self.keying = None
+      let _ = d.fail(effect::EffectError::Custom("mesh transport closed"))
     }
     None => ()
   }
@@ -483,6 +489,13 @@ pub fn StationMesh::close_k(self : StationMesh, k : (effect::Exit[Unit]) -> Unit
   self.shown_cell[0] = None
   self.activity.mesh = None
   self.gen += 1
+  match self.keying {
+    Some(d) => {
+      self.keying = None
+      let _ = d.fail(effect::EffectError::Custom("mesh transport closed"))
+    }
+    None => ()
+  }
   match self.making {
     Some(d) => {
       self.making = None

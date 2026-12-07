@@ -249,7 +249,7 @@ fn Workbench::leave_workspace(self : Workbench, actions : Array[Action]) -> Unit
     actions.push(drop("chats", self.chat_scope()))
     actions.push(drop("stations", [("scope", str(self.workspace))]))
     actions.push(drop("lock", [("workspace", str(self.workspace))]))
-    actions.push(drop("boardDrafts", [("workspace", str(self.workspace))]))
+    actions.push(drop("boardDrafts", [("scope", str(self.workspace))]))
     match self.filter {
       Filter::Archived => actions.push(drop("archive", [("scope", str(self.workspace))]))
       _ => ()
@@ -279,7 +279,7 @@ pub fn Workbench::open_workspace(self : Workbench, workspace : String) -> Array[
   actions.push(sub("chats", self.chat_scope()))
   actions.push(sub("stations", [("scope", str(workspace))]))
   actions.push(sub("lock", [("workspace", str(workspace))]))
-  actions.push(sub("boardDrafts", [("workspace", str(workspace))]))
+  actions.push(sub("boardDrafts", [("scope", str(workspace))]))
   actions
 }
 

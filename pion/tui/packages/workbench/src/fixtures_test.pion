@@ -300,3 +300,36 @@ test "options picker accepts each of the six numbered keys" {
     }
   }
 }
+
+test "workspace subscriptions use scope for boardDrafts and status counts failing stations" {
+  let ui = Workbench::new("scope-test")
+  let actions = ui.open_workspace("ws-real")
+  let mut saw_sub = false
+  for action in actions {
+    match action {
+      Action::Subscribe("boardDrafts", params) => {
+        need(words(params, "scope") == "ws-real" && words(params, "workspace") == "", "boardDrafts subscribes with scope")
+        saw_sub = true
+      }
+      _ => ()
+    }
+  }
+  need(saw_sub, "open_workspace subscribes to boardDrafts")
+  let _ = ui.topic("chats", test_json("{\"scope\":\"ws-real\"}"), test_json("{\"glyph\":{\"online\":2,\"dim\":1,\"failing\":3},\"days\":[]}"))
+  let screen = cellbuf::ScreenBuf::new(100, 24)
+  let terminal = tuitest::Terminal::new(100, 24)
+  let rendered = roundtrip(ui, screen, terminal)
+  need(rendered.contains("2/6 Station 在线"), "status bar includes failing stations in total: " + rendered)
+  let leave = ui.open_workspace("ws-next")
+  let mut saw_unsub = false
+  for action in leave {
+    match action {
+      Action::Unsubscribe("boardDrafts", params) => {
+        need(words(params, "scope") == "ws-real" && words(params, "workspace") == "", "boardDrafts unsubscribes with scope")
+        saw_unsub = true
+      }
+      _ => ()
+    }
+  }
+  need(saw_unsub, "switching workspace unsubscribes previous boardDrafts with scope")
+}
