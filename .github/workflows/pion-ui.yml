@@ -353,6 +353,7 @@ jobs:
           if python3 pion/app/scripts/prune_pion_git_cache.py --cache-dir ~/.cache/pion/git pion/ui/pion.lock pion/app/pion.lock; then
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
+            echo "::warning title=pion-ui-git cache prune failed::skipping pion-ui-git-v7 cache save (see prune_pion_git_cache.py output)"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
 

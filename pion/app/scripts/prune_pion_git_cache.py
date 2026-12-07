@@ -85,11 +85,28 @@ def _force_remove(path: Path) -> None:
             pass
         path.unlink()
     elif path.is_dir():
-        shutil.rmtree(path, onerror=_on_rm_error)
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(path, onexc=_on_rm_error)
+        else:
+            shutil.rmtree(path, onerror=_on_rm_error)
+
+
+def _manifest_exists(cache_dir: Path, rev: str, subdir: str) -> bool:
+    """Return True if pinned `(rev, subdir)` manifest exists under `checkouts/` or `sparse/`."""
+    for bucket in ("checkouts", "sparse"):
+        base = cache_dir / bucket / rev
+        manifest = base / subdir / "pion.toml" if subdir else base / "pion.toml"
+        if manifest.is_file():
+            return True
+    return False
 
 
 def verify_and_prune(cache_dir: Path, lock_paths: list[Path]) -> tuple[bool, str]:
-    """Verify all pinned manifests exist, then prune `repos/` and stale checkouts."""
+    """Verify all pinned manifests exist, then prune `repos/`/`repos-v2/` and stale checkouts.
+
+    Compatible with both pionc `checkouts/<rev>` + `repos/` (pinned `0f842dc1`)
+    and newer `sparse/<rev>` + `repos-v2/` cache layouts.
+    """
     if not lock_paths:
         return False, "no pion.lock files specified"
     for lp in lock_paths:
@@ -100,11 +117,9 @@ def verify_and_prune(cache_dir: Path, lock_paths: list[Path]) -> tuple[bool, str
     if not pairs:
         return False, "no git revisions found in lockfiles"
 
-    checkouts_dir = cache_dir / "checkouts"
     missing: list[str] = []
     for rev, subdir in pairs:
-        manifest = checkouts_dir / rev / subdir / "pion.toml" if subdir else checkouts_dir / rev / "pion.toml"
-        if not manifest.is_file():
+        if not _manifest_exists(cache_dir, rev, subdir):
             missing.append(f"{rev}/{subdir}" if subdir else rev)
     if missing:
         sample = ", ".join(missing[:3])
@@ -112,21 +127,24 @@ def verify_and_prune(cache_dir: Path, lock_paths: list[Path]) -> tuple[bool, str
 
     pinned_revs = {rev for rev, _ in pairs}
     dropped_repos = False
-    repos_dir = cache_dir / "repos"
-    if repos_dir.exists() or repos_dir.is_symlink():
-        _force_remove(repos_dir)
-        dropped_repos = True
+    for mirror_name in ("repos", "repos-v2"):
+        repos_dir = cache_dir / mirror_name
+        if repos_dir.exists() or repos_dir.is_symlink():
+            _force_remove(repos_dir)
+            dropped_repos = True
 
     dropped_entries = 0
-    if checkouts_dir.is_dir():
-        for entry in sorted(checkouts_dir.iterdir()):
-            name = entry.name
-            if entry.is_dir() and not entry.is_symlink() and name in pinned_revs:
-                continue
-            if entry.is_file() and name.endswith(".ro") and name[:-3] in pinned_revs:
-                continue
-            _force_remove(entry)
-            dropped_entries += 1
+    for bucket in ("checkouts", "sparse"):
+        bucket_dir = cache_dir / bucket
+        if bucket_dir.is_dir():
+            for entry in sorted(bucket_dir.iterdir()):
+                name = entry.name
+                if entry.is_dir() and not entry.is_symlink() and name in pinned_revs:
+                    continue
+                if entry.is_file() and name.endswith(".ro") and name[:-3] in pinned_revs:
+                    continue
+                _force_remove(entry)
+                dropped_entries += 1
 
     return (
         True,

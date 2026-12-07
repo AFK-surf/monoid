@@ -127,6 +127,35 @@ subdir = "packages/ui"
             self.assertTrue((cache / "repos").is_dir())
             self.assertTrue((cache / "checkouts" / REV_OLD).is_dir())
 
+    def test_supports_sparse_and_drops_repos_v2(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cache = root / "git"
+            lock = self._write_lock(
+                root / "pion.lock",
+                f'''
+[[package]]
+name = "ui"
+rev = "{REV_A}"
+subdir = "packages/ui"
+''',
+            )
+            sparse_dir = cache / "sparse" / REV_A / "packages" / "ui"
+            sparse_dir.mkdir(parents=True)
+            (sparse_dir / "pion.toml").write_text('name = "ui"\n', encoding="utf-8")
+            (cache / "sparse" / f"{REV_A}.ro").write_text("", encoding="utf-8")
+            (cache / "sparse" / REV_OLD).mkdir(parents=True)
+            (cache / "repos-v2" / "invar.git").mkdir(parents=True)
+
+            ok, msg = pruner.verify_and_prune(cache, [lock])
+            self.assertTrue(ok, msg)
+            self.assertIn("dropped_repos=True", msg)
+            self.assertIn("dropped_stale=1", msg)
+            self.assertFalse((cache / "repos-v2").exists())
+            self.assertFalse((cache / "sparse" / REV_OLD).exists())
+            self.assertTrue((sparse_dir / "pion.toml").is_file())
+            self.assertTrue((cache / "sparse" / f"{REV_A}.ro").is_file())
+
     def test_repo_lockfiles_parse_cleanly(self) -> None:
         repo_root = Path(__file__).resolve().parents[3]
         pairs = pruner.parse_lock_pairs(

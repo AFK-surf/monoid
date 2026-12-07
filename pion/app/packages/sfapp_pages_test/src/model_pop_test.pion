@@ -131,7 +131,7 @@ test "the station's own and shared models are shown first; other stations are as
           t.run_for(ui::move_most_ms)
         }
         t.click(.Button, has="Opus 5.5")
-        t.run_for(ui::move_most_ms)
+        t.run_for(sfapptest::squeeze_opening)
         if !(t.get(.Radio, label=here).check == Some(.On)) { panic("assert_eq failed at model_pop_test.mbt:118") }
         if !(t.query(.Button, label="GPT-6") is Option::None) { panic("assertion failed at model_pop_test.mbt:119: expected true") }
         // Lazily compute baseline `newchat` audit only if either snapshot had faults (after `t` finishes so `screen_in` never resets `t`'s globals).
