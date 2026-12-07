@@ -369,3 +369,47 @@ test "parity(colab-service): refresh writeback never resurrects deleted colab-au
   }
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "parity(colab-service): drain_login_page_urls rejects wrong state and dispatches valid callback into WaitPool LoginFinish" {
+  let dir = station_sys::tmpdir() + "/sf-colab-drain-" + station_sys::random_hex(6).unwrap_or("0")
+  let _ = station_sys::mkdir_p(dir)
+  let _ = station_sys::write_file_atomic(dir + "/config.json", "{\"profiles\":[],\"connects\":[]}\n".to_bytes())
+  let pool = WaitPool::new(1, 16)
+  let box = il_new_box()
+  let stop = host_runtime::CancelToken::new()
+  let pl = open_profile_logins(dir, pool=Some(pool), box=Some(box), stop=Some(stop))
+  let words_en = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  let start_rep = pl.start_login("{\"service\":\"colab\"}", workspace="ws1", words=Some(words_en))
+  debug_assert(start_rep.status == 200, "start_login colab 200")
+  let start_doc = match base_codec::json_parse(start_rep.body) { Ok(j) => j; Err(e) => panic(e) }
+  let login_id = field(start_doc, "id")
+  let auth_url_str = field(prop(start_doc, "job"), "url")
+  let parsed_auth = match url::Url::parse(auth_url_str) { Ok(u) => u; Err(_) => panic("invalid auth url") }
+  let expected_state = colab_query_param(parsed_auth, "state").unwrap_or("")
+  debug_assert(expected_state != "", "expected_state present")
+
+  // 1. Wrong state URL in LoginPageLife is ignored by drain_login_page_urls without queueing LoginFinish.
+  let _ = pl.pending[login_id].page.last_url.lock()
+  pl.pending[login_id].page.last_url.set("https://sdk.cloud.google.com/applicationdefaultauthcode.html?code=4/0A-bad&state=wrong")
+  pl.pending[login_id].page.last_url.unlock()
+  debug_assert(!pl.drain_login_page_urls(), "wrong state returns false")
+  debug_assert(pl.pending[login_id].state == "needs_code", "state stays needs_code")
+  debug_assert(!(pool.queue.try_recv() is Ok(Some(_))), "WaitPool has no job queued for wrong state")
+
+  // 2. Valid callback URL in LoginPageLife transitions to verifying and queues LoginFinish on WaitPool.
+  let _ = pl.pending[login_id].page.last_url.lock()
+  pl.pending[login_id].page.last_url.set("https://sdk.cloud.google.com/applicationdefaultauthcode.html?code=4/0A-drain&state=" + expected_state)
+  pl.pending[login_id].page.last_url.unlock()
+  debug_assert(pl.drain_login_page_urls(), "valid callback returns true")
+  debug_assert(pl.pending[login_id].state == "verifying", "state transitions to verifying")
+  match pool.queue.try_recv() {
+    Ok(Some(Job::Profile(job_item))) => match job_item.work {
+      LoginFinish(fid, _, provider, _, _, _, _, _, _, _, _, _, _) => debug_assert(fid == login_id && provider == "colab", "queued LoginFinish matches colab login")
+      _ => panic("expected LoginFinish job")
+    }
+    _ => panic("expected LoginFinish queued on WaitPool")
+  }
+  // 3. Subsequent drain is a no-op (URL consumed).
+  debug_assert(!pl.drain_login_page_urls(), "second drain is idempotent false")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

@@ -83,6 +83,92 @@ test "parity(linux-mic): virtual mic demand epoch, share toggle, 9600B (100ms) b
   wake.stop()
 }
 
+test "parity(linux-mic): pactl load/unload ordering, rollback on source failure, JSON/text fallback, and missing-source error" {
+  // 1. Open unloads stale modules, loads sink then source; close unloads last-first.
+  let calls : Array[String] = []
+  let mut next_id = 30
+  let loaded : Map[String, Bool] = Map::new()
+  loaded.set("7", true)
+  let fake_pactl = fn(args : Array[String]) -> Result[String, String] {
+    let joined = args.join(" ")
+    calls.push(joined)
+    if joined == "list short modules" {
+      return Ok("7\tmodule-null-sink\tsink_name=" + LINUX_MIC_SINK + " rate=48000\n9\tmodule-null-sink\tsink_name=other\n")
+    }
+    if args.length() >= 2 && args[0] == "unload-module" {
+      let _ = loaded.remove(args[1])
+      return Ok("")
+    }
+    if args.length() >= 2 && args[0] == "load-module" {
+      let id = next_id.to_string()
+      next_id += 1
+      loaded.set(id, true)
+      return Ok(id + "\n")
+    }
+    Err("unexpected pactl call: " + joined)
+  }
+  let ids : Array[String] = []
+  debug_assert(pulse_load_mic_with(fake_pactl, fn() -> Bool { false }, ids).is_ok(), "pulse_load_mic_with succeeds")
+  debug_assert(ids.length() == 2 && ids[0] == "30" && ids[1] == "31", "loaded sink=30, source=31")
+  debug_assert(calls.length() == 4, "4 pactl calls during open")
+  debug_assert(calls[0] == "list short modules", "lists modules first")
+  debug_assert(calls[1] == "unload-module 7", "unloads stale module 7")
+  debug_assert(calls[2].contains("load-module module-null-sink sink_name=" + LINUX_MIC_SINK), "loads null sink")
+  debug_assert(calls[3].contains("load-module module-remap-source master=" + LINUX_MIC_SINK + ".monitor source_name=" + LINUX_MIC_SOURCE), "loads remap source")
+  calls.clear()
+  pulse_unload_mic_with(fake_pactl, ids)
+  debug_assert(calls.length() == 2 && calls[0] == "unload-module 31" && calls[1] == "unload-module 30", "unloads last-first")
+  debug_assert(loaded.length() == 0, "no modules remain loaded")
+
+  // 2. Missing pactl returns Err cleanly without loading anything.
+  let ids_missing : Array[String] = []
+  let missing_res = pulse_load_mic_with(fn(_args : Array[String]) -> Result[String, String] { Err("spawn pactl ENOENT") }, fn() -> Bool { false }, ids_missing)
+  debug_assert(missing_res.is_err() && ids_missing.length() == 0, "missing pactl fails cleanly")
+
+  // 3. Source load failure records only sink in ids so cleanup unloads it cleanly.
+  let ids_partial : Array[String] = []
+  let unloaded_partial : Array[String] = []
+  let fail_source = fn(args : Array[String]) -> Result[String, String] {
+    let joined = args.join(" ")
+    if joined == "list short modules" { return Ok("") }
+    if args.length() >= 2 && args[0] == "load-module" && args[1] == "module-null-sink" { return Ok("40\n") }
+    if args.length() >= 2 && args[0] == "load-module" && args[1] == "module-remap-source" { return Err("pactl load-module ended with 1") }
+    if args.length() >= 2 && args[0] == "unload-module" { unloaded_partial.push(args[1]); return Ok("") }
+    Err("unexpected")
+  }
+  debug_assert(pulse_load_mic_with(fail_source, fn() -> Bool { false }, ids_partial).is_err(), "source failure returns Err")
+  debug_assert(ids_partial.length() == 1 && ids_partial[0] == "40", "only sink recorded for rollback")
+  pulse_unload_mic_with(fail_source, ids_partial)
+  debug_assert(unloaded_partial.length() == 1 && unloaded_partial[0] == "40", "cleanup unloads orphaned sink")
+
+  // 4. linux_mic_recorders_with: JSON path, text fallback when -f json fails, own/corked/remap filtering, monitor demand, and gone source error.
+  let sources_ok = "1\talsa_input\tm.c\ts16le\tIDLE\n2\t" + LINUX_MIC_SINK + ".monitor\tm.c\ts16le\tIDLE\n3\t" + LINUX_MIC_SOURCE + "\tm.c\ts16le\tRUNNING\n"
+  let json_out = "[{\"index\":10,\"source\":3,\"corked\":false,\"owner_module\":99,\"properties\":{\"application.process.id\":\"100\"}},{\"index\":11,\"source\":3,\"corked\":true,\"properties\":{\"application.process.id\":\"101\"}},{\"index\":12,\"source\":3,\"corked\":false,\"properties\":{\"application.process.id\":\"4242\"}},{\"index\":13,\"source\":2,\"corked\":false,\"owner_module\":31,\"properties\":{\"application.process.id\":\"102\"}},{\"index\":14,\"source\":2,\"corked\":false,\"owner_module\":99,\"properties\":{\"application.process.id\":\"103\"}}]"
+  let rec_json = linux_mic_recorders_with(fn(args : Array[String]) -> Result[String, String] {
+    let j = args.join(" ")
+    if j == "list short sources" { return Ok(sources_ok) }
+    if j == "-f json list source-outputs" { return Ok(json_out) }
+    Err("unexpected: " + j)
+  }, "4242", "31")
+  debug_assert(rec_json == Ok("10,14"), "JSON path keeps active non-self non-remap recorders on source and monitor, got " + rec_json.unwrap_or("err"))
+
+  let text_out = "Source Output #10\n\tOwner Module: 99\n\tSource: 3\n\tCorked: no\n\tProperties:\n\t\tapplication.process.id = \"100\"\n\nSource Output #11\n\tSource: 3\n\tCorked: yes\n\tProperties:\n\t\tapplication.process.id = \"101\"\n\nSource Output #14\n\tOwner Module: 99\n\tSource: 2\n\tCorked: no\n\tProperties:\n\t\tapplication.process.id = \"103\"\n"
+  let rec_text = linux_mic_recorders_with(fn(args : Array[String]) -> Result[String, String] {
+    let j = args.join(" ")
+    if j == "list short sources" { return Ok(sources_ok) }
+    if j == "-f json list source-outputs" { return Err("pactl -f json unsupported") }
+    if j == "list source-outputs" { return Ok(text_out) }
+    Err("unexpected: " + j)
+  }, "4242", "31")
+  debug_assert(rec_text == Ok("10,14"), "text fallback matches JSON output")
+
+  let rec_gone = linux_mic_recorders_with(fn(args : Array[String]) -> Result[String, String] {
+    if args.join(" ") == "list short sources" { return Ok("1\talsa_input\tm.c\ts16le\tIDLE\n") }
+    Err("unexpected")
+  }, "4242", "31")
+  debug_assert(rec_gone is Err("the virtual microphone is gone"), "unloaded source reports gone error")
+}
+
 test "parity(linux-portal): resolve_linux_display_env strips stale XAUTHORITY on DISPLAY change and isolates Wayland vs X11" {
   // 1. X11 session with changed DISPLAY strips stale XAUTHORITY and picks fallback Xauthority.
   let init_x11 : Map[String, String] = Map::new()

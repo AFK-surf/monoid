@@ -346,7 +346,7 @@ fn tiles_edges_off(r : ScreenRig, label : String, first : String, last : String)
 }
 
 ///|
-test "the tiles stand on the panel's words' edges, its labels' and rows': 控制中心's and 按键's, on 小屏 and in a computer's window" {
+test "the tiles stand on the panel's words' edges, its labels' and rows': 控制中心's, on 小屏 and in a computer's window" {
   for win in [(390.0, 844.0, 2), (1280.0, 800.0, 0)] {
     let (w, h, platform) = win
     let r = screen_rig(w=w, h=h, platform=platform)
@@ -361,19 +361,11 @@ test "the tiles stand on the panel's words' edges, its labels' and rows': 控制
     let (_, _, cw, _) = collections::opt_unwrap(r.t.rect_of(tr("web-pages.screen.quick")))
     if !(label.0 + label.2 <= row.0 + row.2 && cw > 0.0) { panic("assertion failed at screen_center_wbtest.mbt:365: \{dmath::format_double_shortest(w)}") }
     shut(r)
-    if platform == 2 {
-      open_keys(r)
-    } else {
-      open_keys(r, combos=true)
+    if platform != 2 {
+      open_combos(r)
+      if !(r.t.audit() == []) { panic("assert_eq failed at screen_center_wbtest.mbt:378: \{dmath::format_double_shortest(w)}") }
+      shut(r)
     }
-    let first = tr("web-pages.screen.combo.start")
-    let last = tr("web-pages.screen.combo.desktop")
-    if platform == 2 {
-      if !(tiles_edges_off(r, tr("web-pages.screen.combos"), first, last) == "") { panic("assert_eq failed at screen_center_wbtest.mbt:375: \{dmath::format_double_shortest(w)}") }
-      if !(tiles_edges_off(r, tr("web-pages.screen.commonKeys"), "F1", "F6") == "") { panic("assert_eq failed at screen_center_wbtest.mbt:376: \{dmath::format_double_shortest(w)}") }
-    }
-    if !(r.t.audit() == []) { panic("assert_eq failed at screen_center_wbtest.mbt:378: \{dmath::format_double_shortest(w)}") }
-    shut(r)
     screen_done(r.t)
   }
 }

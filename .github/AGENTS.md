@@ -31,22 +31,26 @@
   (`station/side/pion-station-sessions-host-e2e.test.ts`) is a step of `check-base` (`scripts/check.sh` part station,
   `g3_paths`; `test/g3-gate-plan.test.ts`), not a job of its own.
 - Use GitHub's standard `ubuntu-24.04` runners for Linux CI; do not use paid runners. The pipeline plans only
-  missing native parts. `natives-build` splits heavy independent Rust builds (`shell-station` and `mesh`) onto separate
-  VMs with per-target Cargo target and Zig caches (kept warm on main by `workflows/native-cargo-cache.yml`), and defers Linux readers to `natives-linux-readers` when
-  `shell-station` is rebuilt so cold builds stay under 5 minutes. On main, `workflows/main-natives-linux.yml` publishes all missing `--linux` and `--mac` archives whenever native inputs merge behind a blocked `pipeline.yml` (skipping if its `plan` is active). Main publishes the archives by source key. A branch
-  stages them in company R2 and uploads per-slot receipt artifacts for the rest of that run. `natives` combines the
-  status for the pipeline and Windows preview. `natives-linux-readers`, `natives-win-reader`, and `natives-harness`
-  take their static shell from that run when it changed. The reader jobs build the Pion reader (`pion-reader`), the
-  opt-in Pion station (`station-pion`) and the core tests' harness (`pion-harness` for check-core), keeping pionc's CAS through
-  `actions/pion-cas`. Each Rust check shard uses its own GitHub runner and Cargo target. `plan.sh` selects Rust checks when their inputs changed.
+  missing native parts. `natives-build-linux` (`linux-x64`, `wasm32`) and `natives-build` (cross targets) split
+  heavy Rust builds (`shell-station`, `mesh`) onto separate VMs with per-target Cargo/Zig caches (warmed on main by
+  `workflows/native-cargo-cache.yml`), and defer readers to `natives-readers-linux` / `natives-linux-readers` when
+  `shell-station` rebuilds so cold builds stay under 5m. Linux check/bundle/web jobs depend directly on
+  `natives-build-linux` (and `natives-readers-linux`), bypassing cross-builds and the `natives` aggregator (kept for
+  `station`, `natives-store`, `done`, Windows preview); branches scope `win32-*` to `station`/`station_windows_test`,
+  `pdf-wasm` to `release_smoke`, and skip `android-arm64`. On main, `workflows/main-natives-linux.yml` publishes all
+  missing `--linux` and `--mac` archives behind a blocked `pipeline.yml` (skipping if its `plan` is active). Main
+  publishes by source key; branches stage in R2 with per-slot receipt artifacts.
+  `natives-readers-linux`, `natives-linux-readers`, `natives-win-reader`, and `natives-harness` take their static shell
+  from stage 1 when rebuilt, keeping pionc's CAS via `actions/pion-cas`. Each Rust check shard uses its own runner
+  and Cargo target; `plan.sh` selects Rust checks when inputs change.
 - Keep the Apple native jobs and Xcode or simulator tasks on their existing Mac pools. A branch's `check-mac`
-  runs on GitHub's `macos-26` (main's too with `vars.MINI1 = 'off'`). A branch plans `natives-mac` only when a
-  job uses those parts, `natives-mac-reader` only for `check-mac` and `mac-build`, and `natives-mac-shell-station` /
-  `natives-mac-station-pion` only when `station=true` or `mac-build` runs (`mac_build_macos=true` or `release_smoke=true`). On main, those four jobs — and
-  `workflows/stable.yml`'s `station-natives-mac` — on the self-hosted Macs put what the store lacks in the store (`native.ts ensure --publish-store`, the `production`
-  environment's Cloudflare token), never in the release: `gh release upload` from Shanghai timed out at the job's 5
-  minutes. GitHub's `macos-26`, or a run without the token, still uses `--publish`. Android release builds
-  and `station-update` use Mini1; Mac app and station release signing use GitHub's `macos-26`.
+  runs on `macos-26` (main's too when `vars.MINI1 = 'off'`). A branch plans `natives-mac` only when a job uses it,
+  `natives-mac-reader` for `check-mac`/`mac-build`, `natives-mac-shell-station` for
+  `station`/`mac_build_macos`/`release_smoke`/`station_host_macos`, and `natives-mac-station-pion` for
+  `station`/`mac_build_macos`/`release_smoke`. On main, those four jobs — and `workflows/stable.yml`'s
+  `station-natives-mac` — on self-hosted Macs use `native.ts ensure --publish-store` (Cloudflare token, `production`
+  env), never `--publish` (Shanghai `gh release upload` timed out at 5m); `macos-26` or runs without the token use
+  `--publish`. Android release builds and `station-update` use Mini1; Mac app and station signing use `macos-26`.
 - A job that needs another job's output says that job's result in its `if:` (`contains(fromJSON('["success","skipped"]'),
   needs.natives.result)`): one cut at its `timeout-minutes` is `cancelled`, not `failure`, and the run is not
   cancelled, so `!cancelled() && !failure()` alone ran nine jobs without the readers (main 44466921858).

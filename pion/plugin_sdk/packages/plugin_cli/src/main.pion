@@ -28,25 +28,32 @@ fn issues_json(xs : Array[proto::Issue]) -> proto::Json {
   proto::Json::Arr(out)
 }
 
+fn manifest_refused(issues : Array[proto::Issue], wasm : Bytes, sha : String) -> Verdict {
+  let lines = ["REFUSED: the manifest is invalid"]
+  for i in issues {
+    lines.push("  " + i.path + " [" + i.code + "] " + i.message)
+  }
+  let report = proto::obj([
+    ("ok", proto::Json::Bool(false)),
+    ("stage", proto::js("manifest")),
+    ("wasm", proto::obj([("bytes", proto::ji(wasm.length().to_int64())), ("sha256", proto::js(sha))])),
+    ("issues", issues_json(issues)),
+  ])
+  Verdict::{ ok: false, report, lines }
+}
+
 /// The whole verification, as data (no I/O).
 pub fn verify(manifest_text : String, wasm : Bytes) -> Verdict {
   let sha = crypto::sha256_hex(wasm)
   let lines : Array[String] = []
   let m = match proto::parse_manifest(manifest_text) {
     Ok(m) => m
-    Err(issues) => {
-      lines.push("REFUSED: the manifest is invalid")
-      for i in issues {
-        lines.push("  " + i.path + " [" + i.code + "] " + i.message)
-      }
-      let report = proto::obj([
-        ("ok", proto::Json::Bool(false)),
-        ("stage", proto::js("manifest")),
-        ("wasm", proto::obj([("bytes", proto::ji(wasm.length().to_int64())), ("sha256", proto::js(sha))])),
-        ("issues", issues_json(issues)),
-      ])
-      return Verdict::{ ok: false, report, lines }
-    }
+    Err(issues) => return manifest_refused(issues, wasm, sha)
+  }
+  // A registry reads a manifest of an old schedule protocol; no host runs it, so it is not a package to install.
+  match proto::sched_protocol_refusal(m) {
+    Some(i) => return manifest_refused([i], wasm, sha)
+    None => ()
   }
   let audit = proto::audit_wasm(m, wasm, sha)
   let tier = proto::classify_tier(m)

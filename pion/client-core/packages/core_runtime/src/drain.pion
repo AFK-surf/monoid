@@ -5,17 +5,41 @@ import "protocol"
 import "sync"
 
 fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
-  let captured_epoch = sess.core.account_epoch
+  // (one shell for every account's slot: what it answered may be any slot's, each slot's frame drained after it)
+  let dev = slot_dev(sess)
+  let slots = all_slots(dev)
+  let epochs : Array[Int64] = []
+  for s in slots {
+    epochs.push(s.core.account_epoch)
+  }
   // the shell's answers and `secure.*`'s (src/secure.pion), each taken as it comes
-  let shell_due = sess.sh.turn_taking(fn() -> Bool {
-    let shell_took = sess.sh.pump(0L)
+  let shell_due = dev.sh.turn_taking(fn() -> Bool {
+    let shell_took = dev.sh.pump(0L)
     let secure_took = secure_drain()
     shell_took || secure_took
   })
-  let next_due = client_telemetry_turn(sess, shell_due)
+  let next_due = client_telemetry_turn(dev, shell_due)
+  let mut drained = false
+  for i in 0..<slots.length() {
+    if !slots[i].stopped && drain_slot_frame(slots[i], epochs[i]) {
+      drained = true
+    }
+  }
+  if !drained && slots.length() == 1 {
+    return next_due
+  }
+  // Draining notifications can enqueue fibers (including the contact commit timer).
+  // Report their wake after the drain, even when the shell's turn found no timer.
+  let _ = dev.sh.rt.run_ready()
+  client_telemetry_turn(dev, dev.sh.rt.next_timer())
+}
+
+/// One slot's frame after the shell's turn: its core's events forwarded and the topics they touch told again. False
+/// where its account moved on (or is signed out) since `captured_epoch`: its frame let go of unsent.
+fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64) -> Bool {
   if sess.core.account_epoch != captured_epoch || sess.core.membership.is_unauthenticated() || sess.core.membership.is_session_invalidated() {
     sess.core.outbox.clear()
-    return next_due
+    return false
   }
   if !sess.live_sync_enabled {
     sess.core.drain_station_observations()
@@ -174,8 +198,5 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     emit_topic_refresh(sess, "lock")
   }
   if sess.db.take_full_changed() { emit_topic_refresh(sess, "status") }
-  // Draining notifications can enqueue fibers (including the contact commit timer).
-  // Report their wake after the drain, even when the shell's turn found no timer.
-  let _ = sess.sh.rt.run_ready()
-  client_telemetry_turn(sess, sess.sh.rt.next_timer())
+  true
 }

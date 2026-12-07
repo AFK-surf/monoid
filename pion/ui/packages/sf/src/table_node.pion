@@ -176,7 +176,7 @@ fn table_runs_look(code_scale? : Double, cjk? : Option[view::CjkOverride], code_
 /// side where it scrolls across. Its columns' widths from the room it is given as it is laid out (View::by_room), at
 /// the system's size of words.
 
-pub fn table_node(parent : view::View, text : () -> String, bleed? : Double, tree? : () -> Option[codec::Json], copy? : Bool, on_link? : (String) -> Unit, on_link_hold? : Option[(String, (Double, Double, Double, Double)) -> Unit], loc~ : String = "") -> Unit {
+pub fn table_node(parent : view::View, text : () -> String, bleed? : Double, bleed_end? : Double, tree? : () -> Option[codec::Json], copy? : Bool, on_link? : (String) -> Unit, on_link_hold? : Option[(String, (Double, Double, Double, Double)) -> Unit], loc~ : String = "") -> Unit {
   let bleed = match bleed { Some(x) => x, None => 0.0 }
   let tree = match tree { Some(x) => x, None => fn() { Option::None } }
   let copy = match copy { Some(x) => x, None => true }
@@ -201,7 +201,7 @@ pub fn table_node(parent : view::View, text : () -> String, bleed? : Double, tre
       reading.v = ""
     })
     |> ignore
-    md_table_body_node(outer, table, .Is(bleed), copy, on_link, on_link_hold, loc="src/controls/table_node.pion@ui")
+    md_table_body_node(outer, table, .Is(bleed), copy, on_link, on_link_hold, bleed_end=.Is(bleed_end.unwrap_or(bleed)), loc="src/controls/table_node.pion@ui")
   }, loc="src/controls/table_node.pion@ui")
   |> ignore
 }
@@ -217,7 +217,7 @@ pub fn table_node(parent : view::View, text : () -> String, bleed? : Double, tre
 /// with its head's row and its bar under its last row (as it is now: its last as its table grows past it no longer),
 /// its columns measured and shared out once for all its pieces (`tracks_kept`: what they keep together, View::tracks).
 
-fn md_table_body_node(outer : view::View, table : () -> Option[MdTable], bleed : view::Live[Double], copy : Bool, on_link : (String) -> Unit, on_link_hold : Option[(String, (Double, Double, Double, Double)) -> Unit], fit? : Bool, cell_images? : (Array[MdInline]) -> Option[Array[(Double, (view::View, () -> Double) -> Unit)]], rows? : Option[(Int, Int)], rows_by? : () -> Option[(Int, Int)], across? : view::Scroll, tracks_kept? : view::TracksKept, cell_runs? : (Array[MdInline], Bool) -> Array[text::Run], line_share? : () -> Double, typography? : Option[() -> MdTypography], link_cards? : Option[(TipLayer, (LinkOf) -> Option[LinkCard])], on_link_shown? : Option[(view::View, Array[(String, String, Int)]) -> Unit], loc~ : String = "") -> Unit {
+fn md_table_body_node(outer : view::View, table : () -> Option[MdTable], bleed : view::Live[Double], copy : Bool, on_link : (String) -> Unit, on_link_hold : Option[(String, (Double, Double, Double, Double)) -> Unit], bleed_end? : view::Live[Double], fit? : Bool, cell_images? : (Array[MdInline]) -> Option[Array[(Double, (view::View, () -> Double) -> Unit)]], rows? : Option[(Int, Int)], rows_by? : () -> Option[(Int, Int)], across? : view::Scroll, tracks_kept? : view::TracksKept, cell_runs? : (Array[MdInline], Bool) -> Array[text::Run], line_share? : () -> Double, typography? : Option[() -> MdTypography], link_cards? : Option[(TipLayer, (LinkOf) -> Option[LinkCard])], on_link_shown? : Option[(view::View, Array[(String, String, Int)]) -> Unit], loc~ : String = "") -> Unit {
   let fit = match fit { Some(v2) => v2, None => false }
   let rows = match rows { Some(v2) => v2, None => Option::None }
   let across = match across { Some(v2) => v2, None => view::Scroll::across() }
@@ -228,16 +228,26 @@ fn md_table_body_node(outer : view::View, table : () -> Option[MdTable], bleed :
 
   // (said once, bound as such: no binding run for what never changes (table_node's); a chat's message's by its list's
   // width)
-  let bleed_now = fn() {
+  let bleed_end_live = match bleed_end {
+    Some(e) => e
+    Option::None => bleed
+  }
+  let bleed_start_now = fn() {
     match bleed {
       .Is(b) => b
       .By(f) => f()
     }
   }
-  let by_bleed = fn(f : (Double) -> (Double, Double, Double, Double)) -> view::Live[(Double, Double, Double, Double)] {
-    match bleed {
-      .Is(b) => .Is(f(b))
-      .By(g) => .By(fn() { f(g()) })
+  let bleed_end_now = fn() {
+    match bleed_end_live {
+      .Is(b) => b
+      .By(f) => f()
+    }
+  }
+  let by_bleeds = fn(f : (Double, Double) -> (Double, Double, Double, Double)) -> view::Live[(Double, Double, Double, Double)] {
+    match (bleed, bleed_end_live) {
+      (.Is(bs), .Is(be)) => .Is(f(bs, be))
+      _ => .By(fn() { f(bleed_start_now(), bleed_end_now()) })
     }
   }
   let has_head = match rows {
@@ -260,20 +270,21 @@ fn md_table_body_node(outer : view::View, table : () -> Option[MdTable], bleed :
     Some(_) => across.beside()
     Option::None => across
   }
-  outer.margin(by_bleed(fn(b) { (-b, 0.0, -b, 0.0) }), loc="src/controls/table_node.pion@ui") |> ignore
+  outer.margin(by_bleeds(fn(bs, be) { (-bs, 0.0, -be, 0.0) }), loc="src/controls/table_node.pion@ui") |> ignore
   // (its columns by the room it is given, laid out in that same layout)
   outer.by_room(fn(outer, given) {
     // (the room its columns share: where the bleed past its column has room for its copy key, the column and that
     // bleed past its end, out to the pane's edge, the key's room kept at its end; else (a table shown whole, one in
     // a quote or a list's item, a narrow pane's) its column. Wider than its column, it still scrolls until its right
     // edge lines up with the column's right edge)
-    let reaches = fn(b : Double) { !fit && b >= table_key_room }
+    let reaches = fn(be : Double) { !fit && be >= table_key_room }
     let room = fn() {
-      let b = bleed_now()
-      if reaches(b) {
-        given.width() - b - (if copy { table_key_room } else { 0.0 })
+      let bs = bleed_start_now()
+      let be = bleed_end_now()
+      if reaches(be) {
+        given.width() - bs - (if copy { table_key_room } else { 0.0 })
       } else {
-        given.width() - 2.0 * b
+        given.width() - bs - be
       }
     }
     // (each cell as it is drawn: its pieces at its look, or its images' row at their width; the head's row first)
@@ -325,7 +336,7 @@ fn md_table_body_node(outer : view::View, table : () -> Option[MdTable], bleed :
       let in_rows = fn(held : view::View) {
         // (its start where the words' column starts, and the same bleed past its end so any table wider than the
         // words' column scrolls until its right edge lines up with the column's right edge)
-        held.padding(by_bleed(fn(b) { (b, 0.0, b, 0.0) }), loc="src/controls/table_node.pion@ui") |> ignore
+        held.padding(by_bleeds(fn(bs, be) { (bs, 0.0, be, 0.0) }), loc="src/controls/table_node.pion@ui") |> ignore
         // (it, then its copy key past it, from their tops: table_beside's; the key hung out in `bleed` where that has
         // its whole room, as Md::table has it)
         held.box(fn(beside) {
@@ -336,8 +347,8 @@ fn md_table_body_node(outer : view::View, table : () -> Option[MdTable], bleed :
           .points(.Is(copy))
           // (every piece of a table in pieces as wide as the first, whose key the others have not: scrolled across as
           // one, each goes as far, its rows' cells under the head's whichever is moved)
-          .margin(by_bleed(fn(b) {
-            let hung = b >= table_key_room
+          .margin(by_bleeds(fn(_bs, be) {
+            let hung = be >= table_key_room
             let end = if !copy {
               0.0
             } else if has_head {
@@ -363,16 +374,17 @@ fn md_table_body_node(outer : view::View, table : () -> Option[MdTable], bleed :
         |> ignore
       }
       // (its bar under its last row alone, where it is in pieces: drawn, and its room kept, only there)
-      outer.scrolls(across, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), bar_in=signals::untracked(bleed_now), bar_here?=has_foot, in_rows)
+      outer.scrolls(across, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), bar_in=signals::untracked(fn() { dmin(bleed_start_now(), bleed_end_now()) }), bar_here?=has_foot, in_rows)
       |> ignore
       // (only fade past the pane's edges where the table or its hung copy key is actually clipped,
       // excluding the symmetric bleed padding on `held` that lets wide tables scroll to the column's right edge)
       outer.fades(.By(fn() {
-        let b = bleed_now()
+        let bs = bleed_start_now()
+        let be = bleed_end_now()
         let at = across.drawn(outer.tree)
         let reach = across.reach()
-        let end_pad = if copy && b >= table_key_room { b - table_key_room } else { b }
-        (dclamp(at - b, 0.0, panel_list_fade), 0.0, dclamp(reach - at - end_pad, 0.0, panel_list_fade), 0.0)
+        let end_pad = if copy && be >= table_key_room { be - table_key_room } else { be }
+        (dclamp(at - bs, 0.0, panel_list_fade), 0.0, dclamp(reach - at - end_pad, 0.0, panel_list_fade), 0.0)
       }), loc="src/controls/table_node.pion@ui")
       |> ignore
     }
@@ -398,7 +410,7 @@ fn md_table_body_node(outer : view::View, table : () -> Option[MdTable], bleed :
     outer.box(made_for=loc, fn(whole) {
       // (cut to its room where it fits, as what scrolls across is (Md::table's sideways), not where it is made smaller
       // to fit it (its box as wide as the room): the same picture as either)
-      whole.padding(by_bleed(fn(b) { (b, 0.0, b, 0.0) }), loc="src/controls/table_node.pion@ui").clips(.By(fn() { scale() >= 1.0 }), loc="src/controls/table_node.pion@ui") |> ignore
+      whole.padding(by_bleeds(fn(bs, be) { (bs, 0.0, be, 0.0) }), loc="src/controls/table_node.pion@ui").clips(.By(fn() { scale() >= 1.0 }), loc="src/controls/table_node.pion@ui") |> ignore
       table_frame_node(whole, table, fn() {
         let (ws, total) = widths()
         let k = scale()

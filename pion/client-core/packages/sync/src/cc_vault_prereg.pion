@@ -38,6 +38,8 @@ struct PreRegPending {
 
 struct PreRegMem {
   serves : Map[String, Bool]
+  /// The stations whose `serves` came this run, saying `device-keys` or not (`deviceKeysSaid`).
+  said : Map[String, Bool]
   old : Map[String, Bool]
   running : Map[String, Bool]
   /// A publishing asked for while one of the same workspace ran: run once more after it.
@@ -52,11 +54,12 @@ struct PreRegMem {
 }
 
 fn PreRegMem::new() -> PreRegMem {
-  PreRegMem::{ serves: Map::new(), old: Map::new(), running: Map::new(), again: Map::new(), blocked: Map::new(), pending: Map::new(), gen: 0, last_at: Map::new(), ver: Map::new() }
+  PreRegMem::{ serves: Map::new(), said: Map::new(), old: Map::new(), running: Map::new(), again: Map::new(), blocked: Map::new(), pending: Map::new(), gen: 0, last_at: Map::new(), ver: Map::new() }
 }
 
 fn PreRegMem::clear(self : PreRegMem) -> Unit {
   self.serves.clear()
+  self.said.clear()
   self.old.clear()
   self.running.clear()
   self.again.clear()
@@ -364,6 +367,7 @@ fn ClientCore::prereg_ensure_k(self : ClientCore, fence : PersonalFence, k : (Op
 /// calls it: what was sent of this very tuple is not sent again).
 fn ClientCore::prereg_serves(self : ClientCore, ws : String, station : String, yes : Bool) -> Unit {
   let at = ws + "/" + station
+  self.vault.prereg.said.set(at, true)
   if yes {
     self.vault.prereg.serves.set(at, true)
     self.prereg_soon(ws)
@@ -380,12 +384,15 @@ fn ClientCore::prereg_soon_all(self : ClientCore) -> Unit {
   }
 }
 
-/// The stations of `ws` that keep pre-registered devices and were not found from before.
-fn ClientCore::prereg_stations(self : ClientCore, ws : String) -> Array[String] {
+/// The stations of `ws` that keep pre-registered devices and were not found from before (`preRegMay`); `unread`, also
+/// one the Hub carries that said nothing of what it serves this run.
+fn ClientCore::prereg_stations(self : ClientCore, ws : String, unread : Bool = false) -> Array[String] {
   let out : Array[String] = []
   for s in self.vault_station_ids(ws) {
     let at = ws + "/" + s
-    if self.vault.prereg.serves.get(at) == Some(true) && !self.vault.prereg.old.contains(at) {
+    let may = self.vault.prereg.serves.get(at) == Some(true) ||
+    (unread && !self.vault.prereg.said.contains(at) && self.hub_carried(ws, at))
+    if may && !self.vault.prereg.old.contains(at) {
       out.push(s)
     }
   }
@@ -393,22 +400,24 @@ fn ClientCore::prereg_stations(self : ClientCore, ws : String) -> Array[String] 
 }
 
 /// This device's pre-registration published to the stations of `ws` that keep them (`preRegBox`), one at a time a
-/// workspace, nobody asked; one asked for meanwhile runs once more after it.
-fn ClientCore::prereg_soon(self : ClientCore, ws : String) -> Unit {
+/// workspace, nobody asked; one asked for meanwhile runs once more after it. `unread`: as the cloud said the person
+/// keeps no lock and their Hub's stations were not read (`personal_none_said`). Nothing where the cloud or a station
+/// said the person keeps a lock (`personal_lock_known` not `none`).
+fn ClientCore::prereg_soon(self : ClientCore, ws : String, unread : Bool = false) -> Unit {
   let m = self.vault.prereg
   let sub = self.membership.effective_sub()
   if m.running.contains(ws) {
-    m.again.set(ws, true)
+    m.again.set(ws, unread || m.again.get(ws) == Some(true))
     return
   }
   if m.blocks(sub) || self.vault_safe(ws) || !self.vault_able() || sub.length() == 0 || self.lock_writes.personal_host.is_none() ||
-  !self.lock_writes.personal.loaded || self.personal_standing() != "none" || self.prereg_stations(ws).length() == 0 {
+  !self.lock_writes.personal.loaded || self.personal_lock_known() != "none" || self.prereg_stations(ws, unread=unread).length() == 0 {
     return
   }
   m.running.set(ws, true)
   m.again.remove(ws)
   let gen = m.gen
-  self.prereg_put_k(ws, fn() -> Unit { self.prereg_ran(ws, gen) })
+  self.prereg_put_k(ws, fn() -> Unit { self.prereg_ran(ws, gen) }, unread=unread)
 }
 
 /// A publishing of `ws` ended: the next asked meanwhile begun, a call of its own.
@@ -418,9 +427,12 @@ fn ClientCore::prereg_ran(self : ClientCore, ws : String, gen : Int) -> Unit {
     return
   }
   m.running.remove(ws)
-  if m.again.contains(ws) {
-    m.again.remove(ws)
-    self.prereg_soon(ws)
+  match m.again.get(ws) {
+    Some(unread) => {
+      m.again.remove(ws)
+      self.prereg_soon(ws, unread=unread)
+    }
+    None => ()
   }
 }
 
@@ -440,14 +452,14 @@ struct PreRegPut {
 /// `preRegSetUp`: the pre-registration made where none is, signed (its key's proof as made, this device's signer, its
 /// base key and its box certificate), checked as the device beginning the lock checks it (`prereg_of`), and sent to
 /// each station not sent this very tuple, one after another, while what it was asked under stands.
-fn ClientCore::prereg_put_k(self : ClientCore, ws : String, done : () -> Unit) -> Unit {
+fn ClientCore::prereg_put_k(self : ClientCore, ws : String, done : () -> Unit, unread : Bool = false) -> Unit {
   let sub = self.membership.effective_sub()
   let fence = self.personal_fence()
   let cap = self.auth.capture_workspace(ws, sub=Some(sub))
   let gen = self.vault.prereg.gen
   let stands = fn() -> Bool {
     self.personal_fence_broken(fence).is_none() && cap.is_valid(self.auth, current_sub=Some(self.membership.effective_sub())) &&
-    !self.vault.prereg.blocks(sub) && self.vault.prereg.gen == gen && !self.vault_safe(ws) && self.personal_standing() == "none"
+    !self.vault.prereg.blocks(sub) && self.vault.prereg.gen == gen && !self.vault_safe(ws) && self.personal_lock_known() == "none"
   }
   // (never where a certificate of the person's already carries their recovery here: their vault is on elsewhere)
   match (self.vault_lock_of(ws), self.vault_held(ws)) {
@@ -491,8 +503,14 @@ fn ClientCore::prereg_put_k(self : ClientCore, ws : String, done : () -> Unit) -
         // (each station sent this very tuple within `PREREG_RENEW_SECS`, as kept on the device, skipped: across runs)
         self.prereg_sent_read_k(sub, fn(sent : Map[String, (String, Int64)]) -> Unit {
           let now = self.vault_now_s()
+          // (the stations kept as not serving it, after a restart too)
+          for addr in sent.keys() {
+            if prereg_old_kept(sent.get(addr), now) {
+              self.vault.prereg.old.set(addr, true)
+            }
+          }
           let targets : Array[String] = []
-          for s in self.prereg_stations(ws) {
+          for s in self.prereg_stations(ws, unread=unread) {
             if !prereg_fresh(sent.get(ws + "/" + s), fp, now) {
               targets.push(s)
             }
@@ -665,6 +683,7 @@ fn ClientCore::prereg_put_each(self : ClientCore, put : PreRegPut, i : Int, stan
         VaultSaid::Refused(_, st, e) =>
         if st == 404 || st == 405 {
           self.vault.prereg.old.set(addr, true)
+          self.prereg_sent_remember(put.sub, addr, "", stands)
           self.prereg_put_each(put, i + 1, stands, done)
         } else if st == 409 && e.code == "prereg_revoked" {
           // (its station took it back: what was kept of it sent lets it be sent again)
@@ -748,6 +767,7 @@ fn ClientCore::prereg_put_once(self : ClientCore, put : PreRegPut, s : String, s
           VaultSaid::Refused(_, st, _) =>
           if st == 404 || st == 405 {
             self.vault.prereg.old.set(put.ws + "/" + s, true)
+            self.prereg_sent_remember(put.sub, put.ws + "/" + s, "", stands)
             k(true)
           } else {
             k(st != 409)
@@ -976,7 +996,8 @@ fn ClientCore::vault_owned_workspaces(self : ClientCore) -> Array[String] {
 pub let PREREG_RENEW_SECS : Int64 = 1209600L
 
 /// Where what was sent of `sub`'s pre-registration is kept (`vault-prereg-sent-<hex(utf8(sub))>`, the TypeScript core's
-/// key): `{ "<ws>/<station>": { "fp": <tuple>, "at": <unix secs> } }`.
+/// key): `{ "<ws>/<station>": { "fp": <tuple>, "at": <unix secs> } }`, or `{ "fp": "", "at", "old": true }` of a
+/// station that answered 404 or 405 (`rememberOld`): held here as the empty tuple, which no record sent ever is.
 pub fn prereg_sent_key(sub : String) -> String {
   "vault-prereg-sent-" + vault_core::hex_utf8(sub)
 }
@@ -999,10 +1020,14 @@ pub fn prereg_sent_of(raw : Option[Bytes]) -> Map[String, (String, Int64)] {
   }
   for pair in pairs {
     let (addr, entry) = pair
+    let old = match base_codec::json_get(entry, "old") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    }
     match (base_codec::json_get(entry, "fp"), base_codec::json_get(entry, "at")) {
       (Some(base_codec::Json::Str(fp)), Some(at)) =>
       match vault_safe_secs(at) {
-        Some(secs) => out.set(addr, (fp, secs))
+        Some(secs) => out.set(addr, (if old { "" } else { fp }, secs))
         None => ()
       }
       _ => ()
@@ -1024,7 +1049,11 @@ pub fn prereg_sent_text(records : Map[String, (String, Int64)]) -> Bytes {
   let pairs : Array[(String, base_codec::Json)] = []
   for addr in records.keys() {
     match records.get(addr) {
-      Some((fp, at)) => pairs.push((addr, base_codec::json_obj([("fp", base_codec::json_str(fp)), ("at", base_codec::json_int64(at))])))
+      Some((fp, at)) => if fp.length() == 0 {
+        pairs.push((addr, base_codec::json_obj([("fp", base_codec::json_str("")), ("at", base_codec::json_int64(at)), ("old", base_codec::Json::Bool(true))])))
+      } else {
+        pairs.push((addr, base_codec::json_obj([("fp", base_codec::json_str(fp)), ("at", base_codec::json_int64(at))])))
+      }
       None => ()
     }
   }
@@ -1035,7 +1064,15 @@ pub fn prereg_sent_text(records : Map[String, (String, Int64)]) -> Bytes {
 /// and not ahead of the clock.
 pub fn prereg_fresh(entry : Option[(String, Int64)], fp : String, now : Int64) -> Bool {
   match entry {
-    Some((sent_fp, at)) => sent_fp == fp && now >= at && now - at < PREREG_RENEW_SECS
+    Some((sent_fp, at)) => sent_fp.length() > 0 && sent_fp == fp && now >= at && now - at < PREREG_RENEW_SECS
+    None => false
+  }
+}
+
+/// Whether a station is kept as not serving pre-registration (`old`) within `PREREG_RENEW_SECS` (`preRegOldKept`).
+pub fn prereg_old_kept(entry : Option[(String, Int64)], now : Int64) -> Bool {
+  match entry {
+    Some((sent_fp, at)) => sent_fp.length() == 0 && now >= at && now - at < PREREG_RENEW_SECS
     None => false
   }
 }

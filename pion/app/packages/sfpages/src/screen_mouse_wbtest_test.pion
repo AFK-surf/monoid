@@ -501,7 +501,7 @@ test "same-OS, Android emulator on Mac, iOS Simulator on Windows, and touch comb
   if !(collections::arr_map(({ let xs = win_sim.inputs(); collections::array_slice_clamp(xs, f2, xs.length()) }), fn(k) { settings::number(Some(k), "mods") }) == [4.0, 4.0]) { panic("assert_eq failed at screen_mouse_wbtest.mbt:516") }
   // Touch keys row (u.held) sends remote-native modifiers without double-swapping
   let f3 = win_sim.inputs().length()
-  win_sim.ui().held.toggle(mod_ctrl)
+  win_sim.ui().held.press(mod_ctrl)
   win_sim.t.type_text("c")
   if !(collections::arr_map(({ let xs = win_sim.inputs(); collections::array_slice_clamp(xs, f3, xs.length()) }), fn(k) { settings::number(Some(k), "mods") }) == [2.0, 2.0]) { panic("assert_eq failed at screen_mouse_wbtest.mbt:521") }
   mouse_done(win_sim)

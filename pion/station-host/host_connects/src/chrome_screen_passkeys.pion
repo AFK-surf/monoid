@@ -22,6 +22,7 @@ struct ChromeScreenPasskeys {
   mut generation : Int
   mut listening : Bool
   mut changed : Bool
+  mut delivered : Bool
   mut asked : Option[ChromePasskeyAsk]
   mut availability : Array[Int64]
 }
@@ -33,7 +34,7 @@ struct BrowserScreenPasskeys {
 }
 
 fn ChromeScreenPasskeys::new(owner : String) -> ChromeScreenPasskeys {
-  ChromeScreenPasskeys::{owner,events:[],generation:0,listening:false,changed:false,asked:None,availability:[]}
+  ChromeScreenPasskeys::{owner,events:[],generation:0,listening:false,changed:false,delivered:false,asked:None,availability:[]}
 }
 
 fn ChromeScreenPasskeys::binding(self : ChromeScreenPasskeys) -> String { "__stillfailPasskey_"+self.owner }
@@ -216,6 +217,7 @@ fn chrome_screen_passkeys(
     state.listening = driving
     state.clear()
     state.changed = false
+    state.delivered = false
     if driving {
       if request("Page.enable",[]).is_err() || request("Runtime.addBinding",[name]).is_err() || request("Runtime.enable",[]).is_err() { return }
       let hook = CHROME_PASSKEY_HOOK+"('"+state.owner+"',"+(if device { "true" } else { "false" })+")"
@@ -238,6 +240,8 @@ fn chrome_screen_passkeys(
     }
     if !state.changed || !driving() { return "" }
     state.changed = false
+    if state.asked.is_none() && !state.delivered { return "" }
+    state.delivered = state.asked.is_some()
     let doc = match state.asked { Some(ask) => ask.doc; None => base_codec::json_null() }
     screen_packet(3,base_codec::json_stringify(base_codec::json_obj([("passkey",doc)])))
   }

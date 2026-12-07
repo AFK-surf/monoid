@@ -492,6 +492,158 @@ test("chat_opened_memoized_across_parent_streaming_and_row_updates", async () =>
   }
 });
 
+test("chat_opened_ignores_link_flaps_and_skips_namedMany_on_subchat_runtime_state_updates", async () => {
+  const { t, u, now } = await listed(["a", "b"], 5);
+  const st = "ws/a";
+  const st2 = "ws/b";
+  const msgEntry = (seq: number, text: string, at: number): J => ({
+    n: seq,
+    thread: 7,
+    ts: `9.${seq}`,
+    kind: "message",
+    authorKind: "agent",
+    author: "parent-0",
+    text,
+    at: Math.trunc(at),
+  });
+
+  const opened: J[] = [];
+  const subRows: J[] = [];
+  const archivedSubs: J[] = [];
+  for (let i = 0; i < 60; i++) {
+    const sess = `sub-${i}`;
+    opened.push({ station: "a", session: sess, title: `子会话 ${i}`, led: true });
+    if (i < 19) {
+      subRows.push({
+        id: sess,
+        session: sess,
+        thread: 200 + i,
+        title: `活跃子会话 ${i}`,
+        lastActiveAt: Math.trunc(now) - i * 1000,
+        mine: true,
+        opener: { station: "a", session: "parent-0", led: true },
+        agents: [agent(sess, false)],
+      });
+    } else if (i >= 20) {
+      archivedSubs.push({
+        id: sess,
+        session: sess,
+        thread: 200 + i,
+        title: `归档子会话 ${i}`,
+        lastActiveAt: Math.trunc(now) - i * 1000,
+        mine: true,
+        archived: { at: Math.trunc(now) - i * 1000 },
+        opener: { station: "a", session: "parent-0", led: true },
+      });
+    }
+    // i === 19 intentionally has no row (unfound, rank 3)
+  }
+  const parentRow = (): J => ({
+    id: "parent-0",
+    session: "parent-0",
+    thread: 7,
+    title: "主控会话",
+    lastActiveAt: Math.trunc(now),
+    mine: true,
+    opened,
+    agents: [agent("parent-0", true)],
+  });
+  const parentThread: J = {
+    id: 7,
+    surface: "ember",
+    channel: "EMBER",
+    channelName: null,
+    threadTs: "7.0",
+    title: "主控会话",
+    home: "parent-0",
+    createdAt: Math.trunc(now) - 10,
+    creator: null,
+    sessions: [{ key: "parent-0", thread: 7, surface: "ember", role: "primary", addedAt: Math.trunc(now) - 10 }],
+    last: 1,
+    lastMessage: msgEntry(1, "第一句", now),
+    read: 0,
+    unread: 0,
+    people: [],
+    firstText: null,
+  };
+
+  let namedManyCalls = 0;
+  const origNamedMany = t.data.chatNamedMany.bind(t.data);
+  t.data.chatNamedMany = ((targets: J, opts?: J) => {
+    namedManyCalls++;
+    return origNamedMany(targets, opts);
+  }) as typeof t.data.chatNamedMany;
+
+  const CHAT = { topic: "chat", station: st, thread: 7, session: null };
+  t.set(sessions(st), [agent("parent-0", true)]);
+  t.set(rows(st), [parentRow(), ...subRows]);
+  t.set({ topic: "archivedRows", station: st }, archivedSubs);
+  t.set(threads(st), [parentThread]);
+  t.subscribe(1, CHAT);
+  t.set({ topic: "thread", station: st, thread: 7 }, {
+    first: 1,
+    last: 1,
+    entries: [msgEntry(1, "第一句", now)],
+    thread: parentThread,
+  });
+  await t.read(u, 1);
+  const firstView = value(t, CHAT);
+  assert.ok(firstView, "chat view must hydrate");
+  assert.equal(firstView.opened.length, 60);
+  const initCalls = namedManyCalls;
+  const firstUnfound = firstView.opened.find((x: J) => x.session === "sub-19");
+  const firstArchived = firstView.opened.find((x: J) => x.session === "sub-20");
+  const firstUntouchedActive = firstView.opened.find((x: J) => x.session === "sub-1");
+  assert.ok(firstUnfound && firstArchived && firstUntouchedActive);
+
+  // 1) Station link flaps (offline <-> connecting <-> online) must NOT invalidate `#opened`.
+  let fakeNow = 2000;
+  spentClock(() => (fakeNow += 5));
+  const spentBeforeFlap = spent["chat.opened"] ?? 0;
+  try {
+    for (const state of ["offline", "connecting", "online", "offline", "online"]) {
+      t.set({ topic: "link", station: st2 }, { state });
+      t.set({ topic: "link", station: st }, { state });
+      await t.read(u, 0);
+    }
+    const afterFlap = value(t, CHAT);
+    assert.equal(namedManyCalls, initCalls, "station link flaps must not re-run chatNamedMany");
+    assert.equal(spent["chat.opened"] ?? 0, spentBeforeFlap, "station link flaps must not recompute #opened");
+    assert.equal(afterFlap.opened, firstView.opened, "station link flaps preserve exact opened array reference");
+  } finally {
+    spentClock(() => 0);
+  }
+
+  // 2) Active sub-chat runtime state updates (process/last/lastActiveAt, without changing title/ord/session/archived)
+  //    must NOT re-run Stage 1 (`chatNamedMany` = 0 extra calls), must promote rank accurately, and must preserve exact
+  //    item object references for untouched active, unfound, and archived entries.
+  for (let tick = 1; tick <= 10; tick++) {
+    subRows[0] = {
+      ...subRows[0],
+      lastActiveAt: Math.trunc(now) + tick * 1000,
+      last: { seq: tick, text: `工具调用 ${tick}` },
+      agents: [agent("sub-0", true)],
+    };
+    t.data.putChat(st, subRows[0]);
+    await t.read(u, 1);
+  }
+  const afterStateTick = value(t, CHAT);
+  assert.equal(namedManyCalls, initCalls, "sub-chat runtime state updates must skip Stage 1 chatNamedMany");
+  assert.equal(afterStateTick.opened[0].session, "sub-0", "running sub-chat must promote ahead of idle/archived sub-chats");
+  assert.equal(afterStateTick.opened[0].mark, "run", "running sub-chat must show run mark");
+  assert.equal(afterStateTick.opened.find((x: J) => x.session === "sub-1"), firstUntouchedActive, "untouched active sub-chat preserves exact item reference");
+  assert.equal(afterStateTick.opened.find((x: J) => x.session === "sub-19"), firstUnfound, "unfound sub-chat preserves exact item reference");
+  assert.equal(afterStateTick.opened.find((x: J) => x.session === "sub-20"), firstArchived, "archived sub-chat preserves exact item reference");
+
+  // 3) Archiving a previously active sub-chat MUST invalidate Stage 1 and move it into the archived section.
+  t.set(rows(st), [parentRow(), ...subRows.filter((r) => r.id !== "sub-2")]);
+  t.set({ topic: "archivedRows", station: st }, [{ ...subRows[2], archived: { at: Math.trunc(now) + 20_000 } }, ...archivedSubs]);
+  await t.read(u, 1);
+  const afterArchive = value(t, CHAT);
+  assert.equal(namedManyCalls, initCalls + 1, "archiving a sub-chat must invalidate Stage 1 once");
+  assert.equal(afterArchive.opened.find((x: J) => x.session === "sub-2")?.archived, true);
+});
+
 test("led_subchat_and_filtered_window_writes_do_not_invalidate_unrelated_chat_lists", async () => {
   const ids = ["a", "b"];
   const { t, u, now } = await listed(ids, 20);

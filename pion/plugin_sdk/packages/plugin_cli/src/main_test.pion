@@ -12,7 +12,7 @@ fn manifest(sha : String) -> String {
   "{\n  \"schema\": 1,\n  \"id\": \"acme.calc\",\n  \"version\": \"1.0.0\",\n  \"name\": \"Calc\",\n  \"abi\": \"monoid-plugin-v1\",\n" +
   "  \"wasm\": { \"file\": \"plugin.wasm\", \"sha256\": \"" +
   sha +
-  "\" },\n  \"contributes\": { \"sched\": { \"hooks\": [\"score\"] } }\n}\n"
+  "\" },\n  \"contributes\": { \"sched\": { \"hooks\": [\"score\"], \"protocol\": 2 } }\n}\n"
 }
 
 test "cli: stamp rewrites only the hash" {
@@ -42,4 +42,21 @@ test "cli: verify reports manifest problems and malformed modules as refusals" {
   }
   ck(malformed && mismatch, "both reported")
   ck(proto::jstr_or(v.report, "tier", "") == "Tier1PureWorkspace", "tier still reported")
+}
+
+test "cli: a schedule module of another protocol is refused, a registry's reading of it notwithstanding" {
+  for pair in [(", \"protocol\": 2", ""), ("\"protocol\": 2", "\"protocol\": 1"), ("\"protocol\": 2", "\"protocol\": 3")] {
+    let (from, to) = pair
+    let text = manifest(ZERO).replace(from, to)
+    ck(text != manifest(ZERO), "the fixture changed: " + to)
+    ck(proto::parse_manifest(text).is_ok(), "a registry reads it: " + to)
+    let v = verify(text, Bytes::new(16))
+    ck(!v.ok && proto::jstr_or(v.report, "stage", "") == "manifest", "refused before the audit: " + to)
+    let issues = proto::jarr(v.report, "issues")
+    ck(
+      issues.length() == 1 && proto::jstr_or(issues[0], "path", "") == "contributes.sched.protocol" &&
+      proto::jstr_or(issues[0], "code", "") == "unsupported",
+      "the protocol is the one problem: " + to,
+    )
+  }
 }

@@ -1778,8 +1778,8 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
           area.row(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.pion@stillfail").gap(.Is(3.0), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
           sf::key_pad_key_node(area, "Esc", "Esc", fn() { tap("Escape", "Escape") }, height=42.0, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
           sf::key_pad_key_node(area, "Tab", "Tab", fn() { tap("Tab", "Tab") }, height=42.0, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
-          sf::key_pad_key_node(area, "Ctrl", sf::t("android-misc.screen.key.control"), fn() { pad_mods.press(ui::key_in_ctrl) }, height=42.0, held=fn() { pad_mods.holds(ui::key_in_ctrl) }, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
-          sf::key_pad_key_node(area, "Alt", sf::t("android-misc.screen.key.option"), fn() { pad_mods.press(ui::key_in_alt) }, height=42.0, held=fn() { pad_mods.holds(ui::key_in_alt) }, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+          sf::key_pad_key_node(area, "Ctrl", sf::t("android-misc.screen.key.control"), fn() { pad_mods.press(ui::key_in_ctrl) }, height=42.0, held=fn() { pad_mods.holds(ui::key_in_ctrl) }, locked=fn() { pad_mods.is_locked(ui::key_in_ctrl) }, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+          sf::key_pad_key_node(area, "Alt", sf::t("android-misc.screen.key.option"), fn() { pad_mods.press(ui::key_in_alt) }, height=42.0, held=fn() { pad_mods.holds(ui::key_in_alt) }, locked=fn() { pad_mods.is_locked(ui::key_in_alt) }, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
           sf::key_pad_key_node(area, "←", sf::t("android-misc.screen.key.left"), fn() { tap("ArrowLeft", "ArrowLeft") }, width=31.0, height=42.0, repeat=true, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
           sf::key_pad_key_node(area, "↓", sf::t("android-misc.screen.key.down"), fn() { tap("ArrowDown", "ArrowDown") }, width=31.0, height=42.0, repeat=true, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
           sf::key_pad_key_node(area, "↑", sf::t("android-misc.screen.key.up"), fn() { tap("ArrowUp", "ArrowUp") }, width=31.0, height=42.0, repeat=true, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
@@ -1808,7 +1808,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
               r2.row(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail").gap(.Is(5.0), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
               sf::key_pad_key_node(r2, "键盘", sf::t("android-misc.screen.keyboard"), fn() { kb_up.set(true) }, height=41.0, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
               sf::key_pad_key_node(r2, "粘贴", sf::t("web-pages.screen.paste"), paste_clipboard, height=41.0, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
-              sf::key_pad_key_node(r2, "Ctrl", sf::t("android-misc.screen.key.control"), fn() { pad_mods.press(ui::key_in_ctrl) }, height=41.0, held=fn() { pad_mods.holds(ui::key_in_ctrl) }, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+              sf::key_pad_key_node(r2, "Ctrl", sf::t("android-misc.screen.key.control"), fn() { pad_mods.press(ui::key_in_ctrl) }, height=41.0, held=fn() { pad_mods.holds(ui::key_in_ctrl) }, locked=fn() { pad_mods.is_locked(ui::key_in_ctrl) }, loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
             }, loc="src/sfpages/terminal_view_node.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/terminal_view_node.pion@stillfail")

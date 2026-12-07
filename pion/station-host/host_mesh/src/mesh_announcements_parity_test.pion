@@ -508,3 +508,37 @@ test "parity(mesh-announcements): >8 underlay address bounding and AnnouncementC
   st.dir.db.close()
   mep_cleanup_md_db("bound")
 }
+
+test "parity(mesh-announcements): late persisted hydration cannot overwrite newer live announcement or repopulate removed scope" {
+  // Mirrors station/test/mesh-announcements.test.ts:217-248.
+  let st = md_station(61, "hydr")
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  let node = st.dir.id
+  let allowed = [node]
+  let rev1 = match sign_announcement(sid, node, 1L, md_descriptor(st.seed, sid, 1234L), st.seed) { Ok(r) => r; Err(e) => panic(e) }
+  let rev2 = match sign_announcement(sid, node, 2L, md_descriptor(st.seed, sid, 1235L), st.seed) { Ok(r) => r; Err(e) => panic(e) }
+
+  let live : Map[String, Array[String]] = Map::new()
+  live.set(sid, allowed)
+
+  // 1) Newer live announcement (rev2) taken before stale persisted read (rev1) finishes hydrating.
+  let cache1 = AnnouncementCache::new()
+  debug_assert(announcement_take_cached(cache1, st.dir.db, rev2, sid, allowed, 0L) == Ok(true), "take live rev2")
+  cache1.hydrate(sid, [rev1], live)
+  match cache1.entries.get(cache_key(sid, node)) {
+    Some((rev, rec, _)) => debug_assert(rev == 2L && rec.body == rev2.body, "rev1 hydration must not overwrite live rev2")
+    None => panic("expected rev2 in cache")
+  }
+  // Subsequent scope removal clears the entry.
+  cache1.retain_scopes(Map::new())
+  debug_assert(cache1.entries.length() == 0, "retain_scopes({}) clears cache")
+
+  // 2) Scope removed before late persisted read finishes hydrating -> cannot repopulate.
+  let cache2 = AnnouncementCache::new()
+  cache2.retain_scopes(Map::new())
+  cache2.hydrate(sid, [rev1], Map::new())
+  debug_assert(cache2.entries.length() == 0, "late hydration must not repopulate removed scope")
+
+  st.dir.db.close()
+  mep_cleanup_md_db("hydr")
+}

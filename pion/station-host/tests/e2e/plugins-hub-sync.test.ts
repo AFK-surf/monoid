@@ -66,7 +66,7 @@ function registryText(epoch: number, wasm: Buffer, version: string): string {
   const manifest = JSON.stringify({
     schema: 1, id: ID, version, name: "VN affinity", abi: "monoid-plugin-v1",
     wasm: { file: "plugin.wasm", sha256: sha(wasm), profile: "core1+bulk+signext" },
-    contributes: { sched: { hooks: ["filter", "score"] } }, limits: { maxMemoryPages: 64, fuelPerCall: 2000000 },
+    contributes: { sched: { hooks: ["filter", "score"], protocol: 2 } }, limits: { maxMemoryPages: 64, fuelPerCall: 2000000 },
   });
   return JSON.stringify({
     schema: 1, workspace: WS, epoch,

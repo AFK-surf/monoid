@@ -23,6 +23,7 @@ use n0_future::{task::{JoinHandle, JoinSet}, time::{Instant, timeout}};
 pub const ALPN: &[u8] = b"mesh/neighbor/1";
 const MAX_LINKS: usize = 32;
 const LINK_TIMEOUT: Duration = Duration::from_secs(5);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug)]
 pub struct Peer {
@@ -537,7 +538,18 @@ async fn actor(
     }
     workers.abort_all();
     while workers.join_next().await.is_some() {}
-    endpoint.close().await;
+    close_endpoint_bounded(endpoint, CLOSE_TIMEOUT).await;
+}
+
+/// Closes `endpoint` in a detached task so a caller timeout stops waiting without dropping the
+/// `iroh::Endpoint::close()` future mid-drain (which would leave the endpoint actor open).
+async fn close_endpoint_bounded(endpoint: Endpoint, limit: Duration) {
+    let (tx, rx) = oneshot::channel();
+    drop(n0_future::task::spawn(async move {
+        endpoint.close().await;
+        let _ = tx.send(());
+    }));
+    let _ = timeout(limit, rx).await;
 }
 
 async fn link(

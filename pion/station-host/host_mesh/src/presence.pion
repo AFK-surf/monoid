@@ -513,7 +513,7 @@ fn Plane::tick(self : Plane,w : World,now : Int64,secs : Int64) -> Unit {
   }
 }
 
-fn Plane::completed(self : Plane,w : World,d : host_shim::ShellDone,now : Int64,secs : Int64) -> Unit {
+fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now : Int64,secs : Int64) -> Unit {
   if d.id==self.opening && self.stale_open {
     match station_http::decode_ws_open_done(d) { Ok(handle) => { let _=self.call("ws.close",socket_arg(handle)) }; Err(_) => () }
     self.stale_open=false
@@ -525,14 +525,11 @@ fn Plane::completed(self : Plane,w : World,d : host_shim::ShellDone,now : Int64,
     match station_http::decode_ws_open_done(d) {
       Err(e) => self.disconnect(None,e.message,now,secs)
       Ok(id) => {
-        self.opening=0L
-        self.tools.ws_gen = self.tools.ws_gen + 1L
+        self.opening=0L; self.tools.ws_gen = self.tools.ws_gen + 1L
         self.client.on_open(id,secs)
         // (each workspace's record told anew on each socket, presence.ts `waysTeller`)
-        self.ways_sync.told=Map::new()
-        self.tell_ways_cloud(secs)
-        self.synced_person_roots=Map::new()
-        self.person_lock_retries.clear()
+        self.ways_sync.told=Map::new(); self.tell_ways_cloud(secs)
+        self.synced_person_roots=Map::new(); self.person_lock_retries.clear()
         if station_cloud::provider_eq(self.client.store.provider(), station_cloud::Provider::Stillfail) {
           for kv in self.client.store.person_chains { self.synced_person_roots.set(kv.0, true) }
           let asks = station_cloud::person_lock_asks_all(self.client.store, secs.to_double())
@@ -594,9 +591,9 @@ fn Plane::completed(self : Plane,w : World,d : host_shim::ShellDone,now : Int64,
           self.sync_locks_look(now, secs)
           self.ways_cloud_changed(now, secs)
         }
-        match applied.tool_call {
-          Some((call_id, req_j)) => {
-            match self.tools.handle_async(w, self.client.store, req_j, call_id, self.tools.ws_gen, self.inbox, self.members.sink.is_some(), self.client.key.id) {
+        match (w, applied.tool_call) {
+          (Some(world), Some((call_id, req_j))) => {
+            match self.tools.handle_async(world, self.client.store, req_j, call_id, self.tools.ws_gen, self.inbox, self.members.sink.is_some(), self.client.key.id) {
               Some(resp) => self.queued.push(base_codec::json_stringify(base_codec::json_obj([
                 ("type", base_codec::json_str("tool_result")),
                 ("id", base_codec::json_str(call_id)),
@@ -605,7 +602,7 @@ fn Plane::completed(self : Plane,w : World,d : host_shim::ShellDone,now : Int64,
               None => ()
             }
           }
-          None => ()
+          _ => ()
         }
         for f in applied.outbound { self.queued.push(base_codec::json_stringify(f)) }
         if self.queued.length()>256 { self.disconnect(None,"presence send queue full",now,secs); return }
@@ -647,7 +644,7 @@ fn Plane::dispatch_endpoint_done(self : Plane, d : host_shim::ShellDone, now : I
 
 fn Plane::dispatch_shell_done(self : Plane, w : World, d : host_shim::ShellDone, now : Int64, secs : Int64) -> Unit {
   if !self.dispatch_endpoint_done(d, now, secs) && !self.member_completed(w, d, now, secs) {
-    self.completed(w, d, now, secs)
+    self.completed(Some(w), d, now, secs)
   }
 }
 

@@ -72,7 +72,7 @@ test("blackbox HTTP: POST /profiles/claude-token & /login-token validate, check 
   writeFileSync(
     join(probeBin, "claude"),
     `#!/bin/sh
-printf '%s\t%s\t%s\t%s\t%s\n' "$PWD" "$(ls -A "$PWD" | wc -l | tr -d ' ')" "\${ANTHROPIC_API_KEY:-}" "\${CLAUDE_CODE_OAUTH_TOKEN:-}" "$*" >> ${JSON.stringify(probeLog)}
+printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$PWD" "$(ls -A "$PWD" | wc -l | tr -d ' ')" "\${ANTHROPIC_API_KEY:-}" "\${CLAUDE_CODE_OAUTH_TOKEN:-}" "\${CLAUDE_CONFIG_DIR:-}" "$*" >> ${JSON.stringify(probeLog)}
 if [ "$1" = "--version" ]; then
   printf '2.1.332 (Claude Code)\\n'
   exit 0
@@ -201,11 +201,14 @@ printf '{"type":"result","subtype":"success","result":"ok"}\\n'
     const windows = Array.isArray(qObj?.windows) ? qObj.windows : [];
     assert.ok(windows.length >= 2, `expected 5h and 7d quota windows from claude_probe, got ${quotaRes.text}`);
     const probeEntries = readFileSync(probeLog, "utf8").trim().split("\n").map((l) => {
-      const [cwd = "", entriesCount = "", anthKey = "", oauthTok = "", ...rest] = l.split("\t");
-      return { cwd, entriesCount, anthKey, oauthTok, args: rest.join("\t") };
+      const [cwd = "", entriesCount = "", anthKey = "", oauthTok = "", configDir = "", ...rest] = l.split("\t");
+      return { cwd, entriesCount, anthKey, oauthTok, configDir, args: rest.join("\t") };
     });
-    const probeCall = probeEntries.find((e) => e.args.includes("-p"));
-    assert.ok(probeCall, `expected -p probe invocation in ${JSON.stringify(probeEntries)}`);
+    const newHomeDir = join(a.data, "homes", newId);
+    // Filter by newId's CLAUDE_CONFIG_DIR so an earlier background quota probe for sub-cc (after login-token)
+    // cannot race ahead of newId's explicit POST /profiles/:id/quota probe in the shared log.
+    const probeCall = probeEntries.find((e) => e.args.includes("-p") && e.configDir === newHomeDir);
+    assert.ok(probeCall, `expected -p probe invocation for ${newHomeDir} in ${JSON.stringify(probeEntries)}`);
     assert.match(probeCall.args, /haiku/i, "claude probe must use Haiku model");
     assert.notEqual(probeCall.cwd, a.data, "claude probe must run in an isolated directory, not station data root");
     assert.equal(probeCall.entriesCount, "0", `claude probe directory must be empty, got ${JSON.stringify(probeCall)}`);

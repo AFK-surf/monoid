@@ -73,7 +73,8 @@ fn pair_mesh_k(sess : RuntimeSession, k : (Result[mesh::Mesh, String]) -> Unit) 
 /// lock moves (`drain.pion`): a device that comes to approve is warmed then. Its id read of its base key alone first
 /// (`identity_k`), so the judgement never needs the mesh it decides on.
 fn keep_pair_mesh(sess : RuntimeSession) -> Unit {
-  if sess.stopped || sess.core.device_kind != "app" || pair_relays(sess, trying=false).length() == 0 {
+  // (the device's one endpoint for it, kept by the primary's slot: `account_slots.pion`)
+  if sess.stopped || !is_primary_slot(sess) || sess.core.device_kind != "app" || pair_relays(sess, trying=false).length() == 0 {
     return
   }
   let sm = station_mesh_of(sess)

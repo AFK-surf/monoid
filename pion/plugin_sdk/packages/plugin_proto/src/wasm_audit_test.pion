@@ -203,7 +203,7 @@ fn expect_code(m : Manifest, spec : ModSpec, want : String) -> Unit {
 fn tool_with_kv() -> Manifest {
   parsed(
     sched_manifest(",\"capabilities\":{\"kv\":{\"scope\":\"station\",\"maxBytes\":1024}}").replace(
-      "{\"sched\":{\"hooks\":[\"score\"]}}",
+      "{\"sched\":{\"hooks\":[\"score\"],\"protocol\":2}}",
       "{\"tools\":[{\"name\":\"calc\",\"description\":\"d\"}]}",
     ),
   )
@@ -239,7 +239,7 @@ test "wasm audit: pion_rt, foreign and unknown imports are refused" {
 
 test "wasm audit: imports must be granted by the manifest" {
   let no_kv = parsed(
-    sched_manifest("").replace("{\"sched\":{\"hooks\":[\"score\"]}}", "{\"tools\":[{\"name\":\"calc\",\"description\":\"d\"}]}"),
+    sched_manifest("").replace("{\"sched\":{\"hooks\":[\"score\"],\"protocol\":2}}", "{\"tools\":[{\"name\":\"calc\",\"description\":\"d\"}]}"),
   )
   expect_code(no_kv, plugin_module([("monoid", "kv_get", T_KV_GET)]), "capability_missing")
   let sched = parsed(sched_manifest(""))

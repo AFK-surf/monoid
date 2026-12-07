@@ -541,11 +541,37 @@ fn ClientCore::adb_heard(self : ClientCore, st : String, d : base_codec::Json, c
     return
   }
   self.adb.retell(st, d, c.1)
+  let had_grant = self.adb_grant_live(st)
+  let id = adb_str(d, "id").unwrap_or("")
+  let was_granted = match self.adb_bucket(st) {
+    Some(b) => match b.grants.get(id) { Some(g) => adb_str(g, "status") == Some("granted"); None => false }
+    None => false
+  }
   if !self.adb_put_grant(c, st, d) {
     return
   }
+  // (a grant of a station the Hub carries asked for or given: a decision the person's own lock makes, whose stations
+  // are not read for a stream opening any more, every one of them read now, `#readPersonalWhole`)
+  let ws = st.split("/")[0]
+  if (!had_grant && self.adb_grant_live(st) || !was_granted && adb_str(d, "status") == Some("granted")) && self.hub_carried(ws, st) {
+    self.adb_read_personal_whole()
+  }
   self.adb_keep()
   self.adb_sync()
+}
+
+/// Every station of the person's read of their lock (none skipped for the Hub carrying it), then what it lets this
+/// phone lend for said again (`#readPersonalWhole`).
+fn ClientCore::adb_read_personal_whole(self : ClientCore) -> Unit {
+  if self.lock_writes.personal_host.is_none() || self.membership.effective_sub().length() == 0 {
+    return
+  }
+  let fence = self.personal_fence()
+  self.personal_refresh_k(fence, None, fn(_ : Result[Option[LockRead], protocol::CoreError]) -> Unit {
+    if self.personal_fence_broken(fence).is_none() {
+      self.adb_lock_changed()
+    }
+  })
 }
 
 /// A signed taking back a station told (`adb-revoke`, `heardRevoke`): checked against the lock pinned here, and only

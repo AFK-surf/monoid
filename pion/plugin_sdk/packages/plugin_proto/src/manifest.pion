@@ -15,6 +15,26 @@ pub let MAX_MEMORY_PAGES : Int64 = 256L
 pub let SCHED_MAX_MEMORY_PAGES : Int64 = 64L
 pub let DEFAULT_MEMORY_PAGES : Int64 = 64L
 pub let MAX_FUEL_PER_CALL : Int64 = 100000000L
+/// Every host runs a schedule hook under the same fuel, so a plugin answers the same on every client and station:
+/// a call has at most `SCHED_MAX_FUEL_PER_CALL` (a schedule-only manifest may not ask for more) and all of one
+/// plugin's calls and restarts in one decision together at most `SCHED_MAX_FUEL_PER_DECISION`, which bounds what each
+/// plugin adds to a decision (about 40 ms when every unit of it is the cheapest, a one-instruction loop, on
+/// `pion/wasm_vm` on a laptop core). Each plugin has that fuel of its own, whatever runs beside it: one that loops
+/// spends only its own, and a plugin decides the same alone or beside others.
+/// A manifest with schedule hooks that says no `fuelPerCall` gets the most a call may have: a hook reads a whole
+/// batch of candidates at once.
+/// The scale these fit is measured, not assumed: `pion/sched/vectors/plugin_conformance.json` holds a decision of 20
+/// stations by 10 accounts (`sched_vn_affinity` spends 12M of its 16M there) and of 20 by 4 with large targets.
+/// Larger, a plugin may spend its fuel before it has answered: that is a fault and no opinion, so the decision falls
+/// back to the policy's own ranking (a plugin is a soft constraint), never to a refusal.
+pub let SCHED_MAX_FUEL_PER_CALL : Int64 = 10000000L
+pub let SCHED_MAX_FUEL_PER_DECISION : Int64 = 16000000L
+/// The schedule hooks' wire a host speaks: 2 hands a hook a whole batch (`targets`, `accounts`, `candidates` as
+/// index pairs). A manifest says the one its module was built for in `contributes.sched.protocol` (none said: 1, one
+/// object per candidate, from before the key). `parse_manifest` takes any, so a registry that still lists an old
+/// plugin keeps reading it and the plugins beside it; what runs a hook refuses a module of another protocol
+/// (`sched_protocol_refusal`): built for 1, it would read a batch as nothing and refuse every candidate.
+pub let SCHED_PROTOCOL : Int64 = 2L
 pub let DEFAULT_FUEL_PER_CALL : Int64 = 2000000L
 pub let MAX_ASYNC_STEPS : Int64 = 16L
 pub let DEFAULT_ASYNC_STEPS : Int64 = 8L
@@ -45,6 +65,28 @@ pub struct WasmRef {
 pub struct SchedContrib {
   pub filter : Bool
   pub score : Bool
+  pub protocol : Int64
+}
+
+/// Why a host that runs schedule hooks must not load `m` (`None`: it may): a module built for another schedule
+/// protocol than `SCHED_PROTOCOL`. Every host that runs or verifies a hook asks this; `parse_manifest` does not, so a
+/// registry still reads an old entry.
+pub fn sched_protocol_refusal(m : Manifest) -> Option[Issue] {
+  match m.contributes.sched {
+    Some(s) =>
+    if s.protocol == SCHED_PROTOCOL {
+      None
+    } else {
+      Some(Issue::{
+        path: "contributes.sched.protocol",
+        code: "unsupported",
+        message: "schedule protocol " + s.protocol.to_string() + " is not this host's (" + SCHED_PROTOCOL.to_string() +
+        ": a batch a call; a manifest that names none is 1); rebuild the plugin with the current plugin_sdk and say `\"protocol\": " +
+        SCHED_PROTOCOL.to_string() + "`",
+      })
+    }
+    None => None
+  }
 }
 
 pub struct ViewContrib {
@@ -544,7 +586,7 @@ fn parse_contributes(v : V, j : Json) -> Contributes {
   let mut sched : Option[SchedContrib] = None
   match jget(j, "sched") {
     Some(s) =>
-    if check_keys(v, s, "contributes.sched", ["hooks"]) {
+    if check_keys(v, s, "contributes.sched", ["hooks", "protocol"]) {
       let hooks = opt_str_list(v, s, "hooks", "contributes.sched", 2)
       let mut filter = false
       let mut score = false
@@ -560,7 +602,20 @@ fn parse_contributes(v : V, j : Json) -> Contributes {
       if !filter && !score {
         v.add("contributes.sched.hooks", "missing", "name at least one of filter, score")
       }
-      sched = Some(SchedContrib::{ filter, score })
+      let protocol = match jget(s, "protocol") {
+        Some(Json::Int(n)) => {
+          if n < 1L {
+            v.add("contributes.sched.protocol", "invalid", "must be a protocol number, 1 or more")
+          }
+          n
+        }
+        Some(_) => {
+          v.add("contributes.sched.protocol", "type", "must be an integer")
+          0L
+        }
+        None => 1L
+      }
+      sched = Some(SchedContrib::{ filter, score, protocol })
     }
     None => ()
   }
@@ -908,11 +963,13 @@ fn host_reachable(http : NetCap, ws : NetCap, host : String) -> Bool {
   false
 }
 
-fn parse_limits(v : V, j : Option[Json], sched_only : Bool) -> Limits {
+fn parse_limits(v : V, j : Option[Json], sched_only : Bool, has_sched : Bool) -> Limits {
   let mem_cap = if sched_only { SCHED_MAX_MEMORY_PAGES } else { MAX_MEMORY_PAGES }
+  let fuel_cap = if sched_only { SCHED_MAX_FUEL_PER_CALL } else { MAX_FUEL_PER_CALL }
+  let fuel_dflt = if has_sched { SCHED_MAX_FUEL_PER_CALL } else { DEFAULT_FUEL_PER_CALL }
   let dflt = Limits::{
     max_memory_pages: DEFAULT_MEMORY_PAGES,
-    fuel_per_call: DEFAULT_FUEL_PER_CALL,
+    fuel_per_call: fuel_dflt,
     max_async_steps: DEFAULT_ASYNC_STEPS,
     max_concurrent_ops: DEFAULT_CONCURRENT_OPS,
   }
@@ -924,7 +981,7 @@ fn parse_limits(v : V, j : Option[Json], sched_only : Bool) -> Limits {
       }
       Limits::{
         max_memory_pages: opt_int(v, l, "maxMemoryPages", "limits", DEFAULT_MEMORY_PAGES, 1L, mem_cap),
-        fuel_per_call: opt_int(v, l, "fuelPerCall", "limits", DEFAULT_FUEL_PER_CALL, 1000L, MAX_FUEL_PER_CALL),
+        fuel_per_call: opt_int(v, l, "fuelPerCall", "limits", fuel_dflt, 1000L, fuel_cap),
         max_async_steps: opt_int(v, l, "maxAsyncSteps", "limits", DEFAULT_ASYNC_STEPS, 0L, MAX_ASYNC_STEPS),
         max_concurrent_ops: opt_int(v, l, "maxConcurrentOps", "limits", DEFAULT_CONCURRENT_OPS, 1L, MAX_CONCURRENT_OPS),
       }
@@ -1000,7 +1057,7 @@ pub fn parse_manifest_json(j : Json) -> Result[Manifest, Array[Issue]] {
     }
   }
   let capabilities = parse_capabilities(v, id, jget(j, "capabilities"))
-  let limits = parse_limits(v, jget(j, "limits"), is_sched_only(contributes))
+  let limits = parse_limits(v, jget(j, "limits"), is_sched_only(contributes), contributes.sched.is_some())
   match contributes.connect {
     Some(cc) =>
     if cc.identity_mode == "claimed" && !capabilities.identity_claim {

@@ -72,7 +72,13 @@ class PlanPionUiTest(unittest.TestCase):
         self.assertEqual(res, {k: False for k in ALL_KEYS})
 
     def test_sched_runs_client_core_test_alone(self) -> None:
-        for p in ("pion/sched/packages/sched_core/src/decide.pion", "pion/sched/vectors/conformance.json"):
+        for p in (
+            "pion/sched/packages/sched_core/src/decide.pion",
+            "pion/sched/vectors/conformance.json",
+            "pion/sched/packages/sched_plugin/src/runtime.pion",
+            "pion/plugin_sdk/packages/plugin_proto/src/hooks.pion",
+            "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json",
+        ):
             res = plan_paths([p])
             self.assertEqual(res, {k: k == "client_core_test" for k in ALL_KEYS})
 
@@ -101,9 +107,6 @@ class PlanPionUiTest(unittest.TestCase):
         for p in (
             "pion/ui/packages/sf/src/button.pion",
             "pion/app/packages/sfapp/src/home.pion",
-            # (sfbase's path dependency: the VM mini-programs run on)
-            "pion/wasm_vm/packages/wasm_vm/src/exec.pion",
-            "pion/wasm_vm/packages/wasm_vm/pion.toml",
         ):
             res = plan_paths([p])
             self.assertEqual(
@@ -119,6 +122,12 @@ class PlanPionUiTest(unittest.TestCase):
                 },
                 msg=p,
             )
+
+    def test_wasm_vm_package_runs_the_app_and_the_scheduler(self) -> None:
+        # (sfbase's path dependency, the VM mini-programs run on, and pion/sched's sched_plugin's)
+        for p in ("pion/wasm_vm/packages/wasm_vm/src/exec.pion", "pion/wasm_vm/packages/wasm_vm/pion.toml"):
+            res = plan_paths([p])
+            self.assertEqual(res, {k: k != "client_core_contract" for k in ALL_KEYS}, msg=p)
 
     def test_sf_assets_data_also_runs_client_core_test(self) -> None:
         res = plan_paths(["pion/ui/packages/sf_assets_data/src/math_glyphs.pion"])

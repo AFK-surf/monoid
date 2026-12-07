@@ -119,7 +119,7 @@ fn vn_manifest(sha : String, v : String) -> String {
   "{\"schema\":1,\"id\":\"monoid.example.sched-vn-affinity\",\"version\":\"" + v + "\",\"name\":\"VN affinity\"," +
   "\"summary\":\"Keeps Vietnamese data on Vietnamese stations and prefers them for the Vietnamese connect.\"," +
   "\"abi\":\"monoid-plugin-v1\",\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"" + sha + "\",\"profile\":\"core1+bulk+signext\"}," +
-  "\"contributes\":{\"sched\":{\"hooks\":[\"filter\",\"score\"]}},\"limits\":{\"maxMemoryPages\":64,\"fuelPerCall\":2000000}}"
+  "\"contributes\":{\"sched\":{\"hooks\":[\"filter\",\"score\"],\"protocol\":2}},\"limits\":{\"maxMemoryPages\":64,\"fuelPerCall\":2000000}}"
 }
 
 fn seed(n : Int) -> Bytes {

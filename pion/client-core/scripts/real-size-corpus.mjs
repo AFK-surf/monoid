@@ -1,5 +1,5 @@
 // The real-size corpus the Pion core is held to (`pion/client-core/test/real-size/`, replayed by
-// `test/parity-b6d2-budgets.test.mjs` through `test/real-size-replay.mjs`), made of the TypeScript core's real-size rig
+// `test/parity-real-size.test.mjs` through `test/real-size-replay.mjs`), made of the TypeScript core's real-size rig
 // (`client/core-ts/test/real-size-asked.ts` `held`, `ASKED`, `CAUSES`; `real-size.ts` its workspace):
 //
 // - each run's account database as the TypeScript core left it (`<run>.sqlite.br`),

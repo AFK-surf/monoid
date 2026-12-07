@@ -1120,7 +1120,7 @@ fn ClientCore::vault_request_join_k(self : ClientCore, ws : String, vid : String
       return
     }
     let go = fn() -> Unit { self.vault_request_join_ready(ws, vid, cap, epoch, k) }
-    if !self.vault_safe(ws) && self.personal_standing() == "none" {
+    if self.vault_personal_none(ws) {
       self.lock_signer_made_k(fn(s : Result[String, protocol::CoreError]) -> Unit {
         match s {
           Err(e) => k(Err(e))
