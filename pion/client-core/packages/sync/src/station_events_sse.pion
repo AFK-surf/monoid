@@ -678,6 +678,11 @@ fn StationEvents::apply_one_sse_event(
         if !put.changed {
           return sql::SqlResult::Ok(0)
         }
+        self.woke.shared_dirty_gen += 1
+        match write_sync_tag_in_burst(b, self.station, "shared", None) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
         changed_chats.push(cid)
         match j_opt_str(payload, "clientKey") {
           Some(ck) => {
@@ -695,6 +700,7 @@ fn StationEvents::apply_one_sse_event(
   }
   if ev_name == "chat-shared-removed" {
     let cid = match j_opt_str(payload, "id") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
+    self.woke.shared_dirty_gen += 1
     return match self.drop_shared_row_in_burst(b, cid, changed_chats) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => sql::SqlResult::Ok(1)
@@ -705,6 +711,7 @@ fn StationEvents::apply_one_sse_event(
     return sql::SqlResult::Ok(1)
   }
   if ev_name == "chat-changed" || ev_name == "chat-mark" || ev_name == "said" || ev_name == "made" {
+    self.woke.marks_dirty_gen += 1
     if ev_name == "chat-changed" {
       match j_opt_u64(payload, "thread") {
         Some(th) => {
@@ -769,6 +776,7 @@ fn StationEvents::apply_one_sse_event(
     return self.apply_overview_patch(b, payload, pending_events)
   }
   if ev_name == "overview" {
+    self.woke.overview_dirty_gen += 1
     return self.write_overview(b, payload, pending_events)
   }
   sql::SqlResult::Ok(0)
@@ -800,6 +808,18 @@ fn record_written_overview_updates(
   }
 }
 
+fn StationEvents::overview_sync_scope(self : StationEvents) -> String {
+  "v1\u{0}" + self.viewer_email + "\u{0}" + present::supported_runtimes_header() + "\u{0}1"
+}
+
+fn StationEvents::marks_sync_scope(self : StationEvents, viewer_email : String) -> String {
+  "v1\u{0}" + viewer_email
+}
+
+fn StationEvents::shared_sync_scope(self : StationEvents, viewer_email : String, selves : Array[String]) -> String {
+  "v1\u{0}" + viewer_email + "\u{0}" + selves.join(",") + "\u{0}" + self.shared_lang + "\u{0}" + present::supported_runtimes_header()
+}
+
 fn StationEvents::write_overview(
   self : StationEvents,
   b : sql::Burst,
@@ -807,6 +827,7 @@ fn StationEvents::write_overview(
   events : Array[CoreEvent],
   edited : Option[Map[String, Option[base_codec::Json]]] = None,
   prev_fields : Option[Array[(String, base_codec::Json)]] = None,
+  overview_tag : Option[(String, String)] = None,
 ) -> sql::SqlResult[Int] {
   let (before, chats_before) = store::station_part_revisions(b, self.station)
   let db_fit_prior = if b.db.verified_tables.contains("station_fit") {
@@ -827,8 +848,14 @@ fn StationEvents::write_overview(
   let st_gen_before = b.db.table_generation("station")
   match b.run(sql_station_overview_upsert(), params=[base_codec::json_str(self.station), base_codec::json_str(base_codec::json_stringify(value))]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(0) => sql::SqlResult::Ok(0)
     sql::SqlResult::Ok(n) => {
+      match write_sync_tag_in_burst(b, self.station, "overview", overview_tag) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      if n == 0 {
+        return sql::SqlResult::Ok(0)
+      }
       store::station_brief_committed(b.db, self.station, value, st_gen_before)
       let (after, chats_after) = store::station_part_revisions(b, self.station)
       let mut fit_known = false
@@ -995,6 +1022,7 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
     self.last_row_overview = Some(project_row_overview(prev_obj))
     self.last_connects_overview = Some(project_connects_overview(prev_obj))
   }
+  self.woke.overview_dirty_gen += 1
   let edits : Map[String, Option[base_codec::Json]] = Map::new()
   overview_patch_edits(edits, payload)
   self.write_overview(b, base_codec::json_obj(overview_with_edits(fields, edits)), events, edited=Some(edits), prev_fields=Some(fields))
@@ -1057,16 +1085,70 @@ fn StationEvents::read_overview_unread(self : StationEvents) -> Unit {
   self.fetch_overview_k(read, 0)
 }
 
-fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, attempt : Int) -> Unit {
+fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, attempt : Int, force_whole : Bool = false) -> Unit {
   let req_fn = self.transport.request_k
-  req_fn("GET", "/overview", [("accept", "application/json")], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+  let want_scope = self.overview_sync_scope()
+  let held_tag = if !force_whole && read.whole.is_none() && read.edits.length() == 0 && self.has_overview_doc() {
+    match self.read_sync_tag("overview") {
+      Some((etag, tag_scope)) if tag_scope == want_scope => Some(etag)
+      _ => None
+    }
+  } else {
+    None
+  }
+  let start_dirty = self.woke.overview_dirty_gen
+  let hdrs : Array[(String, String)] = [("accept", "application/json")]
+  match held_tag {
+    Some(tag) => hdrs.push(("if-none-match", tag))
+    None => ()
+  }
+  req_fn("GET", "/overview", hdrs, Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
     if !read.stands(self) { return }
     match ex {
+      effect::Exit::Succeeded(reply) if reply.status == 304 && held_tag.is_some() => {
+        let concurrent =
+        self.woke.overview_dirty_gen != start_dirty ||
+        read.whole.is_some() ||
+        read.edits.length() > 0 ||
+        !self.has_overview_doc() ||
+        match self.read_sync_tag("overview") {
+          Some((cur_etag, cur_scope)) => {
+            let etag_mismatch = match held_tag {
+              Some(ht) => cur_etag != ht
+              None => true
+            }
+            etag_mismatch || cur_scope != want_scope
+          }
+          None => true
+        }
+        if concurrent {
+          if read.whole.is_some() {
+            self.overview_fetch = None
+            self.finish_overview_read(overview_with_edits(read.whole.unwrap_or([]), read.edits))
+            self.read_overview_unread()
+          } else {
+            self.fetch_overview_k(read, attempt, force_whole=true)
+          }
+          return
+        }
+        self.overview_fetch = None
+        self.overview_refused = None
+        self.read_overview_unread()
+      }
       effect::Exit::Succeeded(reply) if reply.status >= 200 && reply.status < 300 => {
         match base_codec::json_parse(bytes_to_str(reply.body)) {
           base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fields)) => {
+            let clean = self.woke.overview_dirty_gen == start_dirty && read.whole.is_none() && read.edits.length() == 0
+            let next_tag = if clean {
+              match header_said(reply.headers, "etag") {
+                Some(t) if t.length() > 0 => Some((t, want_scope))
+                _ => None
+              }
+            } else {
+              None
+            }
             self.overview_fetch = None
-            self.finish_overview_read(overview_with_edits(read.whole.unwrap_or(fields), read.edits))
+            self.finish_overview_read(overview_with_edits(read.whole.unwrap_or(fields), read.edits), overview_tag=next_tag)
             self.read_overview_unread()
           }
           _ => self.overview_read_failed(read, attempt, 502, Bytes::new(0))
@@ -1109,12 +1191,12 @@ fn StationEvents::overview_read_failed(self : StationEvents, read : OverviewRead
   }
 }
 
-fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String, base_codec::Json)]) -> Unit {
+fn StationEvents::finish_overview_read(self : StationEvents, fs : Array[(String, base_codec::Json)], overview_tag : Option[(String, String)] = None) -> Unit {
   let burst = sql::Burst::new(self.db)
   let events : Array[CoreEvent] = []
   self.burst_overview_delta = None
   match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
-    self.write_overview(b, base_codec::Json::Obj(fs), events)
+    self.write_overview(b, base_codec::Json::Obj(fs), events, overview_tag=overview_tag)
   }) {
     sql::SqlResult::Ok(n) => {
       let was_refused = self.overview_refused.is_some()

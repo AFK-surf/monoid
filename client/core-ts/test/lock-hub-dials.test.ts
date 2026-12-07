@@ -14,11 +14,12 @@ import { checkChain } from "../src/personal-lock.ts";
 import type { HttpRequest } from "../src/host.ts";
 import { device as prefsDevice } from "../src/prefs.ts";
 import type { StationAddr } from "../src/station/addr.ts";
-import { isClientHubIrohOnly } from "../src/station/hub-wire.ts";
+import { CoreError } from "../src/error.ts";
+import { isClientHubIrohOnly, mayDialP2p } from "../src/station/hub-wire.ts";
 import { HostWire, type RequestHead } from "../src/station/wire.ts";
 import { hashOf } from "../src/lock-keep.ts";
 import { PREREG_RENEW_SECS } from "../src/views/vault.ts";
-import { offSettled, personToldRead } from "../src/views/lock.ts";
+import { held, offSettled, personToldRead } from "../src/views/lock.ts";
 import { hex } from "../src/util.ts";
 import { base, stationHost, stationReplies, status } from "./station-fixture.ts";
 import { subscribe } from "./helpers.ts";
@@ -87,7 +88,9 @@ type Way = { configured: boolean; path: string | null };
 /// `stations`: the workspace's stations, all online (`st` alone where none given). Where the station is reached by the
 /// Hub, its streams say they came so (`via: "hub"`, asking `noping=1` of it), and the Hub is heard while `alive` says so
 /// (`wire.hubAlive`); `p2p` has each request that only the mesh carries (`isClientHubIrohOnly`: a P2P link dialed for it).
-async function hubCore(station: ReturnType<typeof lockStation>, way: Way, opts: { app?: boolean; from?: ReturnType<typeof stationHost>["host"]; cloud?: Entry[]; mesh?: boolean; stations?: string[]; alive?: { value: boolean }; p2p?: string[] } = {}) {
+/// `notDialed`: with no P2P link up, such a request fails `p2p_not_dialed` as hub-wire.ts says it: `unmarked` one that
+/// may not dial (`mayDialP2p`), `all` every one (a caller left unmarked), each counted in `refused`.
+async function hubCore(station: ReturnType<typeof lockStation>, way: Way, opts: { app?: boolean; from?: ReturnType<typeof stationHost>["host"]; cloud?: Entry[]; mesh?: boolean; stations?: string[]; alive?: { value: boolean }; p2p?: string[]; notDialed?: "unmarked" | "all"; refused?: string[] } = {}) {
   const s = stationHost(base());
   if (opts.stations !== undefined) s.cloud.also = { stations: opts.stations.map((id) => ({ id, name: id, online: true, last_seen: null })) };
   if (opts.app) s.host.appKeys = true;
@@ -130,6 +133,10 @@ async function hubCore(station: ReturnType<typeof lockStation>, way: Way, opts: 
         hubAlive: () => way.path === "hub" && (opts.alive?.value ?? true),
         way: () => (way.path === null ? null : { path: way.path, relay: null }),
         request: (at: StationAddr, head: RequestHead, body: Uint8Array, wrote?: (sent: number) => void, guard?: () => boolean) => {
+          if (way.path === "hub" && isClientHubIrohOnly(head) && opts.notDialed !== undefined && (opts.notDialed === "all" || !mayDialP2p(head))) {
+            opts.refused?.push(`${at.station} ${head.method} ${head.path.replace("/admin/api", "")}`);
+            return Effect.fail(new CoreError("p2p_not_dialed", "no P2P link up"));
+          }
           if (way.path !== "hub" || isClientHubIrohOnly(head)) opts.p2p?.push(`${at.station} ${head.method} ${head.path.replace("/admin/api", "")}`);
           return Effect.map(request(at, head, body, wrote, guard), (r) => (way.path === "hub" ? { ...r, via: "hub" } : r));
         },
@@ -472,6 +479,53 @@ test("behind a Hub, `lockLive` shown reads the lock, the person's own and the de
     await streamsAgain(c, 4);
     assert.equal(station.n.locks - after.locks, 0, "0 lock routes for 4 streams again once let go of");
     assert.equal(c.core.inner.meshNow(), null);
+  } finally {
+    c.core.close();
+  }
+});
+
+test("behind a Hub with no P2P link up, the reads a decision waits on say they may dial: `lockLive` reads all it read before", async () => {
+  const station = lockStation();
+  const { host, cloud } = await begun(station);
+  const refused: string[] = [];
+  const c = await hubCore(station, { configured: true, path: "hub" }, { app: true, from: host, cloud, notDialed: "unmarked", refused });
+  try {
+    const ui = c.core.connect();
+    subscribe(c.core, ui, 1, { topic: "lock", workspace: "ws" });
+    await c.host.time.pass(2_000);
+    const quiet = { ...station.n };
+    subscribe(c.core, ui, 2, { topic: "lockLive", workspace: "ws" });
+    await c.host.time.pass(2_000);
+    assert.ok(station.n.lock - quiet.lock >= 1, "the lock read of the station");
+    assert.ok(station.n.person - quiet.person >= 1, "the person's own lock read of it");
+    assert.ok(station.n.devices - quiet.devices >= 1, "the devices that came to it read");
+    assert.deepEqual(refused, [], "no read a decision waits on left unmarked");
+  } finally {
+    c.core.close();
+  }
+});
+
+test("a lock read answered `p2p_not_dialed` is no answer: the lock held stays, never taken as none", async () => {
+  const station = lockStation();
+  const refused: string[] = [];
+  const c = await hubCore(station, { configured: true, path: "hub" }, { app: true, notDialed: "all", refused });
+  try {
+    const inner = c.core.inner;
+    await heldOff(c, station);
+    await c.host.time.pass(1_000);
+    const was = held(inner, "ws");
+    assert.ok(was?.head);
+    // The station now says it keeps none: were the refusal taken as its word, the lock held would go.
+    station.ws.head = null;
+    station.ws.entries = [];
+    const ui = c.core.connect();
+    subscribe(c.core, ui, 1, { topic: "lock", workspace: "ws" });
+    subscribe(c.core, ui, 2, { topic: "lockLive", workspace: "ws" });
+    c.push("lock", { workspace: "ws", head: { ...was.head, seq: was.head.seq + 1, hash: "dd".repeat(32) } });
+    await c.host.time.pass(5_000);
+    assert.ok(refused.some((r) => r.startsWith("st GET /lock")), "the lock asked, and refused undialed");
+    assert.equal(station.n.lock, 0, "nothing reached the station");
+    assert.deepEqual(held(inner, "ws")?.head, was.head, "the head held stands");
   } finally {
     c.core.close();
   }

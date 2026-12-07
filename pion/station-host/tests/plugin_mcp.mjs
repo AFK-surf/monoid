@@ -42,7 +42,7 @@ const entry = {
 };
 writeFileSync(join(dir, "registry.json"), JSON.stringify({ schema: 1, workspace: WS, epoch: 1, entries: [entry], head_sig: null }));
 
-const child = spawn(binary, ["run", "--data", root, "--app", root], { env: { ...process.env, HOME: root, STILLFAIL_LOCAL_ADMIN: "1" }, stdio: ["ignore", "ignore", "pipe"] });
+const child = spawn(binary, ["run", "--data", root, "--app", root], { env: { ...process.env, HOME: root, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_JOB_CGROUP: "0" }, stdio: ["ignore", "ignore", "pipe"] });
 let err = "";
 child.stderr.on("data", (d) => (err += d));
 const ended = once(child, "exit");

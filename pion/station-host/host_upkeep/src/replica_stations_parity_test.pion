@@ -461,3 +461,102 @@ test "replica-manifest parity: stage_restore_copy fails closed on tampered manif
   host_native::release_shell()
   let _ = remove_tree_under_root(parent, data)
 }
+
+test "parity(replica-stations): bounded offline backoff (<=154 asks/day) and Copies::targets dual-keeper failover while newcomer is unreachable" {
+  let (parent, data) = rw3_tmp("stations-backoff-dual")
+  let ws = RW3_HOME
+  let origin = RW3_ORIGIN
+  let p1 = "1111111111111111111111111111111111111111111111111111111111111111"
+  let p2 = "2222222222222222222222222222222222222222222222222222222222222222"
+  let p3 = "3333333333333333333333333333333333333333333333333333333333333333"
+  let candidates = [
+    "4444444444444444444444444444444444444444444444444444444444444444",
+    "5555555555555555555555555555555555555555555555555555555555555555",
+    "6666666666666666666666666666666666666666666666666666666666666666",
+    "7777777777777777777777777777777777777777777777777777777777777777",
+    "8888888888888888888888888888888888888888888888888888888888888888",
+    "9999999999999999999999999999999999999999999999999999999999999999",
+  ]
+  let first_roster = [origin, p1, p2, p3]
+  let mut newcomer = ""
+  for cand in candidates {
+    let r = station_replica::ranked(ws, origin, [origin, p1, p2, p3, cand])
+    if r.length() >= 2 && (r[0] == cand || r[1] == cand) { newcomer = cand; break }
+  }
+  debug_assert(newcomer != "", "found displacing newcomer")
+
+  let of_map : Map[String, Array[String]] = Map::new()
+  of_map.set(ws, first_roster)
+  let inbox = host_mesh::PlaneInbox::new()
+  let handle = rw3_make_handle(data)
+  let c = Copies::{
+    data: data, real: data, plane: inbox, handle: handle, stop: handle.stop, exports: Channel::new(1),
+    here: origin, home: ws, known_rosters: true, of: of_map, workspaces: [ws],
+    placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
+    backup: station_replica::read_backup_config(base_codec::json_null()),
+    told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
+    want_transcripts: false, gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
+    heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), next: 0L,
+  }
+  let initial_keepers = c.keepers_of(ws)
+  debug_assert(initial_keepers.length() == 2, "2 initial keepers")
+  let offline_keeper = initial_keepers[0]
+
+  // Part 1 (:194): Simulate 24h of offline retries via production Copies::on_level_error.
+  let day_ms : Int64 = 86400000L
+  let mut sim_now : Int64 = 0L
+  let mut asks_in_day = 0
+  let k_off = c.keeping_of(ws + "\n" + offline_keeper)
+  while sim_now < day_ms {
+    asks_in_day += 1
+    let was_err = k_off.error
+    let was_rsn = k_off.reason
+    c.on_level_error(
+      ws, offline_keeper, k_off,
+      Failed::{ why: "peer offline", unreached: true },
+      fn() -> Int64 { sim_now },
+      was_err, was_rsn, "offline_keeper",
+      fn(_was_away : Bool) -> (String, Bool) { ("offline", false) },
+      fn(_msg : String) -> Unit { () },
+      fn() -> Unit { () },
+    )
+    debug_assert(k_off.again_at > sim_now, "backoff schedules future retry")
+    sim_now = k_off.again_at
+  }
+  debug_assert(asks_in_day <= 24 * 6 + 10, "bounded offline asks/day <= 154, got " + asks_in_day.to_string())
+
+  // Part 2 (:227): Newcomer joins roster while unreachable -> Copies::targets retains both initial keepers (>= 2 reachable).
+  k_off.error = None
+  k_off.reason = ""
+  k_off.again_at = -1L
+  let new_roster = [origin, p1, p2, p3, newcomer]
+  c.of.set(ws, new_roster)
+  let new_keepers = c.keepers_of(ws)
+  debug_assert(new_keepers.length() == 2 && new_keepers.contains(newcomer), "newcomer ranks in top-2 keepers")
+  let k_new = c.keeping_of(ws + "\n" + newcomer)
+  c.on_level_error(
+    ws, newcomer, k_new,
+    Failed::{ why: "unreachable", unreached: true },
+    fn() -> Int64 { 1000L },
+    None, "", "newcomer",
+    fn(_was_away : Bool) -> (String, Bool) { ("offline", false) },
+    fn(_msg : String) -> Unit { () },
+    fn() -> Unit { () },
+  )
+  let targets_while_down = c.targets(ws)
+  debug_assert(targets_while_down.contains(initial_keepers[0]) && targets_while_down.contains(initial_keepers[1]), "displaced keeper retained in targets while newcomer unreachable")
+  debug_assert(targets_while_down.length() >= 3, "targets includes unreachable newcomer + 2 reachable keepers")
+
+  // Once newcomer clears error, prune_non_targets drops the displaced keeper, leaving exact new_keepers.
+  k_new.error = None
+  k_new.reason = ""
+  k_new.answers = true
+  k_new.again_at = -1L
+  c.prune_non_targets(ws)
+  let targets_after_up = c.targets(ws)
+  debug_assert(targets_after_up.length() == 2, "exactly 2 keepers after newcomer recovers")
+  debug_assert(targets_after_up.contains(new_keepers[0]) && targets_after_up.contains(new_keepers[1]), "final targets match new keepers")
+
+  let _ = remove_tree_under_root(parent, data)
+}

@@ -24,7 +24,7 @@ import { timed } from "../spent.ts";
 import { work } from "../work.ts";
 import type { ChatRead } from "./chat-reads.ts";
 import type { SharedSidecar } from "../chat-row.ts";
-import { ChatsStore, type SharedMarkKind, type SharedMarksSnapshot, type SharedMeta } from "./chats.ts";
+import { ChatsStore, type SharedMarkKind, type SharedMarksSnapshot, type SharedMeta, type SharedSyncTags } from "./chats.ts";
 import {
   Cache,
   type Changes,
@@ -52,7 +52,7 @@ import {
   parse,
   placesFor,
 } from "./collection.ts";
-import { DocsStore } from "./docs.ts";
+import { DocsStore, type SyncTagRecord } from "./docs.ts";
 import { JobsStore } from "./jobs.ts";
 import { KEPT_ALL, KeptValues } from "./kept.ts";
 import { KeptCacheStore } from "./kept-cache.ts";
@@ -663,7 +663,8 @@ export class AccountDb {
   dropWorkspace(id: string): void { this.#docs.dropWorkspace(id); }
   workspaceIds(): string[] { return this.#docs.workspaceIds(); }
   stationDoc(station: string, kind: string): J { return this.#docs.stationDoc(station, kind); }
-  putStationDoc(station: string, kind: string, value: J, confirmed: number | null, topic: Topic | null, cache = true): void { this.#docs.putStationDoc(station, kind, value, confirmed, topic, cache); }
+  putStationDoc(station: string, kind: string, value: J, confirmed: number | null, topic: Topic | null, cache = true, tag?: SyncTagRecord | null): void { this.#docs.putStationDoc(station, kind, value, confirmed, topic, cache, tag); }
+  syncTag(station: string, kind: string): SyncTagRecord | null { return this.#docs.syncTag(station, kind); }
   dropStationDoc(station: string, kind: string, topic: Topic | null): void { this.#docs.dropStationDoc(station, kind, topic); }
   overviewPart(station: string): J { return this.#docs.overviewPart(station); }
   overviewRow(station: string): J { return this.#docs.overviewRow(station); }
@@ -854,10 +855,11 @@ export class AccountDb {
   sharedSidecar(station: string, id: string): SharedSidecar | null { return this.#chats.sharedSidecar(station, id); }
   sharedSidecars(station: string): Map<string, SharedSidecar> { return this.#chats.sharedSidecars(station); }
   clearSharedBaseline(station: string): void { this.#chats.clearSharedBaseline(station); }
-  setSharedChats(station: string, rows: J[], confirmed: number | null, places: readonly number[], sidecars: ReadonlyMap<string, SharedSidecar>, marks: SharedMarksSnapshot, meta: SharedMeta): void { this.#chats.setSharedChats(station, rows, confirmed, places, sidecars, marks, meta); }
+  sharedMarksSnapshot(station: string) { return this.#chats.sharedMarksSnapshot(station); }
+  setSharedChats(station: string, rows: J[], confirmed: number | null, places: readonly number[], sidecars: ReadonlyMap<string, SharedSidecar>, marks: SharedMarksSnapshot, meta: SharedMeta, tags?: SharedSyncTags): void { this.#chats.setSharedChats(station, rows, confirmed, places, sidecars, marks, meta, tags); }
   putSharedChat(station: string, row: J, place: number, sidecar: SharedSidecar | null): void { this.#chats.putSharedChat(station, row, place, sidecar); }
   putSharedBatch(station: string, updates: readonly { row: J; place: number; sidecar: SharedSidecar | null }[], drops: readonly string[], markUpdates: readonly { kind: SharedMarkKind; k: string; v: string | null }[], scopedMarks: { scope: { sessions: readonly string[]; threads: readonly number[] }; marks: SharedMarksSnapshot } | null): void { this.#chats.putSharedBatch(station, updates, drops, markUpdates, scopedMarks); }
-  applySharedChanged(station: string, changed: readonly { row: J; place: number; sidecar: SharedSidecar }[], gone: readonly string[], reprojectAll: boolean, reproject: (row: J, sidecar: SharedSidecar) => { row: J; place: number }, newMarks: SharedMarksSnapshot, confirmed: number | null, meta: SharedMeta, extraReproject?: { ids?: Iterable<string>; threads?: Iterable<number> }): void { this.#chats.applySharedChanged(station, changed, gone, reprojectAll, reproject, newMarks, confirmed, meta, extraReproject); }
+  applySharedChanged(station: string, changed: readonly { row: J; place: number; sidecar: SharedSidecar }[], gone: readonly string[], reprojectAll: boolean, reproject: (row: J, sidecar: SharedSidecar) => { row: J; place: number }, newMarks: SharedMarksSnapshot, confirmed: number | null, meta: SharedMeta, extraReproject?: { ids?: Iterable<string>; threads?: Iterable<number> }, tags?: SharedSyncTags): void { this.#chats.applySharedChanged(station, changed, gone, reprojectAll, reproject, newMarks, confirmed, meta, extraReproject, tags); }
   moved(station: string, session: string): MovedTo | undefined { return this.#chats.moved(station, session); }
   movedThread(station: string, thread: number): string | undefined { return this.#chats.movedThread(station, thread); }
   movedFrom(station: string): string[] { return this.#chats.movedFrom(station); }
@@ -998,6 +1000,7 @@ export class AccountDb {
         this.sql.run(`DELETE FROM ${table} WHERE ${column} = ?`, [station]);
       }
       if (this.sql.all("SELECT 1 FROM sqlite_master WHERE name = 'log_use'").length > 0) this.sql.run("DELETE FROM log_use WHERE station = ?", [station]);
+      if (this.sql.all("SELECT 1 FROM sqlite_master WHERE name = 'sync_tag'").length > 0) this.sql.run("DELETE FROM sync_tag WHERE station = ?", [station]);
       this.#slack.forgetStation(station, (session) => this.#logs.tellLog("slack", station, session));
       this.#sessions.forgetStation(station);
       this.#keptCache.forgetStation(station);

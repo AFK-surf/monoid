@@ -46,6 +46,7 @@ fn suite_wave3_legacy_decision_session_dropped(w : World) -> Unit {
     rig_assert(db.run("INSERT INTO decision_checks(id,session,created_at,result) VALUES(2,'s1',200,'answered')", []).is_ok(), "dc2")
     rig_assert(
       db.exec(
+        "DROP INDEX IF EXISTS decision_checks_session;" +
         "CREATE TABLE legacy_decision_session_repair_meta(id INTEGER PRIMARY KEY, version INTEGER NOT NULL, complete INTEGER NOT NULL, cursor INTEGER, end_id INTEGER);" +
         "INSERT INTO legacy_decision_session_repair_meta(id,version,complete,cursor,end_id) VALUES(1,1,2,NULL,2);" +
         "CREATE TABLE legacy_decision_session_repair(id INTEGER PRIMARY KEY, session TEXT NOT NULL);" +
@@ -94,6 +95,7 @@ fn suite_wave3_legacy_decision_session_store(w : World) -> Unit {
     let _ = db.exec("COMMIT")
     rig_assert(
       db.exec(
+        "DROP INDEX IF EXISTS decision_checks_session;" +
         "CREATE TABLE legacy_decision_session_meta(id INTEGER PRIMARY KEY, version INTEGER NOT NULL, complete INTEGER NOT NULL, cursor INTEGER, end_id INTEGER);" +
         "INSERT INTO legacy_decision_session_meta(id,version,complete,cursor,end_id) VALUES(1,1,0,NULL,80);" +
         "CREATE TABLE legacy_decision_session(id INTEGER PRIMARY KEY, session TEXT NOT NULL);" +

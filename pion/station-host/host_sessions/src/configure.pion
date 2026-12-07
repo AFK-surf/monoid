@@ -308,7 +308,29 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
   }
   match base_codec::json_get(change,"fast") { Some(v) => { let _ = t.run("UPDATE sessions SET fast=?1,speed=NULL WHERE key=?2",[settings_flag(v),k])? }; None => () }
   match base_codec::json_get(change,"context") {
-    Some(v) if base_codec::json_stringify(v) != base_codec::json_stringify(sql_db::row_val(row,"context")) => { let _ = t.run("UPDATE sessions SET context=?1,context_before=NULL WHERE key=?2",[v,k])? }
+    Some(v) if base_codec::json_stringify(v) != base_codec::json_stringify(sql_db::row_val(row,"context")) => {
+      let context_before : base_codec::Json = match v {
+        Num(cap, _) => {
+          let held = match usage_context(t, key, fn(_ : String) -> Option[readops_local::Price] { None }) {
+            Ok(ctx) => ctx.tokens.unwrap_or(0.0)
+            Err(_) => 0.0
+          }
+          if held > cap {
+            match sql_db::row_val(row, "context_before") {
+              Num(n, _) => base_codec::json_num(n)
+              _ => match sql_db::row_val(row, "context") {
+                Num(n, _) => base_codec::json_num(n)
+                _ => base_codec::json_int(0)
+              }
+            }
+          } else {
+            base_codec::json_null()
+          }
+        }
+        _ => base_codec::json_null()
+      }
+      let _ = t.run("UPDATE sessions SET context=?1,context_before=?2 WHERE key=?3",[v,context_before,k])?
+    }
     _ => ()
   }
   match base_codec::json_get(change,"speed") {
@@ -406,7 +428,14 @@ fn configure(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting,
     Some(was) => remoting.lead_changed(workspace.unwrap_or(field(cloud,"workspace")),target,field(args,"for"),was,now,caller)
     None => ()
   }
-  if prop(out,"updated") is Bool(true) { told_session(owner,target) }
+  if prop(out,"updated") is Bool(true) {
+    let before = prop(out,"before")
+    let after = prop(out,"after")
+    if base_codec::json_stringify(prop(before,"context")) != base_codec::json_stringify(prop(after,"context")) || field(before,"runtime") != field(after,"runtime") {
+      evict_idle(owner,target)
+    }
+    told_session(owner,target)
+  }
   Ok(out)
 }
 
@@ -422,6 +451,13 @@ fn configure_settings(w : World, db : sql_db::Db, owner : TurnOwner, key : Strin
     let after = describe(t,k)?
     Ok(base_codec::json_obj([("ok",base_codec::json_bool(true)),("profile",prop(after,"profile")),("updated",base_codec::json_bool(change.is_some())),("before",before),("after",after)]))
   })?
-  if change.is_some() { told_session(owner,key) }
+  if change.is_some() {
+    let before = prop(out,"before")
+    let after = prop(out,"after")
+    if base_codec::json_stringify(prop(before,"context")) != base_codec::json_stringify(prop(after,"context")) || field(before,"runtime") != field(after,"runtime") {
+      evict_idle(owner,key)
+    }
+    told_session(owner,key)
+  }
   Ok(out)
 }

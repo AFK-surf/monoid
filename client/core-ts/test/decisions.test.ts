@@ -529,3 +529,33 @@ test("a_picked_approval_option_is_the_cards_own_label_and_id_however_it_was_show
   inLang("ko", () => assert.deepEqual(d.resolveOption(row(retireCard("start")), "이전 시작")?.id, "confirm"));
   inLang("zh-TW", () => assert.deepEqual(d.resolveOption(row(moveCard(true)), "先不遷")?.id, "decline"));
 });
+
+// (the same cards and what they show as pion/client-core's views `chat_password_card_test.pion` holds the Pion core to)
+const PLUGIN_CARDS: [string, string][] = [
+  [
+    '{"type":"plugin","plugin":{"request":"pa_0123456789abcdef0123456789abcdef","ws":"ws-plugins","kind":"install","pluginId":"dev.example.ask","version":"1.2.0","name":"Ask demo","wasmSize":524288,"status":"pending"}}',
+    '{"type":"plugin","pluginAsk":{"request":"pa_0123456789abcdef0123456789abcdef","ws":"ws-plugins","kind":"install","pluginId":"dev.example.ask","version":"1.2.0","name":"Ask demo","wasmSize":524288}}',
+  ],
+  [
+    `{"type":"plugin","assignee":"lin@example.com","plugin":{"request":" pa_1 ","ws":"ws-plugins","kind":"reapprove","pluginId":"dev.example.ask","version":"1.2.0","name":"${"名".repeat(22)}","wasmSize":4194305,"status":"pending","outcome":{"status":"approved"}}}`,
+    '{"type":"plugin","assignee":"lin@example.com","pluginAsk":{"request":"pa_1","ws":"ws-plugins","kind":"reapprove","pluginId":"dev.example.ask","version":"1.2.0","name":"","wasmSize":0,"status":"approved"}}',
+  ],
+  ['{"type":"plugin","plugin":{"request":"pa_2","pluginId":"p.q","kind":"other","status":"expired"}}', '{"type":"plugin","pluginAsk":{"request":"pa_2","ws":"","kind":"install","pluginId":"p.q","version":"","name":"","wasmSize":0,"status":"expired"}}'],
+  ['{"type":"plugin","plugin":{"request":"pa_3","pluginId":"p.q","status":"weird"}}', '{"type":"plugin","pluginAsk":{"request":"pa_3","ws":"","kind":"install","pluginId":"p.q","version":"","name":"","wasmSize":0}}'],
+  ['{"type":"plugin","plugin":{"pluginId":"p.q"}}', '{"type":"plugin"}'],
+  [`{"type":"plugin","plugin":{"request":"pa_4","pluginId":"${"p".repeat(65)}"}}`, '{"type":"plugin"}'],
+];
+
+test("a plugin ask's card says which plugin, its module's size and how it ended, nothing it may do", () => {
+  for (const [raw, shown] of PLUGIN_CARDS) {
+    const v = d.cardShown(JSON.parse(raw));
+    assert.equal(JSON.stringify(v), shown, raw);
+    shape("MessageCard", v);
+  }
+  // (the same ask twice is one: the earlier card keeps no ask)
+  const card = JSON.parse(PLUGIN_CARDS[0]![0]);
+  const msgs = [1, 2].map((seq) => ({ seq, ts: `9.00000${seq}`, authorKind: "agent", card }));
+  const out = d.inMessages(msgs as J, null, []);
+  assert.equal((out[0] as J).card.pluginAsk, undefined);
+  assert.equal((out[1] as J).card.pluginAsk.request, "pa_0123456789abcdef0123456789abcdef");
+});

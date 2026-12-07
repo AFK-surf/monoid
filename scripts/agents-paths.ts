@@ -25,8 +25,8 @@ const AGENTS_MOST = 16_384;
 const OVER: Record<string, number> = {
   ".github/AGENTS.md": 17_907,
   "pion/station/AGENTS.md": 26_809,
-  "pion/station-host/host_mesh/AGENTS.md": 16_914,
-  "pion/station-main/AGENTS.md": 18_943,
+  "pion/station-host/host_mesh/AGENTS.md": 16_789,
+  "pion/station-main/AGENTS.md": 18_942,
   "station/src/agents/AGENTS.md": 19_678,
   "station/src/move/AGENTS.md": 17_133,
   "station/src/replica/AGENTS.md": 20_103,

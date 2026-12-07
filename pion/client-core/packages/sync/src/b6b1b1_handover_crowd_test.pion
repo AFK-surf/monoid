@@ -4,6 +4,7 @@
 // `body_hashes_computed` on unchanged reads, and SSE `stillfail-resumed: 1` reread after short `/lock/given`).
 
 import "base_codec"
+import "crypto"
 import "effect"
 import "form"
 import "lock"
@@ -12,6 +13,7 @@ import "pair"
 import "protocol"
 import "sql"
 import "store"
+import "vault_core"
 import "views"
 
 fn b6b1_signer(seed : Bytes) -> (Bytes) -> Option[Bytes] {
@@ -121,6 +123,8 @@ struct CrowdMember {
   seed : Bytes
   app_id : String
   app_sign : Bytes
+  app_sign_id : String
+  app_sign_kp : crypto::Ed25519KeyPair
   log : Array[form::Json]
   genesis : String
 }
@@ -129,6 +133,7 @@ struct CrowdStation {
   id : String
   name : String
   rt : effect::Runtime
+  verified : vault_core::VerifiedCache
   mut chain : Array[form::Json]
   logs : Map[String, Array[form::Json]]
   bodies : Map[String, form::Json]
@@ -147,6 +152,7 @@ fn CrowdStation::new(rt : effect::Runtime, id : String, name : String) -> CrowdS
     id,
     name,
     rt,
+    verified: vault_core::VerifiedCache::new(),
     chain: [],
     logs: Map::new(),
     bodies: Map::new(),
@@ -166,7 +172,7 @@ fn CrowdStation::take_lock(self : CrowdStation, entries : Array[form::Json]) -> 
     self.chain = entries.copy()
     return
   }
-  let c = native_lock_crypto()
+  let c = vault_core::lock_crypto(cache=Some(self.verified))
   let all = self.chain.copy()
   for e in entries {
     all.push(e)
@@ -192,7 +198,7 @@ fn CrowdStation::moved_root(self : CrowdStation) -> Option[String] {
   if self.chain.length() == 0 {
     return None
   }
-  match lock::fold(self.chain, None, native_lock_crypto()) {
+  match lock::fold(self.chain, None, vault_core::lock_crypto(cache=Some(self.verified))) {
     Ok(st) => st.moved
     Err(_) => None
   }
@@ -213,7 +219,7 @@ fn CrowdStation::state4(self : CrowdStation, now_s : Double) -> lock::State4 {
       None => ()
     }
   }
-  lock::state4_moved(LW_WS, self.chain, chains, bs, now_s, native_person_crypto())
+  lock::state4_moved(LW_WS, self.chain, chains, bs, now_s, vault_core::person_lock_crypto(cache=Some(self.verified)))
 }
 
 fn CrowdStation::serves_json(self : CrowdStation) -> Array[base_codec::Json] {
@@ -469,6 +475,8 @@ struct CrowdCloud {
 }
 
 fn CrowdCloud::wire(self : CrowdCloud, core : ClientCore) -> Unit {
+  let verified = vault_core::VerifiedCache::new()
+  let vc = vault_core::lock_crypto(cache=Some(verified))
   core.set_cloud_lock_exec(fn(_sub : String, m : String, p : String, b : Option[base_codec::Json], _may : () -> Bool, k : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
     let raw = match b {
       Some(j) => base_codec::json_stringify(j)
@@ -481,7 +489,7 @@ fn CrowdCloud::wire(self : CrowdCloud, core : ClientCore) -> Unit {
       let posted = lw_posted_entries(raw)
       if self.chain.length() == 0 {
         if posted.length() > 0 {
-          match lock::fold(posted, None, native_lock_crypto()) {
+          match lock::fold(posted, None, vc) {
             Ok(_) => self.chain = posted
             Err(_) => {
               k(Ok(CloudReply::{ status: 409, body: lw_conflict("lock_conflict", self.chain) }))
@@ -502,7 +510,7 @@ fn CrowdCloud::wire(self : CrowdCloud, core : ClientCore) -> Unit {
             ok_ext = false
           }
         }
-        if ok_ext && (match lock::fold(merged, None, native_lock_crypto()) { Ok(_) => true; Err(_) => false }) {
+        if ok_ext && (match lock::fold(merged, None, vc) { Ok(_) => true; Err(_) => false }) {
           self.chain = merged
         } else {
           k(Ok(CloudReply::{ status: 409, body: lw_conflict("lock_conflict", self.chain) }))
@@ -587,18 +595,58 @@ struct CrowdWorld {
   chain : Array[form::Json]
 }
 
+fn hc_entry_kp(kp : crypto::Ed25519KeyPair, key_id : String, ws : String, seq : Int, prev : Option[String], at : Double, kind : String, body : form::Json) -> form::Json {
+  let unsigned = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("seq", form::Json::Num(seq.to_double())),
+    ("prev", match prev { Some(p) => form::Json::Str(p); None => form::Json::Null }),
+    ("at", form::Json::Num(at)),
+    ("kind", form::Json::Str(kind)),
+    ("body", body),
+  ])
+  let h = lw_hash(unsigned)
+  let msg = match lock_signed_bytes(h) {
+    Some(m) => m
+    None => panic("hc_entry_kp invalid entry hash")
+  }
+  let sig_obj = form::Json::Obj([
+    ("key", form::Json::Str(key_id)),
+    ("alg", form::Json::Str("Ed25519")),
+    ("sig", form::Json::Str(base_codec::hex_encode(kp.sign(msg)))),
+  ])
+  match unsigned {
+    form::Json::Obj(fields) => {
+      let out = fields.copy()
+      out.push(("sig", sig_obj))
+      form::Json::Obj(out)
+    }
+    _ => panic("hc_entry_kp unsigned")
+  }
+}
+
+fn hc_kp(seed : Bytes) -> (crypto::Ed25519KeyPair, String) {
+  let kp = match crypto::Ed25519KeyPair::from_seed(seed) {
+    Ok(k) => k
+    Err(_) => panic("hc_kp from_seed")
+  }
+  (kp, "ed25519:" + base_codec::hex_encode(kp.public_key()))
+}
+
 fn hc_member(sub : String, role_idx : Int, with_phone : Bool) -> CrowdMember {
   let pseed = b6b1_crowd_seed(11000 + role_idx)
   let app_base = b6b1_crowd_seed(12000 + role_idx)
   let app_sign = b6b1_crowd_seed(13000 + role_idx)
+  let (pkp, pkey_id) = hc_kp(pseed)
+  let (app_sign_kp, app_sign_id) = hc_kp(app_sign)
   let app_id = lw_pub_hex(app_base)
-  let g = lw_entry(pseed, "person:" + sub, 0, None, 1000.0, "genesis", form::Json::Obj([
+  let g = hc_entry_kp(pkp, pkey_id, "person:" + sub, 0, None, 1000.0, "genesis", form::Json::Obj([
     ("sub", lw_s(sub)),
     ("device", form::Json::Obj([
-      ("key", lw_s(ed25519_key_id(pseed))),
+      ("key", lw_s(pkey_id)),
       ("id", lw_s(app_id)),
       ("label", lw_s(sub + "'s app")),
-      ("sign_key", lw_s(ed25519_key_id(app_sign))),
+      ("sign_key", lw_s(app_sign_id)),
     ])),
   ]))
   let log : Array[form::Json] = [g]
@@ -606,14 +654,14 @@ fn hc_member(sub : String, role_idx : Int, with_phone : Bool) -> CrowdMember {
     let ph_key = b6b1_crowd_seed(14000 + role_idx)
     let ph_base = b6b1_crowd_seed(15000 + role_idx)
     let ph_sign = b6b1_crowd_seed(16000 + role_idx)
-    log.push(lw_entry(pseed, "person:" + sub, 1, Some(lw_hash(g)), 1001.0, "device", form::Json::Obj([
+    log.push(hc_entry_kp(pkp, pkey_id, "person:" + sub, 1, Some(lw_hash(g)), 1001.0, "device", form::Json::Obj([
       ("key", lw_s(ed25519_key_id(ph_key))),
       ("id", lw_s(lw_pub_hex(ph_base))),
       ("label", lw_s(sub + "'s phone")),
       ("sign_key", lw_s(ed25519_key_id(ph_sign))),
     ])))
   }
-  CrowdMember::{ sub, seed: pseed, app_id, app_sign, log, genesis: lw_hash(g) }
+  CrowdMember::{ sub, seed: pseed, app_id, app_sign, app_sign_id, app_sign_kp, log, genesis: lw_hash(g) }
 }
 
 fn hc_add_phone(m : CrowdMember, salt_idx : Int) -> Unit {
@@ -669,14 +717,15 @@ fn hc_setup(
     form::Json::Obj([("sub", lw_s("r2")), ("email", lw_s("bob@example.com")), ("role", lw_s(if bob_owner { "owner" } else { "admin" }))]),
     form::Json::Obj([("sub", lw_s("r3")), ("email", lw_s("xena@example.com")), ("role", lw_s("member"))]),
   ]
+  let (a1_sign_kp, a1_sign_id) = hc_kp(k.a1_sign)
   let devices_j : Array[form::Json] = [
-    form::Json::Obj([("id", lw_s(lw_pub_hex(k.a1_base))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("s1's app")), ("sign_key", lw_s(ed25519_key_id(k.a1_sign)))]),
-    form::Json::Obj([("id", lw_s(bob.app_id)), ("sub", lw_s("r2")), ("kind", lw_s("app")), ("label", lw_s("r2's app")), ("sign_key", lw_s(ed25519_key_id(bob.app_sign)))]),
-    form::Json::Obj([("id", lw_s(xena.app_id)), ("sub", lw_s("r3")), ("kind", lw_s("app")), ("label", lw_s("r3's app")), ("sign_key", lw_s(ed25519_key_id(xena.app_sign)))]),
+    form::Json::Obj([("id", lw_s(lw_pub_hex(k.a1_base))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("s1's app")), ("sign_key", lw_s(a1_sign_id))]),
+    form::Json::Obj([("id", lw_s(bob.app_id)), ("sub", lw_s("r2")), ("kind", lw_s("app")), ("label", lw_s("r2's app")), ("sign_key", lw_s(bob.app_sign_id))]),
+    form::Json::Obj([("id", lw_s(xena.app_id)), ("sub", lw_s("r3")), ("kind", lw_s("app")), ("label", lw_s("r3's app")), ("sign_key", lw_s(xena.app_sign_id))]),
   ]
   for m in crowd {
     members_j.push(form::Json::Obj([("sub", lw_s(m.sub)), ("email", lw_s(m.sub + "@example.com")), ("role", lw_s("member"))]))
-    devices_j.push(form::Json::Obj([("id", lw_s(m.app_id)), ("sub", lw_s(m.sub)), ("kind", lw_s("app")), ("label", lw_s(m.sub + "'s app")), ("sign_key", lw_s(ed25519_key_id(m.app_sign)))]))
+    devices_j.push(form::Json::Obj([("id", lw_s(m.app_id)), ("sub", lw_s(m.sub)), ("kind", lw_s("app")), ("label", lw_s(m.sub + "'s app")), ("sign_key", lw_s(m.app_sign_id))]))
   }
   let stations_j : Array[form::Json] = [
     form::Json::Obj([("key", lw_s(st_a.id)), ("name", lw_s("studio 1"))]),
@@ -686,7 +735,7 @@ fn hc_setup(
     Some(sc) => stations_j.push(form::Json::Obj([("key", lw_s(sc.id)), ("name", lw_s("studio 3"))]))
     None => ()
   }
-  let g0 = lw_entry(k.a1_sign, LW_WS, 0, None, 1000.0, "genesis", form::Json::Obj([
+  let g0 = hc_entry_kp(a1_sign_kp, a1_sign_id, LW_WS, 0, None, 1000.0, "genesis", form::Json::Obj([
     ("owner", lw_s("u-alice")),
     ("origins", form::Json::Arr([lw_s("https://stillfail.test")])),
     ("rp_id", lw_s("stillfail.test")),
@@ -698,18 +747,18 @@ fn hc_setup(
     ("gateways", form::Json::Arr([])),
   ]))
   let chain : Array[form::Json] = [g0]
-  let append_bind = fn(by : Bytes, sub : String, pg : String) -> Unit {
+  let append_bind = fn(kp : crypto::Ed25519KeyPair, key_id : String, sub : String, pg : String) -> Unit {
     let last = chain[chain.length() - 1]
-    chain.push(lw_entry(by, LW_WS, chain.length(), Some(lw_hash(last)), 1001.0, "person", form::Json::Obj([
+    chain.push(hc_entry_kp(kp, key_id, LW_WS, chain.length(), Some(lw_hash(last)), 1001.0, "person", form::Json::Obj([
       ("sub", lw_s(sub)),
       ("person", lw_s(pg)),
     ])))
   }
-  append_bind(k.a1_sign, "u-alice", g_me)
-  append_bind(bob.app_sign, "r2", bob.genesis)
-  append_bind(xena.app_sign, "r3", xena.genesis)
+  append_bind(a1_sign_kp, a1_sign_id, "u-alice", g_me)
+  append_bind(bob.app_sign_kp, bob.app_sign_id, "r2", bob.genesis)
+  append_bind(xena.app_sign_kp, xena.app_sign_id, "r3", xena.genesis)
   for m in crowd {
-    append_bind(m.app_sign, m.sub, m.genesis)
+    append_bind(m.app_sign_kp, m.app_sign_id, m.sub, m.genesis)
   }
 
   let all_sts : Array[CrowdStation] = [st_a, st_b]
@@ -824,8 +873,8 @@ fn hc_d4_core(core : ClientCore) -> RmD4 {
   }
 }
 
-fn hc_d4_chain(es : Array[form::Json], _root : String, now_s : Double) -> RmD4 {
-  match lock::fold(es, Some(now_s), native_lock_crypto()) {
+fn hc_d4_chain(es : Array[form::Json], _root : String, now_s : Double, c : lock::Crypto = native_lock_crypto()) -> RmD4 {
+  match lock::fold(es, Some(now_s), c) {
     Ok(st) => rm_d4_of_lock_state("on", st)
     Err(e) => panic("fold chain failed: " + lock::error_msg(e))
   }
@@ -877,7 +926,7 @@ fn hc_lock_reads_of(a : CrowdStation, from_a : Int, b : CrowdStation, from_b : I
 
 test "b6b1b1 lock-handover-crowd [1]: 300-member moved workspace with phones on logs alone matches station D4 and keeps 299 logs" {
   let w = hc_setup("hc-300-phones", 297, crowd_phones=true, early=true)
-  let folded = match lock::fold(w.chain, None, native_lock_crypto()) {
+  let folded = match lock::fold(w.chain, None, w.core.verified_lock_crypto()) {
     Ok(s) => s
     Err(e) => panic(lock::error_msg(e))
   }
@@ -901,7 +950,7 @@ test "b6b1b1 lock-handover-crowd [2]: 300 logs held back below LOGS_ANY_FROM_BUI
   ho_must(under.a.moved_root().is_none() && under.b.moved_root().is_none(), "nothing moved under 9275")
 
   let able = hc_setup("hc-300-able", 297, build="0.1.9275")
-  let before = hc_d4_chain(able.chain, able.g_me, able.core.pair_now_secs())
+  let before = hc_d4_chain(able.chain, able.g_me, able.core.pair_now_secs(), c=able.core.verified_lock_crypto())
   hc_read(able.rt, able.core)
   hc_read(able.rt, able.core)
   ho_must(able.a.moved_root() == Some(able.g_me) && able.b.moved_root() == Some(able.g_me), "moved at A and B automatically")
@@ -944,7 +993,7 @@ test "b6b1b1 lock-handover-crowd [4]: 20 members with station missing heads hand
 
 test "b6b1b1 lock-handover-crowd [5]: 100 members and 3 stations handed over automatically with full D4 parity" {
   let w = hc_setup("hc-100-3st", 97, third=true)
-  let before = hc_d4_chain(w.chain, w.g_me, w.core.pair_now_secs())
+  let before = hc_d4_chain(w.chain, w.g_me, w.core.pair_now_secs(), c=w.core.verified_lock_crypto())
   hc_read(w.rt, w.core)
   hc_read(w.rt, w.core)
   let sc = match w.c { Some(x) => x; None => panic("missing C") }
