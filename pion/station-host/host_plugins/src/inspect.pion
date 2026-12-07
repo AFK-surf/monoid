@@ -1,0 +1,105 @@
+// What `GET /plugins` says of each installed plugin here beside its state, for people and agents to see why it does
+// or does not run: all from one reckoning (the registry and `local-state.json` read once, the head checked once), no
+// module read, and each plugin's KV store read only for its size.
+//
+// - `id`, `state`, `why`: `Reckoning::states`, as `plugin_states` says them.
+// - `effectiveCaps`, `tools`, `hookEvents`: what the effective manifest (`reg::effective_manifest`, declared and
+//   granted) holds: its grants' keys (`reg::grant_key`), its tools' and its hook events' names; a grant the workspace
+//   left out is in none of them. An entry whose manifest or grants cannot be read has none.
+// - `secretRefs`: the keys of the secrets the manifest declares, never a value (the station holds none here: the
+//   vault gives one for a request alone).
+// - `kvBytes`: the plugin's KV file's bytes on disk (0: none yet); its content is never said. A store that cannot be
+//   read or is damaged is `kvCorrupt` with `kvError`, and the rest is said as usual.
+// - `quarantined`, `trapCount`, `lastTrap`: this station's `local-state.json`: a quarantine's trap count, reason and
+//   time, else the traps still in the window and the last one's time (`reason` null: `local-state.json` keeps none for
+//   a trap that did not quarantine; nor which module trapped).
+
+import "base_codec"
+import "plugin_proto" as proto
+import "plugin_registry" as reg
+
+fn strs(xs : Array[String]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for x in xs {
+    out.push(base_codec::json_str(x))
+  }
+  base_codec::json_arr(out)
+}
+
+// The effective manifest's grant keys, tools and hook events, and the declared secrets' keys (all empty for an entry
+// whose manifest or grants cannot be read).
+fn granted_view(e : reg::InstalledPlugin) -> (Array[String], Array[String], Array[String], Array[String]) {
+  let m = match proto::parse_manifest(e.manifest_json) {
+    Ok(m) => m
+    Err(_) => return ([], [], [], [])
+  }
+  let secrets : Array[String] = []
+  for s in m.capabilities.secrets {
+    secrets.push(s.key)
+  }
+  let eff = match reg::granted_keys(e.granted_caps) {
+    Ok(keys) => reg::effective_manifest(m, keys)
+    Err(_) => return ([], [], [], secrets)
+  }
+  let caps : Array[String] = []
+  for p in proto::permissions(eff) {
+    let k = reg::grant_key(p.key, p.params)
+    if !caps.contains(k) {
+      caps.push(k)
+    }
+  }
+  let tools : Array[String] = []
+  for t in eff.contributes.tools {
+    tools.push(t.name)
+  }
+  (caps, tools, eff.contributes.hook_events, secrets)
+}
+
+fn trap_fields(st : reg::LocalState, id : String) -> Array[(String, base_codec::Json)] {
+  let p = reg::local_of(st, id)
+  let (count, last) = match p.quarantined {
+    Some(q) => (q.trap_count, base_codec::json_obj([("reason", base_codec::json_str(q.reason)), ("atMs", base_codec::json_int64(q.at_ms))]))
+    None =>
+    if p.traps.length() == 0 {
+      (0L, base_codec::json_null())
+    } else {
+      (p.traps.length().to_int64(), base_codec::json_obj([("reason", base_codec::json_null()), ("atMs", base_codec::json_int64(p.traps[p.traps.length() - 1]))]))
+    }
+  }
+  [("quarantined", base_codec::json_bool(p.quarantined.is_some())), ("trapCount", base_codec::json_int64(count)), ("lastTrap", last)]
+}
+
+/// Each installed plugin's diagnostics in the reckoning `rk`, in the registry's order.
+pub fn inspect_reckoned(data : String, rk : Reckoning) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let states = rk.states()
+  for i, e in rk.registry.entries {
+    let (caps, tools, hooks, secrets) = granted_view(e)
+    let kv : Array[(String, base_codec::Json)] = match kv_read(data, rk.ws, e.id) {
+      Ok((n, _)) => [("kvBytes", base_codec::json_int64(n)), ("kvCorrupt", base_codec::json_bool(false)), ("kvError", base_codec::json_null())]
+      Err(why) => [("kvBytes", base_codec::json_int64(0L)), ("kvCorrupt", base_codec::json_bool(true)), ("kvError", base_codec::json_str(why))]
+    }
+    let fields : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str(states[i].0)),
+      ("state", base_codec::json_str(states[i].1)),
+      ("why", base_codec::json_str(states[i].2)),
+      ("effectiveCaps", strs(caps)),
+      ("tools", strs(tools)),
+      ("hookEvents", strs(hooks)),
+      ("secretRefs", strs(secrets)),
+    ]
+    for f in kv {
+      fields.push(f)
+    }
+    for f in trap_fields(rk.local, e.id) {
+      fields.push(f)
+    }
+    out.push(base_codec::json_obj(fields))
+  }
+  out
+}
+
+/// `inspect_reckoned` from a reckoning of its own.
+pub fn inspect_here(data : String, ws : String, policy : reg::SafeModePolicy) -> Result[Array[base_codec::Json], String] {
+  Ok(inspect_reckoned(data, reckon(data, ws, policy)?))
+}

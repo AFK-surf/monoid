@@ -364,28 +364,32 @@ pub fn load_plugin(data : String, ws : String, id : String, policy : reg::SafeMo
 /// `needs_reapproval` (every one of them where the registry's head is not one the policy takes) or `invalid`, with
 /// why.
 pub fn plugin_states(data : String, ws : String, policy : reg::SafeModePolicy) -> Result[Array[(String, String, String)], String] {
-  let rk = reckon(data, ws, policy)?
+  Ok(reckon(data, ws, policy)?.states())
+}
+
+/// `plugin_states` of this reckoning (nothing read again).
+pub fn Reckoning::states(self : Reckoning) -> Array[(String, String, String)] {
   let out : Array[(String, String, String)] = []
-  match rk.head_ok {
+  match self.head_ok {
     Ok(_) => ()
     Err(why) => {
-      for e in rk.registry.entries {
+      for e in self.registry.entries {
         out.push((e.id, "needs_reapproval", why))
       }
-      return Ok(out)
+      return out
     }
   }
-  for e in rk.registry.entries {
-    let state = match reg::entry_state(ws, e, policy) {
+  for e in self.registry.entries {
+    let state = match reg::entry_state(self.ws, e, self.policy) {
       reg::EntryState::Invalid(why) => ("invalid", why)
       reg::EntryState::NeedsReapproval(why) => ("needs_reapproval", why)
       reg::EntryState::Ready =>
-      match reg::quarantine_of(rk.local, e.id) {
+      match reg::quarantine_of(self.local, e.id) {
         Some(q) => ("quarantined", q.reason)
         None => if e.enabled { ("ready", "") } else { ("disabled", "") }
       }
     }
     out.push((e.id, state.0, state.1))
   }
-  Ok(out)
+  out
 }
