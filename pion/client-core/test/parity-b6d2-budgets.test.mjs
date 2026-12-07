@@ -1932,9 +1932,9 @@ test("station writes keep the rowid, derive state and watch, and alternate the c
         return sql.all("SELECT rowid, made, state, watched FROM chat WHERE station=? AND archived=? AND id=?", [station, +archived, r.id])[0];
       };
       const [id, ...first] = await write([{ key: r.id, process: "running", watch: { names: ["CI"] } }]);
-      assert.deepEqual(first, [3, "run", 1]);
-      assert.deepEqual(await write([]), [id, -3, null, 0]);
-      assert.deepEqual(await write([{ key: r.id, process: "running" }]), [id, 3, "run", 0]);
+      assert.deepEqual(first, [4, "run", 1]);
+      assert.deepEqual(await write([]), [id, -4, null, 0]);
+      assert.deepEqual(await write([{ key: r.id, process: "running" }]), [id, 4, "run", 0]);
     }
   } finally { sql.close(); }
 });

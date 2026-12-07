@@ -1251,10 +1251,10 @@ test "external-connect listed chat exposes originThread and matches changing hid
   }
   let days = j_arr(all, "days")
   assert(days.length() == 1)
-  let chats = j_arr(days[0], "chats")
-  assert(chats.length() == 1)
-  assert(j_opt_int(chats[0], "originThread") == Some(77))
-  assert(j_opt_bool(chats[0], "hidden") == Some(true))
+  let items = j_arr(days[0], "items")
+  assert(items.length() == 1)
+  assert(j_opt_int(items[0], "originThread") == Some(77))
+  assert(j_opt_bool(items[0], "hidden") == Some(true))
 }
 
 fn vt_stations(p : Array[base_codec::Json]) -> Array[String] {

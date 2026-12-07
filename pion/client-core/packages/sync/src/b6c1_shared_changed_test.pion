@@ -796,7 +796,7 @@ test "project_shared_marks and scoped_shared_mark_keys use origin.thread when th
   let keys = scoped_shared_mark_keys([ext])
   let mut has_hidden_77 = false
   for k in keys {
-    if j_str(k, "kind") == "hidden" && j_str(k, "k") == "77" {
+    if base_codec::json_stringify(k) == "[\"hidden\",\"77\"]" {
       has_hidden_77 = true
     }
   }
