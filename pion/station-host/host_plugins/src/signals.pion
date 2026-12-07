@@ -10,7 +10,7 @@
 // order, only by a live decision (the stations' world as they are now), never one over a world a member gave:
 // `/scheduling/explain` and `/simulate` with a `world` give the same bytes everywhere. A plugin's signals go as soon
 // as it stops running here (uninstalled, disabled, quarantined, no longer approved, no longer granted `sched.signal`,
-// the station no full station of the workspace any more: `settle_signals`, after every change of the registry, of
+// the station no full station of the workspace any more: `settle_signals_at`, after every change of the registry, of
 // `local-state.json` or of the rosters), and the workspace's gate then says which plugins may signal: a signal of
 // another, even one a call still under way asks for after, is refused, and none is read. Every read takes only what
 // lives now. A workspace never settled has no gate yet: what a usable plugin's run signals is kept until it is.
@@ -287,15 +287,9 @@ pub fn SignalStore::holds(self : SignalStore, ws : String) -> Bool {
   any
 }
 
-/// After workspace `ws`'s registry or this station's `local-state.json` may have changed (the syncing thread, which
-/// writes them): only the plugins that may signal now keep their signals; a workspace this station is no full station
-/// of, or whose plugins cannot be read, keeps none.
-pub fn settle_signals(w : World, data : String, signals : SignalStore, ws : String) -> Unit {
-  let store = store_of(w, data)
-  settle_signals_at(data, signals, ws, is_full_here(store, ws), policy_of(store, ws, now_secs()))
-}
-
-/// `settle_signals` with what the rosters say given: `full` whether this is a full station of `ws`, `policy` its lock's.
+/// After workspace `ws`'s registry, this station's `local-state.json`, the rosters or the lock may have changed
+/// (`settle_gates`): only the plugins that may signal now keep their signals; a workspace this station is no full station of
+/// (`full`), or whose plugins cannot be read, keeps none.
 pub fn settle_signals_at(data : String, signals : SignalStore, ws : String, full : Bool, policy : reg::SafeModePolicy) -> Unit {
   if !full {
     signals.retain(ws, None)
@@ -323,13 +317,4 @@ pub fn SignalStore::workspaces(self : SignalStore) -> Array[String] {
     }
   })
   out
-}
-
-/// After the rosters changed: every workspace of `signals` not among `wss` (this station's full ones now) keeps none.
-pub fn forget_left(signals : SignalStore, wss : Array[String]) -> Unit {
-  for ws in signals.workspaces() {
-    if !wss.contains(ws) {
-      signals.retain(ws, None)
-    }
-  }
 }

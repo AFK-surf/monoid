@@ -9,8 +9,8 @@
 // identity), so neither layer stands alone.
 //
 // The one exception is a thread of a claiming plugin's that the member who began the session claimed as theirs
-// (station_store `plugin_identity.pion`), asked each time: it is that member's chat, and nobody's the moment the claim, the
-// plugin's grant or the member's place is gone.
+// (station_store `plugin_identity.pion`) in a workspace with a lock, asked each time: it is that member's chat, and nobody's
+// the moment the claim, the plugin's grant or the member's place on the lock as one who may write is gone.
 
 import "base_codec"
 import "sql_db"

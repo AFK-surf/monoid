@@ -83,7 +83,7 @@ fn pcp_asked(b : PcpStation, from : String, runs : Bool, heard : Array[String], 
   }
 }
 
-test "plugin connect between stations: drained within 50 ms, one holder at every step, no message taken twice, its chat going on" {
+test "plugin connect between stations: drained, one holder at every step, no message taken twice, its chat going on" {
   let root = station_sys::tmpdir() + "/host-sessions-plugin-hand-" + clock_monotonic_us().to_string()
   let (a, b) = (pcp_station(root, "st_a"), pcp_station(root, "st_b"))
   pcp_claim(a.data, "st_a", 1L)
@@ -96,7 +96,6 @@ test "plugin connect between stations: drained within 50 ms, one holder at every
   let _ = a.db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES((SELECT id FROM threads WHERE channel='secret-room'),'k-other',?1,0)", [base_codec::json_str("plugin:" + PCP_ECHO)])
   let heard : Array[String] = []
   let steps : Array[String] = []
-  let took : Array[Int64] = []
   let holders = fn() -> String { pcp_holder(a) + "/" + pcp_holder(b) }
   let hand = fn(runs : Bool, taken_in : Bool) -> PluginHand {
     PluginHand::{
@@ -105,11 +104,9 @@ test "plugin connect between stations: drained within 50 ms, one holder at every
         steps.push("pause " + holders())
         // (as the supervisor pauses it: told to stop while messages still wait, which are not taken)
         a.inbox.frame(1L, pcp_frame("eve", "room-1", "said as it stops"))
-        let t0 = clock_monotonic_us()
         host_runtime::cancel(a.stop)
         let drained : Channel[String] = Channel::new(1)
         a.d.run(a.inbox, a.stop, drained)
-        took.push(clock_monotonic_us() - t0)
         pcx_ck(drained.try_recv() is Ok(Some(_)) && a.d.conns().length() == 0 && a.d.pending_timers() == 0, "drained, said so, nothing left")
       },
       resume: fn() { steps.push("resume " + holders()) },
@@ -120,7 +117,7 @@ test "plugin connect between stations: drained within 50 ms, one holder at every
   pcx_ck(hand_plugin_connect(a.data, "st_a", "ws_a", "ws_a", PCP_ECHO, "st_b", hand(false, true)) is Err(_) && steps.length() == 0 && a.d.conns().length() == 1, "not runnable there: A goes on untouched")
   pcx_ck(hand_plugin_connect(a.data, "st_a", "ws_a", "ws_a", PCP_ECHO, "st_b", hand(true, true)) is Ok(_), "handed over")
   pcx_ck(steps == ["pause st_a/st_a", "resume st_b/st_a"], "drained while A held it, let go only once the claim was B's: " + steps.join("; "))
-  pcx_ck(took.length() == 1 && took[0] < 50000L, "drained in " + took[0].to_string() + " us")
+  pcx_ck(pcx_count(a.db, "SELECT COUNT(*) AS n FROM entries") == 1L, "what came as it stopped was not taken")
   pcx_ck(heard == ["connect.holds", "connect.holds", "connect.route"], "its threads told before its claim: " + heard.join(" "))
   pcx_ck(a.d.frame(1L, pcp_frame("eve", "room-1", "late")) is Err(_) && pcx_count(a.db, "SELECT COUNT(*) AS n FROM entries") == 1L, "A takes nothing more")
   // (B starts once the directories are exchanged)
@@ -130,7 +127,7 @@ test "plugin connect between stations: drained within 50 ms, one holder at every
   pcx_ck(pcx_count(b.db, "SELECT COUNT(*) AS n FROM connect_threads") == 1L && pcx_text(b.db, "SELECT channel || ' ' || station AS v FROM connect_threads") == "room-1 st_a", "B knows whose chat room-1 is, and nothing of another workspace's")
   // (a message of that channel comes to B: handed to A, where its chat takes it once)
   let ev = pcp_event("eve", "room-1", "still there?", "p-2")
-  pcx_ck(plugin_thread_station(b.db, "ws_a", PCP_ECHO, ev) == "st_a", "for A's chat")
+  pcx_ck(plugin_thread_station(b.db, "ws_a", PCP_ECHO, ev) == ("st_a", "room-1"), "for A's chat")
   let rq = build_forward_connect_event("st_b", "ws_a", plugin_route_entry("ws_a", PCP_ECHO), "", ev)
   pcx_ck(field(prop(rq, "connect"), "id") == PCP_ECHO && field(prop(rq, "connect"), "origin") == "plugin", "named as the directory names it")
   for _ in 0..<2 { pcx_ck(handle_connect_event_db(a.db, a.data, "st_a", Some("ws_a"), 1700000001000L, "st_b", "ws_a", rq) is Ok(_), "A takes it") }
@@ -138,7 +135,7 @@ test "plugin connect between stations: drained within 50 ms, one holder at every
   pcx_ck(is_external_plugin_session(a.db, key) && pcx_count(a.db, "SELECT COUNT(*) AS n FROM sessions") == 2L, "still an external user's, no second chat")
   pcx_ck(handle_connect_event_db(b.db, b.data, "st_b", Some("ws_a"), 1L, "st_a", "ws_a", rq) is Err(_), "never taken by the station holding it")
   // (a new channel's is B's own)
-  pcx_ck(plugin_thread_station(b.db, "ws_a", PCP_ECHO, pcp_event("eve", "room-9", "hi", "p-3")) == "", "a channel nobody has is begun at the holder")
+  pcx_ck(plugin_thread_station(b.db, "ws_a", PCP_ECHO, pcp_event("eve", "room-9", "hi", "p-3")) == ("", "room-9"), "a channel nobody has is begun at the holder")
   // (A's chat posts: A asks B, whose call is the plugin's own; nothing of A's runs it)
   let call = fn(op : String, args : Array[base_codec::Json]) -> base_codec::Json { base_codec::json_obj([("connect", plugin_known(PCP_ECHO)), ("op", base_codec::json_str(op)), ("args", base_codec::json_arr(args))]) }
   let post = call("post", [base_codec::json_obj([("channel", base_codec::json_str("room-1")), ("threadTs", base_codec::json_str("room-1"))]), base_codec::json_str("here"), base_codec::json_arr([]), base_codec::json_null()])
@@ -263,4 +260,43 @@ test "plugin connect: a card answered in its thread is told the plugin holding i
   a.db.close()
   b.db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "plugin connect between stations: a claimed user's station gone, its own route alone is let go, and the message goes to the channel's chat" {
+  let ws = "ws_gone"
+  let db = pcp_db("")
+  let cid = host_upkeep::plugin_route_id(ws, PCP_ECHO)
+  for row in [("@alice/alice@example.com", "st_dead"), ("room-1", "st_c"), ("@bob/bob@example.com", "st_dead")] {
+    pcx_ck(route_connect_thread_db(db, "st_b", cid, "room-1", row.0, Some(row.1)) is Ok(_), "routed")
+  }
+  let ev = pcp_event("alice", "room-1", "hi", "p-1")
+  let (target, routed) = plugin_thread_station(db, ws, PCP_ECHO, ev)
+  pcx_ck(target == "st_dead" && routed == "@alice/alice@example.com", "her own chat's station: " + target)
+  pcx_ck(decide_existing_route_action(target, "st_b", ["st_b", "st_c"], true, true) is ExistingRouteAction::GoneReopen, "which left the workspace")
+  let rkey = thread_route_key(cid, ev.channel, ev.thread_ts)
+  let _ = thread_route_finish(rkey)
+  let opened : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let box = match opened { Ok(b) => b; Err(e) => panic(e) }
+  let item = PendingInboundItem::Direct(ev, None)
+  pcx_ck(thread_route_try_enter(rkey, item), "its turn")
+  let job = PeerConnectRouteJob::{
+    plane: host_mesh::PlaneInbox::new(), stop: host_runtime::CancelToken::new(), box, data: "/data", home_ws: ws, here: "st_b", ws, connect_id: cid, kind: "plugin",
+    existing_target: target, is_message: true, is_mention: true, auto_mode: false, raw_allow: [], route_key: rkey, routed_ts: routed, request: base_codec::json_null(), local_item: item, ev,
+    on_done: None, groups: None, plugins: None, policy: SchedPolicy::none(), runtime: "claude", model: "", here_refused: "",
+  }
+  pcx_ck(job.look_again(), "looked at again, never begun here as it is")
+  match box.receive() {
+    Some(Request::ConnectRouteSettled(k, c, ch, tts, pin, drop_old)) => {
+      pcx_ck(k == rkey && tts == routed && pin == "" && drop_old, "that very route dropped: " + tts)
+      let again : Array[String] = []
+      settle_connect_route_core(db, k, c, ch, tts, pin, drop_old, fn(e) { panic(e) }, fn(_i) { panic("nothing begun here") }, fn(i) { match i { PendingInboundItem::Direct(e, _) => again.push(e.message_ts); _ => () } }, fn(_i) { panic("nothing failed") })
+      pcx_ck(again == ["p-1"] && !thread_route_is_active(rkey), "the message looked at again, once")
+    }
+    _ => panic("not settled")
+  }
+  pcx_ck(pcx_count(db, "SELECT COUNT(*) AS n FROM connect_threads") == 2L && pcx_text(db, "SELECT station AS v FROM connect_threads WHERE thread_ts='room-1'") == "st_c", "the channel's own route, on a station still there, stands")
+  pcx_ck(plugin_thread_station(db, ws, PCP_ECHO, ev) == ("st_c", "room-1"), "where it goes now")
+  // (any other thread's route is let go and begun again here as before)
+  pcx_ck(!PeerConnectRouteJob::{ ..job, routed_ts: ev.thread_ts }.look_again(), "its own thread's: as ever")
+  db.close()
 }

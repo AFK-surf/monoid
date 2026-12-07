@@ -187,17 +187,18 @@ fn plugin_route_entry(ws : String, id : String) -> host_connects::LiveConnectCon
   host_connects::LiveConnectConfig::{ ..c[0], kind: "plugin" }
 }
 
-/// The station the chat of plugin message `ev` runs on ("": none known): its sender's claimed chat first, which that
+/// The station the chat of plugin message `ev` runs on ("": none known) and the thread it is routed by: its sender's claimed chat first, which that
 /// station judges again, else the channel's, but for a sender claimed here, whose chat is this station's.
-fn plugin_thread_station(db : sql_db::Db, ws : String, id : String, ev : host_connects::ConnectInboundEvent) -> String {
+fn plugin_thread_station(db : sql_db::Db, ws : String, id : String, ev : host_connects::ConnectInboundEvent) -> (String, String) {
+  let none = ("", ev.thread_ts)
   let prefix = "plugin:" + id + ":"
-  let uid = if ev.author.starts_with(prefix) { ev.author.slice(prefix.length(), ev.author.length()) } else { return "" }
+  let uid = if ev.author.starts_with(prefix) { ev.author.slice(prefix.length(), ev.author.length()) } else { return none }
   let claim = "@" + uid + "/"
   let own = station_store::claimed_member(db, ws, id, uid) != ""
   match db.first(
-    "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND (substr(thread_ts,1,length(?3))=?3 OR (?5=0 AND thread_ts=?4)) ORDER BY thread_ts=?4 LIMIT 1",
+    "SELECT station, thread_ts FROM connect_threads WHERE connect=?1 AND channel=?2 AND (substr(thread_ts,1,length(?3))=?3 OR (?5=0 AND thread_ts=?4)) ORDER BY thread_ts=?4 LIMIT 1",
     [base_codec::json_str(host_upkeep::plugin_route_id(ws, id)), base_codec::json_str(ev.channel), base_codec::json_str(claim), base_codec::json_str(ev.thread_ts), base_codec::json_int(if own { 1 } else { 0 })],
-  ) { Ok(Some(r)) => text_column(r, "station"); _ => "" }
+  ) { Ok(Some(r)) => (text_column(r, "station"), text_column(r, "thread_ts")); _ => none }
 }
 
 /// Another station's `connect.event` of plugin `id`'s connect of `ws`, as this station takes one of its own: its author

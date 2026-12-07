@@ -24,7 +24,7 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   never on disk, another station or `cloud/`), bounded per run, plugin, target, workspace and in all, each a
   `PreferNoSchedule` taint living `HOST_MAX_SIGNAL_TTL_MS` at most, so no plugin can take a candidate away. The
   syncing thread settles a workspace's gate after every change it makes or hears of that could stop a plugin running
-  (`settle_signals`, the rosters too): a plugin the gate leaves out has its signals dropped, any it asks for later
+  (`settle_gates`, the rosters and locks too): a plugin the gate leaves out has its signals dropped, any it asks for later
   (a call still under way) refused, and none read, on the sessions actor too. A decision off the actor also reads
   only those of plugins its own reckoning finds usable and granted.
 - A member's ask waits in the box without its body or headers, every `Local` counted in its bytes, and reads have a
@@ -124,6 +124,7 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   requests' secrets never come from a provider; what it gives is never logged, kept or told an agent, nor are its
   errors' words. A `signal` provider runs on every full station (signals are a station's own) as a connect with no
   socket; a plugin with a connect signals from that.
-- Whether a plugin may take external users for members (`settle_identities`) is reckoned after every change the signals'
-  gate is, and kept in memory for station_store `plugin_identity.pion`: never read from a manifest alone, never from disk
+- Whether a plugin may take external users for members is reckoned with the signals' gate (`settle_gates`) after every
+  change of the registry, `local-state.json`, the rosters or a lock (`watch_member_authority`: a lock changes with no
+  roster changing), and kept in memory for station_store `plugin_identity.pion`: never read from a manifest alone, never from disk
   by a judgment itself, and nothing until reckoned.

@@ -23,7 +23,7 @@
 import { admit, type LockState } from "../../../../shared/lock.ts";
 import { wall } from "../../ops/fibers.ts";
 import type { BrowseAnswer, Deny, Grant } from "../../vault/crypto.ts";
-import { type PlainItem, type PlainStore, plainOk, shown } from "../../vault/plain.ts";
+import { type PlainItem, type PlainStore, OPEN_REFUSED, openToWorkspace, plainOk, shown } from "../../vault/plain.ts";
 import type { Secrets } from "../../vault/secrets.ts";
 import type { Viewer } from "../../mesh/credential.ts";
 import type { Route } from "../admin.ts";
@@ -200,6 +200,7 @@ export const routes = ({ secrets, plain, lock, events }: VaultRequestsDeps): Rou
         if (prev !== null && prev.owner !== next.owner) return refuse(404, "vault_unknown", "no such item here, or not yours");
         const follows = prev === null ? 0 : prev.version + 1;
         if (next.version !== follows) return refuse(409, "vault_conflict", `version ${follows} is the one that follows`, { item: prev && shown(prev) });
+        if (r.viewer.role !== "owner" && r.viewer.role !== "admin" && (openToWorkspace(next) || openToWorkspace(prev))) return refuse(403, "vault_not_admin", OPEN_REFUSED);
         const why = plainOk(prev, next, owner(r));
         if (why !== null) return refuse(400, "vault_invalid", why);
         plain.put(next);

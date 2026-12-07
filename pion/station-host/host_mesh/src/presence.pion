@@ -760,7 +760,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       Ok(Some(Roster(ws,to))) => to.tell(Ok(PeerAnswer::of(p.roster(ws,clock_now_ms(w)/1000L),None)))
       Ok(Some(Watch(to))) => p.watchers.push(to)
       Ok(Some(WatchRostersLatch(l))) => p.roster_latches.push(l)
-      Ok(Some(WatchMemberAuthority(l))) => p.members.authority = Some(l)
+      Ok(Some(WatchMemberAuthority(l))) => p.members.authority.push(l)
       Ok(Some(WatchSaid(ch))) => p.said_watchers.push(ch)
       Ok(Some(Rosters(to))) => to.tell(Ok(PeerAnswer::of(p.rosters(clock_now_ms(w)/1000L),None)))
       Ok(Some(Members(queue,wake))) => p.install_members(queue,wake)

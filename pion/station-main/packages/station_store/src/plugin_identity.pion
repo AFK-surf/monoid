@@ -5,8 +5,9 @@
 //
 // An external user is a member's only while all of it holds, asked each time: the plugin claims identities as the
 // workspace granted it (`open_plugin_identities`, what host_plugins last reckoned from the registry and the policy in
-// force, in this process's memory: none until then), the member's own claim of that uid stands, and the member is still
-// on the workspace's lock where it has one. Anything else, an unreadable store too, is an external user.
+// force, in this process's memory: none until then), the member's own claim of that uid stands, and the workspace's lock
+// names the member as one who may write (a workspace with no lock claims nobody). Anything else, an unreadable store too,
+// is an external user.
 //
 // A claimed user's messages are in a thread of their own, apart from the same channel's external one:
 // `thread_ts` `@<uid>/<email>` (`claimed_thread_ts`). An external channel holds no `@` (plugin_proto
@@ -18,6 +19,8 @@ import "sql_db"
 
 /// Claims one member may hold in a workspace.
 pub let IDENTITY_CLAIMS_MOST : Int = 32
+/// Claims one answer lists.
+pub let IDENTITY_CLAIMS_LISTED : Int = 1000
 
 let CLAIMS_SCHEMA : String = "CREATE TABLE IF NOT EXISTS plugin_identity_claims (" +
 "workspace TEXT NOT NULL," +
@@ -35,35 +38,30 @@ pub fn ensure_plugin_identity_schema(db : sql_db::Db) -> Result[Unit, sql_db::Sq
 
 struct OpenIdentities {
   plugins : Array[String]
-  // (the lock's members' emails, None for a workspace with no lock)
-  members : Option[Array[String]]
+  // (the members its lock names that may write, by their emails)
+  members : Array[String]
 }
 
 let OPEN_IDENTITIES : Mutex[Map[String, OpenIdentities]] = Mutex::new(Map::new())
 
-/// The plugins of workspace `ws` that may claim identities now, and whom its lock names (None: no lock). What stood
-/// before is replaced; none is every user external. Whether that changed.
-pub fn open_plugin_identities(ws : String, plugins : Array[String], members : Option[Array[String]]) -> Bool {
-  let m = OPEN_IDENTITIES.lock()
+/// The plugins of workspace `ws` that may claim identities now, and the members its lock names that may write: with no
+/// lock there is no list of members this station can trust, so none. What stood before is replaced; none of either is
+/// every user external. Whether that changed.
+pub fn open_plugin_identities(ws : String, plugins : Array[String], members : Array[String]) -> Bool {
+  let emails : Array[String] = []
+  for e in members {
+    emails.push(email_of(e))
+  }
+  emails.sort()
+  let next = if plugins.length() == 0 || emails.length() == 0 { None } else { Some(OpenIdentities::{ plugins: plugins.copy(), members: emails }) }
   let said = fn(o : Option[OpenIdentities]) -> String {
     match o {
-      Some(o) => o.plugins.join("\n") + "\u{0}" + (match o.members { Some(es) => "\u{0}" + es.join("\n"); None => "" })
-      None => "\u{0}"
+      Some(o) => o.plugins.join("\n") + "\u{0}" + o.members.join("\n")
+      None => ""
     }
   }
-  let before = said(m.get(ws))
-  let lower : Option[Array[String]] = match members {
-    Some(es) => {
-      let out : Array[String] = []
-      for e in es {
-        out.push(email_of(e))
-      }
-      Some(out)
-    }
-    None => None
-  }
-  let next = if plugins.length() == 0 { None } else { Some(OpenIdentities::{ plugins: plugins.copy(), members: lower }) }
-  let changed = said(next) != before
+  let m = OPEN_IDENTITIES.lock()
+  let changed = said(next) != said(m.get(ws))
   match next {
     Some(o) => m.set(ws, o)
     None => {
@@ -86,8 +84,7 @@ pub fn open_identity_workspaces() -> Array[String] {
 pub fn plugin_identity_open(ws : String, id : String, email : String = "") -> Bool {
   let m = OPEN_IDENTITIES.lock()
   let ok = match m.get(ws) {
-    Some(o) => o.plugins.contains(id) &&
-    (email == "" || (match o.members { Some(es) => es.contains(email_of(email)); None => true }))
+    Some(o) => o.plugins.contains(id) && (email == "" || o.members.contains(email_of(email)))
     None => false
   }
   OPEN_IDENTITIES.unlock()
@@ -108,6 +105,7 @@ pub fn is_member_email(email : String) -> Bool {
 pub struct IdentityClaim {
   pub plugin_id : String
   pub external_uid : String
+  pub member_email : String
   pub claimed_at : Int64
 }
 
@@ -147,18 +145,19 @@ pub fn claim_plugin_identity(db : sql_db::Db, ws : String, id : String, uid : St
   })
 }
 
-/// Member `email` lets their claim of `uid` go; false where none of theirs stands.
+/// The claim of `uid` let go: by member `email` where it is theirs, by anyone's (`email` "": an owner's or admin's word);
+/// false where none was.
 pub fn release_plugin_identity(db : sql_db::Db, ws : String, id : String, uid : String, email : String) -> Result[Bool, sql_db::SqlError] {
   db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    Ok(t.run("DELETE FROM plugin_identity_claims WHERE workspace=?1 AND plugin_id=?2 AND external_uid=?3 AND member_email=?4", [s(ws), s(id), s(uid), s(email_of(email))])? > 0)
+    Ok(t.run("DELETE FROM plugin_identity_claims WHERE workspace=?1 AND plugin_id=?2 AND external_uid=?3 AND (?4='' OR member_email=?4)", [s(ws), s(id), s(uid), s(email_of(email))])? > 0)
   })
 }
 
-/// The claims member `email` holds in `ws`.
+/// The claims member `email` holds in `ws` ("": every member's, at most `IDENTITY_CLAIMS_LISTED`).
 pub fn plugin_identities_of(db : sql_db::Db, ws : String, email : String) -> Result[Array[IdentityClaim], sql_db::SqlError] {
   let out : Array[IdentityClaim] = []
-  for r in db.all("SELECT plugin_id, external_uid, claimed_at FROM plugin_identity_claims WHERE workspace=?1 AND member_email=?2 ORDER BY plugin_id, external_uid LIMIT " + IDENTITY_CLAIMS_MOST.to_string(), [s(ws), s(email_of(email))])? {
-    out.push(IdentityClaim::{ plugin_id: col(r, "plugin_id"), external_uid: col(r, "external_uid"), claimed_at: json_i64(sql_db::row_val(r, "claimed_at")).unwrap_or(0L) })
+  for r in db.all("SELECT plugin_id, external_uid, member_email, claimed_at FROM plugin_identity_claims WHERE workspace=?1 AND (?2='' OR member_email=?2) ORDER BY plugin_id, external_uid LIMIT " + IDENTITY_CLAIMS_LISTED.to_string(), [s(ws), s(email_of(email))])? {
+    out.push(IdentityClaim::{ plugin_id: col(r, "plugin_id"), external_uid: col(r, "external_uid"), member_email: col(r, "member_email"), claimed_at: json_i64(sql_db::row_val(r, "claimed_at")).unwrap_or(0L) })
   }
   Ok(out)
 }
@@ -242,4 +241,13 @@ pub fn external_plugin_session(db : sql_db::Db, session : String) -> Bool {
     }
   }
   false
+}
+
+/// The sessions not archived that a member began through a claim (in a claimed thread), whether it still holds or not.
+pub fn claimed_sessions(db : sql_db::Db) -> Result[Array[String], sql_db::SqlError] {
+  let out : Array[String] = []
+  for r in db.all("SELECT DISTINCT x.key AS key FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions x ON x.key=m.session WHERE t.surface>='plugin:' AND t.surface<'plugin;' AND t.thread_ts LIKE '@%' AND x.archived_at IS NULL AND x.created_by NOT LIKE 'plugin:%'", [])? {
+    out.push(col(r, "key"))
+  }
+  Ok(out)
 }

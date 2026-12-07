@@ -169,6 +169,8 @@ pub struct ConnectDriver {
   emit : (ConnectMessage) -> Unit
   // (every secret given to a socket of this connect: nothing holding one reaches the plugin)
   given : Array[String]
+  // (those each socket held now was opened with: watched for as long as it is, whatever else was given since)
+  pinned : Map[Int64, Array[String]]
   conns : Array[Int64]
   timers : Array[ConnTimer]
   mut seq : Int64
@@ -192,7 +194,7 @@ pub struct ConnectDriver {
 /// A driver for plugin `id` of workspace `ws` (`m` its effective manifest, `wasm` its module hashing to `sha`).
 pub fn ConnectDriver::new(tools : PluginTools, ws : String, id : String, m : proto::Manifest, sha : String, wasm : Bytes, wire : Wire, env : CallEnv, emit : (ConnectMessage) -> Unit) -> ConnectDriver {
   let signals = signals_alone(m)
-  ConnectDriver::{ signals, tools, ws, id, m, sha, wasm, wire, env, emit, given: [], conns: [], timers: [], seq: 0L, started: false, restart_at: -1L, backoff: BACKOFF_FIRST_MS, traps: 0, quarantined: false, frame: "", emitted: 0, recent: Map::new(), all_recent: [], said: fn(_s) { () } }
+  ConnectDriver::{ signals, tools, ws, id, m, sha, wasm, wire, env, emit, given: [], pinned: Map::new(), conns: [], timers: [], seq: 0L, started: false, restart_at: -1L, backoff: BACKOFF_FIRST_MS, traps: 0, quarantined: false, frame: "", emitted: 0, recent: Map::new(), all_recent: [], said: fn(_s) { () } }
 }
 
 fn ConnectDriver::now(self : ConnectDriver) -> Int64 {
@@ -247,23 +249,25 @@ fn ConnectDriver::op(self : ConnectDriver, op : Int, req : proto::Json, budget :
   }
 }
 
+// What is watched for from here on: the latest `GIVEN_MOST` given, and every open socket's own.
 fn ConnectDriver::trim_given(self : ConnectDriver) -> Unit {
-  let all = self.given.copy()
-  self.given.clear()
-  for i, v in all {
-    let mut again = false
-    for k in (i + 1)..<all.length() {
-      again = again || all[k] == v
+  let latest : Array[String] = []
+  let mut i = self.given.length() - 1
+  while i >= 0 && latest.length() < GIVEN_MOST {
+    if !latest.contains(self.given[i]) {
+      latest.push(self.given[i])
     }
-    if !again {
-      self.given.push(v)
-    }
+    i = i - 1
   }
-  if self.given.length() > GIVEN_MOST {
-    let last = self.given.copy()
-    self.given.clear()
-    for i in (last.length() - GIVEN_MOST)..<last.length() {
-      self.given.push(last[i])
+  self.given.clear()
+  for k in 0..<latest.length() {
+    self.given.push(latest[latest.length() - 1 - k])
+  }
+  for c in self.conns {
+    for v in self.pinned.get(c).unwrap_or([]) {
+      if !self.given.contains(v) {
+        self.given.push(v)
+      }
     }
   }
 }
@@ -277,6 +281,7 @@ fn ConnectDriver::quarantine(self : ConnectDriver) -> Unit {
     (self.wire.close)(c)
   }
   self.conns.clear()
+  self.pinned.clear()
 }
 
 // A connect's own effect, checked already against its effective manifest (`check_effect`).
@@ -287,8 +292,15 @@ fn ConnectDriver::perform(self : ConnectDriver, e : proto::Effect) -> proto::Asy
       if self.conns.length() >= MAX_WS_CONNS {
         return failed(id, "ws_limit", "a connect holds at most " + MAX_WS_CONNS.to_string() + " sockets")
       }
-      match (self.wire.open)(self.m, url, secret_ref, self.given, self.now() + WS_OPEN_MS) {
+      let own : Array[String] = []
+      let opened = (self.wire.open)(self.m, url, secret_ref, own, self.now() + WS_OPEN_MS)
+      // (one that did not open may have been sent all the same)
+      for v in own {
+        self.given.push(v)
+      }
+      match opened {
         Ok(conn) => {
+          self.pinned.set(conn, own)
           self.conns.push(conn)
           proto::AsyncResult::WsOpened(id, conn)
         }
@@ -396,6 +408,7 @@ fn ConnectDriver::within_rate(self : ConnectDriver, author : String) -> Bool {
 }
 
 fn ConnectDriver::forget(self : ConnectDriver, conn : Int64) -> Unit {
+  let _ = self.pinned.remove(conn)
   let kept = self.conns.copy()
   self.conns.clear()
   for c in kept {

@@ -112,7 +112,7 @@ test "signals: a settled gate refuses what a call still under way asks for after
   ck(put_code(s.put("w1", SIG, "station:a", sig_key("k"), "1", 1000L, 0L)) == "signal_revoked" && s.live("w1", 0L).length() == 0, "a late put refused")
   // (the station left the workspace: the rosters' word settles every workspace no longer its own)
   ck(put_ok(s, "w2", "station:a", "k", 0L), "w2")
-  forget_left(s, ["w1"])
+  settle_signals_at("", s, "w2", false, reg::SafeModePolicy::Open)
   ck(s.live("w2", 0L).length() == 0 && put_code(s.put("w2", SIG, "station:a", sig_key("k"), "1", 1000L, 0L)) == "signal_revoked", "w2 left: none, none taken")
   ck(s.workspaces().contains("w1") && s.workspaces().contains("w2"), "both gated")
 }

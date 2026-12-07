@@ -30,6 +30,8 @@ struct WarmRunner {
   // What is said of its process as it is left running for the next station (Node's agent snapshot), before `joined`.
   told : Channel[String]
   mut idle_at : Int64
+  // Started with no shell or file tool (plugin_external.pion); one taken up from the process before is not known to be.
+  no_local_tools : Bool
 }
 
 fn warm_policy(w : World, data : String) -> (Int,Int64) {
@@ -689,7 +691,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
     }
     None => ""
   }
-  let signature = warm_signature(spec.runtime,row,claude_artifacts=claude_artifacts,agy_proxied=agy_proxied,agent_env=agent_env_of(disk_json(w,owner.data + "/config.json").unwrap_or(base_codec::json_null())),git=git,no_local=spec.args.contains("--allowedTools"))
+  let signature = warm_signature(spec.runtime,row,claude_artifacts=claude_artifacts,agy_proxied=agy_proxied,agent_env=agent_env_of(disk_json(w,owner.data + "/config.json").unwrap_or(base_codec::json_null())),git=git,no_local=spec.no_local_tools)
   let previous = owner.warm.get(key)
   match previous {
     Some(old) => {
@@ -701,7 +703,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
   let box : host_runtime::Mailbox[WarmTurn] = host_runtime::Mailbox::new(1)?
   let runners = station_drivers::runners_dir(owner.data,"/")
   let id = station_drivers::runner_id(spec.runtime,key)
-  let slot = WarmRunner::{id:id,stamp:first.input.turn,signature:signature,box:box,stop:host_runtime::CancelToken::new(),leave:host_runtime::CancelToken::new(),joined:Channel::new(1),told:Channel::new(1),idle_at:-1L}
+  let slot = WarmRunner::{id:id,stamp:first.input.turn,signature:signature,box:box,stop:host_runtime::CancelToken::new(),leave:host_runtime::CancelToken::new(),joined:Channel::new(1),told:Channel::new(1),idle_at:-1L,no_local_tools:spec.no_local_tools}
   // (what the process before said of its process, read before it is taken up)
   let said = match owner.left.get(id) { Some(l) if previous.is_none() => l.agent; _ => "" }
   let adopted = match resolve_left_runner_from(

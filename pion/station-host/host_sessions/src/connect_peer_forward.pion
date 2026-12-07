@@ -417,7 +417,7 @@ fn maybe_forward_connect_inbound(
   })
   if queued_behind { return ConnectInboundRoute::Handled }
 
-  let target = match (plugin, db.first(
+  let (target, routed_ts) = match (plugin, db.first(
     "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
     [
       base_codec::json_str(ev.connect_id),
@@ -426,8 +426,8 @@ fn maybe_forward_connect_inbound(
     ],
   )) {
     (Some(id), _) => plugin_thread_station(db, ws, id, ev)
-    (None, Ok(Some(r))) => text_column(r, "station")
-    _ => ""
+    (None, Ok(Some(r))) => (text_column(r, "station"), ev.thread_ts)
+    _ => ("", ev.thread_ts)
   }
   let raw_allow = connect_allowlist_of(entry)
   let needs_existing_route = target != "" && target != here
@@ -491,6 +491,7 @@ fn maybe_forward_connect_inbound(
         auto_mode: entry.starts_on_auto,
         raw_allow,
         route_key: rkey,
+        routed_ts,
         request: req,
         local_item,
         ev,

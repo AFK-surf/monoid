@@ -345,11 +345,13 @@ fn MoveHandle::takeover(self : MoveHandle, w : World, s : Scope, data : String, 
   }
   // (a connect plugin's: no credentials, its module is here already)
   let plugin = if field(input,"origin") == PLUGIN_ORIGIN { field(input,"id") } else { "" }
+  // (not started here until its threads are routed: none of its chats elsewhere is begun again here)
+  if plugin != "" { pause_plugin_connect(w,ws,plugin) }
   let taken = if plugin == "" { host_upkeep::connect_takeover(w,data,here,home,ws,input,by,holds) } else {
     match host_upkeep::plugin_connect_takeover(data,here,ws,plugin,fn() -> Bool { host_plugins::connect_runs(w,data,ws,plugin) },holds) { Ok(c) => Ok((c,host_upkeep::plugin_route_id(ws,plugin))); Err(e) => Err(e) }
   }
   match taken {
-    Err(e) => { let (status,why) = e; move_error(status,why) }
+    Err(e) => { if plugin != "" { resume_plugin_connect(ws,plugin) }; let (status,why) = e; move_error(status,why) }
     Ok(done) => {
       let (claim,local) = done
       self.dir_changed()
@@ -399,8 +401,7 @@ fn MoveHandle::takeover(self : MoveHandle, w : World, s : Scope, data : String, 
           _ => break
         }
       }
-      // (started only once its threads are routed: none of its chats elsewhere is begun again here)
-      if plugin != "" { host_plugins::connects_changed() }
+      if plugin != "" { resume_plugin_connect(ws,plugin) }
       move_reply(200,base_codec::json_obj([("id",base_codec::json_str(if plugin != "" { plugin + "@" + PLUGIN_ORIGIN } else { local })),("epoch",prop(claim,"epoch")),("routed",base_codec::json_int(routed))]))
     }
   }
