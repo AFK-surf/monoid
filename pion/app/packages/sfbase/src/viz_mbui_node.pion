@@ -48,6 +48,15 @@ struct VizMbuiStore {
 
 ///|
 pub fn viz_mbui_states_clear() -> Unit {
+  for s in viz_mbui_stores {
+    match s.wasm {
+      Some(inst) => {
+        viz_wasm_release_memory(inst)
+        s.wasm = Option::None
+      }
+      Option::None => ()
+    }
+  }
   viz_mbui_stores.clear()
   viz_mbui_meta_cache.clear()
 }

@@ -422,5 +422,11 @@ int tui_tty_color_hint(void) {
     const char *color = getenv("COLORTERM");
     if (color && (!strcmp(color, "truecolor") || !strcmp(color, "24bit")))
         return 3;
+    if (term && (strstr(term, "direct") || strstr(term, "truecolor") ||
+                 !strcmp(term, "xterm-ghostty") || !strcmp(term, "xterm-kitty") ||
+                 !strcmp(term, "wezterm") || !strcmp(term, "alacritty") ||
+                 !strcmp(term, "foot") || !strcmp(term, "foot-extra") ||
+                 !strcmp(term, "rio") || !strcmp(term, "contour")))
+        return 3;
     return term && strstr(term, "256color") ? 2 : 1;
 }
