@@ -135,3 +135,4 @@ test("hub-rig(wave7-archive-marks-async): live ReadIndexBuilder worker auto-retr
 test("hub-rig(wave7-recent-chat-worker): live ReadIndexBuilder worker defers RecentChat under handover & write lock then completes", () => runSuite("wave7-recent-chat-worker"));
 test("hub-rig(wave7-turn-counts-worker): live ReadIndexBuilder worker defers TurnCounts under handover & write lock then counts", () => runSuite("wave7-turn-counts-worker"));
 test("hub-rig(wave7-default-visibility-live): live actor + mock Jev HTTP server unholds auto+tiers and async-hides/surfaces auto-without-tiers", () => runSuite("wave7-default-visibility-live"));
+test("hub-rig(wave7-adb-ask-latest-bounded): live MCP device_use handover LatestThread prep, concurrent dedupe, archived guard, single-chat fast path, and failed prep", () => runSuite("wave7-adb-ask-latest-bounded"));

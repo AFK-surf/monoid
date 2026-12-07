@@ -511,6 +511,7 @@ fn select_latest_session_thread(db : sqlite_ffi::Db, session_key : String) -> Op
     ]
   }
   for sql in candidates {
+    if sql.contains("ORDER BY (SELECT d.rowid FROM deliveries") { adb_record_slow_latest_read() }
     match db.prepare(sql) {
       Ok(stmt) => {
         let _ = stmt.bind_text(1, session_key)
