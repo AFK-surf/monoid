@@ -32,6 +32,11 @@ fn Ctx::keep_blocker(self : Ctx, station : Target, a : Account, tier : Tier, tol
   if self.req.runtime != "" && a.runtime != self.req.runtime {
     return ("RUNTIME_MISMATCH", a.id + " runs " + a.runtime)
   }
+  // (an account that may no longer run here at all is moved off for that, never for its health elsewhere)
+  let (code, detail) = self.scope_blocker(station, a)
+  if code != "" {
+    return (code, detail)
+  }
   let (code, detail) = self.account_blocker(a, tier, tols, false)
   if code != "" {
     return (code, detail)
@@ -153,8 +158,13 @@ fn Ctx::route_tier(self : Ctx, station : Target, tier : Tier, tols : Array[Toler
   let mut i = 0
   while i < self.accounts.length() {
     let a = self.accounts[i]
-    if a.id != self.req.current_account && self.account_ok(a, tier, tols) && self.pair_ok(station, a, tier, cs) {
-      ok.push(self.score(station, Some(a), tier, scorers, tols, 0.0))
+    // (another station's host-only account is never this station's to judge; any other is, its own refusal feeding
+    // the spillover reason only where it may run here at all)
+    if (!host_only(a) || a.host == station.id) && a.id != self.req.current_account {
+      let counts = self.scope_blocker(station, a).0 == ""
+      if self.account_ok(a, tier, tols, counts) && self.pair_ok(station, a, tier, cs) {
+        ok.push(self.score(station, Some(a), tier, scorers, tols, 0.0))
+      }
     }
     i = i + 1
   }

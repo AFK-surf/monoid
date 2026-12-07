@@ -667,12 +667,12 @@ export class Readers {
     return JSON.parse(await this.read("internalCardMessagePage", { thread, target, before }, "zh", { background: true, signal })) as CardMessagePage;
   }
 
-  /// The state and end time of each of `ids` the store has (store/job-ends.ts `readJobsEnds`), behind interactive work:
-  /// Jobs.collect's and the remote tasks' expiry's lookups, whose cold pages held the station's thread 26-30 s after a
-  /// restart on a busy disk (0.1.12235).
-  async jobsEnds(ids: readonly string[], signal?: AbortSignal): Promise<Record<string, JobEnd>> {
+  /// The state and end time of each of `ids` the store has (store/job-ends.ts `readJobsEnds`): background maintenance
+  /// (`background: true`, default) yields to interactive work, while interactive task prepare/slot checks pass
+  /// `background: false` so foreground room lanes are not delayed behind reader rest or background throttling.
+  async jobsEnds(ids: readonly string[], signal?: AbortSignal, opts?: { background?: boolean }): Promise<Record<string, JobEnd>> {
     if (ids.length === 0) return {};
-    return JSON.parse(await this.read("internalJobsEnds", { ids }, "zh", { background: true, signal })) as Record<string, JobEnd>;
+    return JSON.parse(await this.read("internalJobsEnds", { ids }, "zh", { background: opts?.background ?? true, signal })) as Record<string, JobEnd>;
   }
 
   /// Profile quota hours, 15m spend rollups, and generation speed quarters for `GET /profiles/pace`

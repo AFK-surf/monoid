@@ -443,10 +443,10 @@ fn select_cross_runtime_profile(
 
 fn post_account_switch_notice(w : Option[World], db : sql_db::Db, data : String, key : String, from_label : String, to_label : String, now_ms : Int64) -> Unit {
   let lang = failover_words(w, data)
-  let said = lang.tr("station.notice.accountSwitched", [("from", from_label), ("to", to_label)])
+  let said = lang.tr("station.notice.runAccountChanged", [("was", from_label), ("now", to_label)])
   let code = station_ops::notice_code(
-    "station.notice.accountSwitched",
-    args=[("from", base_codec::json_str(from_label)), ("to", base_codec::json_str(to_label))],
+    "station.notice.runAccountChanged",
+    args=[("was", base_codec::json_str(from_label)), ("now", base_codec::json_str(to_label))],
   )
   let _ = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     let thread = match session_notice_thread(t, key)? { Some(id) => id; None => return Ok(false) }
