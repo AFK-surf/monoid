@@ -26,10 +26,10 @@ fn rt_all_in(part : Array[String], whole : Array[String], what : String) -> Unit
 
 test "refresh topics: each cause in its order, each once, nested as they read more" {
   let view = topics_for_refresh(RefreshCause::WorkspaceView)
-  rt_must(view.join(",") == "workspace,stations,station,stationPart,chats,newChat,pick,profileFlow,connectFlow,memberships,stationDiag,workspaceWays,agentCard,host,way,history,live,session,sessions,chat,chatWatch,rigs,devices,machineLogins,machineLogin,chatFeedback,screenCard,terminalCard,preset,otherPresets,shareIn,connects,connect,connectCandidates,profile,joinable,resources,stationMove,agentRates,hub", "view: " + view.join(","))
+  rt_must(view.join(",") == "workspace,stations,station,stationPart,chats,newChat,pick,profileFlow,connectFlow,memberships,stationDiag,workspaceWays,agentCard,host,way,history,live,session,sessions,chat,chatWatch,rigs,devices,machineLogins,machineLogin,chatFeedback,screenCard,terminalCard,preset,otherPresets,shareIn,connects,connect,connectCandidates,profile,joinable,resources,stationMove,agentRates,hub,plugins,plugin", "view: " + view.join(","))
   let commit = topics_for_refresh(RefreshCause::CloudCommit)
   rt_must(
-    commit.join(",") == "workspaces,workspace,stations,station,stationPart,chats,newChat,pick,profileFlow,connectFlow,memberships,stationDiag,workspaceWays,agentCard,host,way,history,live,session,sessions,chat,chatWatch,rigs,devices,machineLogins,machineLogin,chatFeedback,screenCard,terminalCard,preset,otherPresets,shareIn,connects,connect,connectCandidates,profile,joinable,resources,stationMove,agentRates,hub,screens,terminals,stationRates,profiles,profilesOverview,longJobs,search,chatSearch",
+    commit.join(",") == "workspaces,workspace,stations,station,stationPart,chats,newChat,pick,profileFlow,connectFlow,memberships,stationDiag,workspaceWays,agentCard,host,way,history,live,session,sessions,chat,chatWatch,rigs,devices,machineLogins,machineLogin,chatFeedback,screenCard,terminalCard,preset,otherPresets,shareIn,connects,connect,connectCandidates,profile,joinable,resources,stationMove,agentRates,hub,plugins,plugin,screens,terminals,stationRates,profiles,profilesOverview,longJobs,search,chatSearch",
     "commit: " + commit.join(","),
   )
   let me = topics_for_refresh(RefreshCause::MeReread)
@@ -49,12 +49,12 @@ test "refresh topics: every confirmed key's topics, in order, each once" {
   let ws = topics_for_confirmed_key("workspace:w1")
   rt_must(
     ws.join(",") ==
-    "workspace,settings,vaults,vaultItems,vaultUses,fleet,usage,usageWorkload,lockDraft,projects,project,tags,driveTransfers,agentRates,stations,station,stationPart,chats,newChat,pick,profileFlow,connectFlow,memberships,stationDiag,workspaceWays,agentCard,host,way,history,live,session,sessions,chat,chatWatch,rigs,devices,machineLogins,machineLogin,chatFeedback,screenCard,terminalCard,preset,otherPresets,shareIn,connects,connect,connectCandidates,profile,joinable,resources,stationMove,hub",
+    "workspace,settings,vaults,vaultItems,vaultUses,fleet,usage,usageWorkload,lockDraft,projects,project,tags,driveTransfers,agentRates,stations,station,stationPart,chats,newChat,pick,profileFlow,connectFlow,memberships,stationDiag,workspaceWays,agentCard,host,way,history,live,session,sessions,chat,chatWatch,rigs,devices,machineLogins,machineLogin,chatFeedback,screenCard,terminalCard,preset,otherPresets,shareIn,connects,connect,connectCandidates,profile,joinable,resources,stationMove,hub,plugins,plugin",
     "workspace: " + ws.join(","),
   )
   rt_all_in(topics_for_refresh(RefreshCause::WorkspaceView), ws, "workspace key")
   let st = topics_for_confirmed_key("stations:w1")
-  rt_must(st.join(",") == "stations,workspace,station,stationPart,chats,newChat,pick,profileFlow,connectFlow,memberships,stationDiag,workspaceWays,agentCard,host,way,history,live,session,sessions,chat,chatWatch,rigs,devices,machineLogins,machineLogin,chatFeedback,screenCard,terminalCard,preset,otherPresets,shareIn,connects,connect,connectCandidates,profile,joinable,resources,stationMove,agentRates,hub", "stations: " + st.join(","))
+  rt_must(st.join(",") == "stations,workspace,station,stationPart,chats,newChat,pick,profileFlow,connectFlow,memberships,stationDiag,workspaceWays,agentCard,host,way,history,live,session,sessions,chat,chatWatch,rigs,devices,machineLogins,machineLogin,chatFeedback,screenCard,terminalCard,preset,otherPresets,shareIn,connects,connect,connectCandidates,profile,joinable,resources,stationMove,agentRates,hub,plugins,plugin", "stations: " + st.join(","))
   let chats = topics_for_confirmed_key("chats:w1/st1")
   rt_must(
     chats.join(",") ==
