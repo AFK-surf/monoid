@@ -91,14 +91,15 @@ function isView(key: string): boolean {
   }
 }
 
-/// A page of the open web beside the chat in the app's own browser (`web:["<id>","<url>"]`): its session's id (the
-/// app's, one per page) and the http(s) address it was opened at, all the app needs to open it again.
+/// A page of the open web beside the chat in the app's own browser (`web:["<id>","<url>","<owner>"]`): its session's
+/// id (the app's, one per page), the http(s) address it was opened at (its scheme in lower case) and the account it was
+/// opened for, all the app needs to open it again for that account alone.
 export function isWeb(key: string): boolean {
   if (!key.startsWith("web:")) return false;
   try {
     const v: unknown = JSON.parse(key.slice("web:".length));
-    return Array.isArray(v) && v.length === 2 && typeof v[0] === "string" && v[0] !== "" && typeof v[1] === "string" &&
-      (v[1].startsWith("http://") || v[1].startsWith("https://"));
+    return Array.isArray(v) && v.length === 3 && typeof v[0] === "string" && v[0] !== "" && typeof v[1] === "string" &&
+      (v[1].startsWith("http://") || v[1].startsWith("https://")) && typeof v[2] === "string" && v[2] !== "";
   } catch {
     return false;
   }

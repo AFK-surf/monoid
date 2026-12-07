@@ -90,7 +90,8 @@
 <ul>
 <li>Signing in uses a cookie valid for 10 minutes, to complete sign-in securely;</li>
 <li>The web app stores sign-in credentials and app data in your browser's IndexedDB, and interface preferences (theme, sidebar width and so on) in localStorage;</li>
-<li>PostHog analytics in the web app stores its own identifier in your browser, and whether you turned statistics off.</li>
+<li>PostHog analytics in the web app stores its own identifier in your browser, and whether you turned statistics off;</li>
+<li>The desktop app's built-in browser keeps the web page tabs open beside a chat (each page's address and the account that opened it) on this device, and deletes a tab as you close it. Each account's pages keep their cookies and cache apart, only while the app runs, and they are cleared when that account signs out or you switch from it. Words typed in the built-in browser's address that are not an address go as a search straight from the built-in browser to Google Search, never through our servers.</li>
 </ul>
 <p>We don't use third-party advertising cookies.</p>
 

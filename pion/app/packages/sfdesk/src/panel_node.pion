@@ -336,7 +336,7 @@ fn side_panel_node(v : view::View, src : sfbase::Source, serial : Int, tips : sf
     }, at_start=false)
     col.reacts(fn() { side_shown(src, r).0 }, fn(tabs) { tab_closing_prune(r, tabs) })
     // (a page of the open web in front: the panel wider for it, side_width's)
-    col.reacts(fn() { web_tab(side_shown(src, r).1) is Some(_) }, fn(web) { side_front_web.set(web) })
+    col.reacts(fn() { web_tab(side_shown(src, r).1) is Some(_) }, fn(web) { side_front_web_set(web) })
     // (its page kept under another, shown no more: what a file's tab plays here paused, as when its tab is let go)
     col.reacts(fn() { sfbase::app.nav.shows(serial) }, fn(shows) {
       if !shows {

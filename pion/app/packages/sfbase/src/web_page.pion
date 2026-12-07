@@ -590,6 +590,7 @@ pub fn web_session(at : WebPageAt) -> Option[WebSession] {
         return Option::None
       }
       web_last_urls.remove(at.id)
+      web_owners.set(at.id, at.owner)
       let s = WebSession::{ at: at, view: view, field: ui::Field::new(), leave_held: signals::ref_new(false), zoom: signals::signal(1.0) }
       web_sessions.set(at.id, s)
       web_used(at.id)
@@ -629,14 +630,33 @@ fn web_gesture_said() -> Bool {
 /// once the person says so, asked in the window that draws the page (that window to the front first), one ask at a
 /// time; one the person did not take holds every ask of that page till the person loads it again or goes elsewhere in
 /// it themselves (not its own script: a page cannot ask over and over).
+/// The window that draws page `at` now: a window of its own (its page's, or its side tab's), else the app's first (0)
+/// where a node draws it; None where nothing draws it.
+fn web_window_of(at : WebPageAt) -> Option[Int] {
+  match signals::untracked(fn() { window_showing(.WebPage(at)) }) {
+    Some(wid) => return Some(wid)
+    Option::None => ()
+  }
+  match web_tab_windows.get(at.id) {
+    Some(wid) => return Some(wid)
+    Option::None => ()
+  }
+  if web_drawn_by(at.id) > 0 {
+    Some(0)
+  } else {
+    Option::None
+  }
+}
+
+///|
 fn web_leave(at : WebPageAt, url : String, gesture : Bool) -> Unit {
   let link = web_link(url)
   guard link == WebLink::Outside else { return }
   guard web_scheme_of(url.trim()) is Some(sc) && !web_own_scheme(sc) else { return }
   guard !web_gesture_said() || gesture else { return }
   guard web_sessions.get(at.id) is Some(s) && !s.leave_held.v else { return }
-  let p : Page = .WebPage(at)
-  let wid = signals::untracked(fn() { window_showing(p) }).unwrap_or(0)
+  // (where it is drawn: a window of its own, else the app's; drawn nowhere, its ask dropped)
+  guard web_window_of(at) is Some(wid) else { return }
   let here = signals::untracked(fn() { s.view.page_at().0 })
   ui::as_window(wid, fn() {
     // (one ask at a time in that window)
@@ -650,9 +670,8 @@ fn web_leave(at : WebPageAt, url : String, gesture : Bool) -> Unit {
     s.leave_held.v = true
     sf::confirm(sf::t("web-pages.webPage.leaveTitle"), sf::t("web-pages.webPage.leaveWords"), sf::t("web-pages.webPage.leaveOpen"), fn() {
       // (still its page's, drawn where it was asked, of a sign-in that still holds: else nothing)
-      let now_wid = signals::untracked(fn() { window_showing(p) }).unwrap_or(0)
       match web_sessions.get(at.id) {
-        Some(now) if physical_equal(now, s) && now_wid == wid && web_signed_in(at) => {
+        Some(now) if physical_equal(now, s) && web_window_of(at) == Some(wid) && web_signed_in(at) => {
           s.leave_held.v = false
           open_in_system(url)
         }
@@ -723,6 +742,16 @@ pub fn web_sessions_owner_left(who : String) -> Unit {
       Option::None => ()
     }
     s.view.close()
+  }
+  // (what is kept of its pages let go of before, by the LRU or else, forgotten too)
+  let mine : Array[String] = []
+  for id in web_owners.keys() {
+    if web_owners.get(id) == Some(who) {
+      mine.push(id)
+    }
+  }
+  for id in mine {
+    web_forget(id)
   }
   ui::browser_drop_partition(web_partition(who))
   web_sessions_changed()
@@ -809,31 +838,37 @@ pub fn open_web_page(url : String, owner : String, epoch? : Int) -> Bool {
   if !web_browser_here() {
     return false
   }
-  let at = match web_page_held_at(url, owner=owner) {
-    Some(a) => a
-    Option::None =>
-    match epoch {
-      Some(e) => web_page_new_at(url, owner, epoch=e)
-      Option::None => web_page_new_at(url, owner)
-    }
-  }
-  let p : Page = .WebPage(at)
-  match web_sessions.get(at.id) {
-    Some(s) => s.leave_held.v = false
-    Option::None => ()
-  }
-  match signals::untracked(fn() { window_showing(p) }) {
-    Some(wid) => if ui::window_front_here(wid) { return true }
-    Option::None => ()
+  let url = web_scheme_lowered(url)
+  let epoch = match epoch {
+    Some(e) => e
+    None => web_owner_epoch(owner)
   }
   // (a side tab's page in a window of its own: that window to the front)
   match web_tab_window_at(url, owner) {
     Some(wid) => if ui::window_front_here(wid) { return true }
     Option::None => ()
   }
-  // (beside the chat in view, where the frame has the room: its side panel's tab, Shell's web_beside)
-  if web_page_depth(p) < 0 && (shell.v.web_beside)(at) {
+  // (a page of the stack's in a window of its own: that window to the front)
+  match web_page_held_at(url, owner=owner) {
+    Some(a) =>
+    match signals::untracked(fn() { window_showing(.WebPage(a)) }) {
+      Some(wid) => if ui::window_front_here(wid) { return true }
+      Option::None => ()
+    }
+    Option::None => ()
+  }
+  // (beside the chat in view, where the frame has the room: its side panel's tab of its own, Shell's web_beside)
+  if (shell.v.web_beside)(url, owner, epoch) {
     return true
+  }
+  let at = match web_page_held_at(url, owner=owner) {
+    Some(a) => a
+    Option::None => web_page_new_at(url, owner, epoch=epoch)
+  }
+  let p : Page = .WebPage(at)
+  match web_sessions.get(at.id) {
+    Some(s) => s.leave_held.v = false
+    Option::None => ()
   }
   guard web_session(at) is Some(_) else { return false }
   // (the chat it was tapped in: where 引用到对话 puts it, web_quote)
@@ -859,7 +894,8 @@ pub fn web_page_held_at(url : String, owner? : String) -> Option[WebPageAt] {
   }
   let key = web_url_key(url)
   for s in web_sessions.values() {
-    if s.at.owner == owner && web_url_key(signals::untracked(fn() { s.view.page_at().0 })) == key {
+    // (a side tab's page is its chat's alone: never a page of the stack too)
+    if s.at.owner == owner && !web_tabs_holding.contains(s.at.id) && web_url_key(signals::untracked(fn() { s.view.page_at().0 })) == key {
       return Some(s.at)
     }
   }
@@ -916,7 +952,7 @@ pub fn web_page_left(at : WebPageAt) -> Unit {
     return
   }
   web_sessions.remove(at.id)
-  web_order_drop(at.id)
+  web_forget(at.id)
   s.view.close()
   web_sessions_changed()
 }
@@ -941,6 +977,7 @@ pub fn web_pages_reset() -> Unit {
   web_order.clear()
   web_last_urls.clear()
   web_chats.clear()
+  web_owners.clear()
   web_tab_windows.clear()
   web_session_count.v = 0
   web_run_mark.v = ""
@@ -976,6 +1013,20 @@ let web_order : Array[String] = []
 let web_last_urls : collections::OrderedMap[String, String] = collections::ordered_map_new()
 
 ///|
+/// The account each page held or let go of is of, by id: what is forgotten of it as that account leaves.
+let web_owners : collections::OrderedMap[String, String] = collections::ordered_map_new()
+
+///|
+/// What is kept of page `id` beside its view forgotten: where it was, its chat, its tab's first opening.
+fn web_forget(id : String) -> Unit {
+  web_last_urls.remove(id)
+  web_chats.remove(id)
+  web_tab_ats.remove(id)
+  web_owners.remove(id)
+  web_order_drop(id)
+}
+
+///|
 /// The chat each page of the stack was opened from, by id: where 引用到对话 puts it (web_chat_of).
 let web_chats : collections::OrderedMap[String, ChatRef] = collections::ordered_map_new()
 
@@ -985,32 +1036,55 @@ let web_chats : collections::OrderedMap[String, ChatRef] = collections::ordered_
 pub let web_held_most : Int = 12
 
 ///|
-/// The side tab of page `at` (chat-tabs.ts isWeb): its id and the address it was opened at.
+/// The side tab of page `at` (chat-tabs.ts isWeb): its id, the address it was opened at (its scheme in lower case) and
+/// the account it was opened for.
 pub fn web_tab_key(at : WebPageAt) -> String {
-  "web:" + codec::Json::Array([codec::Json::String(at.id), codec::Json::String(at.url)]).stringify()
+  "web:" + codec::Json::Array([codec::Json::String(at.id), codec::Json::String(web_scheme_lowered(at.url)), codec::Json::String(at.owner)]).stringify()
 }
 
 ///|
-/// A side tab's page (`web:["<id>","<url>"]`): its id (not empty) and its http(s) address; None for any other tab.
-pub fn web_tab_parse(tab : String) -> Option[(String, String)] {
+/// A side tab's page (`web:["<id>","<url>","<owner>"]`): its id, its http(s) address and its account (none empty);
+/// None for any other tab, one kept before tabs said their account too.
+pub fn web_tab_parse(tab : String) -> Option[(String, String, String)] {
   guard tab.starts_with("web:") else { return Option::None }
   let v = match codec::parse_json(utf16::exact_view(tab, start=4)) {
     Ok(j) => j
     Err(_) => return Option::None
   }
-  guard v is codec::Json::Array(xs) && xs.length() == 2 else { return Option::None }
-  guard xs[0] is codec::Json::String(id) && id != "" && xs[1] is codec::Json::String(url) else { return Option::None }
+  guard v is codec::Json::Array(xs) && xs.length() == 3 else { return Option::None }
+  guard xs[0] is codec::Json::String(id) && id != "" && xs[1] is codec::Json::String(url) && xs[2] is codec::Json::String(owner) && owner != "" else { return Option::None }
   if url.starts_with("http://") || url.starts_with("https://") {
-    Some((id, url))
+    Some((id, url, owner))
   } else {
     Option::None
   }
 }
 
 ///|
+/// `url` with an http(s) scheme in lower case (`HTTPS://Example.com/A` → `https://Example.com/A`), the rest as it is;
+/// any other as it is.
+pub fn web_scheme_lowered(url : String) -> String {
+  let s = url.trim()
+  match web_scheme_of(s) {
+    Some("http") | Some("https") => {
+      let n = utf16::len(web_scheme_of(s).unwrap_or(""))
+      utf16::to_lower(utf16::slice(s, 0, n)) + utf16::slice(s, n, utf16::len(s))
+    }
+    _ => s
+  }
+}
+
+///|
+/// Whether page `at`'s sign-in still holds (web_owner_holds): a side tab's of one that ended is not taken for its address.
+pub fn web_at_holds(at : WebPageAt) -> Bool {
+  web_signed_in(at)
+}
+
+///|
 /// Page `at` taken as a side tab's (opened beside a chat: Shell's web_beside), as it was tapped.
 pub fn web_tab_adopt(at : WebPageAt) -> Unit {
   web_tab_ats.set(at.id, at)
+  web_owners.set(at.id, at.owner)
   web_tabs_holding.set(at.id, true)
 }
 
@@ -1029,6 +1103,7 @@ pub fn web_tab_at(id : String, url : String, owner : String) -> Option[WebPageAt
       }
       let at = WebPageAt::{ id: id, url: url, owner: owner, epoch: web_owner_epoch(owner) }
       web_tab_ats.set(id, at)
+      web_owners.set(id, owner)
       Some(at)
     }
   }
@@ -1056,10 +1131,7 @@ pub fn web_tab_left(id : String) -> Unit {
   web_tabs_holding.remove(id)
   match web_sessions.get(id) {
     Some(s) => web_page_left(s.at)
-    Option::None => {
-      web_last_urls.remove(id)
-      web_order_drop(id)
-    }
+    Option::None => web_forget(id)
   }
 }
 
@@ -1114,9 +1186,6 @@ fn web_sessions_trim() -> Unit {
     }
   }
   let over = idle.length() - web_held_most
-  if over > 0 {
-    web_sessions_changed()
-  }
   for i in 0..<over {
     let id = idle[i]
     match web_sessions.get(id) {
@@ -1128,6 +1197,9 @@ fn web_sessions_trim() -> Unit {
       }
       Option::None => ()
     }
+  }
+  if over > 0 {
+    web_sessions_changed()
   }
 }
 
@@ -1158,8 +1230,9 @@ pub fn web_display_address(url : String) -> String {
 
 ///|
 /// Where what is typed in the browser's address goes: an address as web_address has it (an http(s) one, a site
-/// without a scheme over https, `localhost:3000`); words that are no address (a space in them, no dot, or no address
-/// web_address takes) a search for them; None for a scheme other than http(s) (refused, said so), or nothing.
+/// without a scheme over https, `localhost:3000`); words (a space in them, or a word with no dot, colon or slash) a
+/// search for them; None for an address web_address takes not, a scheme other than http(s) (refused, said so), or
+/// nothing.
 pub fn web_address_or_search(typed : String) -> Option[String] {
   let s = typed.trim()
   if s == "" {
@@ -1171,12 +1244,10 @@ pub fn web_address_or_search(typed : String) -> Option[String] {
     _ => ()
   }
   let spaced = collections::arr_any(utf16::scalars(s), fn(c : Char) { c == ' ' || c == '\t' || c == '\n' })
-  let named = s.contains(".") || utf16::to_lower(s).starts_with("localhost") || s.starts_with("[")
+  // (what looks like an address goes there or nowhere, said so: never searched for, a mistyped one sent away)
+  let named = s.contains(".") || s.contains(":") || s.contains("/") || utf16::to_lower(s).starts_with("localhost") || s.starts_with("[")
   if !spaced && named {
-    match web_address(s) {
-      Some(u) => return Some(u)
-      Option::None => ()
-    }
+    return web_address(s)
   }
   Some(web_search_base + web_query_encoded(s))
 }

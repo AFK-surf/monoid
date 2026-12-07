@@ -174,12 +174,12 @@ fn ct_is_view(key : String) -> Bool {
   }
 }
 
-/// A page of the open web beside the chat in the app's own browser (`web:["<id>","<url>"]`, `isWeb`): its session's id
-/// and the http(s) address it was opened at.
+/// A page of the open web beside the chat in the app's own browser (`web:["<id>","<url>","<owner>"]`, `isWeb`): its
+/// session's id, the http(s) address it was opened at and the account it was opened for.
 pub fn ct_is_web(key : String) -> Bool {
   match ct_parsed(key, "web:") {
     Some(v) =>
-    v.length() == 2 && ct_nonempty(v[0]) && (match v[1] {
+    v.length() == 3 && ct_nonempty(v[0]) && ct_nonempty(v[2]) && (match v[1] {
       base_codec::Json::Str(u) => u.starts_with("http://") || u.starts_with("https://")
       _ => false
     })

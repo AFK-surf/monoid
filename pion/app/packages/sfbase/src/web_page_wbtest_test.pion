@@ -151,9 +151,12 @@ test "system_link_url: beta and product builds rewrite shared cloud app routes a
 test "web tab: its key is its id and the address it was opened at, read back; any other tab none" {
   let at = WebPageAt::{ id: "web-3", url: "https://github.com/AFK-surf/monoid?q=\"x\"", owner: "acct-a", epoch: 0 }
   let key = web_tab_key(at)
-  wp_check(key == "web:[\"web-3\",\"https://github.com/AFK-surf/monoid?q=\\\"x\\\"\"]", "key: " + key)
-  wp_check(web_tab_parse(key) == Some(("web-3", at.url)), "read back")
-  for bad in ["web:", "web:[]", "web:x", "web:[\"\",\"https://a.b\"]", "web:[\"w\",\"javascript:alert(1)\"]", "web:[\"w\",\"file:///etc/passwd\"]", "web:[\"w\"]", "web:[\"w\",\"https://a.b\",\"x\"]", "web:[1,\"https://a.b\"]", "screen:[\"w\",\"https://a.b\"]", "jobs"] {
+  wp_check(key == "web:[\"web-3\",\"https://github.com/AFK-surf/monoid?q=\\\"x\\\"\",\"acct-a\"]", "key: " + key)
+  wp_check(web_tab_parse(key) == Some(("web-3", at.url, "acct-a")), "read back")
+  // (its scheme in lower case, the rest as it is)
+  let upper = web_tab_key(WebPageAt::{ ..at, url: "HTTPS://Example.com/A" })
+  wp_check(web_tab_parse(upper) == Some(("web-3", "https://Example.com/A", "acct-a")), "scheme lowered: " + upper)
+  for bad in ["web:", "web:[]", "web:x", "web:[\"\",\"https://a.b\",\"a\"]", "web:[\"w\",\"javascript:alert(1)\",\"a\"]", "web:[\"w\",\"file:///etc/passwd\",\"a\"]", "web:[\"w\"]", "web:[\"w\",\"https://a.b\"]", "web:[\"w\",\"https://a.b\",\"\"]", "web:[\"w\",\"https://a.b\",\"a\",\"x\"]", "web:[1,\"https://a.b\",\"a\"]", "web:[\"w\",\"HTTPS://a.b\",\"a\"]", "screen:[\"w\",\"https://a.b\"]", "jobs"] {
     wp_check(web_tab_parse(bad) is Option::None, "none: " + bad)
   }
 }
@@ -180,10 +183,16 @@ test "web address: words that are no address searched for, addresses as web_addr
   wp_check(web_address_or_search("http://example.com") == Some("http://example.com"), "http as typed")
   wp_check(web_address_or_search("webkit wkwebview") == Some("https://www.google.com/search?q=webkit+wkwebview"), "words: searched")
   wp_check(web_address_or_search("monoid") == Some("https://www.google.com/search?q=monoid"), "a word with no dot: searched")
+  for typed in ["foo..bar", "http://:bad", "example.com:abc", "a/b"] {
+    let to = web_address_or_search(typed).unwrap_or("")
+    wp_check(!to.starts_with("https://www.google.com/"), "what looks like an address never searched for: " + typed + " → " + to)
+  }
   wp_check(web_address_or_search("如何 使用 a&b=c?") == Some("https://www.google.com/search?q=%E5%A6%82%E4%BD%95+%E4%BD%BF%E7%94%A8+a%26b%3Dc%3F"), "encoded as a form's value")
   for typed in ["javascript:alert(1)", "JavaScript:alert(1)", "file:///etc/hosts", "data:text/html,x", "vbscript:x", "mailto:a@b.c", "ftp://example.com", "", "  "] {
     wp_check(web_address_or_search(typed) is Option::None, "refused: " + typed)
   }
+  wp_check(web_scheme_lowered("HTTPS://Example.com/A?B") == "https://Example.com/A?B", "scheme lowered")
+  wp_check(web_scheme_lowered("mailto:A@B") == "mailto:A@B", "another as it is")
 }
 
 ///|

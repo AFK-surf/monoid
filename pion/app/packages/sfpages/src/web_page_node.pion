@@ -285,6 +285,13 @@ pub fn web_act(action : String) -> Bool {
 }
 
 ///|
+/// Whether a page of the open web is drawn in this window now (web_act's).
+pub fn web_shown_here() -> Bool {
+  let wid = ui::current_window_id()
+  collections::arr_any(web_shown, fn(w) { w.wid == wid && sfbase::web_session_held(w.s.at.id) })
+}
+
+///|
 fn web_act_on(s : sfbase::WebSession, close : Option[() -> Unit], action : String) -> Bool {
   match action {
     "web.address" => {

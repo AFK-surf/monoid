@@ -3614,7 +3614,8 @@ test("Sub-suite 21: findGo, relayView, mentionView, commands.find, chat tabs and
   const TABS = ["s1", "s2", "s3", "jobs", "files", "letters", "things", "subchats", "service:j1", "service:j9", 'file:["s1","a/b","b"]', 'file:["s1"]',
     'view:["chat","ws/st","s1","a.txt","a.txt",12]', 'view:["drive","ws/st","/","a","a",1,2]', 'view:["drive","ws/st","/","a","a",1]', 'screen:["ws/st","d1"]',
     'terminal:["ws/st","t1"]', 'terminal:["ws/st","t1","/tmp"]', 'terminal:["","t1"]', 'drive:["ws/st"]', 'station:["ws/st"]', 'adb:[""]', "weird", "screen:x",
-    'web:["web-1","https://a.example/x"]', 'web:["web-2","http://localhost:3000"]', 'web:["","https://a.example"]', 'web:["w","javascript:x"]', 'web:["w"]', "web:x"];
+    'web:["web-1","https://a.example/x","acct-a"]', 'web:["web-2","http://localhost:3000","acct-b"]', 'web:["","https://a.example","a"]', 'web:["w","javascript:x","a"]',
+    'web:["w","https://a.example/x"]', 'web:["w","https://a.example/x",""]', 'web:["w"]', "web:x"];
   const ACTIONS_T = ["open", "close", "closeOthers", "closeRight", "move", "reopen", "front", "clear", "replace"];
   for (let i = 0; i < per * 2; i++) {
     const agents = rng.next() < 0.2 ? [] : [{ session: { key: "s1" }, jobs: [{ id: "j1" }] }, ...(rng.next() < 0.5 ? [{ session: { key: "s2" }, jobs: [] }] : [])];

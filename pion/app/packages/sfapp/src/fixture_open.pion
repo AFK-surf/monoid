@@ -593,9 +593,9 @@ fn fixture_web(src : sfbase::Source, mode : String) -> Unit {
       sfbase::lone_page.v = Some(.SideTab(sfbase::TabFull::{ chat: r, tab: tab }))
     }
     _ => {
-      sfdesk::web_page_beside(src, r, at) |> ignore
+      sfdesk::web_page_beside(src, r, fixture_web_url, owner, at.epoch) |> ignore
       if mode == "chat-web-full" {
-        sfbase::tab_full_open(r, tab)
+        sfbase::tab_full_open(r, sfdesk::side_now(src, r).1)
       }
     }
   }
