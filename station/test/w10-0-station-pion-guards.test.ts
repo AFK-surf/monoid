@@ -369,6 +369,8 @@ test("scripts/check.sh Pion static guards reject negative mutations and allow co
   // an empty list (the repository's list names files this fixture does not have).
   copy("scripts/i18n-words.ts");
   put("scripts/pion-station-words.allow", "");
+  // and the retired-MoonBit gate on every change under pion/: the real one, over this fixture's pion/.
+  copy("pion/app/scripts/check-hygiene.sh");
   put("scripts/agents-paths.ts", "process.exit(0);\n");
   put("scripts/features-check.ts", "process.exit(0);\n");
   put("scripts/front-generation.ts", "process.exit(0);\n");
