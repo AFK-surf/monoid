@@ -67,7 +67,7 @@ fn Sharing::lend_to(self : Sharing, w : Option[World], profile : String, to : St
   let email = if subscription(now) { email_of(w,self.data,now) } else { None }
   let quota = match hosted { Some(h) => base_codec::json_obj_get(h,"quotaRevision").unwrap_or(base_codec::json_int(0)); None => base_codec::json_int(0) }
   let request : Array[(String,base_codec::Json)] = [
-    ("method",base_codec::json_str("share.borrow")),("id",base_codec::json_str(id)),("version",version),("profile",share_portable(now)),
+    ("method",base_codec::json_str("share.borrow")),("id",base_codec::json_str(id)),("version",version),("profile",share_lent(now)),
     ("email",match email { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }),("allow",self.allow_now(now)),
     ("workspaces",station_common::json_str_arr(self.shared_in(now))),("quotaRevision",quota),
   ]

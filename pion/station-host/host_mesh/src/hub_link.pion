@@ -257,7 +257,7 @@ fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) 
 fn Plane::hub_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
   self.sync_marks_tick(now, secs)
   self.hub_peer_tick(now, secs)
-  self.hub_sched_tick(now)
+  self.hub_sched_tick(now, secs)
   self.hub_connector_asks_tick(now)
   self.hub_connector_streams_tick(now, secs)
   self.hub_answers_tick(now, secs)

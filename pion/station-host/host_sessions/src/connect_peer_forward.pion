@@ -379,6 +379,9 @@ fn maybe_forward_connect_inbound(
   owner_box : Option[host_runtime::Mailbox[Request]] = None,
   groups : Option[host_connects::GroupBridge] = None,
   local_override : Option[PendingInboundItem] = None,
+  // (the sessions actor's turns and accounts, where a fresh chat's account can be asked of the workspace's scheduling
+  // policy before its station is chosen: connect_account_sched.pion `connect_here_refused`)
+  owner : Option[TurnOwner] = None,
 ) -> ConnectInboundRoute {
   if ev.kind != "slack" && ev.kind != "feishu" && ev.kind != "group" && ev.kind != "slack-edit" && ev.kind != "slack-login-code" && ev.kind != "group-stop" && ev.kind != "slack-stop" { return ConnectInboundRoute::Local }
   let home_ws = home_workspace(w, data)
@@ -455,6 +458,20 @@ fn maybe_forward_connect_inbound(
   let req = build_forward_connect_event(here, ws, entry, bot_id, ev, quoted=quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json)
   match owner_box {
     Some(box) => {
+      // (read only where a fresh chat may be placed: a brand-new thread, or one whose station left. A store that cannot
+      // be read never places a chat as though no policy stood: the policy last read stands, and with none read the
+      // message is not routed)
+      let places = needs_fresh_route || (needs_existing_route && is_message && ev.is_mention)
+      let policy = if places {
+        match sched_policy_standing(db, ws) {
+          Ok(p) => p
+          Err(e) => {
+            io_eprintln(w, "connect.event route dropped for connect " + ev.connect_id + ": " + e)
+            return ConnectInboundRoute::ForwardFailed
+          }
+        }
+      } else { SchedPolicy::none() }
+      let here_refused = match owner { Some(o) if policy.enforced().is_some() => connect_here_refused(w, db, o, ev); _ => "" }
       if !thread_route_try_enter(rkey, local_item) {
         return ConnectInboundRoute::Handled
       }
@@ -479,10 +496,10 @@ fn maybe_forward_connect_inbound(
         ev,
         on_done,
         groups,
-        // (read only where a fresh chat may be placed: a brand-new thread, or one whose station left)
-        policy: if needs_fresh_route || (needs_existing_route && is_message && ev.is_mention) { sched_policy_read(db, ws).unwrap_or(SchedPolicy::none()) } else { SchedPolicy::none() },
+        policy,
         runtime: if ev.explicit_runtime != "" { ev.explicit_runtime } else { entry.bind_runtime },
         model: if ev.explicit_model != "" { ev.explicit_model } else { field(entry.bind_json, "model") },
+        here_refused,
       }))
       if route is ForwardFailed {
         let _ = thread_route_finish(rkey)
@@ -536,7 +553,7 @@ fn dispatch_connect_inbound_with_cb(
       None
     }
   }
-  match maybe_forward_connect_inbound(w, db, owner.data, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=cb, owner_box=Some(owner.box), groups=Some(owner.group_bridge), quoted=ev.quoted) {
+  match maybe_forward_connect_inbound(w, db, owner.data, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=cb, owner_box=Some(owner.box), groups=Some(owner.group_bridge), quoted=ev.quoted, owner=Some(owner)) {
     Handled => false
     ForwardFailed => {
       match cb { Some(f) => f(w, false); None => () }
@@ -646,7 +663,7 @@ fn finish_connect_inbound_with_quoted(
   } else {
     None
   }
-  match maybe_forward_connect_inbound(w, db, owner.data, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=on_done, quoted=parent_id, quoted_text=quoted_text, quoted_files_json=quoted_files_json, owner_box=Some(owner.box), groups=Some(owner.group_bridge)) {
+  match maybe_forward_connect_inbound(w, db, owner.data, remoting, connects, plane, connect_pool, waits, stop, ev, on_done=on_done, quoted=parent_id, quoted_text=quoted_text, quoted_files_json=quoted_files_json, owner_box=Some(owner.box), groups=Some(owner.group_bridge), owner=Some(owner)) {
     Handled => false
     ForwardFailed => {
       if is_feishu_card { host_connects::feishu_card_delivery_done(card_ts, false) }
@@ -824,10 +841,10 @@ fn settle_connect_route_in_actor(
           handle_slack_login_code_local(db, remoting, connect_pool, slc)
         }
         PendingInboundItem::Group(gl) => {
-          match handle_group_inbound_message(w, db, data, gl.connect_id, gl.cws, gl.server, gl.key_hex, gl.space, gl.topic, gl.ts, gl.author, gl.text, gl.addressed, gl.files_j, gl.quoted, gl.q_text, gl.q_files_j, gl.brt, gl.bprof) {
+          match handle_group_inbound_message(w, db, data, gl.connect_id, gl.cws, gl.server, gl.key_hex, gl.space, gl.topic, gl.ts, gl.author, gl.text, gl.addressed, gl.files_j, gl.quoted, gl.q_text, gl.q_files_j, gl.brt, gl.bprof, account=Some(connect_account_of(w, db, owner))) {
             Ok(true) => notify_delivered()
             Ok(false) => ()
-            Err(e) => io_eprintln(w, e)
+            Err(e) => { io_eprintln(w, e); group_refused_told(owner, home_workspace(w, data), gl, e) }
           }
         }
         PendingInboundItem::GroupEdit(ge) => {

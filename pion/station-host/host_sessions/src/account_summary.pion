@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_upkeep"
 import "sched_core"
 import "sql_db"
 import "station_drivers"
@@ -6,10 +7,12 @@ import "station_rules_bridge"
 
 // What a station says of the accounts it can run sessions on in a workspace, with no account's id and nothing of its
 // credentials (`describe.scheduling.accountSummary`): the usable accounts counted in buckets by what a scheduling
-// policy tells accounts apart by (the runtime, the egress group, how it is billed, and its labels and taints where it
-// sets any, and a metered one's priority), each bucket with how many sessions it may run at once and runs now. A bucket whose accounts all have a
-// session cap says both; one with an account that has none says neither (it has room, and the count of its sessions
-// would change with every turn for nothing a placement reads).
+// policy tells accounts apart by (the runtime, the egress group, how it is billed, the models it keeps to, and its
+// labels and taints where it sets any, and a metered one's priority), each bucket with how many sessions it may run
+// at once and runs now. A bucket whose accounts all have a session cap says both; one with an account that has none
+// says neither (it has room, and the count of its sessions would change with every turn for nothing a placement
+// reads). An account is what the pick counts as one (failover.pion `resolve_account_key`): two profiles of one
+// subscription are one account with one cap and the sessions of both, never two.
 //
 // A session past its account's cap (a cap lowered under running sessions) fills that account, never another's room:
 // an account counts at most its cap, so two accounts of cap 8 running 9 and 7 are 15 of 16, one free, not 16 of 16.
@@ -24,6 +27,8 @@ struct SummaryAccount {
   taints : base_codec::Json
   // (as the policy ranks metered accounts; null: none set)
   priority : base_codec::Json
+  // (the models it keeps to, as config.json lists them; none: any its runtime runs)
+  models : Array[String]
   cap : Option[Int]
   active : Int
 }
@@ -52,8 +57,20 @@ fn summary_labels(j : base_codec::Json) -> base_codec::Json {
 
 fn summary_taints(j : base_codec::Json) -> base_codec::Json { match j { Arr(ts) if ts.length() > 0 => j; _ => base_codec::json_null() } }
 
-// The buckets of `accounts`, in a fixed order (by runtime, egress group, billing, then labels and taints as JSON
-// text), so the same accounts in the same state make the same bytes however config.json lists them. No account: `[]`.
+// The models an account keeps to as they tell buckets apart: each once, in order; null where it keeps to none.
+fn summary_models(models : Array[String]) -> base_codec::Json {
+  let kept : Array[String] = []
+  for m in models { if m != "" && !kept.contains(m) { kept.push(m) } }
+  if kept.length() == 0 { return base_codec::json_null() }
+  sched_core::stable_sort(kept,fn(a : String, b : String) -> Int { sched_core::str_cmp(a,b) })
+  let out : Array[base_codec::Json] = []
+  for m in kept { out.push(base_codec::json_str(m)) }
+  base_codec::json_arr(out)
+}
+
+// The buckets of `accounts`, in a fixed order (by runtime, egress group, billing, then models, labels and taints as
+// JSON text), so the same accounts in the same state make the same bytes however config.json lists them. No account:
+// `[]`.
 fn account_summary_of(accounts : Array[SummaryAccount]) -> base_codec::Json {
   let buckets : Array[SummaryBucket] = []
   let at : Map[String,Int] = Map::new()
@@ -61,12 +78,14 @@ fn account_summary_of(accounts : Array[SummaryAccount]) -> base_codec::Json {
     let labels = summary_labels(a.labels)
     let taints = summary_taints(a.taints)
     let priority = match a.priority { Num(_,_) => a.priority; _ => base_codec::json_null() }
-    let key = a.runtime + "\u{0}" + a.egress + "\u{0}" + a.billing + "\u{0}" + base_codec::json_stringify(labels) + "\u{0}" + base_codec::json_stringify(taints) + "\u{0}" + base_codec::json_stringify(priority)
+    let models = summary_models(a.models)
+    let key = a.runtime + "\u{0}" + a.egress + "\u{0}" + a.billing + "\u{0}" + base_codec::json_stringify(models) + "\u{0}" + base_codec::json_stringify(labels) + "\u{0}" + base_codec::json_stringify(taints) + "\u{0}" + base_codec::json_stringify(priority)
     let bucket = match at.get(key) {
       Some(i) => buckets[i]
       None => {
         let head : Array[(String,base_codec::Json)] = [("runtime",base_codec::json_str(a.runtime)),("billing",base_codec::json_str(a.billing))]
         if a.egress != "" { head.push(("egressGroup",base_codec::json_str(a.egress))) }
+        if !(models is Null) { head.push(("models",models)) }
         if !(labels is Null) { head.push(("labels",labels)) }
         if !(taints is Null) { head.push(("taints",taints)) }
         if !(priority is Null) { head.push(("priority",priority)) }
@@ -106,47 +125,84 @@ let ACCOUNT_SUMMARY_DUE : AtomicInt = AtomicInt::new(1)
 
 fn account_summary_due() -> Unit { ACCOUNT_SUMMARY_DUE.store(1) }
 
-// One usable account of this station's: config.json's entry, the runtime it is counted under, its session cap as the
-// pick reads it (none for one billed per use) and the sessions on it here and on the stations that share it.
+// One usable account of this station's: config.json's entry, the runtime it is counted under, which account it is
+// of (as the pick tells accounts apart: profiles of one subscription share it), its session cap as the pick reads it
+// (none for one billed per use) and the sessions on its account: here on every usable profile of that account, and
+// on the stations that share it (what the pick holds against the cap, `station_drivers::share_account_signals`).
 struct UsableAccount {
   entry : base_codec::Json
   runtime : String
+  account : String
   cap : Option[Int]
   active : Int
 }
 
-// The usable accounts of workspace `ws` on this station now: config.json's profiles that serve the workspace and can
-// run a session (enabled, of a runtime turned on, signed in, their quota neither spent, blocked nor unreadable, a
-// borrowed one's host reachable: what `select_profile` asks of a candidate, whatever the model).
-fn usable_accounts(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, home : Option[String], ws : String, active : Map[String,Int], now_ms : Int64) -> Array[UsableAccount] {
-  let out : Array[UsableAccount] = []
+// What is read once of a profile that can run a session now, whatever the workspace: `load` the sessions on that
+// profile alone (here and elsewhere).
+struct UsableFact {
+  entry : base_codec::Json
+  prof : station_drivers::Profile
+  runtime : String
+  account : String
+  cap : Option[Int]
+  load : Int
+}
+
+// config.json's profiles that can run a session now (enabled, of a runtime turned on, signed in, their quota
+// neither spent, blocked nor unreadable, a borrowed one's host reachable: what `select_profile` asks of a candidate,
+// whatever the model), each read once from `cfg` and one snapshot of the share's slots, never from the file again.
+fn usable_facts(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, active : Map[String,Int], now_ms : Int64) -> Array[UsableFact] {
+  let out : Array[UsableFact] = []
   let off = string_items(prop(cfg,"disabledRuntimes"))
+  let view = owner.borrow.slots_snapshot()
   for entry in values(prop(cfg,"profiles")) {
     let id = field(entry,"id")
     if id == "" || prop(entry,"enabled") is Bool(false) { continue }
+    if host_upkeep::host_unreachable_in(view,borrowed_host_of(entry)) { continue }
     for runtime in resolved_profile_runtimes(entry) {
       if has_name(off,runtime) { continue }
-      let prof = match failover_profile_config(w_opt,cfg,owner.data,id,runtime) { Ok(p) => p; Err(_) => continue }
-      if !profile_allowed_in(entry,prof,Some(ws),home) || !failover_borrowed_serves(w_opt,cfg,owner.data,id,Some(ws),home) { continue }
-      if owner.borrow.is_host_unreachable(borrowed_host_of(entry)) { continue }
+      let prof = match parse_profile_config(cfg,owner.data,id,runtime) { Ok(p) => p; Err(_) => continue }
       let health = candidate_health_at(db,id,Some(owner),now_ms)
       if health.spent || station_drivers::quota_unavailable(health) { continue }
       match health.check { Some(check) if check.state == "login" || check.state == "failed" => continue; _ => () }
       let quota = station_drivers::quota_for_model(health.quota,prof.model)
       match quota { Some(q) if q.state == "blocked" => continue; _ => () }
       if station_drivers::quota_used_max(quota,now_ms) >= 100 && !station_drivers::quota_overage_credits(quota) { continue }
-      let remote = match w_opt { Some(world) => owner.borrow.remote_active(world,owner.data,id); None => 0 }
-      let remote_cap = match w_opt { Some(world) => owner.borrow.remote_cap(world,owner.data,id); None => None }
-      let cap = match (prof.max_concurrent_sessions,remote_cap) {
+      let cap = match (prof.max_concurrent_sessions,host_upkeep::remote_cap_in(view,entry)) {
         (Some(a),Some(b)) => Some(if a < b { a } else { b })
         (Some(a),None) => Some(a)
         (None,Some(b)) => Some(b)
         (None,None) => None
       }
-      out.push(UsableAccount::{entry:entry,runtime:runtime,cap:if station_drivers::billed_per_use(prof) { None } else { cap },active:active.get(id).unwrap_or(0) + remote})
+      out.push(UsableFact::{
+        entry:entry,prof:prof,runtime:runtime,account:resolve_account_key(db,prof),
+        cap:if station_drivers::billed_per_use(prof) { None } else { cap },load:active.get(id).unwrap_or(0) + host_upkeep::remote_active_in(view,entry),
+      })
     }
   }
   out
+}
+
+// Those of `facts` that serve workspace `ws`, each with the sessions of its whole account among them: the profiles
+// of one account and runtime that serve the workspace are counted together, each profile once.
+fn usable_in(facts : Array[UsableFact], cfg : base_codec::Json, data : String, home : Option[String], ws : String) -> Array[UsableAccount] {
+  let serving : Array[UsableFact] = []
+  for f in facts {
+    if profile_allowed_in(f.entry,f.prof,Some(ws),home) && failover_borrowed_serves(None,cfg,data,f.prof.id,Some(ws),home) { serving.push(f) }
+  }
+  let loads : Map[String,Int] = Map::new()
+  for f in serving {
+    let key = f.runtime + "\u{0}" + f.account
+    loads.set(key,loads.get(key).unwrap_or(0) + f.load)
+  }
+  let out : Array[UsableAccount] = []
+  for f in serving { out.push(UsableAccount::{entry:f.entry,runtime:f.runtime,account:f.account,cap:f.cap,active:loads.get(f.runtime + "\u{0}" + f.account).unwrap_or(0)}) }
+  out
+}
+
+// The usable accounts of workspace `ws` on this station now.
+fn usable_accounts(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, home : Option[String], ws : String, active : Map[String,Int], now_ms : Int64) -> Array[UsableAccount] {
+  usable_in(usable_facts(db,owner,cfg,active,now_ms),cfg,owner.data,home,ws)
 }
 
 // The sessions under way here by account (config.json's profile id).
@@ -156,19 +212,32 @@ fn active_by_account(owner : TurnOwner) -> Map[String,Int] {
   active
 }
 
-// The usable accounts as the summary counts them, each as the workspace's policy in force says it is
-// (`sched_core::apply_account_policy`: its billing, priority and a `NoBorrow` taint; a summary carries no profile id
-// for the policy to reach it by afterwards).
-fn summary_accounts(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, home : Option[String], here : String, ws : String, active : Map[String,Int], now_ms : Int64) -> Array[SummaryAccount] {
+// The usable accounts as the summary counts them, the profiles of one account as one (the first of them says what it
+// is; its cap the largest of theirs, which is where the pick stops starting sessions on it; none where any has none),
+// each as the workspace's policy says it is where one is in force or shadowed (`sched_core::apply_account_policy`:
+// its billing, priority and a `NoBorrow` taint; a summary carries no profile id for the policy to reach it by
+// afterwards).
+fn summary_accounts(usable : Array[UsableAccount], policies : Array[sched_core::AccountPolicy], here : String, here_egress : String) -> Array[SummaryAccount] {
   let out : Array[SummaryAccount] = []
-  let policies = match sched_route_policy(db,ws) { Some(routed) => routed.account_policies; None => [] }
-  for a in usable_accounts(w_opt,db,owner,cfg,home,ws,active,now_ms) {
-    let said = sched_account_fields(a.entry,here,[])
+  let at : Map[String,Int] = Map::new()
+  for a in usable {
+    let key = a.runtime + "\u{0}" + a.account
+    match at.get(key) {
+      Some(i) => {
+        let had = out[i]
+        let cap = match (had.cap,a.cap) { (Some(x),Some(y)) => Some(if x > y { x } else { y }); _ => None }
+        out[i] = SummaryAccount::{..had,cap:cap}
+        continue
+      }
+      None => ()
+    }
+    let said = sched_account_fields(a.entry,here,[],here_egress=here_egress)
     base_codec::json_obj_set(said,"runtime",base_codec::json_str(a.runtime))
     let effective = station_rules_bridge::form_to_base(sched_core::apply_account_policy(sched_core::account_of(station_rules_bridge::base_to_form(base_codec::json_obj(said))),policies).raw)
+    at.set(key,out.length())
     out.push(SummaryAccount::{
-      runtime:a.runtime,egress:field(a.entry,"egressGroup"),billing:field(effective,"billing"),labels:prop(a.entry,"labels"),taints:prop(effective,"taints"),
-      priority:prop(effective,"priority"),cap:a.cap,active:a.active,
+      runtime:a.runtime,egress:field(effective,"egressGroup"),billing:field(effective,"billing"),labels:prop(a.entry,"labels"),taints:prop(effective,"taints"),
+      priority:prop(effective,"priority"),models:string_items(prop(a.entry,"models")),cap:a.cap,active:a.active,
     })
   }
   out
@@ -176,25 +245,31 @@ fn summary_accounts(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, c
 
 // What the plane is told (`PlaneInbox::set_host_account_summary`): each of this station's workspaces' summary, and
 // the turns under way here where config.json's `scheduling` caps the station's sessions (`maxSessions`: said only
-// then, so a station with no cap tells nobody of every turn). None where config.json cannot be read: what was said
-// stands.
+// then, so a station with no cap tells nobody of every turn). None where config.json or a workspace's policy cannot
+// be read: what was said stands.
 fn account_summaries_text(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, now_ms : Int64) -> Option[String] {
   let cfg = match failover_disk_json(w_opt,owner.data + "/config.json") { Ok(c) => c; Err(_) => return None }
   let home = failover_home_ws(w_opt,owner.data)
   let (here,workspaces) = sched_here(owner.data)
-  let active = active_by_account(owner)
+  let facts = usable_facts(db,owner,cfg,active_by_account(owner),now_ms)
+  let egress = station_egress_of(cfg)
   let summaries : Array[(String,base_codec::Json)] = []
-  for ws in workspaces { summaries.push((ws,account_summary_of(summary_accounts(w_opt,db,owner,cfg,home,here,ws,active,now_ms)))) }
+  for ws in workspaces {
+    let policies = match sched_said_account_policies(db,ws) { Ok(p) => p; Err(_) => return None }
+    summaries.push((ws,account_summary_of(summary_accounts(usable_in(facts,cfg,owner.data,home,ws),policies,here,egress))))
+  }
   let fields : Array[(String,base_codec::Json)] = [("summaries",base_codec::json_obj(summaries))]
   match prop(station_scheduling_of(cfg),"maxSessions") { Num(_,_) => fields.push(("activeSessions",base_codec::json_int(owner.active.length()))); _ => () }
   Some(base_codec::json_stringify(base_codec::json_obj(fields)))
 }
 
-// Said again where anything raised it since the last round: the plane tells the workspaces' stations and the hub only
-// where the bytes changed.
+// Said again where anything raised it since the last round, or the sessions other stations run on a shared account
+// (or its host's cap, or whether its host can be reached) changed: the plane tells the workspaces' stations and the
+// hub only where the bytes changed.
 fn Remoting::account_summary_tick(self : Remoting, w : World, owner : TurnOwner) -> Unit {
+  if owner.borrow.slots_changed() { ACCOUNT_SUMMARY_DUE.store(1) }
   if ACCOUNT_SUMMARY_DUE.load() == 0 { return }
   ACCOUNT_SUMMARY_DUE.store(0)
   let plane = match self.plane { Some(p) => p; None => return }
-  match account_summaries_text(Some(w),self.db,owner,clock_now_ms(w)) { Some(said) => { let _ = plane.set_host_account_summary(said) }; None => () }
+  match account_summaries_text(Some(w),self.db,owner,clock_now_ms(w)) { Some(said) => { let _ = plane.set_host_account_summary(said) }; None => account_summary_due() }
 }

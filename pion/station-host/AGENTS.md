@@ -67,20 +67,33 @@ a list here. Never add a per-file inventory, a "not here yet" list or a wave's p
   `connect.*` and `sched.policy`; task-only stations and rigs are kept out of those. Rig tunnels are authorized by the
   peer station ID and partitioned by `(workspace, station)`, cut at once on revoke, detach or leave.
 - A workspace's scheduling policy is kept as `pion/sched` normalizes it and settles between stations by epoch, then
-  hash, never by a clock or by which station spoke last; a policy whose hash is not that of its normalized JSON is
-  refused whole. Each full station puts what stands there on the hub under its own id (STATE `scheduling_policy`), once
-  a connection and as it changes, never a task-only one; a hub record is taken only as its writer's own `sched.policy`.
+  hash (`sched_core::policy_wire_is_newer`), never by a clock or by which station spoke last; a policy whose hash is not
+  that of its normalized JSON is refused whole. Each full station puts what stands there on the hub under its own id
+  (STATE `scheduling_policy`), once a connection and as it changes, never a task-only one; a put that failed for now is
+  put again with a backoff, one refused for good not again on that connection; a hub record is taken only as its
+  writer's own `sched.policy`. The sessions actor says what stands under a lock the plane reads, never a message a
+  workspace: it waits on the plane for nothing.
 - A policy in force (`mode` "enforce") only narrows and orders what the station would do without it: a connect's new
   chat among the stations the connect may start on, a session's account among `select_profile`'s candidates. It never
-  widens them, and what it refuses is never done another way (no local fallback). With none in force, or one off or
-  shadowed, nothing changes. Each such judgment is `sched_core::decide_json`'s over the world
-  `sched_core::project_world_json` makes: no reading of a pool, share scope, taint or egress group, and no world of
-  its own, is written in this host.
+  widens them, and what it refuses is never done another way (no local fallback, no first account of the runtime). With
+  none in force, or one off or shadowed, nothing changes. Each such judgment is `sched_core::decide_json`'s over the
+  world `sched_core::project_world_json` makes: no reading of a pool, share scope, taint or egress group, and no world
+  of its own, is written in this host. A policy store that cannot be read is never read as no policy: what was last read
+  stands, and with nothing read the judgment is refused.
+- A connect's new chat runs on the account `select_profile` gives on the station it begins on, whichever station its
+  message came through; where it gives none the chat is not begun there, and the station that placed it is answered so
+  (`connect.event refused`), leaves that station out and asks the policy again. A station that does not answer stays in
+  the placement's world as offline with the labels it last said, never left out: a rule's spillover on "offline" reads it.
 - A station says its accounts to the others only as `describe.scheduling.accountSummary`: buckets with no account's
-  id, the asking workspace's alone, each account folded through that workspace's `accountPolicies` first. The sessions
-  actor says it as a turn starts or ends and as an account's standing changes, never the sampler; the same bytes again
-  tell nobody. It is left out until first counted (a station from before says none), then `[]` where no account is
-  usable.
+  id, the asking workspace's alone, each account folded through that workspace's `accountPolicies` first (of a policy
+  in force or shadowed). An account is what the pick counts as one (`resolve_account_key`): two profiles of one
+  subscription are one account with one cap. A bucket is of one runtime, egress group, billing and set of models. The
+  sessions actor says it as a turn starts or ends, as an account's standing changes and as the sessions other stations
+  run on a shared account change, never the sampler; the same bytes again tell nobody. It is left out until first
+  counted (a station from before says none), then `[]` where no account is usable.
+- A lent copy carries what a policy judges its account by (egress group, labels, taints), and its host says an account
+  with no egress group as `egressGroup` "". A copy that says nothing of it (lent by a station from before) is kept off
+  a station that has an egress group, never sent through that station's.
 - A move or connect claim is kept on disk before it is acted on, settled before it is asked again, and never taken
   because a station went quiet. A connect moving is neither edited nor deleted (409).
 

@@ -310,6 +310,9 @@ fn handle_group_inbound_message(
   quoted_files_json : String,
   bind_runtime : String,
   bind_profile : String,
+  // (a new chat's account where the workspace's scheduling policy is in force, or why it lets none run it here:
+  // connect_account_sched.pion `connect_account_of`; none given, as with no policy)
+  account : Option[(Option[String], String, String, Option[String]) -> Result[(String, String, Option[String]), String]] = None,
 ) -> Result[Bool, String] {
   let (target_ws, live_mode, live_require_mention) = verify_group_connect_scope(w, data, connect_id, connect_ws, server, key_hex)?
   let (channel, thread_ts) = host_connects::group_thread_of(space, topic)
@@ -468,7 +471,11 @@ fn handle_group_inbound_message(
       }
     }
     if wanted && !exists {
-      let (rt, prof, model_opt) = resolve_connect_profile(data, bind_runtime, bind_profile)
+      let usual = resolve_connect_profile(data, bind_runtime, bind_profile)
+      let (rt, prof, model_opt) = match account {
+        Some(pick) => match pick(target_ws, usual.0, usual.1, usual.2) { Ok(run) => run; Err(e) => return Err(reject(CONNECT_REFUSED + e)) }
+        None => usual
+      }
       let token = match station_sys::random_hex(32) { Ok(s) => s; Err(e) => return Err(reject(e)) }
       let wd = data + "/sessions/" + sanitize_path_segment(connect_id) + "/" + sanitize_path_segment(target_key) + "/workspace"
       if !station_sys::mkdir_p(wd) { return Err(reject("could not create group workspace")) }
@@ -577,17 +584,17 @@ fn dispatch_group_local_inbound_cb(
     is_mention: gl.addressed, bind_runtime: gl.brt, bind_profile: gl.bprof, explicit_runtime: "", explicit_model: "", ack: None, files_json: gl.files_j,
     quoted: "",
   }
-  match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_ev, quoted=gl.quoted, quoted_text=gl.q_text, quoted_files_json=gl.q_files_j, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::Group(gl))) {
+  match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_ev, quoted=gl.quoted, quoted_text=gl.q_text, quoted_files_json=gl.q_files_j, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::Group(gl)), owner=Some(owner)) {
     Handled => Ok("ok")
     ForwardFailed => Err("routed group forward failed")
-    Local => match handle_group_inbound_message(w, db, data, gl.connect_id, gl.cws, gl.server, gl.key_hex, gl.space, gl.topic, gl.ts, gl.author, gl.text, gl.addressed, gl.files_j, gl.quoted, gl.q_text, gl.q_files_j, gl.brt, gl.bprof) {
+    Local => match handle_group_inbound_message(w, db, data, gl.connect_id, gl.cws, gl.server, gl.key_hex, gl.space, gl.topic, gl.ts, gl.author, gl.text, gl.addressed, gl.files_j, gl.quoted, gl.q_text, gl.q_files_j, gl.brt, gl.bprof, account=Some(connect_account_of(w, db, owner))) {
       Ok(delivered) => {
         if delivered {
           match on_delivered { Some(f) => f(w); None => () }
         }
         Ok("ok")
       }
-      Err(e) => Err(e)
+      Err(e) => { connect_refused_told(owner, home_workspace(w, data), fwd_ev, e); Err(e) }
     }
   }
 }

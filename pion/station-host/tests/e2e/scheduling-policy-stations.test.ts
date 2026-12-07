@@ -3,14 +3,15 @@
 // iroh alone and through a hub of the test's that keeps the stations' `scheduling_policy` STATE records; and what the
 // policy then decides over the two stations as they really describe themselves (their accounts' sessions counted by
 // real turns under way): a chat stays on the main station while it has a session free, goes to the standby once it is
-// full or away, and is refused rather than run across egress groups. Under scripts/native.ts run (mesh runner), as
-// ways-told.test.ts.
+// full or away, and is refused rather than run across egress groups; and a Slack connect's real mentions, each
+// begun as a real chat on the station the policy places it on and the account the policy picks there. Under
+// scripts/native.ts run (mesh runner), as ways-told.test.ts.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { createServer as httpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import type { WebSocket } from "ws";
@@ -134,13 +135,15 @@ async function plane(stateOf: (station: string) => object, withHub: boolean) {
   return { origin: `http://${authority}`, state, push, puts, syncs, recordsOf, describesOf, onHub: (station: string) => [...hubs.values()].includes(station) };
 }
 
-/// A fake Claude Code whose every turn stays under way until `<out>/release` is there (then ends as answered).
+/// A fake Claude Code whose every turn stays under way until `<out>/release` is there (then ends as answered). Each
+/// turn it begins is said in `<out>/started`: its station and the account's home it was started on.
 function heldClaude(dir: string) {
   writeFileSync(join(dir, "claude"), `#!/bin/sh
 sid=""
 while [ $# -gt 0 ]; do case "$1" in --session-id|--resume) sid="$2"; shift ;; esac; shift; done
 while IFS= read -r line; do
   case "$line" in *'"type":"user"'*) ;; *) continue ;; esac
+  echo "$FAKE_STATION \${CLAUDE_CONFIG_DIR##*/}" >> "$FAKE_OUT/started"
   printf '%s\\n' '{"type":"system","subtype":"init","session_id":"'"$sid"'","model":"default","tools":[],"mcp_servers":[]}'
   while [ ! -f "$FAKE_OUT/release" ]; do sleep 0.1; done
   printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"num_turns":1,"session_id":"'"$sid"'","result":"done"}'
@@ -150,8 +153,8 @@ done
 }
 
 /// Two hosts of workspace w1 and an owner's device, with what a test does to them. `configs`: each station's
-/// config.json; `held`: their turns stay under way until released.
-async function workspace(withHub: boolean, configs: [object, object] = [{}, {}], held = false) {
+/// config.json; `held`: their turns stay under way until released; `env`: more of each station's environment.
+async function workspace(withHub: boolean, configs: [object, object] = [{}, {}], held = false, env: [Record<string, string>, Record<string, string>] = [{}, {}]) {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const [a, b] = [stationDir({ language: "en", ...configs[0] }), stationDir({ language: "en", ...configs[1] })];
   const out = fresh("out");
@@ -169,7 +172,7 @@ async function workspace(withHub: boolean, configs: [object, object] = [{}, {}],
     const name = s === a ? "a" : "b";
     const bin = binOf(`${name}-reply`);
     if (held) heldClaude(bin);
-    const up = await launch(s.data, s.app, { PATH: bin, FAKE_OUT: out, FAKE_STATION: name, STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
+    const up = await launch(s.data, s.app, { PATH: bin, FAKE_OUT: out, FAKE_STATION: name, STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", ...env[s === a ? 0 : 1] });
     running.push(up);
     const port = await given(`${name}'s mesh`, () => up.meshPort(), up.err);
     peers[s === a ? 0 : 1]!.ips = [`127.0.0.1:${port}`];
@@ -307,9 +310,9 @@ test("a chat is placed on the main station while its account has a session free,
     };
     const placed = async (conn: Connection = toB) => (await decide(conn)).decision.selected?.targetId ?? "(none)";
     const summaryOf = (station: string) => w.p.describesOf(station).at(-1)?.scheduling?.accountSummary;
-    // Each station says its accounts by a summary with no account's id: one subscription of the east, none of its 8
-    // sessions taken.
-    const idle = [{ runtime: "claude", billing: "prepaid", egressGroup: "egress-east", usableCount: 1, maxConcurrent: 8, activeSessions: 0 }];
+    // Each station says its accounts by a summary with no account's id: one subscription of the east that keeps to one
+    // model, none of its 8 sessions taken.
+    const idle = [{ runtime: "claude", billing: "prepaid", egressGroup: "egress-east", models: ["claude-opus-5-5"], usableCount: 1, maxConcurrent: 8, activeSessions: 0 }];
     assert.deepEqual(await given("the main station's summary", () => summaryOf(w.a.id), w.detail), idle);
     assert.deepEqual(await given("the standby's summary", () => summaryOf(w.b.id), w.detail), idle);
     assert.ok(!JSON.stringify(w.p.describesOf(w.a.id)).includes("acct-main"), "no account id leaves the station");
@@ -361,6 +364,131 @@ test("a chat is placed on the main station while its account has a session free,
     // The main station away: the standby.
     await ra.up.stop();
     await given("placed on the standby while the main station is away", async () => (await placed()) === w.b.id, w.detail, 40_000);
+  } finally {
+    await w.stopAll();
+  }
+});
+
+/// Slack as a station's connect reaches it: the Web API a station calls (every call kept) and the Socket Mode socket
+/// its events come on.
+async function slack() {
+  const calls: { url: string; form: URLSearchParams }[] = [];
+  let client: WebSocket | null = null;
+  let posts = 0;
+  const server = httpServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (d) => chunks.push(Buffer.isBuffer(d) ? d : Buffer.from(d)));
+    req.on("end", () => {
+      const port = (server.address() as AddressInfo).port;
+      const url = req.url ?? "";
+      const answer = url.endsWith("/apps.connections.open") ? { ok: true, url: `ws://127.0.0.1:${port}/sock` }
+        : url.endsWith("/auth.test") ? { ok: true, team: "Example", team_id: "T1", user_id: "UBOT" }
+        : url.endsWith("/users.info") ? { ok: true, user: { id: "U1", profile: { display_name: "Lin" } } }
+        : url.endsWith("/chat.postMessage") ? { ok: true, ts: `1760000000.9${String(++posts).padStart(5, "0")}` }
+        : { ok: true, ts: "1760000000.900000" };
+      calls.push({ url, form: new URLSearchParams(Buffer.concat(chunks).toString("utf8")) });
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(answer));
+    });
+  });
+  const wss = new WebSocketServer({ server });
+  wss.on("connection", (c: WebSocket) => { client = c; c.send(JSON.stringify({ type: "hello" })); });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+  closers.push(() => {
+    for (const c of wss.clients) c.terminate();
+    wss.close();
+    server.closeAllConnections();
+    server.close();
+  });
+  let sent = 0;
+  /// A person mentions the bot in a new thread of `channel`: its root.
+  const mention = () => {
+    const root = `1760000000.${String(++sent).padStart(6, "0")}`;
+    client!.send(JSON.stringify({ type: "events_api", envelope_id: `m-${sent}`, payload: { team_id: "T1", event: { type: "app_mention", user: "U1", channel: "CTEAM", ts: root, thread_ts: root, text: "<@UBOT> take this up" } } }));
+    return root;
+  };
+  /// What the bot said in a thread, of the station's own notices.
+  const said = (root: string) => calls.filter((c) => c.url.endsWith("/chat.postMessage") && c.form.get("thread_ts") === root).map((c) => c.form.get("text") ?? "");
+  return { api: `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`, connected: () => client !== null, mention, said };
+}
+
+// The main station first; its chats spill to the standby where its accounts are full or it is away, and for nothing else.
+const mainFirstStrict = { ...mainFirst, rules: [{ ...mainFirst.rules[0]!, spilloverOn: ["offline", "capacity"] }] };
+const account = (id: string, egressGroup: string) => ({ id, name: id, runtime: "claude", home: `homes/${id}`, access: { kind: "subscription" }, maxConcurrentSessions: 8, egressGroup });
+
+test("a connect's mentions are begun as real chats where the policy places them, each on the account the policy picks there: the main station to its eighth session, then the standby, the standby while the main is away, and nowhere when no account may run them", { skip, timeout: 240_000 }, async () => {
+  const chat = await slack();
+  // On each station the first account of the runtime (the one a chat is made on with no pick) is of another egress
+  // group than the station: only the second may run there. The connect is the standby's, so the main station's chats
+  // are handed to it (`connect.event`) and the standby's begin on the connect's own station.
+  const connect = { id: "sl-team", kind: "slack", workspace: "w1", enabled: true, autoStation: true, slack: { botToken: "xoxb-test", appToken: "xapp-test" }, bind: { runtime: "claude" } };
+  const main = { maxNudges: 0, acceptAutoChats: true, scheduling: { labels: { role: "main" }, egressGroup: "egress-east" }, profiles: [account("acct-main-west", "egress-west"), account("acct-main", "egress-east")] };
+  const standby = { maxNudges: 0, acceptAutoChats: true, scheduling: { labels: { role: "standby" }, egressGroup: "egress-east" }, profiles: [account("acct-standby-west", "egress-west"), account("acct-standby", "egress-east")], connects: [connect] };
+  const w = await workspace(true, [main, standby], true, [{}, { STILLFAIL_SLACK_API: chat.api }]);
+  try {
+    const [ra, rb] = [await w.start(w.a), await w.start(w.b)];
+    const [toA, toB] = [await w.door(w.a, ra.port), await w.door(w.b, rb.port)];
+    await given("the connect's socket", () => chat.connected(), w.detail);
+    assert.equal((await write(toA, mainFirstStrict)).status, 200);
+    await given("the standby keeps the policy", async () => (await kept(toB)).epoch === 1, w.detail);
+    // The sessions a station made, by the account each runs on; the turns under way there; the processes begun.
+    const sessions = (data: string) => rows<{ profile: string }>(data, "SELECT profile FROM sessions ORDER BY created_at, key").map((r) => r.profile);
+    const running = (data: string) => rows<{ n: number }>(data, "SELECT COUNT(*) AS n FROM sessions WHERE running = 1")[0]!.n;
+    const started = () => (existsSync(join(w.out, "started")) ? readFileSync(join(w.out, "started"), "utf8").trim().split("\n") : []);
+    const east = (station: string) => (w.p.describesOf(station).at(-1)?.scheduling?.accountSummary as any[] | undefined)?.find((b) => b.egressGroup === "egress-east");
+    const state = () => `main ${JSON.stringify(sessions(w.a.data))} standby ${JSON.stringify(sessions(w.b.data))} started ${JSON.stringify(started())}\n${w.detail()}`;
+    await given("each station said its accounts", () => east(w.a.id)?.activeSessions === 0 && east(w.b.id)?.activeSessions === 0, state);
+
+    // Seven mentions, one after another: each is handed to the main station and begun there as a real chat, on its
+    // account of the east, never on the first of its runtime; its turn starts there.
+    for (let i = 1; i <= 7; i++) {
+      chat.mention();
+      await given(`chat ${i} under way on the main station`, () => running(w.a.data) === i, state);
+    }
+    assert.deepEqual(sessions(w.a.data), Array(7).fill("acct-main"), "seven chats on the main station, each on the account the policy picked");
+    assert.deepEqual(sessions(w.b.data), [], "none begun on the standby, whose connect it is");
+    await given("7 of 8 said", () => east(w.a.id)?.activeSessions === 7, state);
+    // The eighth: one session is still free, so it stays on the main station though that is by far the busier.
+    chat.mention();
+    await given("the eighth under way on the main station", () => running(w.a.data) === 8, state);
+    assert.deepEqual([sessions(w.a.data).length, sessions(w.b.data).length], [8, 0], "7 of 8: the chat stayed on the main station");
+    await given("8 of 8 said", () => east(w.a.id)?.activeSessions === 8, state);
+
+    // Full: the ninth is begun on the standby, on its account of the east.
+    chat.mention();
+    await given("the ninth under way on the standby", () => running(w.b.data) === 1, state);
+    assert.deepEqual([sessions(w.a.data), sessions(w.b.data)], [Array(8).fill("acct-main"), ["acct-standby"]], "8 of 8: the next chat began on the standby, on the account the policy picked there");
+    // (a turn is under way in the store before its process has read its first message: wait for the nine to say so)
+    await given("nine processes took their first message", () => started().length === 9, state);
+    assert.deepEqual(started().sort(), [...Array(8).fill("a acct-main"), "b acct-standby"].sort(), "the processes really started: eight on the main station's east account, one on the standby's");
+
+    // No account may run a chat anywhere (the main station full, the standby moved to an egress group none of its
+    // accounts is of): the mention begins nothing on either station, and its thread is told so.
+    const moved = await adminCall(toB, "PUT", "/scheduling/station", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ scheduling: { labels: { role: "standby" }, egressGroup: "egress-north" } })));
+    assert.equal(moved.status, 200, moved.body);
+    await given("the standby says its new egress group", () => w.p.describesOf(w.b.id).at(-1)?.scheduling?.egressGroup === "egress-north", state);
+    const refusedRoot = chat.mention();
+    const notice = await given("the refused mention's thread is told", () => chat.said(refusedRoot)[0], state);
+    assert.match(notice, /can't be reached right now/, notice);
+    assert.deepEqual([sessions(w.a.data).length, sessions(w.b.data).length, started().length], [8, 1, 9], "refused: no session made and no process started on either station");
+    const back = await adminCall(toB, "PUT", "/scheduling/station", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ scheduling: { labels: { role: "standby" }, egressGroup: "egress-east" } })));
+    assert.equal(back.status, 200, back.body);
+    await given("the standby back in the east", () => w.p.describesOf(w.b.id).at(-1)?.scheduling?.egressGroup === "egress-east", state);
+
+    // The turns end: the main station has its sessions back, and the next mention is begun there again.
+    writeFileSync(join(w.out, "release"), "1");
+    await given("the turns ended", () => running(w.a.data) === 0 && running(w.b.data) === 0, state);
+    await given("the main station says its sessions free", () => east(w.a.id)?.activeSessions === 0, state);
+    chat.mention();
+    await given("begun on the main station again", () => sessions(w.a.data).length === 9, state);
+    assert.deepEqual([sessions(w.a.data).at(-1), sessions(w.b.data).length], ["acct-main", 1]);
+
+    // The main station away: the rule spills over on "offline", and the mention is begun on the standby. (The main
+    // station is still of the main pool to the policy, by the labels it last said: left out, the rule would refuse.)
+    await ra.up.stop();
+    const awayRoot = chat.mention();
+    await given("begun on the standby while the main station is away", () => sessions(w.b.data).length === 2, () => `${JSON.stringify(chat.said(awayRoot))}\n${state()}`);
+    assert.deepEqual(sessions(w.b.data), ["acct-standby", "acct-standby"], "on the standby's account of the east");
+    assert.deepEqual(chat.said(awayRoot).filter((t) => /can't be reached/.test(t)), [], "and its thread is not told the station is away");
   } finally {
     await w.stopAll();
   }

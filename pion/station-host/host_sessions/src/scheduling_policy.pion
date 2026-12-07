@@ -89,6 +89,25 @@ fn sched_policy_read(db : sql_db::Db, ws : String) -> Result[SchedPolicy,String]
   }
 }
 
+// What stood for each workspace when its policy was last read (`sched_policy_standing`).
+let SCHED_POLICY_STOOD : Mutex[Map[String,SchedPolicy]] = Mutex::new(Map::new())
+
+// The policy that stands for `ws`, for a judgment that must not be made without it: as read, or, where the store
+// cannot be read, as it was last read (a failed read never reads as no policy); with nothing read yet, the error.
+fn sched_policy_standing(db : sql_db::Db, ws : String) -> Result[SchedPolicy,String] {
+  match sched_policy_read(db,ws) {
+    Ok(p) => {
+      SCHED_POLICY_STOOD.with_lock(fn(m : Map[String,SchedPolicy]) -> Unit { m.set(ws,p) })
+      Ok(p)
+    }
+    Err(e) => {
+      let mut stood : Option[SchedPolicy] = None
+      SCHED_POLICY_STOOD.with_lock(fn(m : Map[String,SchedPolicy]) -> Unit { stood = m.get(ws) })
+      match stood { Some(p) => Ok(p); None => Err(e) }
+    }
+  }
+}
+
 fn sched_policy_keep(db : sql_db::Db, ws : String, p : SchedPolicy) -> Result[Unit,sql_db::SqlError] {
   let _ = db.run("INSERT INTO scheduling_policy (ws, epoch, policy_hash, json) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (ws) DO UPDATE SET epoch = excluded.epoch, policy_hash = excluded.policy_hash, json = excluded.json",
     [base_codec::json_str(ws),base_codec::json_int64(p.epoch),base_codec::json_str(p.hash),base_codec::json_str(p.text)])?

@@ -242,7 +242,7 @@ fn select_profile_with_config(
 fn pick_among(db : sql_db::Db, data : String, cfg : base_codec::Json, ws : String, raw : Array[base_codec::Json], candidates : Array[station_drivers::Profile], runtime : String, model : Option[String], strict : Bool, signals : station_drivers::PoolSignals, down : Map[String, Bool]) -> Result[station_drivers::Profile, String] {
   let picked = station_drivers::pick_profile(candidates, model, signals, strict)
   if picked.is_err() { return picked }
-  let routed = match sched_route_policy(db, ws) { Some(r) => r; None => return picked }
+  let routed = match sched_route_policy(db, ws) { Ok(Some(r)) => r; Ok(None) => return picked; Err(e) => return Err(e) }
   let (here, _) = sched_here(data)
   let request = sched_route_request(here, runtime, model)
   if !routed.of_accounts(request, signals.now_ms) && !sched_candidates_marked(raw, candidates) { return picked }

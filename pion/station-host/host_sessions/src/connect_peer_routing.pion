@@ -484,7 +484,13 @@ fn describe_stations_concurrent(
       Ok(Some(r)) => {
         pending_remote = pending_remote - 1
         match r.result {
-          Ok(ans) => described_by_idx.set(r.token.to_int(), ans.json())
+          Ok(ans) => {
+            let said = ans.json()
+            described_by_idx.set(r.token.to_int(), said)
+            // (what it says of its scheduling kept for when it does not answer: connect_peer_sched.pion)
+            let at = r.token.to_int()
+            if at >= 0 && at < pool.length() { connect_said_keep(ws, pool[at], said) }
+          }
           Err(_) => ()
         }
       }
@@ -523,6 +529,9 @@ struct PeerConnectRouteJob {
   policy : SchedPolicy
   runtime : String
   model : String
+  // Why the policy lets no account of this station run the chat, said by the sessions actor as it asked for the
+  // route ("": it does, or no policy is in force): connect_account_sched.pion `connect_here_refused`.
+  here_refused : String
 }
 
 fn PeerConnectRouteJob::settle(

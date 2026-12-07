@@ -1,0 +1,143 @@
+// A connect's new chat runs on the account the workspace's scheduling policy picks, on whichever station its message
+// came through, and is not begun where the policy lets no account run it (connect_account_sched.pion). Made-up
+// stations and accounts.
+
+import "base_codec"
+import "host_connects"
+import "sql_db"
+import "station_sys"
+
+// This station (station-b) egresses through the east. Its first account of the runtime, the one a chat is made on
+// with no pick, is of the west.
+fn cas_station(tag : String, profiles : String) -> (sql_db::Db, String, TurnOwner) {
+  let db = sched_db()
+  let dir = sched_scratch("connect-account-" + tag)
+  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-b\",\"workspace\":\"w1\"}".to_bytes(), 384), "cloud.json")
+  let cfg = wire_cfg(profiles, "{\"egressGroup\":\"egress-east\",\"labels\":{\"role\":\"standby\"}}")
+  sched_must(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
+  (db, dir, wt_test_owner(dir))
+}
+
+let CAS_WEST_FIRST : String = "{\"id\":\"acct-west\",\"runtime\":\"claude\",\"home\":\"homes/acct-west\",\"access\":{\"kind\":\"subscription\"},\"egressGroup\":\"egress-west\"},{\"id\":\"acct-east\",\"runtime\":\"claude\",\"home\":\"homes/acct-east\",\"access\":{\"kind\":\"subscription\"},\"egressGroup\":\"egress-east\"}"
+let CAS_WEST_ONLY : String = "{\"id\":\"acct-west\",\"runtime\":\"claude\",\"home\":\"homes/acct-west\",\"access\":{\"kind\":\"subscription\"},\"egressGroup\":\"egress-west\"}"
+
+fn cas_enforce(db : sql_db::Db, epoch : Int64) -> Unit {
+  let policy = SchedPolicy::{ ..sched_kept("{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[]}"), epoch: epoch }
+  sched_must(sched_policy_merge(db, "w1", policy) is Ok((_, true)), "the policy in force kept")
+}
+
+fn cas_event(thread : String) -> host_connects::ConnectInboundEvent {
+  host_connects::ConnectInboundEvent::{
+    kind: "slack", connect_id: "connect-team", workspace: "w1", surface: "slack:T1", channel: "chan-1", thread_ts: thread, message_ts: thread,
+    author: "U1", text: "hello", attachments: None, is_mention: true, bind_runtime: "claude", bind_profile: "", explicit_runtime: "",
+    explicit_model: "", ack: None, files_json: "", quoted: "",
+  }
+}
+
+fn cas_usual(dir : String, ev : host_connects::ConnectInboundEvent) -> () -> InboundRun {
+  fn() -> InboundRun { inbound_run(dir, ev, base_codec::json_null(), None) }
+}
+
+// A `connect.event` of another station's connect (station-main's), a message that begins a chat here.
+fn cas_request(thread : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("connect", base_codec::json_obj([("id", base_codec::json_str("connect-team")), ("origin", base_codec::json_str("station-main"))])),
+    ("described", base_codec::json_obj([("kind", base_codec::json_str("slack")), ("workspace", base_codec::json_str("w1")), ("team", base_codec::json_str("T1")), ("requireMention", base_codec::json_bool(true)), ("bind", base_codec::json_obj([("runtime", base_codec::json_str("claude"))]))])),
+    ("event", rc_msg_event("chan-1", thread, "hello", true)),
+  ])
+}
+
+fn cas_handed(db : sql_db::Db, dir : String, owner : TurnOwner, thread : String) -> Result[Bool, String] {
+  let account = fn(ev : host_connects::ConnectInboundEvent, desc : base_codec::Json) -> (Option[InboundRun], String) {
+    connect_run(None, db, owner, Some("w1"), None, fn() -> InboundRun { inbound_run(dir, ev, prop(desc, "bind"), None) }, 1800000000000L)
+  }
+  handle_connect_event_db(db, dir, "station-b", Some("w1"), 1800000000000L, "station-main", "w1", cas_request(thread), account=Some(account))
+}
+
+fn cas_sessions(db : sql_db::Db) -> Array[String] {
+  let out : Array[String] = []
+  for r in db.all("SELECT profile FROM sessions ORDER BY created_at, key", []).unwrap_or([]) { out.push(text_column(r, "profile")) }
+  out
+}
+
+test "with no policy in force a connect's new chat is made as before, and nothing of a pick is read" {
+  let (db, dir, owner) = cas_station("none", CAS_WEST_FIRST)
+  let ev = cas_event("100.1")
+  // No policy kept: the run the actor picked (none here) is handed back untouched, and its usual run is not even made.
+  let (picked, refused) = connect_run(None, db, owner, Some("w1"), None, fn() -> InboundRun { panic("the usual run is read only where a policy is in force") }, 1800000000000L)
+  sched_must(picked is None && refused == "", "no policy: as it was")
+  // A policy only shadowed: the same.
+  sched_must(sched_policy_merge(db, "w1", sched_kept(SCHED_T_SHADOW)) is Ok((_, true)), "a shadowed policy kept")
+  let (shadowed, why) = connect_run(None, db, owner, Some("w1"), None, fn() -> InboundRun { panic("shadowed: not read") }, 1800000000000L)
+  sched_must(shadowed is None && why == "", "shadowed: as it was")
+  sched_must(connect_account(None, db, owner, Some("w1"), cas_usual(dir, ev)(), 1800000000000L) is Ok(run) && run.profile == "acct-west", "and the account is the connect's usual one, whatever its egress group")
+  // A chat another station hands here is made on the first account of its runtime, as ever.
+  sched_must(cas_handed(db, dir, owner, "100.1") == Ok(true) && cas_sessions(db) == ["acct-west"], "handed here with no policy: the first account of the runtime")
+  db.close()
+}
+
+test "a policy in force picks the account of a connect's new chat on the station it is handed to, never the first of its runtime" {
+  let (db, dir, owner) = cas_station("picked", CAS_WEST_FIRST)
+  cas_enforce(db, 2L)
+  let ev = cas_event("200.1")
+  sched_must(cas_usual(dir, ev)().profile == "acct-west", "(the usual run would take the west's account: the first of the runtime)")
+  let (picked, refused) = connect_run(None, db, owner, Some("w1"), None, cas_usual(dir, ev), 1800000000000L)
+  sched_must(refused == "" && picked is Some(run) && run.profile == "acct-east" && run.runtime == "claude", "the policy's pick: this station's egress group's account")
+  // As the event comes from the station that placed the chat here (remote_connects.pion): the chat is made on it.
+  sched_must(cas_handed(db, dir, owner, "200.1") == Ok(true), "the chat is begun")
+  sched_must(cas_sessions(db) == ["acct-east"], "on the account the policy picked, never the first of the runtime: " + cas_sessions(db).join(","))
+  // The east's account out of quota: the west's is still not taken in its place, and the chat is not begun on an
+  // account nobody picked; the station that placed it is told, and tries the next.
+  sched_must(db.run("INSERT INTO profile_status(profile,check_json,quota_json) VALUES('acct-east','{\"state\":\"ok\"}','{\"state\":\"blocked\",\"windows\":[]}')", []) is Ok(_), "the east's quota blocked")
+  let spent = cas_handed(db, dir, owner, "200.2")
+  sched_must(spent is Err(e) && e.starts_with(CONNECT_REFUSED) && !may_have_taken_connect_error(e) && cas_sessions(db) == ["acct-east"], "out of quota: refused, never the other group's account: " + cas_sessions(db).join(",") + " / " + (match spent { Ok(_) => "taken"; Err(e) => e }))
+  sched_must(db.run("DELETE FROM profile_status WHERE profile='acct-east'", []) is Ok(_), "its quota back")
+  // A chat that keeps to accounts is picked among them alone.
+  let kept = InboundRun::{ ..cas_usual(dir, ev)(), profiles: base_codec::json_str("[\"acct-west\"]"), pinned: true }
+  sched_must(connect_account(None, db, owner, Some("w1"), kept, 1800000000000L) is Err(e) && e.starts_with(SCHED_REFUSED), "a chat kept to the west's account alone is refused, never moved to another")
+  db.close()
+}
+
+test "a chat the policy lets no account run is not begun, and the station that placed it is told so it asks the policy again" {
+  let (db, dir, owner) = cas_station("refused", CAS_WEST_ONLY)
+  cas_enforce(db, 2L)
+  let ev = cas_event("300.1")
+  let (picked, refused) = connect_run(None, db, owner, Some("w1"), None, cas_usual(dir, ev), 1800000000000L)
+  sched_must(refused.starts_with(SCHED_REFUSED) && refused.contains("EGRESS_MISMATCH") && picked is Some(_), "refused, saying why: " + refused)
+  // Handed here by the station that placed it: answered with a refusal, no session made, nothing begun.
+  let answer = cas_handed(db, dir, owner, "300.1")
+  let said = match answer { Err(e) => e; Ok(_) => panic("a refused chat is not taken") }
+  sched_must(said.starts_with(CONNECT_REFUSED) && said.contains(SCHED_REFUSED), "the answer: " + said)
+  sched_must(cas_sessions(db).length() == 0 && db.first("SELECT 1 FROM threads LIMIT 1", []) is Ok(None), "no session and no thread were made")
+  // The station that placed it reads the answer as a chat never begun there (no pin, no duplicate), said by the
+  // station itself: it is left out and the policy asked again (connect_peer_sched.pion).
+  sched_must(!may_have_taken_connect_error(said) && connect_station_said_no(said), "a clean refusal of the station's own")
+  sched_must(!may_have_taken_connect_error("the other station could not be reached") && !connect_station_said_no("the other station could not be reached"), "(a station that cannot be reached is not one that said no)")
+  // The policy off again: the same message begins its chat as before.
+  let off = SchedPolicy::{ ..sched_kept("{\"version\":1,\"mode\":\"off\",\"pools\":[],\"rules\":[]}"), epoch: 3L }
+  sched_must(sched_policy_merge(db, "w1", off) is Ok((_, true)), "the policy off")
+  sched_must(cas_handed(db, dir, owner, "300.1") == Ok(true) && cas_sessions(db) == ["acct-west"], "with no policy in force it is begun as ever")
+  // In force once more: a message of the chat already here goes on (only a new chat is refused).
+  cas_enforce(db, 4L)
+  sched_must(cas_handed(db, dir, owner, "300.1") is Ok(_), "a chat already here keeps taking its thread's messages")
+  sched_must(cas_handed(db, dir, owner, "300.9") is Err(_) && cas_sessions(db).length() == 1, "and a new one is still refused")
+  db.close()
+}
+
+test "a policy store that cannot be read never reads as no policy" {
+  let (db, dir, owner) = cas_station("unread", CAS_WEST_ONLY)
+  cas_enforce(db, 2L)
+  sched_must(sched_route_policy(db, "w1") is Ok(Some(_)) && sched_policy_standing(db, "w1") is Ok(p) && p.enforced().is_some(), "read while the store reads")
+  // The store stops answering for the policy: what was last read stands, in force as it was.
+  sched_must(db.exec("DROP TABLE scheduling_policy").is_ok(), "the table gone")
+  sched_must(sched_policy_read(db, "w1") is Err(_), "(the read fails)")
+  sched_must(sched_route_policy(db, "w1") is Ok(Some(_)), "a pick still goes by the policy last read")
+  sched_must(sched_policy_standing(db, "w1") is Ok(p) && p.enforced().is_some(), "and so does a placement")
+  let ev = cas_event("400.1")
+  sched_must(connect_run(None, db, owner, Some("w1"), None, cas_usual(dir, ev), 1800000000000L).1.starts_with(SCHED_REFUSED), "the chat the policy refuses is still refused")
+  // A workspace whose policy was never read: the error is said, never taken for none in force.
+  sched_must(sched_route_policy(db, "w-unread") is Err(_) && sched_policy_standing(db, "w-unread") is Err(_) && sched_said_account_policies(db, "w-unread") is Err(_), "nothing read yet: the error, not no policy")
+  let (_, why) = connect_run(None, db, owner, Some("w-unread"), None, cas_usual(dir, ev), 1800000000000L)
+  sched_must(why.contains("cannot read the scheduling policy"), "and no chat is begun without it: " + why)
+  db.close()
+}

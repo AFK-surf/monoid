@@ -94,7 +94,12 @@ test "a full station puts the policy that stands there under its own key; the ot
   hsc_must(hsc_handed(qa).length() == 0,"an older epoch is let go")
   let rival = base_codec::json_obj([("type",base_codec::json_str("state.event")),("workspace",base_codec::json_str(HSC_WS)),("kind",base_codec::json_str(HUB_SCHED_KIND)),("key",base_codec::json_str(ids[1])),("from",base_codec::json_str(ids[1])),("seq",base_codec::json_int64(91L)),("value",decoded(hsc_record(3L,"bb" + hash.slice(2,64),"shadow")))])
   hsc_from_hub(a,rival,1005L)
-  hsc_must(hsc_handed(qa).length() == 1,"the same epoch with another hash is handed on")
+  hsc_must(hsc_handed(qa).length() == 1,"the same epoch with a larger hash stands over the one kept: handed on")
+  // (which of two stands is pion/sched's word, `policy_wire_is_newer`: one of the same epoch with a smaller hash lost
+  // already, and is let go here instead of asked of the sessions actor again each time its station puts it)
+  let lost = base_codec::json_obj([("type",base_codec::json_str("state.event")),("workspace",base_codec::json_str(HSC_WS)),("kind",base_codec::json_str(HUB_SCHED_KIND)),("key",base_codec::json_str(ids[1])),("from",base_codec::json_str(ids[1])),("seq",base_codec::json_int64(94L)),("value",decoded(hsc_record(3L,"00" + hash.slice(2,64),"shadow")))])
+  hsc_from_hub(a,lost,1005L)
+  hsc_must(hsc_handed(qa).length() == 0 && a.hub.sched.heard.length() == 0,"the same epoch with a smaller hash is let go")
   // A record under another station's key (the hub lets none be written), or of a station not of the workspace, is
   // never read.
   let forged = base_codec::json_obj([("type",base_codec::json_str("state.event")),("workspace",base_codec::json_str(HSC_WS)),("kind",base_codec::json_str(HUB_SCHED_KIND)),("key",base_codec::json_str(ids[2])),("from",base_codec::json_str(ids[1])),("seq",base_codec::json_int64(92L)),("value",decoded(hsc_record(9L,hash,"off")))])
@@ -105,7 +110,11 @@ test "a full station puts the policy that stands there under its own key; the ot
   hsc_must(hsc_handed(qa).length() == 0,"a record not its writer's own, or of a station not admitted, is not read")
 }
 
-test "a hub connection is put the policy once as it welcomes and asks for the others'; a put the hub refuses is put again by the next" {
+fn hsc_put_err(p : Plane, put : base_codec::Json, code : String, now : Int64) -> Unit {
+  p.hub_peer_frame(base_codec::json_obj([("type",base_codec::json_str("state.put.err")),("id",base_codec::json_str(hub_text(put,"id"))),("code",base_codec::json_str(code)),("error",base_codec::json_str(code))]),now,now)
+}
+
+test "a hub connection is put the policy once as it welcomes and asks for the others'; a put refused for good is not put again on it, one that failed for now is put again with a backoff" {
   let ids = [hss_hex_id(51),hss_hex_id(52)]
   let peers = hsc_peers(ids)
   let a = hp_make_plane(ids[0],HSC_WS,peers,MemFs::{files:Map::new()},"/hub-sched-w","resident",false,true)
@@ -125,10 +134,12 @@ test "a hub connection is put the policy once as it welcomes and asks for the ot
   let puts = hsc_puts(first)
   hsc_must(puts.length() == 1 && hub_text(puts[0],"key") == ids[0] && hub_text(puts[0],"workspace") == HSC_WS,"put once as the hub welcomes, under this station's id")
   hsc_must(hub_number(base_codec::json_get(puts[0],"value").unwrap_or(base_codec::json_null()),"epoch") == 1L,"the record that stands here")
-  // The hub refuses it (one from before the kind): it counts as not put; nothing is sent again by itself.
+  // The hub refuses it for good (one from before the kind): it counts as not put, and is not put again on this
+  // connection however long it lasts.
   a.hub_peer_frame(base_codec::json_obj([("type",base_codec::json_str("state.put.err")),("id",base_codec::json_str(hub_text(puts[0],"id"))),("code",base_codec::json_str("invalid")),("error",base_codec::json_str("unknown or hub-owned kind: scheduling_policy"))]),2001L,2001L)
   a.hub_tick(2002L,2002L)
-  hsc_must(hsc_puts(hp_drain_outbox(a)).length() == 0,"a refused put is not sent again on a timer")
+  a.hub_sched_tick(2002L + HUB_SCHED_RETRY_MOST_MS * 4L,2002L)
+  hsc_must(hsc_puts(hp_drain_outbox(a)).length() == 0,"a put refused for good is not sent again on that connection")
   // The next connection puts it again, and so does a change.
   a.hub_peer_welcome(2010L)
   hsc_must(hsc_puts(hp_drain_outbox(a)).length() == 1,"the next connection is put it again")
@@ -137,9 +148,74 @@ test "a hub connection is put the policy once as it welcomes and asks for the ot
   a.hub_sched_set(HSC_WS,2L,hash,hsc_record(2L,hash,"enforce"),2030L)
   let changed = hsc_puts(hp_drain_outbox(a))
   hsc_must(changed.length() == 1 && hub_number(base_codec::json_get(changed[0],"value").unwrap_or(base_codec::json_null()),"epoch") == 2L,"a change is put at once")
+
+  // A put the hub could not take for now is put again after the backoff, counted from the plane's next round, twice as
+  // long each time; never before it.
+  hsc_put_err(a,changed[0],"busy",2031L)
+  hsc_must(hsc_puts(hp_drain_outbox(a)).length() == 0,"not put again as it fails")
+  a.hub_sched_tick(3000L,3000L)
+  a.hub_sched_tick(3000L + HUB_SCHED_RETRY_MS - 1L,3000L)
+  hsc_must(hsc_puts(hp_drain_outbox(a)).length() == 0,"not before its backoff")
+  a.hub_sched_tick(3000L + HUB_SCHED_RETRY_MS,3000L)
+  let again = hsc_puts(hp_drain_outbox(a))
+  hsc_must(again.length() == 1 && hub_number(base_codec::json_get(again[0],"value").unwrap_or(base_codec::json_null()),"epoch") == 2L,"put again once the backoff is over: the record that stands now")
+  // The hub did not answer that one in time: again, after twice as long.
+  a.hub_finish_put(hub_text(again[0],"id"),false,0L,"timeout","the hub did not answer state.put in time",None,true,false)
+  a.hub_sched_tick(5000L,5000L)
+  a.hub_sched_tick(5000L + HUB_SCHED_RETRY_MS * 2L - 1L,5000L)
+  hsc_must(hsc_puts(hp_drain_outbox(a)).length() == 0,"the second wait is twice the first")
+  a.hub_sched_tick(5000L + HUB_SCHED_RETRY_MS * 2L,5000L)
+  let third = hsc_puts(hp_drain_outbox(a))
+  hsc_must(third.length() == 1,"and put again after it")
+  // Another write came first (`cas_mismatch`): put again too. Then the hub takes it: nothing waits, and nothing more is
+  // sent however long the connection lasts.
+  hsc_put_err(a,third[0],"cas_mismatch",5100L)
+  a.hub_sched_tick(9000L,9000L)
+  a.hub_sched_tick(9000L + HUB_SCHED_RETRY_MS * 4L,9000L)
+  let fourth = hsc_puts(hp_drain_outbox(a))
+  hsc_must(fourth.length() == 1,"a put that lost to another write is put again")
+  a.hub_peer_frame(base_codec::json_obj([("type",base_codec::json_str("state.put.ok")),("id",base_codec::json_str(hub_text(fourth[0],"id"))),("seq",base_codec::json_int64(40L))]),9100L,9100L)
+  let taken = match a.hub.sched.kept.get(HSC_WS) { Some(k) => k; None => panic("kept") }
+  hsc_must(taken.again_at == 0L && taken.again_ms == 0L && taken.put == taken.mark(),"taken: nothing waits and the backoff starts over")
+  a.hub_sched_tick(9200L + HUB_SCHED_RETRY_MOST_MS * 4L,9200L)
+  hsc_must(hsc_puts(hp_drain_outbox(a)).length() == 0,"a put the hub took is not sent again")
+  // A connection gone with a put unanswered: not put again on it; the next welcome puts it.
+  a.hub_sched_set(HSC_WS,3L,hash,hsc_record(3L,hash,"enforce"),9300L)
+  let last = hsc_puts(hp_drain_outbox(a))
+  a.hub_finish_put(hub_text(last[0],"id"),false,0L,"closed","the hub connection closed (test)",None,true,false)
+  a.hub_sched_tick(9400L + HUB_SCHED_RETRY_MOST_MS * 4L,9400L)
+  hsc_must(hsc_puts(hp_drain_outbox(a)).length() == 0,"a closed connection is not put on")
+  a.hub_peer_welcome(9500L)
+  hsc_must(hsc_puts(hp_drain_outbox(a)).length() == 1,"the next welcome puts it")
   // No policy kept (epoch 0) says nothing.
-  a.hub_sched_set("01HYYYYYYYYYYYYYYYYYYYYYYY",0L,"","",2040L)
+  a.hub_sched_set("01HYYYYYYYYYYYYYYYYYYYYYYY",0L,"","",9600L)
   hsc_must(a.hub.sched.kept.length() == 1,"no policy is no record")
+}
+
+test "the sessions actor says every workspace's policy without waiting on the plane, which takes them in at its next round" {
+  let ids = [hss_hex_id(81),hss_hex_id(82)]
+  let peers = hsc_peers(ids)
+  let a = hp_make_plane(ids[0],HSC_WS,peers,MemFs::{files:Map::new()},"/hub-sched-n","resident",false,true)
+  let hash = "ee" + hss_hex_id(4).slice(2,64)
+  // More workspaces than the plane's inbox holds messages, said before the plane has run once (a station starting):
+  // every one is kept and none waits for a reader (said through the inbox's messages, the 257th would wait for the
+  // plane, which a starting station has not started yet).
+  for i in 0..<300 { hsc_must(a.inbox.set_sched_policy("ws-" + i.to_string(),1L,hash,hsc_record(1L,hash,"enforce")),"said: a change") }
+  hsc_must(a.inbox.set_sched_policy(HSC_WS,2L,hash,hsc_record(2L,hash,"enforce")),"this station's own workspace too")
+  hsc_must(a.hub.sched.kept.length() == 0,"not read before the plane's round")
+  a.hub_tick(6000L,6000L)
+  hsc_must(a.hub.sched.kept.length() == 301,"all taken in at its next round: " + a.hub.sched.kept.length().to_string())
+  let puts = hsc_puts(hp_drain_outbox(a))
+  hsc_must(puts.length() == 1 && hub_text(puts[0],"workspace") == HSC_WS && hub_number(base_codec::json_get(puts[0],"value").unwrap_or(base_codec::json_null()),"epoch") == 2L,"the workspace on the hub is put its record")
+  // The same policy said again is no change and nothing is read or put; another one is.
+  hsc_must(!a.inbox.set_sched_policy(HSC_WS,2L,hash,hsc_record(2L,hash,"enforce")),"the same policy again is no change")
+  a.hub_tick(6001L,6001L)
+  hsc_must(hsc_puts(hp_drain_outbox(a)).length() == 0,"and puts nothing")
+  hsc_must(a.inbox.set_sched_policy(HSC_WS,3L,hash,hsc_record(3L,hash,"shadow")),"another policy is a change")
+  a.hub_tick(6002L,6002L)
+  let next = hsc_puts(hp_drain_outbox(a))
+  hsc_must(next.length() == 1 && hub_number(base_codec::json_get(next[0],"value").unwrap_or(base_codec::json_null()),"epoch") == 3L,"put at the plane's next round")
+  hsc_must(!a.inbox.set_sched_policy("",1L,hash,"{}") && !a.inbox.set_sched_policy(HSC_WS,0L,"",""),"no workspace or no policy says nothing")
 }
 
 test "a task-only station puts no policy record, and a record heard before its part can take it is handed on after a backoff" {
@@ -161,10 +237,10 @@ test "a task-only station puts no policy record, and a record heard before its p
   let newer = base_codec::json_obj([("type",base_codec::json_str("state.event")),("workspace",base_codec::json_str(HSC_WS)),("kind",base_codec::json_str(HUB_SCHED_KIND)),("key",base_codec::json_str(ids[1])),("from",base_codec::json_str(ids[1])),("seq",base_codec::json_int64(7L)),("value",decoded(hsc_record(5L,hash,"enforce")))])
   hsc_from_hub(a,newer,3100L)
   hsc_must(a.hub.sched.heard.length() == 1 && a.hub.sched.retry_at == 3100L + HUB_SCHED_RETRY_MS,"kept for the part to come")
-  a.hub_sched_tick(3100L + HUB_SCHED_RETRY_MS - 1L)
+  a.hub_sched_tick(3100L + HUB_SCHED_RETRY_MS - 1L,3100L)
   hsc_must(a.hub.sched.retry_at == 3100L + HUB_SCHED_RETRY_MS,"not before the backoff")
   let q = hp_add_sink(a,"sched.policy")
-  a.hub_sched_tick(3100L + HUB_SCHED_RETRY_MS)
+  a.hub_sched_tick(3100L + HUB_SCHED_RETRY_MS,3100L)
   let got = hsc_handed(q)
   hsc_must(got.length() == 1 && got[0].peer == ids[1] && hub_number(decoded(got[0].request),"epoch") == 5L,"handed on once its part serves")
   hsc_must(a.hub.sched.heard.length() == 0 && a.hub.sched.retry_at == 0L,"and nothing waits any more")

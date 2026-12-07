@@ -3,6 +3,7 @@ import "form"
 import "host_runtime"
 import "host_shim"
 import "host_upkeep"
+import "station_common"
 import "station_rules_bridge"
 
 // Where a connect's new chat starts when the workspace's scheduling policy is in force (`mode` "enforce"): the stations
@@ -13,7 +14,45 @@ import "station_rules_bridge"
 // billing it can run, how many sessions of their caps are taken), so a station whose accounts are full, or has none
 // the chat may run on, is passed over, and the station picks the account itself when the turn runs. A station that
 // did not take the chat is left out and the policy asked again, so its tiers and spillover say who is next; one it
-// refuses is never handed the chat, this station neither.
+// refuses is never handed the chat, this station neither. A station that does not answer, or cannot be reached when
+// handed the chat, stays in the world as offline (with the labels, taints and egress group it last said, so the pool
+// it is of still names it): a rule that spills over on "offline" then goes on to its next tier, where one left out
+// would read as no station at all. This station is left out where it said beforehand that the policy lets none of its
+// accounts run the chat (connect_account_sched.pion), and so is a station that answers so when handed it.
+
+// What each station last said of its scheduling that does not change by the minute (its labels, taints, egress group
+// and caps), by `<workspace>\n<station>`: what an offline station is still known by. Kept for the process's life,
+// one entry a station of a workspace.
+let CONNECT_LAST_SAID : Mutex[Map[String, base_codec::Json]] = Mutex::new(Map::new())
+let CONNECT_LAST_SAID_MOST : Int = 4096
+
+fn connect_said_keep(ws : String, station : String, described : base_codec::Json) -> Unit {
+  let kept : Array[(String, base_codec::Json)] = []
+  match prop(described, "scheduling") {
+    Obj(fields) => { for kv in fields { if kv.0 != "accountSummary" && kv.0 != "activeSessions" { kept.push(kv) } } }
+    _ => ()
+  }
+  let key = ws + "\n" + station
+  CONNECT_LAST_SAID.with_lock(fn(m : Map[String, base_codec::Json]) -> Unit {
+    if kept.length() == 0 { let _ = m.remove(key) } else if m.contains(key) || m.length() < CONNECT_LAST_SAID_MOST { m.set(key, base_codec::json_obj(kept)) }
+  })
+}
+
+// A station that did not answer, as the policy's world takes it: offline, with what it last said of its scheduling.
+fn connect_offline(ws : String, station : String) -> base_codec::Json {
+  let row : Array[(String, base_codec::Json)] = [("offline", base_codec::json_bool(true))]
+  CONNECT_LAST_SAID.with_lock(fn(m : Map[String, base_codec::Json]) -> Unit {
+    match m.get(ws + "\n" + station) { Some(said) => row.push(("scheduling", said)); None => () }
+  })
+  base_codec::json_obj(row)
+}
+
+// Whether a hand-off that never began a chat there (`may_have_taken_connect_error` false) failed because the station
+// answered that it does not take it, not because it could not be reached.
+fn connect_station_said_no(error : String) -> Bool {
+  let low = station_common::ascii_lower(error)
+  low.contains("refused") || low.contains("no such connect") || low.contains("wrong workspace")
+}
 
 // A station of a connect's as pion/sched's projection takes it (a row of `project_world_json`'s `stations`): what it
 // said of itself (`describe`, or the plane's word on this station), its id, and the chats this station is handing it
@@ -75,10 +114,16 @@ fn PeerConnectRouteJob::place_by_policy(
   let mut left : Array[(String, base_codec::Json)] = []
   for idx in 0..<among.length() {
     let station = among[idx]
+    // (this station said beforehand that the policy lets none of its accounts run the chat)
+    if station == self.here && self.here_refused != "" {
+      io_eprintln(w, "connect.event: this station is left out of the scheduling policy's placement: " + self.here_refused)
+      continue
+    }
     match described.get(idx) {
       // (the stations that may take it at all, as with no policy: full ones, of the whitelist where it is followed)
-      Some(desc) if parse_station_load_candidate(station, idx, desc, self.auto_mode).is_some() => left.push((station, desc))
-      _ => ()
+      Some(desc) => if parse_station_load_candidate(station, idx, desc, self.auto_mode).is_some() { left.push((station, desc)) }
+      // (one that did not answer is offline to the policy, never absent)
+      None => left.push((station, connect_offline(self.ws, station)))
     }
   }
   let request = connect_placement_request(self.connect_id, self.connect_id + "/" + self.ev.channel + "/" + self.ev.thread_ts, self.ev.channel, self.runtime, self.model)
@@ -115,9 +160,11 @@ fn PeerConnectRouteJob::place_by_policy(
           self.settle(Some((self.connect_id, self.ev.channel, self.ev.thread_ts, chosen)), None, None)
           return
         }
-        io_eprintln(w, "connect.event: " + chosen + ", placed by the scheduling policy, did not take the fresh chat; asking the policy again without it: " + e)
+        // (one that said no is left out; one that could not be reached is offline, which the policy's spillover reads)
+        let said_no = connect_station_said_no(e)
+        io_eprintln(w, "connect.event: " + chosen + ", placed by the scheduling policy, did not take the fresh chat; asking the policy again " + (if said_no { "without it: " } else { "with it offline: " }) + e)
         let rest : Array[(String, base_codec::Json)] = []
-        for t in left { if t.0 != chosen { rest.push(t) } }
+        for t in left { if t.0 != chosen { rest.push(t) } else if !said_no { rest.push((chosen, connect_offline(self.ws, chosen))) } }
         left = rest
       }
     }
