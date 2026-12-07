@@ -196,6 +196,7 @@ enum Job {
   ConnectRefused(ConnectRefusedJob)
   JobLogRead(String,Int,String,host_http::Pending)
   AdminJobStat(AdminJobStatJob)
+  AdminListChatsStat(AdminListChatsStatJob)
   ClearEndedUnlink(ClearEndedUnlinkJob)
 }
 
@@ -489,6 +490,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
             }
           }
           Some(AdminJobStat(job)) => job.run(w)
+          Some(AdminListChatsStat(job)) => job.run()
           Some(ClearEndedUnlink(job)) => job.run()
         }
         let _ = held.fetch_add(-1)
@@ -614,6 +616,7 @@ fn refuse_wait_job(job : Job) -> Unit {
       }
     }
     AdminJobStat(j) => { let _ = j.done.send(reply(503, "{\"error\":\"station is stopping\"}")) }
+    AdminListChatsStat(j) => { let _ = j.done.send(reply(503, "{\"error\":\"station is stopping\"}")) }
     ClearEndedUnlink(j) => j.refuse()
   }
 }
