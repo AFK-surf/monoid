@@ -201,6 +201,10 @@ pub fn Sql::is_closed(self : Sql) -> Bool {
 /// Hold this handle read-only from now (or writable again): see `read_only`.
 pub fn Sql::set_read_only(self : Sql, read_only : Bool) -> Unit {
   if read_only { let _ = self.flush_soon() }
+  if self.read_only != read_only {
+    self.any_table_gen += 1L
+    self.row_caches.clear()
+  }
   self.read_only = read_only
 }
 

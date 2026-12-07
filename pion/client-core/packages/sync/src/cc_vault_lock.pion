@@ -64,18 +64,23 @@ fn ClientCore::vault_ws_locked(self : ClientCore, ws : String) -> Bool {
       }
     }
   }
-  let locked = match self.db.all(
+  let (locked, cacheable) = match self.db.all(
     "SELECT CASE WHEN json_valid(json) AND json_type(json, '$.locked') = 'true' THEN 1 ELSE 0 END FROM workspace WHERE id = ?",
     params=[base_codec::json_str(ws)],
   ) {
-    sql::SqlResult::Ok(rows) => rows.length() > 0 && sql::col_int(rows[0], 0) != 0
+    sql::SqlResult::Ok(rows) => (rows.length() > 0 && sql::col_int(rows[0], 0) != 0, true)
     sql::SqlResult::Err(_) =>
-    match self.vault_ws_view(ws) {
-      Some(v) => vj_true(v, "locked")
-      None => false
+    match store::get_workspace(self.db, ws) {
+      sql::SqlResult::Ok(Some(row)) =>
+      match base_codec::json_parse(row.json) {
+        base_codec::JsonParseResult::Ok(j) => (vj_is_obj(Some(j)) && vj_true(j, "locked"), true)
+        base_codec::JsonParseResult::Err(_) => (false, true)
+      }
+      sql::SqlResult::Ok(None) => (false, true)
+      sql::SqlResult::Err(_) => (false, false)
     }
   }
-  if !ro {
+  if !ro && cacheable {
     cache.ws_locked.set(ws, locked)
   }
   locked

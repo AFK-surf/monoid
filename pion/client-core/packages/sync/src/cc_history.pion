@@ -85,8 +85,8 @@ pub struct HistoryLink {
   // a batch of the rest under way, cut as its workspace goes out of view (`idleLeft`)
   mut idle_cut : Option[() -> Unit]
   mut idle_turn : Int
-  // threads warmed into `md_ahead` during this sweep (capped at `PRIORITY_THREADS` per station)
-  mut md_warmed : Int
+  // distinct thread IDs warmed into `md_ahead` during this sweep (capped at `PRIORITY_THREADS` per station)
+  md_warmed : Map[Int, Bool]
 }
 
 fn HistoryLink::new() -> HistoryLink {
@@ -107,7 +107,7 @@ fn HistoryLink::new() -> HistoryLink {
     idle_queued: 0,
     idle_cut: None,
     idle_turn: 0,
-    md_warmed: 0,
+    md_warmed: Map::new(),
   }
 }
 
@@ -491,7 +491,7 @@ pub fn ClientCore::history_start(self : ClientCore, st : String) -> Unit {
   let sweep = link.sweep
   let (first, rest) = self.history_reads(st, false)
   link.asked.clear()
-  link.md_warmed = 0
+  link.md_warmed.clear()
   link.first = first
   // (out of view, the rest is not looked for: looked for once its workspace is in view, `history_idle_on`)
   link.rest = match rest { Some(r) => r; None => [] }
@@ -655,7 +655,7 @@ fn ClientCore::history_finish_entries_page(
     // chats out of the 32 MiB `md_kept` LRU budget.
     let link_opt = self.history.links.get(st)
     let under_budget = match link_opt {
-      Some(l) => l.md_warmed < PRIORITY_THREADS
+      Some(l) => l.md_warmed.contains(id) || l.md_warmed.length() < PRIORITY_THREADS
       None => true
     }
     let mut is_recent = true
@@ -719,7 +719,7 @@ fn ClientCore::history_finish_entries_page(
       if should_warm {
         if !is_open {
           match link_opt {
-            Some(l) => l.md_warmed += 1
+            Some(l) => l.md_warmed.set(id, true)
             None => ()
           }
         }

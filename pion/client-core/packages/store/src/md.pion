@@ -326,6 +326,10 @@ pub fn MdStores::flush_stations(self : MdStores, stations : Array[String]) -> sq
     }
     return res
   }
+  let kept_before : Array[Bool] = []
+  for i in 0..<pending_stores.length() {
+    kept_before.push(pending_stores[i].kept_there)
+  }
   let burst = sql::Burst::new(self.db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
     let mut wrote = false
@@ -338,7 +342,12 @@ pub fn MdStores::flush_stations(self : MdStores, stations : Array[String]) -> sq
     sql::SqlResult::Ok(wrote)
   })
   match res {
-    sql::SqlResult::Err(_) => self.budget.size = None
+    sql::SqlResult::Err(_) => {
+      self.budget.size = None
+      for i in 0..<pending_stores.length() {
+        pending_stores[i].kept_there = kept_before[i]
+      }
+    }
     _ => ()
   }
   res
@@ -1006,11 +1015,20 @@ pub fn MdStore::flush_turn(self : MdStore, burst : Option[sql::Burst] = None) ->
   if !self.pending() {
     return sql::SqlResult::Ok(false)
   }
+  let kept_before = self.kept_there
   let b_inst = match burst {
     Some(b) => b
     None => sql::Burst::new(self.db)
   }
-  b_inst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+  let res = b_inst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
     self.flush_in_burst(b)
   })
+  match res {
+    sql::SqlResult::Err(_) => {
+      self.kept_there = kept_before
+      self.budget.size = None
+    }
+    _ => ()
+  }
+  res
 }

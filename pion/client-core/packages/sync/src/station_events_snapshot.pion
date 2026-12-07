@@ -743,19 +743,16 @@ pub fn StationEvents::apply_snapshot(
 pub fn StationEvents::put_threads_listed(self : StationEvents, list : Array[base_codec::Json]) -> Bool {
   let burst = sql::Burst::new(self.db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
-    // Load current rows once so unchanged threads skip thread upsert + thread_member churn.
-    let existing : Map[Int, (Int, Option[Int64], Option[Int64], Option[Int64], String)] = Map::new()
+    // Load currently listed rows once so unchanged threads skip thread upsert + thread_member churn.
+    let existing : Map[Int, (Option[Int64], Option[Int64], Option[Int64], String)] = Map::new()
     let listed_before : Array[Int] = []
-    match b.all("SELECT id, listed, last, read, unread, json FROM thread WHERE station = ?", params=[base_codec::json_str(self.station)]) {
+    match b.all("SELECT id, last, read, unread, json FROM thread WHERE station = ? AND listed = 1", params=[base_codec::json_str(self.station)]) {
       sql::SqlResult::Ok(rows) => {
         for r in rows {
-          if r.length() >= 6 {
+          if r.length() >= 5 {
             let tid = sql::col_int(r, 0)
-            let listed_v = sql::col_int(r, 1)
-            existing.set(tid, (listed_v, sql::col_opt_int64(r, 2), sql::col_opt_int64(r, 3), sql::col_opt_int64(r, 4), sql::col_text(r, 5)))
-            if listed_v == 1 {
-              listed_before.push(tid)
-            }
+            existing.set(tid, (sql::col_opt_int64(r, 1), sql::col_opt_int64(r, 2), sql::col_opt_int64(r, 3), sql::col_text(r, 4)))
+            listed_before.push(tid)
           }
         }
       }
@@ -773,8 +770,8 @@ pub fn StationEvents::put_threads_listed(self : StationEvents, list : Array[base
       seen.set(id, true)
       let mut unchanged = false
       match existing.get(id) {
-        Some((ex_listed, ex_last, ex_read, ex_unread, ex_json)) => {
-          if ex_listed == 1 && ex_last == j_opt_u64(view, "last") && ex_read == j_opt_u64(view, "read") && ex_unread == j_opt_u64(view, "unread") {
+        Some((ex_last, ex_read, ex_unread, ex_json)) => {
+          if ex_last == j_opt_u64(view, "last") && ex_read == j_opt_u64(view, "read") && ex_unread == j_opt_u64(view, "unread") {
             let raw_json = base_codec::json_stringify(j_without_keys(view, ["last", "read", "unread"]))
             if raw_json == ex_json {
               unchanged = true
