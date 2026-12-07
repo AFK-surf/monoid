@@ -554,9 +554,12 @@ fn Ctx::place_in(self : Ctx, tier : Tier, pool : String, tols : Array[Toleration
     while i < self.accounts.length() {
       let a = self.accounts[i]
       let k = if host_only(a) { find_target_sorted(ok_targets, order, a.host) } else { -2 }
-      let counts = if k >= 0 { self.scope_blocker(ok_targets[k], a).0 == "" } else { self.runs_on_any(a, ok_targets) }
-      if k != -1 && self.account_ok(a, tier, tols, counts) {
-        ok_accounts.push(a)
+      // (a host-only account whose host is not live here is passed over before anything is asked of it)
+      if k != -1 {
+        let counts = if k >= 0 { self.scope_blocker(ok_targets[k], a).0 == "" } else { self.runs_on_any(a, ok_targets) }
+        if self.account_ok(a, tier, tols, counts) {
+          ok_accounts.push(a)
+        }
       }
       i = i + 1
     }

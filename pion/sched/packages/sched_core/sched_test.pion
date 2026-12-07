@@ -425,6 +425,49 @@ test "projection: accounts of a summary stay on their station" {
   sched_must(a.is_summary && host_only(a), "a summary's bucket, its station's alone")
 }
 
+test "host-only accounts of a pool not tried are passed over" {
+  // (two pools of 256 stations, one host-only account each: the second pool's accounts are never judged in the first)
+  let sb = StringBuilder::new()
+  sb.write_string(
+    "{\"policy\":{\"version\":1,\"pools\":[{\"name\":\"east\",\"labels\":{\"pool\":\"east\"}}],\"rules\":[{\"id\":\"east\",\"tiers\":[{\"name\":\"east\",\"pool\":\"east\"}]}]},",
+  )
+  sb.write_string("\"nowMs\":0,\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"codex\"},\"world\":{\"targets\":[")
+  let n = 512
+  let mut i = 0
+  while i < n {
+    if i > 0 {
+      sb.write_string(",")
+    }
+    let pool = if i % 2 == 0 { "east" } else { "west" }
+    sb.write_string(
+      "{\"id\":\"node-" + i.to_string() + "\",\"kind\":\"station\",\"wakeState\":\"hot\",\"labels\":{\"pool\":\"" + pool +
+      "\"}}",
+    )
+    i = i + 1
+  }
+  sb.write_string("],\"accounts\":[")
+  i = 0
+  while i < n {
+    if i > 0 {
+      sb.write_string(",")
+    }
+    // (every west account is full: judged in the east tier, it would spill it as capacity)
+    let active = if i % 2 == 0 { "1" } else { "8" }
+    sb.write_string(
+      "{\"id\":\"acct-" + i.to_string() + "\",\"runtime\":\"codex\",\"hostStationId\":\"node-" + i.to_string() +
+      "\",\"summary\":true,\"health\":{\"globalActiveSessions\":" + active + ",\"maxConcurrentSessions\":8}}",
+    )
+    i = i + 1
+  }
+  sb.write_string("]}}")
+  let out = decide_json(parse(sb.to_string()))
+  let trace = jfield(out, "trace")
+  sched_must(jarr(trace, "filteredOut").length() == 0, form::json_stringify(jfield(trace, "filteredOut")))
+  let sel = jfield(jfield(out, "decision"), "selected")
+  let t = jstr(sel, "targetId", "")
+  sched_must(jstr(sel, "accountId", "") == "acct-" + t.slice(5, t.length()), form::json_stringify(sel))
+}
+
 test "host-only accounts pair with their own station alone" {
   let sb = StringBuilder::new()
   sb.write_string("{\"policy\":{\"version\":1},\"nowMs\":0,\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"codex\"},\"world\":{\"targets\":[")

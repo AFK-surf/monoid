@@ -160,11 +160,11 @@ fn Ctx::route_tier(self : Ctx, station : Target, tier : Tier, tols : Array[Toler
     let a = self.accounts[i]
     // (another station's host-only account is never this station's to judge; any other is, its own refusal feeding
     // the spillover reason only where it may run here at all)
-    let here = !host_only(a) || a.host == station.id
-    let counts = self.scope_blocker(station, a).0 == ""
-    if here && a.id != self.req.current_account && self.account_ok(a, tier, tols, counts) &&
-    self.pair_ok(station, a, tier, cs) {
-      ok.push(self.score(station, Some(a), tier, scorers, tols, 0.0))
+    if (!host_only(a) || a.host == station.id) && a.id != self.req.current_account {
+      let counts = self.scope_blocker(station, a).0 == ""
+      if self.account_ok(a, tier, tols, counts) && self.pair_ok(station, a, tier, cs) {
+        ok.push(self.score(station, Some(a), tier, scorers, tols, 0.0))
+      }
     }
     i = i + 1
   }
