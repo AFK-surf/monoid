@@ -47,7 +47,7 @@ test "relay_load throttles iroh.probeRelay to RELAY_LOAD_PROBE_MS for unchanged 
 
   // First status with relay-a schedules a probe immediately.
   p.net.relay_sample.status = 51L
-  assert(p.relay_sample_done(
+  if !p.relay_sample_done(
     host_shim::ShellDone::{
       id: 51L,
       json: "[{\"url\":\"https://relay-a.example\",\"connected\":true,\"conflict\":false}]",
@@ -55,14 +55,14 @@ test "relay_load throttles iroh.probeRelay to RELAY_LOAD_PROBE_MS for unchanged 
       error: "",
     },
     1000L,
-  ))
+  ) { panic("must handle status 51") }
   let first_probe = p.net.relay_sample.probe
   if first_probe == 0L { panic("first home discovery must schedule iroh.probeRelay") }
   p.net.relay_sample.probe = 0L
 
   // 60s later with same relay-a: must NOT schedule another probe yet.
   p.net.relay_sample.status = 52L
-  assert(p.relay_sample_done(
+  if !p.relay_sample_done(
     host_shim::ShellDone::{
       id: 52L,
       json: "[{\"url\":\"https://relay-a.example\",\"connected\":true,\"conflict\":false}]",
@@ -70,12 +70,12 @@ test "relay_load throttles iroh.probeRelay to RELAY_LOAD_PROBE_MS for unchanged 
       error: "",
     },
     61000L,
-  ))
+  ) { panic("must handle status 52") }
   if p.net.relay_sample.probe != 0L { panic("same home within RELAY_LOAD_PROBE_MS must not re-probe") }
 
   // At RELAY_LOAD_PROBE_MS later with same relay-a: schedules refresh probe.
   p.net.relay_sample.status = 53L
-  assert(p.relay_sample_done(
+  if !p.relay_sample_done(
     host_shim::ShellDone::{
       id: 53L,
       json: "[{\"url\":\"https://relay-a.example\",\"connected\":true,\"conflict\":false}]",
@@ -83,13 +83,13 @@ test "relay_load throttles iroh.probeRelay to RELAY_LOAD_PROBE_MS for unchanged 
       error: "",
     },
     1000L + RELAY_LOAD_PROBE_MS,
-  ))
+  ) { panic("must handle status 53") }
   if p.net.relay_sample.probe == 0L { panic("must re-probe once RELAY_LOAD_PROBE_MS elapses") }
   p.net.relay_sample.probe = 0L
 
   // Home changes to relay-b immediately afterwards: must probe new home without waiting.
   p.net.relay_sample.status = 54L
-  assert(p.relay_sample_done(
+  if !p.relay_sample_done(
     host_shim::ShellDone::{
       id: 54L,
       json: "[{\"url\":\"https://relay-b.example\",\"connected\":true,\"conflict\":false}]",
@@ -97,6 +97,6 @@ test "relay_load throttles iroh.probeRelay to RELAY_LOAD_PROBE_MS for unchanged 
       error: "",
     },
     1000L + RELAY_LOAD_PROBE_MS + 1000L,
-  ))
+  ) { panic("must handle status 54") }
   if p.net.relay_sample.probe == 0L { panic("home relay change must probe immediately") }
 }
