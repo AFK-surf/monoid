@@ -255,7 +255,20 @@ fn ClientCore::adb_value(self : ClientCore) -> base_codec::Json {
       if offer.manual { fields.push(("until", base_codec::json_int64(offer.until))) }
       fields
     }
-    None => [("phase", base_codec::json_str("off")), ("tunnels", base_codec::json_int(0))],
+    None => {
+      // (why the lending the app's switch made ended, where it ended of itself: `message: this.#problem`)
+      let off : Array[(String, base_codec::Json)] = [("phase", base_codec::json_str("off")), ("tunnels", base_codec::json_int(0))]
+      for c in cores {
+        match c.adb.problem {
+          Some(why) => {
+            off.push(("message", base_codec::json_str(why)))
+            break
+          }
+          None => ()
+        }
+      }
+      off
+    }
   }
   let screens : Array[base_codec::Json] = []
   let screen_ids : Array[String] = []

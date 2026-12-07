@@ -31,18 +31,52 @@ pub struct XshareAsked {
   pub seq : Int
 }
 
-/// A chat's sharing asked here and not answered yet, by `<station>\t<session>`.
+/// A chat's sharing asked here and not answered yet, by `<station>\t<session>`; and the workspaces its station shares
+/// it with that were not told yet to trust that station (`owed`: told again as the same sharing is asked again).
 pub struct XshareAsking {
   asked : Map[String, XshareAsked]
+  owed : Map[String, Array[String]]
   mut seq : Int
 }
 
 pub fn XshareAsking::new() -> XshareAsking {
-  XshareAsking::{ asked: Map::new(), seq: 0 }
+  XshareAsking::{ asked: Map::new(), owed: Map::new(), seq: 0 }
 }
 
 pub fn XshareAsking::clear(self : XshareAsking) -> Unit {
   self.asked.clear()
+  self.owed.clear()
+}
+
+/// Whether workspace `ws` is still to be told to trust the station of the chat kept by `key`.
+fn XshareAsking::owes(self : XshareAsking, key : String, ws : String) -> Bool {
+  match self.owed.get(key) {
+    Some(ws_owed) => ws_owed.contains(ws)
+    None => false
+  }
+}
+
+/// Workspace `ws` told (`told`) or still to be told (`!told`) to trust the station of the chat kept by `key`.
+fn XshareAsking::owe(self : XshareAsking, key : String, ws : String, told : Bool) -> Unit {
+  let now : Array[String] = []
+  match self.owed.get(key) {
+    Some(was) => {
+      for i in 0..<was.length() {
+        if was[i] != ws {
+          now.push(was[i])
+        }
+      }
+    }
+    None => ()
+  }
+  if !told {
+    now.push(ws)
+  }
+  if now.length() == 0 {
+    self.owed.remove(key)
+  } else {
+    self.owed.set(key, now)
+  }
 }
 
 /// What was asked of a workspace's chats, let go with the workspace (`workspace.ts` `part`).
@@ -51,6 +85,12 @@ pub fn XshareAsking::drop_workspace(self : XshareAsking, ws : String) -> Unit {
   for i in 0..<keys.length() {
     if keys[i].starts_with(ws + "/") {
       self.asked.remove(keys[i])
+    }
+  }
+  let owed = self.owed.keys()
+  for i in 0..<owed.length() {
+    if owed[i].starts_with(ws + "/") {
+      self.owed.remove(owed[i])
     }
   }
 }
@@ -350,11 +390,12 @@ fn ClientCore::xshare_put_thread(self : ClientCore, station : String, thread : I
   })
 }
 
-/// What a station said to a request asked of it here: its answer, its refusal (with its status), or it not reached
-/// (`unreached`: no status, another of the workspace's is tried).
+/// What a station said to a request asked of it here: its answer, its refusal (with its status), no route for it (a
+/// station from before it, `noRoute`), or it not reached (`unreached`: no status, another of the workspace's is tried).
 enum XshareAnswer {
   Answered(base_codec::Json)
   Refused(Int, protocol::CoreError)
+  NoRoute(protocol::CoreError)
   Unreached(protocol::CoreError)
   Fenced(protocol::CoreError)
 }
@@ -433,7 +474,12 @@ fn ClientCore::xshare_request_k(self : ClientCore, station : String, method : St
             }
             k(XshareAnswer::Answered(data))
           } else {
-            k(XshareAnswer::Refused(reply.status, station_http_error(lang, reply.status, reply.body, origin=self.cloud_origin)))
+            let e = station_http_error(lang, reply.status, reply.body, origin=self.cloud_origin)
+            if station_no_route(reply.status, reply.body) {
+              k(XshareAnswer::NoRoute(e))
+            } else {
+              k(XshareAnswer::Refused(reply.status, e))
+            }
           }
         }
       }
@@ -600,7 +646,8 @@ fn ClientCore::xshare_share(self : ClientCore, a : XshareAskingOf, k : (Result[b
   let on_answer = fn(r : XshareAnswer) -> Unit {
     let answer = match r {
       XshareAnswer::Answered(j) => j
-      XshareAnswer::Refused(404, _) => {
+      // (a station from before sharing; its own 404, no chat going by the key there, is said as it said it)
+      XshareAnswer::NoRoute(_) => {
         done(Err(protocol::CoreError::{ code: "http_404", message: i18n::tr(lang, "core-misc.xshare.oldStation") }))
         return
       }
@@ -626,6 +673,7 @@ fn ClientCore::xshare_share(self : ClientCore, a : XshareAskingOf, k : (Result[b
       ("station", base_codec::json_str(addr_st)),
       ("stationName", base_codec::json_str(self.station_display_name(station))),
     ])
+    // (and each its station shares it with that was not told yet: a sharing asked again finishes what one before left)
     let newly : Array[XshareTarget] = []
     for i in 0..<targets.length() {
       let mut was = false
@@ -635,11 +683,16 @@ fn ClientCore::xshare_share(self : ClientCore, a : XshareAskingOf, k : (Result[b
           break
         }
       }
-      if !was && targets[i].stations.length() > 0 {
+      if (!was || self.xshare.owes(key, targets[i].workspace)) && targets[i].stations.length() > 0 {
         newly.push(targets[i])
       }
     }
-    self.xshare_tell_hosts(newly, 0, told_body, a.prefer, epoch, fn(e : Option[protocol::CoreError]) -> Unit {
+    if self.account_epoch == epoch {
+      for i in 0..<newly.length() {
+        self.xshare.owe(key, newly[i].workspace, false)
+      }
+    }
+    self.xshare_tell_hosts(key, newly, 0, told_body, a.prefer, epoch, fn(e : Option[protocol::CoreError]) -> Unit {
       match e {
         Some(err) => done(Err(err))
         None => done(Ok(answer))
@@ -671,7 +724,7 @@ fn ClientCore::xshare_share(self : ClientCore, a : XshareAskingOf, k : (Result[b
         match r {
           XshareAnswer::Refused(400, e) =>
           if e.message.starts_with("to:") {
-            on_answer(XshareAnswer::Refused(404, e))
+            on_answer(XshareAnswer::NoRoute(e))
           } else {
             on_answer(r)
           }
@@ -690,18 +743,21 @@ fn ClientCore::xshare_share(self : ClientCore, a : XshareAskingOf, k : (Result[b
 
 /// Each workspace of `targets` from `i` on told to trust the chat's station (`PUT /xshare/hosts`) through the first
 /// of its stations that answers: the station preferred first, then those linked, then the rest. A refusal ends it;
-/// a workspace none of whose stations is reached is `unreached`.
-fn ClientCore::xshare_tell_hosts(self : ClientCore, targets : Array[XshareTarget], i : Int, body : base_codec::Json, prefer : Option[String], epoch : Int64, k : (Option[protocol::CoreError]) -> Unit) -> Unit {
+/// a workspace none of whose stations is reached is `unreached`. Each is asked by the account that reaches it (its
+/// workspace's owner here: another account's where it owns it), under that account's own standing; one told is owed no
+/// longer (`key`).
+fn ClientCore::xshare_tell_hosts(self : ClientCore, key : String, targets : Array[XshareTarget], i : Int, body : base_codec::Json, prefer : Option[String], epoch : Int64, k : (Option[protocol::CoreError]) -> Unit) -> Unit {
   if i >= targets.length() {
     k(None)
     return
   }
   let target = targets[i]
+  let owner = self.core_of_workspace(target.workspace)
   let rank = fn(sid : String) -> Int {
     let addr = target.workspace + "/" + sid
     if Some(addr) == prefer {
       0
-    } else if self.local_outbox.transport_for(self.membership.canonicalize(addr, fallback_ws=self.workspace)).is_some() || self.local_outbox.transport_for(addr).is_some() {
+    } else if owner.local_outbox.transport_for(owner.membership.canonicalize(addr, fallback_ws=owner.workspace)).is_some() || owner.local_outbox.transport_for(addr).is_some() {
       1
     } else {
       2
@@ -715,27 +771,33 @@ fn ClientCore::xshare_tell_hosts(self : ClientCore, targets : Array[XshareTarget
       }
     }
   }
-  self.xshare_tell_one(target, order, 0, body, epoch, fn(e : Option[protocol::CoreError]) -> Unit {
+  self.xshare_tell_one(owner, target, order, 0, body, epoch, fn(e : Option[protocol::CoreError]) -> Unit {
     match e {
       Some(_) => k(e)
-      None => self.xshare_tell_hosts(targets, i + 1, body, prefer, epoch, k)
+      None => {
+        if self.account_epoch == epoch {
+          self.xshare.owe(key, target.workspace, true)
+        }
+        self.xshare_tell_hosts(key, targets, i + 1, body, prefer, epoch, k)
+      }
     }
   })
 }
 
-fn ClientCore::xshare_tell_one(self : ClientCore, target : XshareTarget, order : Array[String], j : Int, body : base_codec::Json, epoch : Int64, k : (Option[protocol::CoreError]) -> Unit) -> Unit {
+/// `target` told through its stations of `order` from `j` on, asked by `owner` (the account that reaches it).
+fn ClientCore::xshare_tell_one(self : ClientCore, owner : ClientCore, target : XshareTarget, order : Array[String], j : Int, body : base_codec::Json, epoch : Int64, k : (Option[protocol::CoreError]) -> Unit) -> Unit {
   if j >= order.length() {
     k(Some(protocol::CoreError::{ code: "unreached", message: i18n::tr(self.lang, "core-misc.xshare.noStation", [("name", target.name)]) }))
     return
   }
-  self.xshare_request_k(target.workspace + "/" + order[j], "PUT", "/xshare/hosts", body, fn(r : XshareAnswer) -> Unit {
+  owner.xshare_request_k(target.workspace + "/" + order[j], "PUT", "/xshare/hosts", body, fn(r : XshareAnswer) -> Unit {
     match r {
       XshareAnswer::Answered(_) => k(None)
-      XshareAnswer::Unreached(_) => self.xshare_tell_one(target, order, j + 1, body, epoch, k)
+      XshareAnswer::Unreached(_) => self.xshare_tell_one(owner, target, order, j + 1, body, epoch, k)
       // (a station of that workspace not readable here is not one this device may ask: the next; the account
-      // gone ends it)
-      XshareAnswer::Fenced(e) => if self.account_epoch != epoch { k(Some(e)) } else { self.xshare_tell_one(target, order, j + 1, body, epoch, k) }
-      XshareAnswer::Refused(_, e) => k(Some(e))
+      // sharing gone ends it)
+      XshareAnswer::Fenced(e) => if self.account_epoch != epoch { k(Some(e)) } else { self.xshare_tell_one(owner, target, order, j + 1, body, epoch, k) }
+      XshareAnswer::Refused(_, e) | XshareAnswer::NoRoute(e) => k(Some(e))
     }
   })
 }
@@ -937,12 +999,13 @@ fn ClientCore::xshare_add(self : ClientCore, station : String, chat : String, wo
     }
   }
   let (was_to, was_write) = xshare_row_share(Some(row))
-  // (its own workspace is none to share it with)
-  if was_to.contains(workspace) || workspace == xshare_ws_of(station) {
+  // (its own workspace is none to share it with; one shared with already but not told yet to trust its station is
+  // told again)
+  let session = xs_str(row, "session").unwrap_or(chat)
+  if (was_to.contains(workspace) && !self.xshare.owes(xshare_key(station, session), workspace)) || workspace == xshare_ws_of(station) {
     k(Ok(base_codec::json_null()))
     return
   }
-  let session = xs_str(row, "session").unwrap_or(chat)
   let thread = match base_codec::json_get(row, "thread") {
     Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
     _ => None
@@ -960,7 +1023,9 @@ fn ClientCore::xshare_add(self : ClientCore, station : String, chat : String, wo
   for i in 0..<was_to.length() {
     to.push(was_to[i])
   }
-  to.push(workspace)
+  if !to.contains(workspace) {
+    to.push(workspace)
+  }
   self.xshare_share(XshareAskingOf::{ station, session, thread, to, write: was_write, before: Some((before, was_write)), prefer, add: Some(workspace) }, k)
 }
 

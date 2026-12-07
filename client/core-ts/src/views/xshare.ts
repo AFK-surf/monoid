@@ -14,6 +14,7 @@ import { encode } from "../ops.ts";
 import { StationAddr } from "../station/addr.ts";
 import { arr as arrU, get as getU, isObject } from "../util.ts";
 import { ofAddress } from "../workspace.ts";
+import { noRoute } from "../notice-code.ts";
 import * as refs from "../refs.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -43,6 +44,28 @@ function askedOf(inner: Inner, station: string): SignalMap<string, Asked> {
 }
 
 const askedKey = (station: string, session: string) => `${station}\t${session}`;
+
+const OWED = "xshareOwed";
+
+/// The workspaces a chat's station shares it with that were not told yet to trust that station, by station and
+/// session: told again as the same sharing is asked again.
+function owedOf(inner: Inner, station: string): Map<string, Set<string>> {
+  return inner.workspaces.ofStation(station).part(OWED, () => new Map<string, Set<string>>());
+}
+
+/// Whether workspace `ws` is still to be told to trust the station of the chat kept by `key`.
+function owes(inner: Inner, station: string, key: string, ws: string): boolean {
+  return inner.workspaces.get(ofAddress(station)) !== undefined && owedOf(inner, station).get(key)?.has(ws) === true;
+}
+
+/// Workspace `ws` told (`told`) or still to be told to trust the station of the chat kept by `key`.
+function owe(inner: Inner, station: string, key: string, ws: string, told: boolean): void {
+  const owed = owedOf(inner, station);
+  const now = new Set([...(owed.get(key) ?? [])].filter((w) => w !== ws));
+  if (!told) now.add(ws);
+  if (now.size === 0) owed.delete(key);
+  else owed.set(key, now);
+}
 
 /// A chat's sharing asked here and not answered yet.
 export function asked(inner: Inner, station: string, session: string): Asked | undefined {
@@ -164,19 +187,22 @@ function share(inner: Inner, a: Asking, ctx: J): Effect.Effect<unknown, CoreErro
         const asked = added === undefined
           ? put(whole)
           : Effect.catch(put({ add: added, ...(thread !== null ? { thread } : {}) }), (e: CoreError) => Effect.fail(e.status === 400 && e.message.startsWith("to:") ? new CoreError("http_404", t("core-misc.xshare.oldStation"), 404) : e));
+        // (a station from before sharing; its own 404, no chat going by the key there, is said as it said it)
         const answer = yield* Effect.mapError(
           asked,
-          (e) => (e.status === 404 ? new CoreError("http_404", t("core-misc.xshare.oldStation"), 404) : e.status === 409 ? new CoreError("http_409", t(e.message.includes("another chat of this agent") ? "core-misc.xshare.otherShared" : "core-misc.xshare.notItself"), 409) : e),
+          (e) => (e.status === 404 && noRoute(e) ? new CoreError("http_404", t("core-misc.xshare.oldStation"), 404) : e.status === 409 ? new CoreError("http_409", t(e.message.includes("another chat of this agent") ? "core-misc.xshare.otherShared" : "core-misc.xshare.notItself"), 409) : e),
         );
         // What it says now, into its thread as held: the chat shows it without reading it again.
         if (thread !== null) {
           const now = inner.data.thread(station, thread);
           if (isObject(now)) inner.stations.putThread(station, { ...now, xshare: get(answer, "xshare") ?? null });
         }
-        // Each workspace newly given it trusts the chat's station, told through one of its own that answers.
+        // Each workspace newly given it trusts the chat's station, told through one of its own that answers (and each
+        // its station shares it with that was not told yet: a sharing asked again finishes what one before left).
         const stationName = inner.views.stationName(station);
-        for (const target of targets) {
-          if (before.to.some((w) => w.workspace === target.workspace) || target.stations.length === 0) continue;
+        const tell = targets.filter((t) => (!before.to.some((w) => w.workspace === t.workspace) || owes(inner, station, key, t.workspace)) && t.stations.length > 0);
+        for (const target of tell) owe(inner, station, key, target.workspace, false);
+        for (const target of tell) {
           const body = { workspace: addr.workspace, name: here?.name ?? addr.workspace, station: addr.station, stationName };
           const rank = (s: { id: string }) => (`${target.workspace}/${s.id}` === a.prefer ? 0 : inner.stations.reachable(`${target.workspace}/${s.id}`) ? 1 : 2);
           const order = [...target.stations].sort((x, y) => rank(x) - rank(y));
@@ -190,6 +216,7 @@ function share(inner: Inner, a: Asking, ctx: J): Effect.Effect<unknown, CoreErro
             if (!unreached(r.failure)) return yield* Effect.fail(r.failure);
           }
           if (!told) return yield* Effect.fail(new CoreError("unreached", t("core-misc.xshare.noStation", { name: target.name })));
+          owe(inner, station, key, target.workspace, true);
         }
         return answer;
       }),
@@ -258,9 +285,10 @@ export function install(inner: Inner): void {
     // Not read yet: whom it is shared with is not known, and must not be lost.
     if (row === undefined) return Effect.fail(new CoreError("not_ready", t("core-misc.xshare.notRead", { name: inner.views.stationName(c.station) })));
     const was = rowShare(row);
-    // (its own workspace is none to share it with)
-    if (was.to.includes(c.workspace) || c.workspace === ofAddress(c.station)) return Effect.succeed(null);
     const session = str(get(row, "session")) ?? c.id;
+    // (its own workspace is none to share it with; one shared with already but not told yet to trust its station is
+    // told again)
+    if ((was.to.includes(c.workspace) && !owes(inner, c.station, askedKey(c.station, session), c.workspace)) || c.workspace === ofAddress(c.station)) return Effect.succeed(null);
     const thread = typeof get(row, "thread") === "number" ? (get(row, "thread") as number) : null;
     const names = places(inner);
     const before = { to: was.to.map((w) => ({ workspace: w, name: names.find((p) => p.id === w)?.name ?? w })), write: was.write };

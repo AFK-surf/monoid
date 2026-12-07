@@ -513,10 +513,13 @@ pub fn ClientCore::safe_mode_view_for(self : ClientCore, ws : String) -> views::
   }
   let station_names : Map[String, String] = Map::new()
   let online_stations : Map[String, Bool] = Map::new()
+  // (each station's mark as the workspace's summary of it says, for its row: `lock.ts` `stations`' `emoji`, `icon`)
+  let marks : Map[String, (Option[String], Option[String])] = Map::new()
   let briefs = self.station_briefs_for_scope(ws)
   for i in 0..<briefs.length() {
     let b = briefs[i]
     station_names.set(b.id, b.name)
+    marks.set(b.id, (b.emoji, b.icon))
     if b.online {
       online_stations.set(b.id, true)
     }
@@ -559,7 +562,7 @@ pub fn ClientCore::safe_mode_view_for(self : ClientCore, ws : String) -> views::
     online_stations: online_stations,
     pending: self.personal_pending_queue(self.lock_pending_queue_for_view(ws), ws=Some(if ws.length() > 0 { ws } else { self.workspace })),
   }
-  self.project_lock_with_refusals(ws, effective, inp, corrupt)
+  self.project_lock_with_refusals(ws, effective, inp, corrupt, marks=marks)
 }
 
 /// Build current `views::NotifyStateInput` from live `ClientCore` notification preferences.

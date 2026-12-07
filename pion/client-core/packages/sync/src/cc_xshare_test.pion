@@ -225,7 +225,7 @@ test "chat.xshare: a station from before sharing, a workspace none of whose stat
   // a station from before sharing: said so, and what was asked no longer shown
   let _ = xs_call(core, 1, "chat.xshare", params)
   let _ = rt.run_ready()
-  st.answer("PUT", "/sessions/s-1/xshare", 404, "{\"error\":\"no route\"}")
+  st.answer("PUT", "/sessions/s-1/xshare", 404, "{\"error\":\"no route PUT /sessions/s-1/xshare\"}")
   let _ = rt.run_ready()
   let old = xs_answer_of(core, 1)
   xs_must(err_code(old) == "http_404" && base_codec::json_stringify(old.unwrap_or(base_codec::json_null())).contains(i18n::tr("zh", "core-misc.xshare.oldStation")), "old station: " + base_codec::json_stringify(old.unwrap_or(base_codec::json_null())))
@@ -567,4 +567,105 @@ test "chats: a list of one workspace takes only its own dirty rows, another's re
   let bl = list(XS_B, Some([]))
   xs_must(bl.contains("B2") && !bl.contains("B1"), "B's rebuilt by its own list: " + bl)
   xs_must(core.pending_dirty_rows.length() == 0, "none left")
+}
+
+test "chat.xshare: a station with no chat by the key says so, never that it is from before sharing" {
+  let rt = effect::Runtime::new()
+  let st = XsStation::new()
+  let core = xs_core(rt, st)
+  xs_put_thread(core, OPS_WS + "/st1", 7, "{\"id\":7,\"home\":\"s-1\"}")
+  let _ = xs_call(core, 1, "chat.xshare", "{\"station\":\"" + OPS_WS + "/st1\",\"session\":\"s-1\",\"thread\":7,\"to\":[\"" + XS_B + "\"]}")
+  let _ = rt.run_ready()
+  st.answer("PUT", "/sessions/s-1/xshare", 404, "{\"error\":\"no chat goes by s-1 on this station: share the chat from its own page\"}")
+  let _ = rt.run_ready()
+  let said = base_codec::json_stringify(xs_answer_of(core, 1).unwrap_or(base_codec::json_null()))
+  xs_must(!said.contains(i18n::tr("zh", "core-misc.xshare.oldStation")) && said.contains("no chat goes by s-1"), "its own words: " + said)
+}
+
+test "chat.xshare: a workspace its station shares it with but not told yet is told as the same sharing is asked again" {
+  let rt = effect::Runtime::new()
+  let st = XsStation::new()
+  let core = xs_core(rt, st)
+  let sb2 = XsStation::new()
+  core.attach_station_transport(XS_B + "/sb2", sb2.transport(), workspace=XS_B)
+  xs_put_thread(core, OPS_WS + "/st1", 7, "{\"id\":7,\"home\":\"s-1\"}")
+  let params = "{\"station\":\"" + OPS_WS + "/st1\",\"session\":\"s-1\",\"thread\":7,\"to\":[\"" + XS_B + "\"]}"
+  let shared = "{\"xshare\":{\"to\":[{\"workspace\":\"" + XS_B + "\",\"name\":\"Beta\"}],\"write\":false}}"
+  // its station shares it with B; B's station not reached: B not told
+  let _ = xs_call(core, 1, "chat.xshare", params)
+  let _ = rt.run_ready()
+  st.answer("PUT", "/sessions/s-1/xshare", 200, shared)
+  let _ = rt.run_ready()
+  sb2.fail("PUT", "/xshare/hosts", "offline")
+  let _ = rt.run_ready()
+  xs_must(err_code(xs_answer_of(core, 1)) == "unreached", "B unreached")
+  // asked again the same (B now held as shared with): B told this time
+  let _ = xs_call(core, 2, "chat.xshare", params)
+  let _ = rt.run_ready()
+  st.answer("PUT", "/sessions/s-1/xshare", 200, shared)
+  let _ = rt.run_ready()
+  xs_must(sb2.count("PUT", "/xshare/hosts") == 2, "B told again")
+  sb2.answer("PUT", "/xshare/hosts", 200, "{}")
+  let _ = rt.run_ready()
+  xs_must(ok_value(xs_answer_of(core, 2)).is_some(), "answered once B told")
+  // told: not again
+  let _ = xs_call(core, 3, "chat.xshare", params)
+  let _ = rt.run_ready()
+  st.answer("PUT", "/sessions/s-1/xshare", 200, shared)
+  let _ = rt.run_ready()
+  xs_must(sb2.count("PUT", "/xshare/hosts") == 2 && ok_value(xs_answer_of(core, 3)).is_some(), "B told once more only")
+}
+
+/// A core of account `sub` (`email`) in the workspaces given, each with its stations' JSON (`[{id,name}]`).
+fn xs_account(rt : effect::Runtime, st : XsStation, home : String, sub : String, email : String, places : Array[(String, String, String, String)]) -> ClientCore {
+  let sim_db = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim_db.sh, "acct-" + sub) {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let core = ClientCore::new(xshare_ws_of(home), home, rt, db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub(sub)
+  let me : Array[(String, String, String)] = []
+  for p in places {
+    me.push((p.0, p.1, p.2))
+  }
+  match core.commit_cloud_me(mt_make_me(sub, email, me), req_seq=1L) {
+    Ok(true) => ()
+    _ => xs_must(false, "me committed")
+  }
+  for p in places {
+    let raw = "{\"id\":\"" + p.0 + "\",\"name\":\"" + p.1 + "\",\"stations\":" + p.3 + "}"
+    let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(p.0), base_codec::json_str(raw), base_codec::json_int64(1000L)])
+  }
+  core.set_online(true)
+  core
+}
+
+test "chat.xshare: a workspace of another account signed in here is told by that account, through its own station" {
+  let rt = effect::Runtime::new()
+  let st = XsStation::new()
+  let sb2 = XsStation::new()
+  let a = xs_account(rt, st, OPS_WS + "/st1", "u-alice", "lin@example.com", [(OPS_WS, "Core", "owner", "[{\"id\":\"st1\",\"name\":\"Maple\"}]")])
+  let b = xs_account(rt, sb2, XS_B + "/sb2", "u-lin-work", "lin.work@example.com", [(XS_B, "Beta", "member", "[{\"id\":\"sb1\",\"name\":\"Birch\"},{\"id\":\"sb2\",\"name\":\"Elm\"}]")])
+  let owner = fn(ws : String) -> Option[ClientCore] { if ws == OPS_WS { Some(a) } else if ws == XS_B { Some(b) } else { None } }
+  a.set_slot_peers(Some(SlotPeers::{ cores: fn() -> Array[ClientCore] { [a, b] }, owner, answers_all: fn() -> Bool { true } }))
+  b.set_slot_peers(Some(SlotPeers::{ cores: fn() -> Array[ClientCore] { [a, b] }, owner, answers_all: fn() -> Bool { false } }))
+  xs_put_thread(a, OPS_WS + "/st1", 7, "{\"id\":7,\"home\":\"s-1\"}")
+  let _ = xs_call(a, 1, "chat.xshare", "{\"station\":\"" + OPS_WS + "/st1\",\"session\":\"s-1\",\"thread\":7,\"to\":[\"" + XS_B + "\"]}")
+  let _ = rt.run_ready()
+  // the chat's station asked by the account sharing it, with B's stations as the other account has them
+  match st.body_of("PUT", "/sessions/s-1/xshare") {
+    Some(body) => xs_must(body.contains("\"stations\":[{\"id\":\"sb1\",\"name\":\"Birch\"},{\"id\":\"sb2\",\"name\":\"Elm\"}]"), "B's stations: " + body)
+    None => xs_must(false, "its station asked")
+  }
+  st.answer("PUT", "/sessions/s-1/xshare", 200, "{\"xshare\":{\"to\":[{\"workspace\":\"" + XS_B + "\",\"name\":\"Beta\"}],\"write\":false}}")
+  let _ = rt.run_ready()
+  // B told through its own account's station (linked there), not reported unreached
+  match sb2.body_of("PUT", "/xshare/hosts") {
+    Some(body) => xs_must(body == "{\"workspace\":\"" + OPS_WS + "\",\"name\":\"Core\",\"station\":\"st1\",\"stationName\":\"Maple\"}", "hosts body: " + body)
+    None => xs_must(false, "B told through its account's station: " + base_codec::json_stringify(xs_answer_of(a, 1).unwrap_or(base_codec::json_null())))
+  }
+  sb2.answer("PUT", "/xshare/hosts", 200, "{}")
+  let _ = rt.run_ready()
+  xs_must(ok_value(xs_answer_of(a, 1)).is_some(), "answered: " + base_codec::json_stringify(xs_answer_of(a, 1).unwrap_or(base_codec::json_null())))
 }

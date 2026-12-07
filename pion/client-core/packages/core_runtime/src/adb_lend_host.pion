@@ -8,16 +8,19 @@ import "shell"
 import "sync"
 import "wire"
 
+/// One lending to a station: what it offers now (offered anew, its ports or pairing changed, as the same run), and the
+/// reverse tunnels the station opens to it, which live in `lifetime` (the lending's tunnels, closed only as it stops
+/// or moves to another station: `Lend.#tunnelScope`).
 struct AdbLendRun {
   sh : shell::Shell
   core : sync::ClientCore
   lifetime : effect::EffectScope
-  may : () -> Bool
-  show : (base_codec::Json) -> Unit
+  mut may : () -> Bool
+  mut show : (base_codec::Json) -> Unit
   station : String
-  ports : base_codec::Json
-  port : Option[base_codec::Json]
-  lang : String
+  mut ports : base_codec::Json
+  mut port : Option[base_codec::Json]
+  mut lang : String
   accepting : Map[Int, Bool]
   reverse : Map[Int, mesh::Inbound]
   fetching : Map[String, Bool]
@@ -33,6 +36,8 @@ fn wire_adb_lending(sess : RuntimeSession) -> Unit {
   let sh = sess.sh
   // (the device's one staging place, every slot's: `SlotSet.adb_fetching`)
   let fetching = sess.slots.adb_fetching
+  // (each lending's run by station, while its tunnels last: one offered anew to it takes the same run up)
+  let runs : Map[String, AdbLendRun] = Map::new()
   sess.core.set_adb_lend_host(sync::AdbLendHost::{
     transport: fn(st : String, may : () -> Bool) -> Option[sync::StationTransport] {
       match transports.get(st) {
@@ -45,15 +50,36 @@ fn wire_adb_lending(sess : RuntimeSession) -> Unit {
         Some(base_codec::Json::Num(n, raw)) => Some(base_codec::Json::Num(n, raw))
         _ => None
       }
-      let run = AdbLendRun::{
-        sh, core, lifetime, may, show, station: st, ports, port, lang, accepting: Map::new(),
-        reverse: Map::new(), fetching, next_reverse: 0, offered: false,
-        state: base_codec::json_obj([]), tunnels: 0, refused: false,
+      let run = match runs.get(st) {
+        Some(was) if physical_equal(was.lifetime, lifetime) && !lifetime.is_closed() => {
+          // (the same lending offered anew: what it offers now, its tunnels as they are)
+          was.may = may
+          was.show = show
+          was.ports = ports
+          was.port = port
+          was.lang = lang
+          was.offered = false
+          was.state = base_codec::json_obj([])
+          was
+        }
+        _ => {
+          let made = AdbLendRun::{
+            sh, core, lifetime, may, show, station: st, ports, port, lang, accepting: Map::new(),
+            reverse: Map::new(), fetching, next_reverse: 0, offered: false,
+            state: base_codec::json_obj([]), tunnels: 0, refused: false,
+          }
+          runs.set(st, made)
+          lifetime.add_finalizer(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+            for id in made.reverse.keys() { adb_release_reverse(made, id) }
+            match runs.get(st) {
+              Some(r) if physical_equal(r, made) => runs.remove(st)
+              _ => ()
+            }
+            done(effect::Exit::Succeeded(()))
+          })
+          made
+        }
       }
-      lifetime.add_finalizer(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-        for id in run.reverse.keys() { adb_release_reverse(run, id) }
-        done(effect::Exit::Succeeded(()))
-      })
       fn(done : (effect::Exit[sync::AdbOfferEnd]) -> Unit) -> Unit {
         match transports.get(st) {
           Some(transport) => adb_mesh_offer_k(run, transport, done)
@@ -99,9 +125,23 @@ fn adb_lend_on_link_k(run : AdbLendRun, transport : sync::MeshStationTransport, 
             finish(effect::Exit::Succeeded(()))
           })
           if !(run.may)() { end(effect::Exit::Interrupted); return }
+          // (a station from before lending: refused for good, said so; any other refusal, its 403 too, tried again
+          // with its own words of why: `#offerOnce`)
+          if reply.status == 404 || reply.status == 405 {
+            end(effect::Exit::Succeeded(sync::AdbOfferEnd::Refused(i18n::tr(lang, "core-misc.adb.station_too_old"))))
+            return
+          }
           if reply.status != 200 {
-            let refused = reply.status == 404 || reply.status == 405 || reply.status == 403
-            end(effect::Exit::Succeeded(if refused { sync::AdbOfferEnd::Refused } else { sync::AdbOfferEnd::Retry }))
+            adb_refusal_k(reply, Bytes::new(0), fn(said : Bytes) -> Unit {
+              let words = match base_codec::json_parse(bytes_to_str(said)) {
+                base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "message") {
+                  Some(base_codec::Json::Str(m)) => Some(m)
+                  _ => None
+                }
+                _ => None
+              }
+              end(effect::Exit::Succeeded(sync::AdbOfferEnd::Lost(words.unwrap_or(i18n::tr(lang, "core-misc.adb.not_accepted")))))
+            })
             return
           }
           run.offered = true
@@ -142,6 +182,21 @@ fn adb_lend_on_link_k(run : AdbLendRun, transport : sync::MeshStationTransport, 
   }, fn(ex : effect::Exit[sync::AdbOfferEnd]) -> Unit {
     run.offered = false
     done(ex)
+  })
+}
+
+/// A refusal's body read whole (at most 32 KiB kept), `k` with it.
+fn adb_refusal_k(reply : mesh::Reply, got : Bytes, k : (Bytes) -> Unit) -> Unit {
+  reply.take_k(fn(ex : effect::Exit[Option[Bytes]]) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(Some(bytes)) if got.length() + bytes.length() <= 32768 => {
+        let next = Bytes::new(got.length() + bytes.length())
+        for i in 0..<got.length() { next[i] = got[i] }
+        for i in 0..<bytes.length() { next[got.length() + i] = bytes[i] }
+        adb_refusal_k(reply, next, k)
+      }
+      _ => k(got)
+    }
   })
 }
 

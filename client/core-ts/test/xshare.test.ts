@@ -198,6 +198,46 @@ test("a_workspace_with_no_station_answering_is_said_by_name", async () => {
   core.close();
 });
 
+test("a_share_whose_new_workspace_was_not_reached_tells_it_when_asked_again", async () => {
+  const { host, core, wire } = await setUp();
+  const bodies = shareAnswers(host);
+  wire.down.add("wc/c1");
+  wire.down.add("wc/c2");
+  const ui = core.connect();
+  const values = new Map<number, unknown>();
+  call(core, ui, 1, "chat.xshare", { station: "ws/st", session: "k1", thread: 7, to: ["wc"], write: false });
+  await host.settle();
+  assert.equal(answerOf(host, values, 1).error.message, "丙 没有在线的 station");
+  // Its station shares it with 丙 now, but 丙 was not told to trust it: asked again the same, 丙 is told then.
+  wire.down.clear();
+  call(core, ui, 2, "chat.xshare", { station: "ws/st", session: "k1", thread: 7, to: ["wc"], write: false });
+  await host.settle();
+  assert.ok("ok" in answerOf(host, values, 2));
+  assert.equal(bodies.length, 2);
+  const told = { workspace: "ws", name: "W", station: "st", stationName: "studio" };
+  assert.deepEqual(wire.asked.slice(2), [{ station: "wc/c1", method: "PUT", path: "/xshare/hosts", body: told }]);
+  // Told: not again.
+  call(core, ui, 3, "chat.xshare", { station: "ws/st", session: "k1", thread: 7, to: ["wc"], write: true });
+  await host.settle();
+  assert.ok("ok" in answerOf(host, values, 3));
+  assert.equal(wire.asked.length, 3);
+  core.close();
+});
+
+test("a_station_with_no_such_chat_says_so_rather_than_asking_for_an_update", async () => {
+  const { host, core, wire } = await setUp();
+  shareAnswers(host, () => status(404, { error: "no chat goes by k1 on this station: share the chat from its own page" }));
+  const ui = core.connect();
+  const values = new Map<number, unknown>();
+  call(core, ui, 1, "chat.xshare", { station: "ws/st", session: "k1", thread: 7, to: ["wa"], write: false });
+  await host.settle();
+  const answered = answerOf(host, values, 1);
+  assert.notEqual(answered.error.message, "此 station 需要更新");
+  assert.match(answered.error.message, /no chat goes by k1/);
+  assert.deepEqual(wire.asked, []);
+  core.close();
+});
+
 test("a_member_sees_how_it_is_shared_and_its_starter_may_change_it", async () => {
   {
     // Shared by its station with 甲 and with a workspace the viewer is not in: those are named as the station has them.
