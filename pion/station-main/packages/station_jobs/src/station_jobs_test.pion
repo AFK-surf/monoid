@@ -779,7 +779,7 @@ test "prune_expired_repo_bundles removes only expired .bundle/.txt regular files
 // 3. JobManager P0/P1/P2 Regression Tests
 // ---------------------------------------------------------------------------
 
-test "JobManager inherits env, prepends PATH, writes 0755 stillfail-job, uses persistent wrapper, and supports relaunch" {
+test "JobManager inherits env, prepends PATH, installs 0755 stillfail-job, uses persistent wrapper, and supports relaunch" {
   let mfs = MemFs::new(1000.to_int64())
   let fs = mfs.to_port()
   let (backend, _killed, spawned_opts, alive_pids) = make_test_backend()
@@ -794,13 +794,15 @@ test "JobManager inherits env, prepends PATH, writes 0755 stillfail-job, uses pe
     fn(_j : JobRecord) -> Unit {},
   )
 
-  // Verify `stillfail-job` helper script written with 0755
+  // `stillfail-job` installed 0755 from the station's `stillfail-cli`.
+  mfs.put_file("/rel/stillfail-cli", "cli")
+  expect(jm.install_command("/rel/stillfail-cli", false), "stillfail-job installed")
   match mfs.nodes.get("/data/jobs/bin/stillfail-job") {
     Some(n) => {
       expect(n.mode == 493, "stillfail-job mode 0755")
-      expect(n.data.to_string().index_of("STILLFAIL_JOB_NOTIFY") >= 0, "script body present")
+      expect(n.data.to_string() == "cli", "the cli itself")
     }
-    None => panic("stillfail-job script missing")
+    None => panic("stillfail-job missing")
   }
 
   // Start default persistent job (`pipe_stdio = false`)
@@ -3759,59 +3761,46 @@ test "parity(load): unknown or out-of-range memory is never reported as availabl
   }
 }
 
-test "install_win_job_command installs exe and dll (dll before exe), replaces locked exe via .old, and removes only .cmd" {
+test "install_job_command: the cli as stillfail-job on POSIX; on Windows the .exe (a running one moved aside) and the Git Bash trampoline, leftovers gone" {
   let mfs = MemFs::new(5000L)
   let base_fs = mfs.to_port()
-  let locked_dst : Array[Bool] = [false]
-  let installed_order : Array[String] = []
+  let locked : Array[Bool] = [false]
   let fs = FsPort::{
     ..base_fs,
     rename: fn(src : String, dst : String) -> Bool {
-      // Simulate NTFS refusing direct overwrite of a running `stillfail-job.exe`, while allowing renaming it aside to `.old`.
-      if locked_dst[0] && dst == "/data/jobs/bin/stillfail-job.exe" && (base_fs.exists)(dst) {
+      // NTFS refuses to replace a running `stillfail-job.exe`, while it may be renamed aside.
+      if locked[0] && dst == "/w/jobs/bin/stillfail-job.exe" && (base_fs.exists)(dst) {
         false
       } else {
-        let ok = (base_fs.rename)(src, dst)
-        if ok && (dst == "/data/jobs/bin/ghostty-vt.dll" || dst == "/data/jobs/bin/stillfail-job.exe") {
-          installed_order.push(dst)
-        }
-        ok
+        (base_fs.rename)(src, dst)
       }
     },
   }
-  mfs.put_file("/rel/stillfail-runner.exe", "runner-v1")
-  mfs.put_file("/data/jobs/bin/stillfail-job", "#!/bin/sh\n")
-  mfs.put_file("/data/jobs/bin/stillfail-job.cmd", "@echo off\r\n")
-  mfs.put_file("/data/jobs/bin/stillfail-job.exe.1.old", "stale")
-  mfs.put_file("/data/jobs/bin/stillfail-job.exe.1.tmp", "stale")
+  mfs.put_file("/rel/stillfail-cli", "cli-v1")
+  expect(install_job_command("/data/jobs", fs, "/rel/stillfail-cli", false), "posix install")
+  expect((fs.read_file)("/data/jobs/bin/stillfail-job") == Some("cli-v1"), "posix: the cli itself")
+  expect(!(fs.exists)("/data/jobs/bin/stillfail-job.exe"), "posix: no .exe")
 
-  expect(install_win_job_command("/data/jobs", fs, "/rel/stillfail-runner.exe"), "initial install succeeds")
-  expect((fs.read_file)("/data/jobs/bin/stillfail-job.exe") == Some("runner-v1"), "installed runner-v1")
-  expect((fs.exists)("/data/jobs/bin/stillfail-job"), "kept POSIX script for Git Bash")
-  expect(!(fs.exists)("/data/jobs/bin/stillfail-job.cmd"), "removed legacy .cmd wrapper")
-  expect(!(fs.exists)("/data/jobs/bin/stillfail-job.exe.1.old"), "swept stale .old")
-  expect(!(fs.exists)("/data/jobs/bin/stillfail-job.exe.1.tmp"), "swept stale .tmp")
+  mfs.put_file("/rel/stillfail-cli.exe", "cli-v1")
+  mfs.put_file("/w/jobs/bin/stillfail-job", "#!/bin/sh\nold script\n")
+  mfs.put_file("/w/jobs/bin/stillfail-job.cmd", "@echo off\r\n")
+  mfs.put_file("/w/jobs/bin/ghostty-vt.dll", "dll")
+  mfs.put_file("/w/jobs/bin/stillfail-job.exe.1.old", "stale")
+  mfs.put_file("/w/jobs/bin/stillfail-job.exe.1.tmp", "stale")
+  mfs.put_file("/w/jobs/bin/other.tmp", "not ours")
+  expect(install_job_command("/w/jobs", fs, "/rel/stillfail-cli.exe", true), "windows install")
+  expect((fs.read_file)("/w/jobs/bin/stillfail-job.exe") == Some("cli-v1"), "windows: the .exe")
+  expect((fs.read_file)("/w/jobs/bin/stillfail-job") == Some(JOB_TRAMPOLINE), "windows: the trampoline")
+  expect(!(fs.exists)("/w/jobs/bin/stillfail-job.cmd"), ".cmd gone")
+  expect(!(fs.exists)("/w/jobs/bin/ghostty-vt.dll"), "ghostty-vt.dll gone")
+  expect(!(fs.exists)("/w/jobs/bin/stillfail-job.exe.1.old"), "stale .old gone")
+  expect(!(fs.exists)("/w/jobs/bin/stillfail-job.exe.1.tmp"), "stale .tmp gone")
+  expect((fs.exists)("/w/jobs/bin/other.tmp"), "what is not ours is left")
 
-  // Locked-exe upgrade + ARM64 ghostty-vt.dll co-install (DLL staged before exe).
-  installed_order.clear()
-  locked_dst[0] = true
-  mfs.put_file("/rel/stillfail-runner.exe", "runner-v2")
-  mfs.put_file("/rel/ghostty-vt.dll", "dll-v1")
-  expect(install_win_job_command("/data/jobs", fs, "/rel/stillfail-runner.exe"), "locked upgrade succeeds")
-  expect((fs.read_file)("/data/jobs/bin/stillfail-job.exe") == Some("runner-v2"), "upgraded to runner-v2")
-  expect((fs.read_file)("/data/jobs/bin/ghostty-vt.dll") == Some("dll-v1"), "installed ghostty-vt.dll")
-  expect(
-    installed_order.length() == 2 &&
-    installed_order[0] == "/data/jobs/bin/ghostty-vt.dll" &&
-    installed_order[1] == "/data/jobs/bin/stillfail-job.exe",
-    "ghostty-vt.dll installed before stillfail-job.exe",
-  )
-
-  // Removing ghostty-vt.dll beside runner removes it from jobs/bin on next install.
-  let _ = (base_fs.remove_file)("/rel/ghostty-vt.dll")
-  expect(install_win_job_command("/data/jobs", fs, "/rel/stillfail-runner.exe"), "static switch succeeds")
-  expect(!(fs.exists)("/data/jobs/bin/ghostty-vt.dll"), "cleaned up unused ghostty-vt.dll")
-
-  // Missing runner returns false cleanly.
-  expect(!install_win_job_command("/data/jobs", fs, "/rel/missing.exe"), "missing runner returns false")
+  // A running `stillfail-job.exe` replaced through `.old`.
+  locked[0] = true
+  mfs.put_file("/rel/stillfail-cli.exe", "cli-v2")
+  expect(install_job_command("/w/jobs", fs, "/rel/stillfail-cli.exe", true), "locked upgrade")
+  expect((fs.read_file)("/w/jobs/bin/stillfail-job.exe") == Some("cli-v2"), "upgraded")
+  expect(!install_job_command("/w/jobs", fs, "/rel/missing.exe", true), "a missing cli is refused")
 }

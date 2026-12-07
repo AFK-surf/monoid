@@ -14,64 +14,15 @@ pub let JOB_NOTIFY_BODY_LIMIT : Int = 64 * 1024
 pub let JOB_STOP_GRACE_MS : Int64 = 5000.to_int64()
 pub let STILL_OURS_TOLERANCE_MS : Int64 = 5000.to_int64()
 pub let JOB_COMMAND_NAME : String = "stillfail-job"
-let WIN_RUNNER_DLL : String = "ghostty-vt.dll"
 let TAIL_INIT_CHUNK : Int64 = (64 * 1024).to_int64()
 let TAIL_MAX_SCAN : Int64 = (4 * 1024 * 1024).to_int64()
 
 pub let JOB_WRAPPER : String = "/bin/sh -c \"$1\"; code=$?; printf '%s' \"$code\" > \"$2.tmp\" && mv -f \"$2.tmp\" \"$2\"; exit \"$code\""
 
-pub let JOB_COMMAND_SCRIPT : String = "#!/bin/sh\n"
-+ "token=${STILLFAIL_JOB_TOKEN:-}\n"
-+ "notify=${STILLFAIL_JOB_NOTIFY:-}\n"
-+ "case \"$1\" in\n"
-+ "  notify)\n"
-+ "    shift\n"
-+ "    if [ \"$#\" -gt 0 ]; then printf '%s' \"$*\"; else cat; fi |\n"
-+ "      curl -fsS -X POST -H \"Authorization: Bearer $token\" -H \"content-type: text/plain; charset=utf-8\" --data-binary @- \"$notify\" >/dev/null\n"
-+ "    ;;\n"
-+ "  screen|show)\n"
-+ "    how=$1\n"
-+ "    shift\n"
-+ "    [ \"$#\" -gt 0 ] || { echo \"usage: stillfail-job $how <command>...\" >&2; exit 2; }\n"
-+ "    screen=${STILLFAIL_JOB_SCREEN:-}\n"
-+ "    [ -n \"$screen\" ] || exec \"$@\"\n"
-+ "    pid=$$\n"
-+ "    [ -r /proc/$$/winpid ] && pid=$(cat /proc/$$/winpid)\n"
-+ "    ask() { curl -sS -X POST -H \"Authorization: Bearer $token\" --data-binary \"$1 $pid\" \"$screen\" 2>&1; }\n"
-+ "    told=0 unheard=0\n"
-+ "    while :; do\n"
-+ "      said=$(ask take)\n"
-+ "      case \"$said\" in\n"
-+ "        *'\"yours\"'*) break ;;\n"
-+ "        *'\"waiting\"'*)\n"
-+ "          unheard=0\n"
-+ "          who=$(printf '%s' \"$said\" | sed -n 's/.*\"who\":\"\\([^\"]*\\)\".*/\\1/p')\n"
-+ "          if [ \"$told\" != 1 ] || [ \"$who\" != \"$was\" ]; then\n"
-+ "            echo \"stillfail-job $how: waiting for the screen (${who:-another task has it})\" >&2\n"
-+ "          fi\n"
-+ "          told=1 was=$who ;;\n"
-+ "        *'\"error\"'*) echo \"stillfail-job screen: $said\" >&2; exit 1 ;;\n"
-+ "        *)\n"
-+ "          unheard=$((unheard + 1))\n"
-+ "          if [ \"$unheard\" -ge 60 ]; then\n"
-+ "            echo \"stillfail-job screen: the station has not answered for a minute; running it without waiting for the screen\" >&2\n"
-+ "            break\n"
-+ "          fi ;;\n"
-+ "      esac\n"
-+ "      sleep 1\n"
-+ "    done\n"
-+ "    give() { ask give >/dev/null; }\n"
-+ "    if [ \"$how\" = show ]; then give; exec \"$@\"; fi\n"
-+ "    trap 'give; exit 129' HUP\n"
-+ "    trap 'give; exit 130' INT\n"
-+ "    trap 'give; exit 143' TERM\n"
-+ "    \"$@\"\n"
-+ "    code=$?\n"
-+ "    give\n"
-+ "    exit \"$code\"\n"
-+ "    ;;\n"
-+ "  *) echo \"usage: stillfail-job notify <words> | stillfail-job screen <command>... | stillfail-job show <command>...\" >&2; exit 2 ;;\n"
-+ "esac\n"
+/// What Git Bash runs for `stillfail-job` on Windows (station/src/platform/processes.ts `JOB_TRAMPOLINE`, byte for byte):
+/// the `.exe` with MSYS2's argument conversion off, the caller's own setting carried for the commands it runs.
+pub let JOB_TRAMPOLINE : String = "#!/bin/sh\n"
++ "STILLFAIL_JOB_MSYS2_ARG_CONV_EXCL=\"${MSYS2_ARG_CONV_EXCL-}\" MSYS2_ARG_CONV_EXCL='*' exec \"${0}.exe\" \"$@\"\n"
 
 pub enum JobState {
   Queued
@@ -347,9 +298,6 @@ pub fn JobManager::new(
   let _ = (fs.mkdir_p)(nodepath::join(fs.sep, [jobs_dir, "bin"]))
   let _ = (fs.mkdir_p)(nodepath::join(fs.sep, [jobs_dir, "exit"]))
   let _ = (fs.mkdir_p)(nodepath::join(fs.sep, [jobs_dir, "state"]))
-  let script_path = nodepath::join(fs.sep, [jobs_dir, "bin", JOB_COMMAND_NAME])
-  let _ = (fs.write_file_mode)(script_path, JOB_COMMAND_SCRIPT.to_bytes(), 493, false)
-  let _ = (fs.chmod)(script_path, 493)
   JobManager::{
     data_dir: data_dir,
     jobs_dir: jobs_dir,
@@ -382,15 +330,15 @@ pub fn JobManager::new(
   }
 }
 
-/// Replaces `dst` with `src_bytes` when different, tolerating a running executable or DLL on Windows by renaming the
-/// live file aside (`*.old`) before moving the staged `.tmp` copy into place.
-fn install_locked_bytes(fs : FsPort, src_bytes : Bytes, dst : String, tag : String) -> Bool {
+/// `bytes` at `dst` unless they are there already (processes.ts `installBytes`): written beside and renamed into place;
+/// on Windows, where a running `.exe` cannot be replaced, the one there is moved aside first (`*.old`).
+fn install_bytes(fs : FsPort, bytes : Bytes, dst : String, tag : String) -> Bool {
   match (fs.read_bytes)(dst) {
-    Some(cur) => if cur == src_bytes { return true }
+    Some(cur) => if cur == bytes { return true }
     None => ()
   }
   let tmp = dst + "." + tag + ".tmp"
-  if !(fs.write_bytes)(tmp, src_bytes) {
+  if !(fs.write_file_mode)(tmp, bytes, 493, false) {
     let _ = (fs.remove_file)(tmp)
     return false
   }
@@ -409,13 +357,14 @@ fn install_locked_bytes(fs : FsPort, src_bytes : Bytes, dst : String, tag : Stri
   false
 }
 
-let win_install_seq : Array[Int] = [0]
+let job_install_seq : Array[Int] = [0]
 
-/// Installs the native multi-call `stillfail-job.exe` (and `ghostty-vt.dll` beside it when present, e.g. Windows
-/// ARM64) into `<jobs_dir>/bin` from `stillfail-runner.exe`, removing the legacy `stillfail-job.cmd` wrapper while
-/// keeping the extensionless POSIX `stillfail-job` script for Git Bash (avoiding MSYS2 path rewriting).
-pub fn install_win_job_command(jobs_dir : String, fs : FsPort, runner_path : String) -> Bool {
-  let runner_bytes = match (fs.read_bytes)(runner_path) {
+/// Installs `stillfail-job` into `<jobs_dir>/bin` from the station's `stillfail-cli` at `cli` (processes.ts
+/// `installJobCli`): the native command itself on macOS and Linux; on Windows `stillfail-job.exe` and, for Git Bash,
+/// the trampoline `stillfail-job` (JOB_TRAMPOLINE). What earlier stations left there goes: the `.cmd` wrapper, the
+/// runner's `ghostty-vt.dll`, a move's leftovers. False when `cli` cannot be read or a file not written.
+pub fn install_job_command(jobs_dir : String, fs : FsPort, cli : String, windows : Bool) -> Bool {
+  let bytes = match (fs.read_bytes)(cli) {
     Some(b) => b
     None => return false
   }
@@ -423,44 +372,33 @@ pub fn install_win_job_command(jobs_dir : String, fs : FsPort, runner_path : Str
   let _ = (fs.mkdir_p)(bin_dir)
   match (fs.read_dir)(bin_dir) {
     Some(names) => {
-      for i in 0..<names.length() {
-        let name = names[i]
-        if station_common::str_has_suffix(name, ".old") || station_common::str_has_suffix(name, ".tmp") {
+      for name in names {
+        let stale = station_common::str_has_suffix(name, ".old") || station_common::str_has_suffix(name, ".tmp")
+        let leftover = station_common::str_has_prefix(name, JOB_COMMAND_NAME) && stale
+        let older = windows && (name == JOB_COMMAND_NAME + ".cmd" || name == "ghostty-vt.dll")
+        if leftover || older {
           let _ = (fs.remove_file)(nodepath::join(fs.sep, [bin_dir, name]))
         }
       }
     }
     None => ()
   }
-  let seq = win_install_seq[0] + 1
-  win_install_seq[0] = seq
+  let seq = job_install_seq[0] + 1
+  job_install_seq[0] = seq
   let tag = ((fs.now_ms)()).to_string() + "." + seq.to_string()
-  let src_dll = nodepath::join(fs.sep, [nodepath::dirname(fs.sep, runner_path), WIN_RUNNER_DLL])
-  let dst_dll = nodepath::join(fs.sep, [bin_dir, WIN_RUNNER_DLL])
-  let dll_bytes = (fs.read_bytes)(src_dll)
-  // Stage the companion DLL before replacing the exe so a concurrent spawn never sees a new exe without its DLL.
-  match dll_bytes {
-    Some(bytes) => {
-      if !install_locked_bytes(fs, bytes, dst_dll, tag) {
-        return false
-      }
+  let path = nodepath::join(fs.sep, [bin_dir, JOB_COMMAND_NAME])
+  if !windows {
+    if !install_bytes(fs, bytes, path, tag) {
+      return false
     }
-    None => ()
+    let _ = (fs.chmod)(path, 493)
+    return true
   }
-  let dst_exe = nodepath::join(fs.sep, [bin_dir, JOB_COMMAND_NAME + ".exe"])
-  if !install_locked_bytes(fs, runner_bytes, dst_exe, tag) {
-    return false
-  }
-  if dll_bytes is None && (fs.exists)(dst_dll) {
-    let _ = (fs.remove_file)(dst_dll)
-  }
-  // Remove only `.cmd`: keep extensionless POSIX `stillfail-job` for Git Bash (avoids MSYS2 path rewriting on args).
-  let _ = (fs.remove_file)(nodepath::join(fs.sep, [bin_dir, JOB_COMMAND_NAME + ".cmd"]))
-  true
+  install_bytes(fs, bytes, path + ".exe", tag) && install_bytes(fs, JOB_TRAMPOLINE.to_bytes(), path, tag)
 }
 
-pub fn JobManager::install_win_command(self : JobManager, runner_path : String) -> Bool {
-  install_win_job_command(self.jobs_dir, self.fs, runner_path)
+pub fn JobManager::install_command(self : JobManager, cli : String, windows : Bool) -> Bool {
+  install_job_command(self.jobs_dir, self.fs, cli, windows)
 }
 
 fn default_job_name(name : String, command : String) -> String {

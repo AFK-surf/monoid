@@ -119,7 +119,7 @@ test("plan splits one missing by what its lists name, as each list asked alone d
   ]);
   assert.ok(!BRANCH.BRANCH_NATIVES!.some((a) => /:(android-arm64|win32-x64)$/.test(a)), "BRANCH_NATIVES excludes android-arm64 and win32-x64");
   assert.ok(!BRANCH.BRANCH_NATIVES!.includes("pdf-wasm:wasm32"), "BRANCH_NATIVES excludes release_smoke-only pdf-wasm:wasm32");
-  assert.deepEqual(BRANCH.BRANCH_MAC_READER, ["pion-reader:darwin-arm64"]);
+  assert.deepEqual(BRANCH.BRANCH_MAC_READER, ["pion-reader:darwin-arm64", "cli:darwin-arm64"]);
   assert.deepEqual(BRANCH.BRANCH_MAC_SHELL_STATION, ["shell-apple-station:darwin-arm64"]);
   assert.deepEqual(BRANCH.BRANCH_MAC_STATION_PION, ["station-pion:darwin-arm64"]);
   for (const list of Object.values(BRANCH)) for (const a of list) assert.equal(pair(a.split(":")).join(":"), a);

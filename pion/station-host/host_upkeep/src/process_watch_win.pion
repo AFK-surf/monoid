@@ -86,7 +86,7 @@ fn exe_dir() -> Option[String] {
 }
 
 /// The runner this station would run (`stillfail-runner.exe`), None where none is there.
-pub fn win_runner(w : World) -> Option[String] {
+fn win_runner(w : World) -> Option[String] {
   first_existing(win_runner_candidates(env_of(w, "STILLFAIL_RUNNER"), exe_dir()), fn(p : String) -> Bool {
     station_sys::stat_raw(p).is_some()
   })
