@@ -508,3 +508,35 @@ test("initSchema creates indexes for hot Directory lookups and stays idempotent"
     sqlite.close();
   }
 });
+
+test("initSchema notes the station identities and whole-station beginnings from before referrals, once", () => {
+  const sqlite = new DatabaseSync(":memory:");
+  try {
+    const sql = {
+      exec(query: string, ...args: unknown[]) {
+        if (args.length === 0 && !/^\s*(SELECT|PRAGMA)\b/i.test(query)) {
+          sqlite.exec(query);
+          return { toArray: () => [] };
+        }
+        const stmt = sqlite.prepare(query);
+        if (/^\s*(SELECT|PRAGMA)\b/i.test(query)) return { toArray: () => stmt.all(...(args as any[])) };
+        stmt.run(...(args as any[]));
+        return { toArray: () => [] };
+      },
+    };
+    // A Directory from before referrals: a whole station of bob's (in two workspaces) and a rig of carol's.
+    sqlite.exec(`CREATE TABLE users (sub TEXT PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', picture TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, last_seen INTEGER, admitted TEXT, beta INTEGER);
+      CREATE TABLE station_members (workspace TEXT NOT NULL, station TEXT NOT NULL, name TEXT NOT NULL, emoji TEXT, icon TEXT, enrolled_at INTEGER NOT NULL, enrolled_by TEXT NOT NULL, rig INTEGER, PRIMARY KEY (workspace, station));
+      INSERT INTO users (sub, email, created_at) VALUES ('bob', 'bob@example.test', 1), ('carol', 'carol@example.test', 1), ('dave', 'dave@example.test', 1);
+      INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by, rig) VALUES ('w1', 's1', 'a', 20, 'bob', NULL), ('w2', 's1', 'a', 10, 'bob', NULL), ('w1', 'r1', 'b', 30, 'carol', 1);`);
+    const db = new DirectoryDb({ storage: { sql } } as unknown as DurableObjectState, {} as Env);
+    const migrations = { freePlan() {}, stationMembers() {}, stationCapFloor() {} };
+    initSchema(db, migrations);
+    sqlite.exec("UPDATE users SET first_station_at = 99 WHERE sub = 'bob'");
+    initSchema(db, migrations);
+    assert.deepEqual(sqlite.prepare("SELECT station, at FROM enrolled_stations ORDER BY station").all().map((r: any) => [r.station, r.at]), [["r1", 30], ["s1", 10]]);
+    assert.deepEqual(sqlite.prepare("SELECT sub, first_station_at FROM users ORDER BY sub").all().map((r: any) => [r.sub, r.first_station_at]), [["bob", 99], ["carol", null], ["dave", null]], "noted once; a rig is no beginning");
+  } finally {
+    sqlite.close();
+  }
+});

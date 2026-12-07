@@ -3,7 +3,9 @@ import { ulid } from "ulid";
 import { CODE_TTL_DAYS, isAdmin, newCode, normalizeCode } from "../admin";
 import { b64url, digest, nowSeconds } from "../auth";
 import type { AccountEvent, AddedView, AdminAuditEntry, AdminKeyView, AdminList, AdminPending, AdminUser, AdminWorkspace, Admission, InviteCodeView, RigView, Role, StationView } from "../types";
+import { capsOf, standardOf, workspaceCapsOf } from "./caps";
 import type { DirectoryDb, DirectoryHost } from "./db";
+import { allReferralSteps } from "./referrals";
 import { AUDIT_KEPT, AUDIT_LISTED, HOURS_KEPT, LIST, MOVE_SKIPPED, OPERATOR_KEPT_S, SHOWN_PICTURE, cleanName, emailsOf, fail, limitsOf, type AddedMail, type Attachment, type DirectoryLoad, type Row, type WorkspaceCaps } from "./types";
 
 const ADMIN_KEY_PREFIX = "sfa_";
@@ -172,8 +174,8 @@ export class DirectoryAdmin {
       const workspaces = memberships.get(sub) ?? [];
       const admin = isAdmin(this.#db.env, row.email as string, sub);
       const admission: Admission | null = admin ? "admin" : (row.admitted as Admission | null) ?? (workspaces.length ? "early" : null);
-      // As #standard has it, without a query per account.
-      const mayCreate = admin || row.admitted === "code" || row.admitted === "granted" || row.admitted === "referral" || (row.admitted === null && workspaces.length > 0);
+      // As standard has it, without a query per account.
+      const mayCreate = admin || standardOf(row.admitted, workspaces.length > 0);
       return {
         sub, email: row.email as string, name: row.name as string, picture: row.picture as string,
         created_at: row.created_at as number, last_seen: row.last_seen as number | null, admission, workspaces, beta: Boolean(row.beta),
@@ -186,11 +188,13 @@ export class DirectoryAdmin {
   /**
    * The admin puts an account on the standard plan, as a code would (`granted`), or back on the free one: `free` if it
    * created a workspace, `invitation` if it is only in others', or, in none, nothing. Its workspaces go with it (#plan);
-   * what they hold beyond the free plan stays, only nothing more is let in.
+   * what they hold beyond the free plan stays, only nothing more is let in. Turned off, its referrals raise it no more
+   * (`referral_revoked`: the others' steps from them stay, and its stations stay counted); turned on, they count again.
    */
   setMayCreate(sub: string, on: boolean): { sub: string; may_create: boolean } {
     const row = this.#db.one("SELECT email FROM users WHERE sub = ?", sub);
     if (!row) fail(404, "user_not_found");
+    this.#db.run("UPDATE users SET referral_revoked = ? WHERE sub = ?", on ? null : 1, sub);
     if (on) this.#db.run("UPDATE users SET admitted = 'granted' WHERE sub = ? AND (admitted IS NULL OR admitted IN ('invitation', 'free'))", sub);
     else {
       const creator = this.#db.one("SELECT 1 AS x FROM workspaces WHERE created_by = ? LIMIT 1", sub);
@@ -389,7 +393,16 @@ export class DirectoryAdmin {
       COALESCE(NULLIF(u.name, ''), u.email, '') AS inviter FROM invitations i LEFT JOIN users u ON u.sub = i.created_by WHERE i.expires_at > ? ORDER BY i.expires_at`, now));
     const added = group<AddedView>(this.#db.rows("SELECT workspace, email, role, added_by, added_at FROM added ORDER BY added_at"));
     const l4es = new Map(this.#db.rows(`SELECT workspace, ${L4ES_SUMMARY_COLUMNS} FROM workspace_l4es`).map((row) => [row.workspace, workspaceL4es(row)!]));
-    return this.#db.rows(`SELECT w.id, w.name, w.created_at, w.hub_enabled, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, w.max_members FROM workspaces w
+    // As workspaceCaps has it, in the same reads.
+    const steps = allReferralSteps(this.#db);
+    const caps = (w: Row) => {
+      if (w.sub === null) return workspaceCapsOf(w, null);
+      const admin = isAdmin(this.#db.env, w.email as string, w.sub as string);
+      const standard = !admin && standardOf(w.admitted, Boolean(w.member));
+      return workspaceCapsOf(w, capsOf(admin, standard, steps.get(w.sub as string) ?? 0));
+    };
+    return this.#db.rows(`SELECT w.id, w.name, w.created_at, w.max_members, w.max_stations, w.hub_enabled, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted,
+      EXISTS (SELECT 1 FROM members m WHERE m.sub = u.sub) AS member FROM workspaces w
       LEFT JOIN users u ON u.sub = w.created_by ORDER BY w.created_at DESC`).map((w) => ({
       id: w.id as string,
       name: w.name as string,
@@ -406,7 +419,7 @@ export class DirectoryAdmin {
       hub_enabled: Boolean(w.hub_enabled),
       ...(l4es.has(w.id) ? { l4es: l4es.get(w.id) } : {}),
       // What memberCap, stationCap and rigCap refuse by, its creator's referrals counted.
-      ...seatsOf(this.#host.workspaceCaps(w.id as string)),
+      ...seatsOf(caps(w)),
     }));
   }
 

@@ -1,5 +1,6 @@
 // Referrals (src/directory/referrals.ts): each account's own code; a claim on the free plan counts once the one who
-// claimed it enrolls a whole station no workspace held before, never twice for one machine; each counted claim
+// claimed it enrolls a whole station whose identity (public key) was never enrolled before, never twice for one
+// identity; each counted claim
 // raises both accounts one step of the free plan, three of them the standard plan, and nothing goes beyond it. What
 // the console lists of a workspace is what refuses.
 import assert from "node:assert/strict";
@@ -159,7 +160,7 @@ test("give and get: a rig counts nothing; the invitee's first whole station rais
   }
 });
 
-test("one machine counts once: another account enrolling it, joining or anew, counts nothing", async () => {
+test("one station identity counts once: another account enrolling it, joining or anew, counts nothing", async () => {
   const h = await harness();
   try {
     const bob = h.as(await h.login("bob"));
@@ -168,26 +169,26 @@ test("one machine counts once: another account enrolling it, joining or anew, co
     const erin = h.as(await h.login("erin"));
     const code = (await referral(bob)).code as string;
     for (const who of [carol, dave, erin]) assert.equal(await claim(who, code), 200);
-    const machine = await key();
+    const identity = await key();
 
     const carolWs = await made(carol);
-    assert.equal(await enroll(h, machine, await token(carol, carolWs)), 200);
+    assert.equal(await enroll(h, identity, await token(carol, carolWs)), 200);
     assert.equal((await referral(bob)).activated, 1);
 
-    // The same machine joins dave's workspace too: held already, it counts nothing.
+    // The same identity joins dave's workspace too: held already, it counts nothing.
     const daveWs = await made(dave);
-    assert.equal(await enroll(h, machine, await token(dave, daveWs), { join: true }), 200);
+    assert.equal(await enroll(h, identity, await token(dave, daveWs), { join: true }), 200);
     assert.deepEqual([(await referral(bob)).activated, (await referral(dave)).claimed_activated], [1, false]);
 
-    // Let go of everywhere, then enrolled anew under erin: still the machine that counted.
-    assert.equal((await carol("DELETE", `/v1/workspaces/${carolWs}/stations/${machine.id}`)).status, 200);
-    assert.equal((await dave("DELETE", `/v1/workspaces/${daveWs}/stations/${machine.id}`)).status, 200);
+    // Let go of everywhere, then enrolled anew under erin: still the identity that counted.
+    assert.equal((await carol("DELETE", `/v1/workspaces/${carolWs}/stations/${identity.id}`)).status, 200);
+    assert.equal((await dave("DELETE", `/v1/workspaces/${daveWs}/stations/${identity.id}`)).status, 200);
     const erinWs = await made(erin);
-    assert.equal(await enroll(h, machine, await token(erin, erinWs)), 200);
+    assert.equal(await enroll(h, identity, await token(erin, erinWs)), 200);
     assert.deepEqual([(await referral(bob)).activated, (await referral(erin)).claimed_activated], [1, false]);
     assert.deepEqual(await limits(erin), ["free", 2, 2, 3, 3]);
 
-    // A machine of their own counts (dave's claim waited for it).
+    // An identity of their own counts (dave's claim waited for it).
     assert.equal(await enroll(h, await key(), await token(dave, daveWs)), 200);
     assert.deepEqual([(await referral(bob)).activated, (await referral(dave)).claimed_activated], [2, true]);
   } finally {
@@ -245,9 +246,9 @@ test("an account deleting itself: its claims not counted go, those counted stay 
     const code = (await referral(bob)).code as string;
     assert.equal(await claim(carol, code), 200);
     assert.equal(await claim(dave, code), 200);
-    const machine = await key();
+    const identity = await key();
     const w = await made(carol);
-    assert.equal(await enroll(h, machine, await token(carol, w)), 200);
+    assert.equal(await enroll(h, identity, await token(carol, w)), 200);
     assert.deepEqual([(await referral(bob)).activated, (await referral(bob)).pending], [1, 1]);
 
     assert.equal((await carol("DELETE", "/v1/me")).status, 200);
@@ -255,12 +256,86 @@ test("an account deleting itself: its claims not counted go, those counted stay 
     assert.deepEqual([(await referral(bob)).activated, (await referral(bob)).pending], [1, 0]);
     assert.deepEqual(await limits(bob), ["free", 3, 3, 6, 6]);
 
-    // Signed up again: no claim on record, and the machine still counted once.
+    // Signed up again: no claim on record, and the identity still counted once.
     const again = h.as(await h.login("carol"));
     assert.equal(await claim(again, code), 200);
     const w2 = await made(again);
-    assert.equal(await enroll(h, machine, await token(again, w2)), 200);
+    assert.equal(await enroll(h, identity, await token(again, w2)), 200);
     assert.equal((await referral(bob)).activated, 1);
+  } finally {
+    await h.close();
+  }
+});
+
+test("only a beginning counts: an identity enrolled once before, or an account that once enrolled a whole station, counts nothing", async () => {
+  const h = await harness();
+  try {
+    const bob = h.as(await h.login("bob"));
+    const carol = h.as(await h.login("carol"));
+    const dave = h.as(await h.login("dave"));
+    const erin = h.as(await h.login("erin"));
+    const code = (await referral(bob)).code as string;
+
+    // Carol's station, taken out of every workspace: its identity was enrolled once, and never counts.
+    const old = await key();
+    const carolWs = await made(carol);
+    assert.equal(await enroll(h, old, await token(carol, carolWs)), 200);
+    assert.equal((await carol("DELETE", `/v1/workspaces/${carolWs}/stations/${old.id}`)).status, 200);
+    assert.equal(await claim(dave, code), 200);
+    const daveWs = await made(dave);
+    assert.equal(await enroll(h, old, await token(dave, daveWs)), 200);
+    assert.deepEqual([(await referral(bob)).activated, (await referral(dave)).claimed_activated], [0, false]);
+    // A new identity of dave's own counts.
+    assert.equal(await enroll(h, await key(), await token(dave, daveWs)), 200);
+    assert.deepEqual([(await referral(bob)).activated, (await referral(dave)).claimed_activated], [1, true]);
+
+    // Erin enrolled a whole station and took it out: no claim after that.
+    const erinWs = await made(erin);
+    const hers = await key();
+    assert.equal(await enroll(h, hers, await token(erin, erinWs)), 200);
+    assert.equal((await erin("DELETE", `/v1/workspaces/${erinWs}/stations/${hers.id}`)).status, 200);
+    assert.deepEqual(await claim(erin, code), [403, "referral_ineligible"]);
+    // A rig taken out is no beginning: frank, who added only a rig, may still claim.
+    const frank = h.as(await h.login("frank"));
+    const frankWs = await made(frank);
+    const rig = await key();
+    assert.equal(await enroll(h, rig, await token(frank, frankWs, true), { rig: true }), 200);
+    assert.equal((await frank("DELETE", `/v1/workspaces/${frankWs}/stations/${rig.id}`)).status, 200);
+    assert.equal(await claim(frank, code), 200);
+  } finally {
+    await h.close();
+  }
+});
+
+test("the admin turning an account's standard plan off stops its referrals raising it; on again, they count again", async () => {
+  const h = await harness();
+  try {
+    const aliceAdmin = h.as(await h.login("alice"), "admin");
+    const bobTokens = await h.login("bob");
+    const bob = h.as(bobTokens);
+    const carol = h.as(await h.login("carol"));
+    const bobWs = await made(bob, "Bob");
+    const claimed = (await (await carol("POST", "/v1/me/referral/claim", { code: (await referral(bob)).code })).json()) as any;
+    assert.deepEqual(claimed, { ok: true, inviter_name: "Name of bob" }, "the inviter's name, never their email");
+    const carolWs = await made(carol);
+    assert.equal(await enroll(h, await key(), await token(carol, carolWs)), 200);
+    const seats = async () => {
+      const w = ((await (await aliceAdmin("GET", "/v1/admin/workspaces")).json()) as any).workspaces.find((x: any) => x.id === bobWs);
+      return [w.plan, w.seats, w.station_seats, w.rig_seats];
+    };
+    assert.deepEqual([await limits(bob), await seats()], [["free", 3, 3, 6, 6], ["free", 3, 6, 6]]);
+
+    assert.equal((await aliceAdmin("POST", `/v1/admin/users/${bobTokens.subject}/may-create`, { on: false })).status, 200);
+    assert.deepEqual([await limits(bob), await seats()], [["free", 2, 2, 3, 3], ["free", 2, 3, 3]]);
+    assert.deepEqual(await limits(carol), ["free", 3, 3, 6, 6], "carol keeps the step bob gave her");
+    // What refuses is what is listed: a second person's link fills bob's two seats.
+    assert.equal((await bob("POST", `/v1/workspaces/${bobWs}/invitations`, { role: "member" })).status, 200);
+    assert.deepEqual(await said(await bob("POST", `/v1/workspaces/${bobWs}/invitations`, { role: "member" })), [429, "too_many_members"]);
+
+    assert.equal((await aliceAdmin("POST", `/v1/admin/users/${bobTokens.subject}/may-create`, { on: true })).status, 200);
+    assert.deepEqual([await limits(bob), await seats()], [["standard", 5, 5, 10, 10], ["standard", 5, 10, 10]]);
+    assert.equal((await aliceAdmin("POST", `/v1/admin/users/${bobTokens.subject}/may-create`, { on: false })).status, 200);
+    assert.deepEqual(await limits(bob), ["free", 2, 2, 3, 3]);
   } finally {
     await h.close();
   }

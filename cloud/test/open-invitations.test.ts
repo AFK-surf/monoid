@@ -24,6 +24,14 @@ test("a link to anyone: a member's or an admin's, never an owner's; opened once;
     // A member makes none.
     assert.deepEqual(await said(await carol("POST", `/v1/workspaces/${w}/invitations`, { role: "member" })), [404, "workspace_not_found"]);
 
+    // An admin's link to anyone makes members alone.
+    const daveSub = ((await (await dave("GET", "/v1/me")).json()) as any).user.sub as string;
+    assert.equal((await bob("POST", `/v1/workspaces/${w}/members`, { role: "admin", emails: ["dave@example.test"] })).status, 200);
+    assert.deepEqual(await said(await dave("POST", `/v1/workspaces/${w}/invitations`, { role: "admin" })), [403, "forbidden"]);
+    const byAdmin = (await (await dave("POST", `/v1/workspaces/${w}/invitations`, { role: "member" })).json()) as any;
+    assert.equal((await dave("DELETE", `/v1/workspaces/${w}/invitations/${byAdmin.id}`)).status, 200);
+    assert.equal((await bob("DELETE", `/v1/workspaces/${w}/members/${daveSub}`)).status, 200);
+
     const member = (await (await link({ role: "member" })).json()) as any;
     assert.match(member.url, /\/invite#/);
     const admin = (await (await link({ role: "admin", email: null })).json()) as any;

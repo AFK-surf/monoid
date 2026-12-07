@@ -129,8 +129,8 @@ export class DirectoryMembers {
 
   /**
    * An invitation by link: to one email, or (`email` null) to whoever opens it first, signed in with any email: a
-   * link for a group chat. One to anyone is never an owner's (a link passed on would hand the workspace over), and
-   * holds a seat as any other until it is accepted once, which uses it up.
+   * link for a group chat. One to anyone is never an owner's (a link passed on would hand the workspace over), an
+   * admin's only from an owner, and holds a seat as any other until it is accepted once, which uses it up.
    */
   async invite(sub: string, workspace: string, role: Role, email: string | null): Promise<{ token: string; id: string; expires_at: number }> {
     this.#db.role(sub, workspace, MANAGERS);
@@ -141,7 +141,8 @@ export class DirectoryMembers {
     // Asked again after the token's hash is made: they may have stopped managing it, or its seats filled, meanwhile.
     const allowed = () => {
       const mine = this.#db.role(sub, workspace, MANAGERS);
-      if (role === "owner" && mine !== "owner") fail(403, "forbidden");
+      // An admin's link to anyone makes members alone: an admin's to anyone is an owner's to give.
+      if ((role === "owner" || (role === "admin" && address === null)) && mine !== "owner") fail(403, "forbidden");
       if (address !== null && this.#db.one("SELECT 1 AS x FROM members m JOIN users u ON u.sub = m.sub WHERE m.workspace = ? AND lower(u.email) = ?", workspace, address)) fail(409, "already_member");
       const open = this.#db.one("SELECT COUNT(*) AS n FROM invitations WHERE workspace = ? AND expires_at > ?", workspace, nowSeconds())!.n as number;
       // Every open invitation holds a seat, but a newer one to the same email takes the older one's.

@@ -97,7 +97,6 @@ export class Directory extends DurableObject<Env> {
       removeWorkspace: (id) => this.#workspaces.remove(id),
       standard: (sub) => this.#workspaces.standard(sub),
       accountCaps: (sub, admin) => this.#workspaces.accountCaps(sub, admin),
-      workspaceCaps: (workspace) => this.#workspaces.workspaceCaps(workspace),
       activateReferral: (invitee, station) => this.#referrals.activate(invitee, station),
       forgetReferrals: (sub) => this.#referrals.forget(sub),
       memberCap: (workspace) => this.#workspaces.memberCap(workspace),

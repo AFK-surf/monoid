@@ -62,12 +62,14 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   // nor own_picture (the picture the account put up for itself: setOwnPicture) before it could; the table in
   // production gains them here.
   const columns = new Set(db.rows("PRAGMA table_info(users)").map((r) => r.name as string));
-  for (const column of ["last_seen INTEGER", "admitted TEXT", "beta INTEGER", "blocked INTEGER", "own_picture TEXT", "referral_code TEXT"]) {
+  for (const column of ["last_seen INTEGER", "admitted TEXT", "beta INTEGER", "blocked INTEGER", "own_picture TEXT", "referral_code TEXT", "first_station_at INTEGER", "referral_revoked INTEGER"]) {
     if (!columns.has(column.split(" ")[0]!)) db.run(`ALTER TABLE users ADD COLUMN ${column}`);
   }
-  // Nor its referral code (made as it is first asked for) and who claimed whose, before referrals
-  // (directory/referrals.ts): a machine counts for one claim at most.
+  // Nor its referral code (made as it is first asked for), when it first enrolled a whole station, whether the admin
+  // stopped its referrals counting, who claimed whose, nor every station identity ever enrolled, before referrals
+  // (directory/referrals.ts): a station identity counts for one claim at most, and only as it is first enrolled.
   db.ctx.storage.sql.exec(`
+    CREATE TABLE IF NOT EXISTS enrolled_stations (station TEXT PRIMARY KEY, at INTEGER NOT NULL);
     CREATE UNIQUE INDEX IF NOT EXISTS users_referral_code ON users (referral_code) WHERE referral_code IS NOT NULL;
     CREATE TABLE IF NOT EXISTS referrals (invitee_sub TEXT PRIMARY KEY, inviter_sub TEXT NOT NULL, code TEXT NOT NULL, claimed_at INTEGER NOT NULL, activated_at INTEGER, activated_station TEXT);
     CREATE INDEX IF NOT EXISTS referrals_by_inviter ON referrals (inviter_sub, activated_at);
@@ -141,6 +143,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   for (const table of ["station_members", "enrollments"]) {
     if (!db.rows(`PRAGMA table_info(${table})`).some((r) => r.name === "rig")) db.run(`ALTER TABLE ${table} ADD COLUMN rig INTEGER`);
   }
+  migrateReferralHistory(db);
   // The cloud's list of relays (relay-registry.ts), and the tokens made for relays to put themselves on it. (What a
   // deploy's config said before was taken as the list once, 2026-11-17: the `relays-listed` migration.)
   db.ctx.storage.sql.exec(RELAY_TABLES);
@@ -192,4 +195,17 @@ export function migrateStationCapFloor(db: DirectoryDb): void {
     db.run("UPDATE workspaces SET max_stations = ? WHERE max_members IS NOT NULL AND max_stations IS NOT NULL AND max_stations <> ?", STATIONS_PER_WORKSPACE, STATIONS_PER_WORKSPACE);
     db.run("INSERT INTO migrations (name, at) VALUES ('station-cap-floor', ?)", nowSeconds());
   });
+}
+
+/**
+ * Referrals count a station identity only as this cloud first enrolls it, and a claim only from an account that never
+ * enrolled a whole station: those enrolled before referrals were kept are noted as such, once.
+ */
+export function migrateReferralHistory(db: DirectoryDb): void {
+  if (db.one("SELECT 1 AS x FROM migrations WHERE name = 'referral-history'")) return;
+  // (each step may be run again: one cut short is finished by the next start)
+  db.run("INSERT OR IGNORE INTO enrolled_stations (station, at) SELECT station, MIN(enrolled_at) FROM station_members GROUP BY station");
+  db.run(`UPDATE users SET first_station_at = (SELECT MIN(enrolled_at) FROM station_members s WHERE s.enrolled_by = users.sub AND s.rig IS NULL)
+    WHERE first_station_at IS NULL AND sub IN (SELECT enrolled_by FROM station_members WHERE rig IS NULL)`);
+  db.run("INSERT INTO migrations (name, at) VALUES ('referral-history', ?)", nowSeconds());
 }

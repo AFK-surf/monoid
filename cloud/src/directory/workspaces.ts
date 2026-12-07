@@ -1,5 +1,4 @@
 import { ulid } from "ulid";
-import { RIGS_PER_WORKSPACE } from "../../../client/limits.ts";
 import { isAdmin, normalizeCode } from "../admin";
 import { clock, nowSeconds, type Identity } from "../auth";
 import { publicOrigins } from "../compat";
@@ -7,7 +6,8 @@ import { MAX_RELAYS, parseRelays, relays, relayUrls, sameUrl, waysOf } from "../
 import type { AccountEvent, AddedView, InvitationView, MeView, MemberView, Role, ViewTold, WorkspaceSummary, WorkspaceView } from "../types";
 import { readWorkspaceL4es, putWorkspaceL4es } from "./l4es";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { freeCaps, referralSteps } from "./referrals";
+import { capsOf, standardOf, workspaceCapsOf } from "./caps";
+import { referralSteps } from "./referrals";
 import { LIST, MANAGERS, PLANS, ROLES, SHOWN_PICTURE, cleanEmoji, cleanIcon, cleanName, cleanPicture, fail, marks, offOf, viewTold, type AccountCaps, type AlikeView, type ChangedView, type WorkspaceCaps } from "./types";
 
 // ── workspaces, accounts, sign-in, and view diffs ───────────────────────
@@ -428,28 +428,27 @@ export class DirectoryWorkspaces {
 
   /** Whether an account is on the standard plan (the admin aside): see createWorkspace. */
   standard(sub: string): boolean {
-    return Boolean(this.#db.one(`SELECT 1 AS x FROM users WHERE sub = ? AND admitted IN ('code', 'granted', 'referral')
-      UNION ALL SELECT 1 FROM users u JOIN members m ON m.sub = u.sub WHERE u.sub = ? AND u.admitted IS NULL LIMIT 1`, sub, sub));
+    const row = this.#db.one("SELECT admitted, EXISTS (SELECT 1 FROM members m WHERE m.sub = u.sub) AS member FROM users u WHERE u.sub = ?", sub);
+    return row !== undefined && standardOf(row.admitted, Boolean(row.member));
   }
 
   /**
    * What an account may create, and what each workspace it created may hold: the admin's, the standard plan's, or
    * the free plan's raised by its referrals (never beyond the standard plan's). Everything that counts or shows a cap
-   * asks here (createWorkspace, workspaceCaps, the console's lists, `/v1/me/referral`), so none tells another number.
+   * asks here (createWorkspace, workspaceCaps, `/v1/me/referral`) or reckons as caps.ts does (the console's lists), so
+   * none tells another number.
    */
   accountCaps(sub: string, admin: boolean): AccountCaps {
-    if (admin) return { plan: "admin", ...PLANS.admin };
-    if (this.standard(sub)) return { plan: "standard", ...PLANS.standard };
-    return freeCaps(referralSteps(this.#db, sub));
+    if (admin) return capsOf(true, false, 0);
+    const standard = this.standard(sub);
+    return capsOf(false, standard, standard ? 0 : referralSteps(this.#db, sub));
   }
 
   /** What a workspace may hold: its own limits (rigs the shared cap), or its creator's (accountCaps). */
   workspaceCaps(workspace: string): WorkspaceCaps {
-    const own = this.#db.one("SELECT max_members, max_stations FROM workspaces WHERE id = ?", workspace);
-    if (own && own.max_members !== null && own.max_stations !== null) return { plan: "enterprise", members: own.max_members as number, stations: own.max_stations as number, rigs: RIGS_PER_WORKSPACE };
-    const creator = this.#db.one("SELECT u.sub, u.email FROM workspaces w JOIN users u ON u.sub = w.created_by WHERE w.id = ?", workspace);
-    const { workspaces: _, ...caps } = creator ? this.accountCaps(creator.sub as string, isAdmin(this.#db.env, creator.email as string, creator.sub as string)) : freeCaps(0);
-    return caps;
+    const w = this.#db.one("SELECT w.max_members, w.max_stations, u.sub, u.email FROM workspaces w LEFT JOIN users u ON u.sub = w.created_by WHERE w.id = ?", workspace);
+    const creator = w && w.sub !== null ? this.accountCaps(w.sub as string, isAdmin(this.#db.env, w.email as string, w.sub as string)) : null;
+    return workspaceCapsOf(w ?? {}, creator);
   }
 
   /** How many people a workspace may hold. */

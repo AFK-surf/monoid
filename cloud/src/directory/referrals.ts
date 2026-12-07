@@ -1,14 +1,16 @@
 import { nowSeconds } from "../auth";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { PLANS, fail, type AccountCaps, type Plan } from "./types";
+import { PLANS, fail, type Plan } from "./types";
 
 // ── referrals: give and get, up to the standard plan ────────────────────
 // Each account has a code of its own (made the first time it is asked for). An account on the free plan that has
-// never enrolled a station may claim another's code once. The claim counts only once the one who claimed it enrolls
-// (or joins) a whole station of their own, a machine no workspace held before and no referral was counted for
-// (`referrals_by_station`): signing up alone, a rig, or one machine under many emails counts nothing. Each counted
-// referral raises both accounts' free plan one step (accountCaps), never beyond the standard plan; the third makes the
-// account standard (`admitted = 'referral'`).
+// never enrolled a whole station may claim another's code once. The claim counts only once the one who claimed it
+// enrolls (or joins) a whole station whose identity (its public key) this cloud never enrolled before
+// (`enrolled_stations`) and no referral was counted for (`referrals_by_station`): signing up alone, a rig, or one
+// station identity under many emails counts nothing. A new key on the same hardware is a new identity: what is
+// counted is identities, not machines. Each counted referral raises both accounts' free plan one step (caps.ts
+// `freeCaps`), never beyond the standard plan; the third makes the account standard (`admitted = 'referral'`). The
+// admin turning an account's standard plan off (`setMayCreate`) also stops its steps counting (`referral_revoked`).
 
 /** The letters a code is made of: no 0/O or 1/I, which read alike. */
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -23,22 +25,21 @@ export function normalizeReferral(value: unknown): string | null {
   return code.length === LENGTH && [...code].every((c) => ALPHABET.includes(c)) ? code : null;
 }
 
-/** How many steps of referral an account has: those it brought who counted, and its own claim once it counted. */
+/** Each side of a counted referral, one row each (what `referralSteps` and `allReferralSteps` count). */
+const COUNTED = `SELECT inviter_sub AS sub FROM referrals WHERE activated_at IS NOT NULL
+  UNION ALL SELECT invitee_sub FROM referrals WHERE activated_at IS NOT NULL`;
+
+/** How many steps of referral an account has: those it brought who counted, and its own claim once it counted; none
+ * while the admin has turned its standard plan off. */
 export function referralSteps(db: DirectoryDb, sub: string): number {
-  return db.one(`SELECT (SELECT COUNT(*) FROM referrals WHERE inviter_sub = ? AND activated_at IS NOT NULL)
-    + (SELECT COUNT(*) FROM referrals WHERE invitee_sub = ? AND activated_at IS NOT NULL) AS n`, sub, sub)!.n as number;
+  return db.one(`SELECT CASE WHEN (SELECT referral_revoked FROM users WHERE sub = ?) = 1 THEN 0
+    ELSE (SELECT COUNT(*) FROM (${COUNTED}) WHERE sub = ?) END AS n`, sub, sub)!.n as number;
 }
 
-/** The free plan raised by `steps` referrals, never beyond the standard plan. */
-export function freeCaps(steps: number): AccountCaps {
-  const free = PLANS.free, top = PLANS.standard;
-  return {
-    plan: "free",
-    workspaces: Math.min(top.workspaces, free.workspaces + steps),
-    members: Math.min(top.members, free.members + steps),
-    stations: Math.min(top.stations, free.stations + steps * 3),
-    rigs: Math.min(top.rigs, free.rigs + steps * 3),
-  };
+/** referralSteps of every account that has any, in one read (the console's lists). */
+export function allReferralSteps(db: DirectoryDb): Map<string, number> {
+  return new Map(db.rows(`SELECT c.sub, COUNT(*) AS n FROM (${COUNTED}) c JOIN users u ON u.sub = c.sub
+    WHERE u.referral_revoked IS NULL GROUP BY c.sub`).map((r) => [r.sub as string, r.n as number]));
 }
 
 export type ReferralView = {
@@ -103,20 +104,23 @@ export class DirectoryReferrals {
    */
   claim(sub: string, value: unknown, admin: boolean): { ok: true; inviter_name: string } {
     const code = normalizeReferral(value) ?? fail(404, "referral_invalid");
-    const inviter = this.#db.one("SELECT sub, COALESCE(NULLIF(name, ''), email) AS n FROM users WHERE referral_code = ?", code) ?? fail(404, "referral_invalid");
+    // (its name alone: a code is passed around, and says nobody's email)
+    const inviter = this.#db.one("SELECT sub, name FROM users WHERE referral_code = ?", code) ?? fail(404, "referral_invalid");
     const by = inviter.sub as string;
     if (by === sub) fail(409, "referral_self");
     if (this.#db.one("SELECT 1 AS x FROM referrals WHERE invitee_sub = ?", sub)) fail(409, "referral_already_claimed");
     if (this.#db.one("SELECT 1 AS x FROM referrals WHERE invitee_sub = ? AND inviter_sub = ?", by, sub)) fail(409, "referral_cycle");
-    if (admin || this.#host.standard(sub) || this.#db.one("SELECT 1 AS x FROM station_members WHERE enrolled_by = ? LIMIT 1", sub)) fail(403, "referral_ineligible");
+    // A whole station enrolled once, even one taken out since, is a beginning already made.
+    const began = this.#db.one("SELECT first_station_at FROM users WHERE sub = ?", sub)?.first_station_at != null;
+    if (admin || began || this.#host.standard(sub) || this.#db.one("SELECT 1 AS x FROM station_members WHERE enrolled_by = ? LIMIT 1", sub)) fail(403, "referral_ineligible");
     this.#db.run("INSERT INTO referrals (invitee_sub, inviter_sub, code, claimed_at) VALUES (?, ?, ?, ?)", sub, by, code, nowSeconds());
     this.#host.adminChanged("users");
-    return { ok: true, inviter_name: (inviter.n as string | null) ?? "" };
+    return { ok: true, inviter_name: (inviter.name as string | null) ?? "" };
   }
 
   /**
-   * Within enroll's transaction: `invitee` enrolled `station`, a whole one no workspace held before. Their claim, if
-   * it has not counted yet and the machine counted for no one, counts now; each of the two whom it brings to the
+   * Within enroll's transaction: `invitee` enrolled `station`, a whole one this cloud never enrolled before. Their claim, if
+   * it has not counted yet and the station identity counted for no one, counts now; each of the two whom it brings to the
    * standard plan is put on it. Who was raised (to be told), none where nothing counted.
    */
   activate(invitee: string, station: string): string[] {
@@ -134,7 +138,7 @@ export class DirectoryReferrals {
 
   /**
    * An account deleting itself (in deleteAccount's transaction): its claims not counted go; those counted stay, no
-   * longer naming it, so the other's step and the machine's one count stay as they were.
+   * longer naming it, so the other's step and the station identity's one count stay as they were.
    */
   forget(sub: string): void {
     this.#db.run("DELETE FROM referrals WHERE (invitee_sub = ? OR inviter_sub = ?) AND activated_at IS NULL", sub, sub);
