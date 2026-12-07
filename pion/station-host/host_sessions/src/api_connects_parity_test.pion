@@ -217,10 +217,11 @@ test "outbound connect.event routing handles gone stations, away dedupe, may_hav
   debug_assert(decide_existing_route_action(station_mesh::HUB_PEER, "st-a", ["st-a"], true, false) is Forward(_), "hub peer never treated as gone")
 
   // 4b. Away notice dedupe
-  let k = away_key_of("c1", "C1", "1.1")
+  let k = away_key_of("w1", "c1", "C1", "1.1")
   away_told_clear(k)
   debug_assert(away_told_should_post(k, false), "first away posts")
   debug_assert(!away_told_should_post(k, false), "second non-mention suppressed")
+  debug_assert(away_told_should_post(away_key_of("w2", "c1", "C1", "1.1"), false), "the same connect, channel and thread of another workspace posts")
   debug_assert(away_told_should_post(k, true), "mention always re-posts")
   away_told_clear(k)
   debug_assert(away_told_should_post(k, false), "re-arms after clear")
