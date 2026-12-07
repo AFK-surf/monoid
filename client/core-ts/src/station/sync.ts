@@ -52,6 +52,9 @@ import { isOwnSurface } from "../titles.ts";
 import { keepOs } from "../station-os.ts";
 import * as prefs from "../prefs.ts";
 import { ofAddress } from "../workspace.ts";
+import { laterSleep } from "../runtime.ts";
+import { FreshWatch, type AppFreshSpan, type FreshVia, type LinkSnapshot, type StationFreshSpan } from "./fresh.ts";
+import type { Wake } from "../wake.ts";
 
 export { HOST_KEY, LINK_KEY, LONG_MISSES, MISSES, OFFLINE_RETRY_MS, RECONNECT_MAX_MS, RECONNECT_MS, STREAM_IDLE_MS, STREAM_QUIET_MS, Link } from "./link.ts";
 export type { EventsFor, LiveView } from "./link.ts";
@@ -343,6 +346,7 @@ export class StationsSync {
     this.seen.touch(address, what === "errors" ? "log" : what, key);
     this.onTouched(address, what, key);
     if (what === "link") {
+      this.#pushFreshLink(address);
       const waiting = this.#linkWaits.get(address);
       this.#linkWaits.delete(address);
       if (waiting) Deferred.doneUnsafe(waiting, Effect.void);
@@ -350,6 +354,100 @@ export class StationsSync {
       this.#anyLinkChange = null;
       if (any !== null) Deferred.doneUnsafe(any, Effect.void);
     }
+  }
+
+  #fresh!: FreshWatch;
+  #freshDeadline: Fiber.Fiber<void, never> | null = null;
+  readonly #freshMeta = new Map<string, { resumed?: boolean; via?: FreshVia }>();
+
+  #freshViaOf(via: string | null | undefined): FreshVia | undefined {
+    if (!via) return undefined;
+    if (via === "hub" || via === "direct" || via === "lan" || via === "tailnet" || via === "relay") return via;
+    return "relay";
+  }
+
+  #pushFreshLink(address: string): void {
+    const link = this.#links.get(address);
+    if (!link) return;
+    const state = typeof link.state.state === "string" ? link.state.state : "connecting";
+    const cause = typeof link.state.cause === "string" ? link.state.cause : undefined;
+    const presumedOff = cause === "lock" || link.state.old !== undefined || cause === "station";
+    const catching = link.catching === null ? "none" : link.catching.tallied ? "behind" : "checking";
+    const behind = link.catching?.tallied ? link.catching.behind.size : 0;
+    const meta = this.#freshMeta.get(address);
+    const snap: LinkSnapshot = {
+      inScope: this.#workspaceInView(ofAddress(address)),
+      presumedOff,
+      state,
+      cause,
+      catching,
+      behind,
+      resumed: meta?.resumed,
+      via: meta?.via,
+    };
+    this.#fresh.onLink(address, snap, this.#core.host.monotonicMs(), this.#core.host.nowMs());
+  }
+
+  #emitAppFresh(s: AppFreshSpan): void {
+    const span = this.#core.tracer.always("app.fresh", Kind.Internal);
+    span.set("stillfail.fresh.trigger", s.trigger);
+    span.set("stillfail.fresh.outcome", s.outcome);
+    if (s.stage !== undefined) span.set("stillfail.fresh.stage", s.stage);
+    if (s.online_ms !== undefined) span.set("stillfail.fresh.online_ms", s.online_ms);
+    if (s.tallied_ms !== undefined) span.set("stillfail.fresh.tallied_ms", s.tallied_ms);
+    if (s.fresh_ms !== undefined) span.set("stillfail.fresh.fresh_ms", s.fresh_ms);
+    if (s.verified_ms !== undefined) span.set("stillfail.fresh.verified_ms", s.verified_ms);
+    span.set("stillfail.fresh.stale_ms", s.stale_ms);
+    if (s.away_ms !== undefined) span.set("stillfail.fresh.away_ms", s.away_ms);
+    span.set("stillfail.fresh.stations", s.stations);
+    span.set("stillfail.fresh.stations_off", s.stations_off);
+    if (s.network_changes !== undefined) span.set("stillfail.fresh.network_changes", s.network_changes);
+    if (s.retries !== undefined) span.set("stillfail.fresh.retries", s.retries);
+    if (s.regressions !== undefined) span.set("stillfail.fresh.regressions", s.regressions);
+    if (s.frozen) span.set("stillfail.fresh.frozen", true);
+    span.end();
+  }
+
+  #emitStationFresh(s: StationFreshSpan): void {
+    const span = this.#core.tracer.always("station.fresh", Kind.Internal);
+    span.set("stillfail.station", s.station);
+    span.set("stillfail.fresh.trigger", s.trigger);
+    span.set("stillfail.fresh.end", s.end);
+    if (s.stage !== undefined) span.set("stillfail.fresh.stage", s.stage);
+    if (s.cause !== undefined) span.set("stillfail.fresh.cause", s.cause);
+    if (s.online_ms !== undefined) span.set("stillfail.fresh.online_ms", s.online_ms);
+    if (s.tallied_ms !== undefined) span.set("stillfail.fresh.tallied_ms", s.tallied_ms);
+    if (s.fresh_ms !== undefined) span.set("stillfail.fresh.fresh_ms", s.fresh_ms);
+    span.set("stillfail.fresh.stale_ms", s.stale_ms);
+    span.set("stillfail.fresh.tries", s.tries);
+    span.set("stillfail.fresh.backoff_ms", s.backoff_ms);
+    if (s.seldom) span.set("stillfail.fresh.seldom", true);
+    if (s.presumed_off) span.set("stillfail.fresh.presumed_off", true);
+    if (s.resumed !== undefined) span.set("stillfail.fresh.resumed", s.resumed);
+    span.set("stillfail.fresh.behind", s.behind);
+    if (s.via !== undefined) span.set("stillfail.fresh.via", s.via);
+    if (s.frozen) span.set("stillfail.fresh.frozen", true);
+    span.end();
+  }
+
+  #cancelFreshDeadline(): void {
+    const f = this.#freshDeadline;
+    if (f) {
+      this.#freshDeadline = null;
+      this.#core.runner.interrupt(f as Fiber.Fiber<unknown, unknown>);
+    }
+  }
+
+  onShown(shown: boolean): void {
+    this.#fresh.onShown(shown, this.#core.host.monotonicMs(), this.#core.host.nowMs());
+  }
+
+  onWake(wake: Wake): void {
+    this.#fresh.onWake(wake.away, wake.network, wake.retry, this.#core.host.monotonicMs(), this.#core.host.nowMs());
+  }
+
+  isFreshWatching(): boolean {
+    return this.#fresh.isActive();
   }
 
   /// Those waiting for a station's link to change (`#linkChange`).
@@ -377,6 +475,19 @@ export class StationsSync {
   constructor(core: Inner, wire: StationWire) {
     this.#core = core;
     this.requests = new Requests(core, wire);
+    this.#fresh = new FreshWatch({
+      onApp: (s) => this.#emitAppFresh(s),
+      onStation: (s) => this.#emitStationFresh(s),
+      armDeadline: (ms) => {
+        this.#cancelFreshDeadline();
+        const over = Effect.sync(() => {
+          this.#freshDeadline = null;
+          this.#fresh.onDeadline(core.host.monotonicMs(), core.host.nowMs());
+        });
+        this.#freshDeadline = core.runner.fork(Effect.andThen(laterSleep(ms), over)); // timer: the end of what is measured
+      },
+      cancelDeadline: () => this.#cancelFreshDeadline(),
+    });
     this.#links = new Links(core, this.requests, {
       wanted: (address) => {
         // Live events only of the sessions shown (`spare`), but while a station's rates are (they are every session's).
@@ -402,6 +513,13 @@ export class StationsSync {
       links: (workspace) => this.linksWorkspace(workspace),
       later: (workspace) => this.#later(workspace),
       inViewFirst: () => this.#inViewFirst(),
+      freshTry: (address) => this.#fresh.onTry(address),
+      freshBackoff: (address, waitMs, seldom) => this.#fresh.onBackoff(address, waitMs, seldom),
+      freshHeard: (address) => this.#fresh.onHeard(address, core.host.monotonicMs(), core.host.nowMs()),
+      freshOpened: (address, resumed, via) => {
+        this.#freshMeta.set(address, { resumed, via: this.#freshViaOf(via) });
+        this.#pushFreshLink(address);
+      },
     });
     // A thread caught up on brought its latest: one less to catch up on.
     core.data.onLogChange((table, station, id) => {
@@ -618,6 +736,7 @@ export class StationsSync {
     if (key === this.#linkedFor) return;
     this.#linkedFor = key;
     this.reconcile();
+    this.#fresh.onWorkspaceFocus(this.#core.host.monotonicMs(), this.#core.host.nowMs());
   }
 
   /// The rest of the stations' histories follows the workspace in view (`#workspaceInView`): of one switched to, taken up
@@ -4549,6 +4668,7 @@ export class StationsSync {
 
   /// Lets go of every link (the core closes).
   close(): void {
+    this.#cancelFreshDeadline();
     this.#chatPeekVersion.clear();
     this.relays.close();
     this.#links.close();

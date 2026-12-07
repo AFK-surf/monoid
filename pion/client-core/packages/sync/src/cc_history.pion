@@ -266,6 +266,7 @@ fn ClientCore::history_catching_from(self : ClientCore, st : String) -> Unit {
   let link = self.history_link(st)
   link.catching_epoch += 1
   link.catching = Some(HistoryCatching::{ epoch: link.catching_epoch, tallied: false, behind: Map::new(), boosted: Map::new() })
+  self.fresh_link(st)
   self.history_told(station=st)
 }
 
@@ -294,6 +295,7 @@ fn ClientCore::history_tally(self : ClientCore, st : String) -> Unit {
     }
     link.catching = Some(HistoryCatching::{ epoch: c.epoch, tallied: true, behind: m, boosted: c.boosted })
   }
+  self.fresh_link(st)
   self.history_told(station=st)
 }
 
@@ -305,6 +307,7 @@ pub fn ClientCore::history_lull(self : ClientCore, st : String) -> Unit {
       match link.catching {
         Some(c) => if c.tallied {
           link.catching = None
+          self.fresh_link(st)
           self.history_told(station=st)
         }
         None => ()
@@ -338,6 +341,7 @@ pub fn ClientCore::history_caught_up(self : ClientCore, st : String, id : Int, g
   if c.behind.length() == 0 {
     link.catching = None
   }
+  self.fresh_link(st)
   self.history_told(station=st)
 }
 

@@ -1044,13 +1044,17 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       if opened_at[0] < 0L {
         opened_at[0] = rt.now()
       }
+      stream_resumed[0] = sent_since && header_said(resp_headers, "stillfail-resumed") == Some("1")
+      match opening {
+        Some((_, t)) => t.put("stillfail.resumed", base_codec::json_bool(stream_resumed[0]))
+        None => ()
+      }
       emit_open_span(1, false)
       match header_said(resp_headers, BUILD_HEADER) {
         Some(b) => self.note_station_build(b)
         None => ()
       }
       rates_supported[0] = header_said(resp_headers, "stillfail-live-rates") == Some("1")
-      stream_resumed[0] = sent_since && header_said(resp_headers, "stillfail-resumed") == Some("1")
       self.woke.told_head = if stream_resumed[0] { header_said(resp_headers, "stillfail-head") } else { None }
       // (by the Hub or not, as it opened: `link.ts` `link.viaHub`)
       self.hub_live = hub_watched[0]

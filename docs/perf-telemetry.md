@@ -54,7 +54,9 @@ Real mobile flash I/O stalls on fragmented large SQLite files, Hermes GC pauses,
 - **`station.back`** (enriched):
   - Existing: `stillfail.back.away_ms`, `network`, `stream_open`, `opened_ms`, `resumed`, `heard_ms`, `event_ms`, `end` (`event|quiet|again`)
   - Added: `stillfail.back.requests`, `stillfail.back.bytes` (HTTP fanout during wake window), `stillfail.back.path`, `stillfail.back.via`
-- **`app.first_page`**, **`core.start`**, **`core.flush`**, **`chat.send.e2e`**, **`ui.hang_summary`** (existing).
+- **`app.fresh` / `station.fresh`** (1:1 TS `station/fresh.ts` + Pion `cc_station_fresh.pion`, verified by `shared/fixtures/fresh-cases.json`):
+  - End-to-end monotonic-clock freshness spans from visible/wake/drop/retry until active workspace stations are `online` and `catching == null` (or `held` / `left` / `timeout` at 120 s), with `online_ms`, `tallied_ms`, `fresh_ms`, `stale_ms`, `tries`, `backoff_ms`, `seldom`, `presumed_off`, and dual-check `frozen` (wall-vs-monotonic drift > 5 s or unhidden sleep wake).
+- **`app.first_page`**, **`app.first_page_ready`**, **`core.start`**, **`core.flush`**, **`chat.send.e2e`**, **`ui.chat_open`** (`fresh_at_open`), **`ui.hang_summary`** (existing).
 
 ## Pillar 3: Power & Battery (Idle Wakeups, Pinned Relay Drain, Hot Relays)
 

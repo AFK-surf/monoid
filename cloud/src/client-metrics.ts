@@ -8,13 +8,18 @@ const MAX_BACK_MS = 30_500;
 export const HISTOGRAMS = {
   first_page: LATENCY, chat_open: LATENCY, chat_send: LATENCY, mesh_connect: LATENCY, mesh_speed: SPEED,
   first_page_ready: SYNC_LATENCY, back_contact: SYNC_LATENCY, station_open: SYNC_LATENCY,
+  look_warm: SYNC_LATENCY, look_cold: SYNC_LATENCY, link_connect: SYNC_LATENCY, link_catch: SYNC_LATENCY,
 };
 export type Histogram = keyof typeof HISTOGRAMS;
 
 export const MAXIMA = ["max_ms", "gpu_max_ms"] as const;
 export const COUNTS = [
   "hang_windows", "stalls", "hangs", "moved_over_8", "gpu_dropped", "hang_clock_outliers",
-  "chat_open_cancelled", "first_page_expired", "first_page_ready_count", "first_page_ready_late",
+  "chat_open_cancelled", "chat_open_fresh", "chat_open_stale",
+  "first_page_expired", "first_page_ready_count", "first_page_ready_late",
+  "looks", "looks_held", "looks_fresh", "looks_left", "looks_brief", "looks_timeout", "looks_frozen",
+  "looks_over_3s", "looks_over_10s", "looks_over_30s",
+  "link_seldom", "link_presumed_off_recovered", "link_tries", "link_backoff_ms",
   "bar_slow", "bar_failed", "bar_cut", "client_errors",
   "send_live", "send_failed", "send_timeout", "send_superseded",
   "connect_attempts", "connect_failures", "hedged", "rebound", "route_samples", "station_samples", "station_reconnects",
@@ -116,9 +121,9 @@ const PLATFORMS = new Map([
 ]);
 const ERRORS = new Set(["native_crash", "watchdog_hang", "memory_runaway", "metric_hang", "ui_hang", "ui_fault", "core_failed"]);
 const KINDS = new Set([
-  "app.first_page", "app.first_page_ready", "ui.chat_open", "ui.hang_summary", "bar.switch", "chat.send.e2e",
+  "app.first_page", "app.first_page_ready", "app.fresh", "ui.chat_open", "ui.hang_summary", "bar.switch", "chat.send.e2e",
   "client.error", "mesh.connect", "mesh.route", "mesh.race", "mesh.speed",
-  "station.connect", "station.reconnect", "station.back",
+  "station.connect", "station.reconnect", "station.back", "station.fresh",
 ]);
 
 /** The network label comes from the Worker's metadata. The sender's OTLP resource is untrusted. */
@@ -197,9 +202,61 @@ export function extractClientMetrics(
               count("chat_open_cancelled");
               break;
             }
+            const freshAtOpen = get("fresh_at_open");
+            if (freshAtOpen === true) count("chat_open_fresh");
+            else if (freshAtOpen === false) count("chat_open_stale");
             const ms = n("duration_ms") ?? duration(span);
             if (ms === undefined) continue;
             histogram("chat_open", ms);
+            break;
+          }
+          case "app.fresh": {
+            const outcome = text(get("fresh.outcome"));
+            if (outcome !== "held" && outcome !== "fresh" && outcome !== "left" && outcome !== "timeout") continue;
+            count("looks");
+            if (get("fresh.frozen") === true) {
+              count("looks_frozen");
+              break;
+            }
+            const trigger = text(get("fresh.trigger"));
+            const stale = n("fresh.stale_ms");
+            const histKey: Histogram = trigger === "cold" ? "look_cold" : "look_warm";
+            if (stale !== undefined && stale <= MAX_CLOCK_JUMP_MS && outcome !== "held") {
+              if (stale >= 3_000) count("looks_over_3s");
+              if (stale >= 10_000) count("looks_over_10s");
+              if (stale >= 30_000) count("looks_over_30s");
+            }
+            if (outcome === "held") {
+              count("looks_held");
+            } else if (outcome === "fresh") {
+              count("looks_fresh");
+              const freshMs = n("fresh.fresh_ms") ?? stale;
+              if (freshMs !== undefined && freshMs <= MAX_CLOCK_JUMP_MS) histogram(histKey, freshMs);
+            } else if (outcome === "left") {
+              if (stale !== undefined && stale < 3_000) count("looks_brief");
+              else count("looks_left");
+            } else {
+              count("looks_timeout");
+              histogram(histKey, Infinity);
+            }
+            break;
+          }
+          case "station.fresh": {
+            if (get("fresh.frozen") === true) break;
+            const end = text(get("fresh.end"));
+            if (end !== "fresh" && end !== "left" && end !== "timeout" && end !== "off" && end !== "gone") continue;
+            const tries = Math.floor(n("fresh.tries") ?? 0);
+            const backoff = Math.round(n("fresh.backoff_ms") ?? 0);
+            if (tries > 0) count("link_tries", Math.min(tries, 1000));
+            if (backoff > 0 && backoff <= MAX_CLOCK_JUMP_MS) count("link_backoff_ms", backoff);
+            if (get("fresh.seldom") === true) count("link_seldom");
+            if (end === "fresh" && get("fresh.presumed_off") === true) count("link_presumed_off_recovered");
+            const onlineMs = n("fresh.online_ms");
+            const freshMs = n("fresh.fresh_ms");
+            if (onlineMs !== undefined && onlineMs <= MAX_CLOCK_JUMP_MS) histogram("link_connect", onlineMs);
+            if (end === "fresh" && freshMs !== undefined && onlineMs !== undefined && freshMs >= onlineMs && freshMs - onlineMs <= MAX_CLOCK_JUMP_MS) {
+              histogram("link_catch", freshMs - onlineMs);
+            }
             break;
           }
           case "ui.hang_summary":
