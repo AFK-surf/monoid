@@ -143,37 +143,24 @@ pub fn reader_layout_docked(parent : view::View, close : () -> Unit, fits? : Boo
 fn layout_body(col : view::View, narrow : Bool, p : () -> ReaderPaper, loc~ : String = "") -> Unit {
   let style = fn() { (viewer_host().reader_style)() }
   let set = fn(change : ReaderStyleChange) { (viewer_host().set_reader_style)(change) }
-  let inner = fn() {
-    if narrow {
-      let (_, right, _, left) = col.clear()
-      dmax(desk_none, col.window_w() - left - right - 2.0 * desk_layout_in)
-    } else {
-      desk_layout_inner
-    }
-  }
-  let swatch = fn() { (inner() - desk_papers_gaps) / desk_papers_row }
-  let half = fn() { (inner() - desk_pair_gap) / 2.0 }
-  // (each option at least half its half less its track's room, a sheet's; the panel's 138: made again as that changes)
-  let seg_item = fn() { if narrow { (half() - desk_seg_track) / 2.0 } else { desk_seg_item } }
   let label = fn(parent : view::View, key : String) {
     words_node(parent, fn() { t(key) }, fn() { desk_layout_label.then(ui::text_style(color=.Data(p().muted))) }, loc="src/controls/reader_layout_node.pion@ui") |> ignore
   }
   col.box(made_for=loc, fn(b) {
     style_node(b, fn() { desk_layout_box }, loc="src/controls/reader_layout_node.pion@ui")
-    // the day's papers; night is the app's dark (外观), never picked here
-    b.box(fn(k) {
+    // the day's papers; night is the app's dark (外观), so hide in dark mode rather than offering inert choices
+    b.show(at_once=true, fn() { !theme().dark }, fn(k) {
       style_node(k, fn() { desk_layout_block }, loc="src/controls/reader_layout_node.pion@ui")
       label(k, "web-pages.drive.reader.paper")
       k.box(fn(row) {
         style_node(row, fn() { desk_papers }, loc="src/controls/reader_layout_node.pion@ui")
-        let shown = fn() { if theme().dark { "night" } else { day_paper_key(style().paper) } }
+        let shown = fn() { day_paper_key(style().paper) }
         for key in ["white", "green", "grey"] {
-          layout_swatch(row, key, fn() { shown() == key }, p, swatch, fn() { set(.Paper(key)) }, loc="src/controls/reader_layout_node.pion@ui")
+          layout_swatch(row, key, fn() { shown() == key }, p, fn() { set(.Paper(key)) }, loc="src/controls/reader_layout_node.pion@ui")
         }
       }, loc="src/controls/reader_layout_node.pion@ui")
       |> ignore
     }, loc="src/controls/reader_layout_node.pion@ui")
-    |> ignore
     b.box(fn(k) {
       style_node(k, fn() { desk_layout_block }, loc="src/controls/reader_layout_node.pion@ui")
       label(k, "web-pages.drive.reader.size")
@@ -215,32 +202,34 @@ fn layout_body(col : view::View, narrow : Bool, p : () -> ReaderPaper, loc~ : St
     layout_slider_row(b, names[1], label_w, fn() { style().margin.to_double() }, margin_least.to_double(), margin_most.to_double(), desk_margin_step, p, fn(v) { "\{dmath::round_half_up(v).to_int()}" }, fn(v) { set(.Margin(dmath::round_half_up(v).to_int())) }, loc="src/controls/reader_layout_node.pion@ui")
     b.box(fn(pair) {
       style_node(pair, fn() { if narrow { desk_layout_pair } else { desk_layout_column } }, loc="src/controls/reader_layout_node.pion@ui")
-      let half_style = fn() { if narrow { desk_layout_half.then(ui::style(w=.Fixed(half()))) } else { desk_layout_block } }
+      let half_style = fn() { if narrow { desk_layout_half } else { desk_layout_block } }
       pair.box(fn(k) {
         style_node(k, half_style, in_row=narrow, loc="src/controls/reader_layout_node.pion@ui")
+        if narrow {
+          k.grow(.Is(1.0), loc="src/controls/reader_layout_node.pion@ui").basis(.Is(Some(0.0)), loc="src/controls/reader_layout_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/reader_layout_node.pion@ui") |> ignore
+        }
         label(k, "web-pages.drive.reader.face")
-        k.pick(seg_item, fn(v, item_w) {
-          seg_node(v, fn() { [t("web-pages.drive.reader.serif"), t("web-pages.drive.reader.sans")] }, fn() { if style().face == "serif" { 0 } else { 1 } }, fn(i) {
-            let want = if i == 0 { "serif" } else { "sans" }
-            if want != signals::untracked(style).face {
-              set(.Face(want))
-            }
-          }, item_w=item_w, loc="src/controls/reader_layout_node.pion@ui")
-          |> ignore
-        }, loc="src/controls/reader_layout_node.pion@ui")
+        seg_node(k, fn() { [t("web-pages.drive.reader.serif"), t("web-pages.drive.reader.sans")] }, fn() { if style().face == "serif" { 0 } else { 1 } }, fn(i) {
+          let want = if i == 0 { "serif" } else { "sans" }
+          if want != signals::untracked(style).face {
+            set(.Face(want))
+          }
+        }, item_w=desk_seg_item, loc="src/controls/reader_layout_node.pion@ui")
+        |> ignore
       }, loc="src/controls/reader_layout_node.pion@ui")
       |> ignore
       pair.box(fn(k) {
         style_node(k, half_style, in_row=narrow, loc="src/controls/reader_layout_node.pion@ui")
+        if narrow {
+          k.grow(.Is(1.0), loc="src/controls/reader_layout_node.pion@ui").basis(.Is(Some(0.0)), loc="src/controls/reader_layout_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/reader_layout_node.pion@ui") |> ignore
+        }
         label(k, "web-pages.drive.reader.indentLabel")
-        k.pick(seg_item, fn(v, item_w) {
-          seg_node(v, fn() { [t("web-pages.drive.reader.indent"), t("web-pages.drive.reader.flush")] }, fn() { if style().indent { 0 } else { 1 } }, fn(i) {
-            if (i == 0) != signals::untracked(style).indent {
-              set(.Indent(i == 0))
-            }
-          }, item_w=item_w, loc="src/controls/reader_layout_node.pion@ui")
-          |> ignore
-        }, loc="src/controls/reader_layout_node.pion@ui")
+        seg_node(k, fn() { [t("web-pages.drive.reader.indent"), t("web-pages.drive.reader.flush")] }, fn() { if style().indent { 0 } else { 1 } }, fn(i) {
+          if (i == 0) != signals::untracked(style).indent {
+            set(.Indent(i == 0))
+          }
+        }, item_w=desk_seg_item, loc="src/controls/reader_layout_node.pion@ui")
+        |> ignore
       }, loc="src/controls/reader_layout_node.pion@ui")
       |> ignore
     }, loc="src/controls/reader_layout_node.pion@ui")
@@ -279,15 +268,16 @@ fn layout_body(col : view::View, narrow : Bool, p : () -> ReaderPaper, loc~ : St
 
 ///|
 /// One paper in `row`, drawn in itself (desk_swatch's): 文 on its ground, ringed in the accent when it is the one (`on`),
-/// its name under it, `w()` wide; `press` as it is pressed.
+/// its name under it, sharing `row` equally; `press` as it is pressed.
 
-fn layout_swatch(row : view::View, key : String, on : () -> Bool, p : () -> ReaderPaper, w : () -> Double, press : () -> Unit, loc~ : String = "") -> Unit {
+fn layout_swatch(row : view::View, key : String, on : () -> Bool, p : () -> ReaderPaper, press : () -> Unit, loc~ : String = "") -> Unit {
   // (each as it is by day, whatever the app's theme)
   let paper = paper_by_key(key)
   let glyph = fn() { t("web-pages.drive.reader.paperGlyph") }
   let name = fn() { t("web-pages.drive.reader.paper." + key) }
   headless::button(made_for=loc, row, fn() { glyph() + " " + name() }, fn(_) { press() }, fn(s, _) {
-    style_node(s, fn() { desk_swatch_box.then(ui::style(w=.Fixed(w()))) }, in_row=true, loc="src/controls/reader_layout_node.pion@ui")
+    style_node(s, fn() { desk_swatch_box }, in_row=true, loc="src/controls/reader_layout_node.pion@ui")
+    s.grow(.Is(1.0), loc="src/controls/reader_layout_node.pion@ui").basis(.Is(Some(0.0)), loc="src/controls/reader_layout_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/reader_layout_node.pion@ui") |> ignore
     s.box(fn(g) {
       // (its ring desk_swatch_on's B2 in the accent where it is on, desk_swatch_off's B1 in the page's ink, faint)
       style_node(g, fn() {
