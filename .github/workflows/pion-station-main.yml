@@ -481,37 +481,30 @@ jobs:
               pion/station-host/tests/e2e/fault-replica-retire.test.ts pion/station-host/tests/e2e/hub-fanout-sleep.test.ts
               pion/station-host/tests/e2e/drive-transfers-stations.test.ts pion/station-host/tests/e2e/rescue.test.ts
           - shard: moves-0
-            pass: 20
+            pass: 25
             files: >-
               pion/station-host/tests/e2e/whole-move.test.ts pion/station-host/tests/e2e/connect-peer-rpcs.test.ts
               pion/station-host/tests/e2e/connects-routes.test.ts pion/station-host/tests/e2e/connects-relay.test.ts
               pion/station-host/tests/e2e/comma-relay.test.ts pion/station-host/tests/e2e/connect-directory.test.ts
               pion/station-host/tests/e2e/connect-peer-platform.test.ts
+              pion/station-host/tests/e2e/copies-handoff.test.ts pion/station-host/tests/e2e/member-parity-final.test.ts
           - shard: moves-1
             pass: 13
             files: >-
               pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts pion/station-host/tests/e2e/fault-move-and-connects.test.ts
               pion/station-host/tests/e2e/group-worker.test.ts pion/station-host/tests/e2e/fault-replica-retire-move.test.ts
-          - shard: copies
-            pass: 5
-            files: pion/station-host/tests/e2e/copies-handoff.test.ts pion/station-host/tests/e2e/member-parity-final.test.ts
-          # Black-box HTTP shards: sorted lexicographically (C order), split by idx % 3.
+          # Black-box HTTP shards: sorted lexicographically (C order), split by idx % 2.
           # Recompute suites/pass by counting top-level test() per file or running all shards locally.
           - shard: blackbox-0
             mode: blackbox
-            blackbox_shard: "0/3"
-            suites: 42
-            pass: 61
+            blackbox_shard: "0/2"
+            suites: 63
+            pass: 79
           - shard: blackbox-1
             mode: blackbox
-            blackbox_shard: "1/3"
-            suites: 42
-            pass: 48
-          - shard: blackbox-2
-            mode: blackbox
-            blackbox_shard: "2/3"
-            suites: 41
-            pass: 52
+            blackbox_shard: "1/2"
+            suites: 62
+            pass: 82
     name: station-host-e2e (${{ matrix.shard }})
     steps:
       - name: Record job start time
