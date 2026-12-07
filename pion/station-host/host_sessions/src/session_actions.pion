@@ -95,6 +95,13 @@ fn stop_session_at(
     Ok(None) => return Err((404, "unknown session " + key))
     Err(e) => return Err((500, e.message))
   }
+  if stop_suspended_auth_turn(db, owner, key, now_ms) {
+    let _ = stop_waiting_session(db, owner, key)
+    let _ = match drop_pending(db, key, now_ms) { Ok(b) => b; Err(e) => return Err((500, e.message)) }
+    let _ = owner.failed_input.remove(key)
+    post_notice()?
+    return Ok(())
+  }
   match owner.active.get(key) {
     Some(run) => {
       let _ = stop_waiting_session(db, owner, key)
@@ -193,14 +200,14 @@ fn session_here(db : sql_db::Db, key : String) -> Bool {
 // The session's process ended if it is idle (hub.ts `evict`, the actor's `evict` not forced): a turn under way goes on,
 // and the next message starts it again.
 fn evict_idle(owner : TurnOwner, key : String) -> Unit {
-  if owner.active.contains(key) { return }
+  if owner.active.contains(key) || has_auth_recheck_waiter(owner, key) { return }
   owner.notices.clear(key)
   match owner.warm.get(key) { Some(r) if r.idle_at >= 0L => host_runtime::cancel(r.stop); _ => () }
 }
 
 // End only an idle warm runner without dropping pending notices (e.g. when a profile's transport setting toggles).
 fn evict_idle_runner(owner : TurnOwner, key : String) -> Unit {
-  if owner.active.contains(key) { return }
+  if owner.active.contains(key) || has_auth_recheck_waiter(owner, key) { return }
   match owner.warm.get(key) { Some(r) if r.idle_at >= 0L => host_runtime::cancel(r.stop); _ => () }
 }
 
@@ -219,7 +226,7 @@ pub fn ask_evict_all_idle(box : host_runtime::Mailbox[Request]) -> Int {
 fn cancel_retry(w : World, db : sql_db::Db, owner : TurnOwner, key : String, body : String) -> Result[Unit,(Int,String)] {
   let (thread,seq) = match notice_of(body) { Some(n) => n; None => return Err((400,"invalid retry notice")) }
   if !session_here(db,key) { return Err((404,"unknown session " + key)) }
-  if owner.active.contains(key) { return Ok(()) }
+  if owner.active.contains(key) || has_auth_recheck_waiter(owner, key) { return Ok(()) }
   let last = match db.first("SELECT outcome,detail,declared,about_thread,about_n FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",[base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     Ok(None) => return Ok(())
@@ -256,7 +263,7 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     Ok(None) => return Err((404,"unknown session " + key))
     Err(err) => return Err((500,err.message))
   }
-  if owner.active.contains(key) || owner.rooms.held(key) || has_pending_delivery(db,key) { return Ok(()) }
+  if owner.active.contains(key) || has_auth_recheck_waiter(owner, key) || owner.rooms.held(key) || has_pending_delivery(db,key) { return Ok(()) }
   let last = match db.first("SELECT outcome,detail,about_thread,about_n FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",[k]) {
     Ok(Some(r)) => r
     Ok(None) => return Ok(())
@@ -425,7 +432,7 @@ fn resume_interrupted(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, 
   let mut n = 0
   for key in keys {
     let _ = owner.interrupted.remove(key)
-    if owner.active.contains(key) || owner.rooms.held(key) { continue }
+    if owner.active.contains(key) || owner.rooms.held(key) || has_auth_recheck_waiter(owner, key) { continue }
     let srow = match db.first("SELECT * FROM sessions WHERE key=?1",[base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => continue }
     let thread = match db.first("SELECT thread FROM turns WHERE session_key=?1 AND thread IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1",[base_codec::json_str(key)]) {
       Ok(Some(r)) => int_column(r,"thread")

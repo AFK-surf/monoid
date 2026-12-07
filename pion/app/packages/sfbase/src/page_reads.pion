@@ -250,7 +250,7 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
     // core's waited for)
     .Projects => reads_of([("projects", ({ let pairs : Array[(String, codec::Json)] = [("scope", of)]; collections::ordered_map_from_array(pairs) }))])
     .Project(name) => reads_of([("project", ({ let pairs : Array[(String, codec::Json)] = [("scope", of), ("name", codec::Json::String(name))]; collections::ordered_map_from_array(pairs) }))])
-    .Appearance | .Experimental | .Security | .BarSettings | .KeptFiles | .KeptChat(_, _) | .About | .Shortcuts | settings::Route::Network | .LocalStation | .Permissions => reads_of([])
+    .Appearance | .General | .Experimental | .Security | .BarSettings | .KeptFiles | .KeptChat(_, _) | .About | .Shortcuts | settings::Route::Network | .LocalStation | .Permissions => reads_of([])
   }
 }
 

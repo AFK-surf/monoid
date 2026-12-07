@@ -75,12 +75,15 @@ fn PluginCallJob::run(self : PluginCallJob, w : World, stop : host_runtime::Canc
       None => Err(proto::policy_err("secret_unavailable", "this station keeps no vault"))
     }
   }
+  // (no wake, no call: a socket the stop could not end would hold the pool past the station's stop)
   let wake = host_runtime::subscribe(stop)
-  let env = host_plugins::CallEnv::{ secret, net: host_plugins::system_net(wake), stop, now_ms: clock_now_ms(w) }
-  let a = self.tools.call(ws, policy, self.name, args, env)
-  if wake >= 0 {
-    host_runtime::unsubscribe(w, stop, wake)
+  let net = match host_plugins::system_net(wake) {
+    Ok(net) => net
+    Err(why) => return self.answer(text_result("the plugin's tool did not run: " + why + "; ask again shortly", true))
   }
+  let env = host_plugins::CallEnv::{ secret, net, stop, now_ms: clock_now_ms(w), clock: host_plugins::wall_clock }
+  let a = self.tools.call(ws, policy, self.name, args, env)
+  host_runtime::unsubscribe(w, stop, wake)
   self.answer(text_result(a.text, a.is_error))
 }
 

@@ -259,6 +259,7 @@ test("plan.sh triggers station on pion-reader and station-pion production inputs
     ["pion/station-host/host_main/src/main.pion", true],
     ["pion/station-host/host_native/native/net.h", true],
     ["pion/rules/packages/lock/src/lock.pion", true],
+    ["pion/sched/packages/sched_core/src/decide.pion", true],
     ["client/i18n/catalog/zh/station.json", true],
     ["client/i18n/brand.ts", true],
     ["pion/station/packages/readops_chats/src/readops_chats_test.pion", false],
@@ -279,6 +280,8 @@ test("plan.sh triggers station on pion-reader and station-pion production inputs
     ["pion/rules/packages/lock/src/lock_test.pion", false],
     ["pion/rules/packages/AGENTS.md", false],
     ["pion/rules/packages/README.md", false],
+    ["pion/sched/packages/sched_core/sched_test.pion", false],
+    ["pion/sched/packages/sched_cli/src/main.pion", false],
   ];
   const script = `PLAN_SOURCE=1; . scripts/plan.sh; range=
 while IFS= read -r changed; do decide; echo "$changed $station"; done`;
@@ -1132,7 +1135,7 @@ test("main-natives-linux.yml plan partitions every --linux and --mac part withou
   assert.equal(empty.missing_mac_list, "");
   assert.equal(empty.missing_mac_station_pion_list, "");
 
-  // Active same-SHA pipeline plan skips duplicate publishing on push.
+  // Active same-SHA pipeline plan skips duplicate publishing on push and schedule.
   const skipped = runPlan(
     "shell-station:linux-x64\nshell-apple:darwin-arm64\n",
     "push",
@@ -1141,6 +1144,50 @@ test("main-natives-linux.yml plan partitions every --linux and --mac part withou
   assert.equal(skipped.matrix, '{"include":[]}');
   assert.equal(skipped.readers_matrix, '{"include":[]}');
   assert.equal(skipped.missing_mac_list, "");
+
+  const skippedSchedule = runPlan(
+    "station-pion:linux-x64\nstation-pion:darwin-arm64\n",
+    "schedule",
+    'case "$*" in *pipeline.yml/runs*) echo "999 in_progress " ;; */jobs*) echo "completed success" ;; esac',
+  );
+  assert.equal(skippedSchedule.matrix, '{"include":[]}');
+  assert.equal(skippedSchedule.readers_matrix, '{"include":[]}');
+  assert.equal(skippedSchedule.missing_mac_station_pion_list, "");
+
+  // Completed pipeline run (even success) or queued pipeline run does NOT block schedule sweep.
+  const publishedAfterCompleted = runPlan(
+    "station-pion:linux-x64\nstation-pion:darwin-arm64\n",
+    "schedule",
+    'case "$*" in *pipeline.yml/runs*) echo "999 completed success" ;; */jobs*) exit 1 ;; esac',
+  );
+  assert.equal(JSON.parse(publishedAfterCompleted.readers_matrix!).include.length, 1);
+  assert.equal(publishedAfterCompleted.missing_mac_station_pion_list, "station-pion:darwin-arm64");
+
+  const publishedWhenQueued = runPlan(
+    "station-pion:linux-x64\n",
+    "schedule",
+    'case "$*" in *main-natives-linux.yml/runs*) echo "1" ;; *pipeline.yml/runs*) echo "999 queued " ;; */jobs*) echo "queued " ;; esac',
+  );
+  assert.equal(JSON.parse(publishedWhenQueued.readers_matrix!).include.length, 1);
+
+  // Schedule stops retrying once the same SHA already has >= 2 failed schedule runs (protects shared Mac runner).
+  const cappedSchedule = runPlan(
+    "station-pion:darwin-arm64\n",
+    "schedule",
+    'case "$*" in *main-natives-linux.yml/runs*) echo "2" ;; *) exit 1 ;; esac',
+  );
+  assert.equal(cappedSchedule.matrix, '{"include":[]}');
+  assert.equal(cappedSchedule.readers_matrix, '{"include":[]}');
+  assert.equal(cappedSchedule.missing_mac_station_pion_list, "");
+  assert.match(yml, /schedule:\n\s+- cron: "\*\/15 \* \* \* \*"/);
+});
+
+test("pion-tui.yml and pion-wasm-vm.yml do not double-trigger internal PRs on both push ** and pull_request", () => {
+  for (const wf of ["pion-tui.yml", "pion-wasm-vm.yml"]) {
+    const yml = readFileSync(join(root, ".github/workflows", wf), "utf8");
+    assert.match(yml, /on:\n\s+push:\n\s+branches: \[main\]/, `${wf} should scope push to main when pull_request is present`);
+    assert.match(yml, /\n  pull_request:\n/, `${wf} keeps pull_request coverage`);
+  }
 });
 
 test("pipeline.yml plan splits linux-x64+wasm32 from cross targets and scopes branch natives to consumers", { skip: process.platform === "win32" }, () => {

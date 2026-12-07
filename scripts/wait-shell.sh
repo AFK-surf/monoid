@@ -209,7 +209,7 @@ while :; do
   if [ "$GITHUB_REF" = refs/heads/main ]; then
     if [ -z "$mn_run" ] || [ "$mn_status" != completed ]; then
       rc=0
-      mn_info="$(api "actions/workflows/main-natives-linux.yml/runs?head_sha=$GITHUB_SHA&per_page=1" \
+      mn_info="$(api "actions/workflows/main-natives-linux.yml/runs?head_sha=$GITHUB_SHA&event=push&per_page=1" \
         '.workflow_runs[0] | "\(.id // "") \(.status // "") \(.conclusion // "")"' 2>/dev/null)" || rc=$?
       [ "$rc" -eq 124 ] && break
       read -r m_id m_st m_con <<< "${mn_info:-}"

@@ -186,6 +186,8 @@ enum Job {
   CcSend(CcSendJob)
   FeishuQuotedFetch(FeishuQuotedFetchJob)
   LocalFeishuWorking(LocalFeishuWorkingJob)
+  // A chat the scheduling policy let no account of this station run, said in its thread (connect_account_sched.pion).
+  ConnectRefused(ConnectRefusedJob)
 }
 
 // A member's drive request (members.pion `drive_route`), answered with the headers the drive gives.
@@ -420,7 +422,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(SiteSigninLookup(job)) => job.run(w)
           Some(BrowserCall(job)) => job.run()
           Some(BrowserScreenAsked(job)) => job.run()
-          Some(SchedEvaluate(job)) => job.run()
+          Some(SchedEvaluate(job)) => job.run(w)
           Some(ConnectsAsked(job)) => job.run(w)
           Some(ProjectRenameAsked(job)) => job.run(w)
           Some(PeerRename(job)) => job.run(w)
@@ -456,6 +458,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(CcSend(job)) => job.run(w)
           Some(FeishuQuotedFetch(job)) => job.run(w)
           Some(LocalFeishuWorking(job)) => job.run(w)
+          Some(ConnectRefused(job)) => job.run(w)
         }
         let _ = held.fetch_add(-1)
       }
@@ -563,6 +566,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     CcSend(_) => ()
     FeishuQuotedFetch(_) => ()
     LocalFeishuWorking(_) => ()
+    ConnectRefused(_) => ()
   }
 }
 

@@ -17,6 +17,10 @@
 // bootstrap's, an outsider's) is refused here too. `plugin.registry.get` and `plugin.blob.get` answer with bytes, so
 // they go by iroh even where the hub carries the rest (`station_mesh::HUB_STREAM_ONLY_METHODS`). Nothing of this
 // reaches the cloud.
+//
+// Members' requests (`GET /plugins`, `POST /plugins/install`, `POST /plugins/clear-quarantine`) and this station's
+// traps go into the box as `Local`s and are taken by the syncing thread holding the workspace (`install.pion`), so
+// the directory keeps its one writer; an install committed there is offered on to the workspace's stations.
 
 import "base_codec"
 import "host_mesh"
@@ -171,7 +175,7 @@ fn failed(w : World, box : SyncBox, ws : String, peer : String, why : String) ->
 fn run_sync(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncBox, stop : host_runtime::CancelToken) -> Unit {
   let cache = BlobCache::new()
   while !host_runtime::cancelled(stop) {
-    // (off the mesh nothing is due: waited for until the plane tells the rosters changed, never spun)
+    // (off the mesh nothing but a `Local` is due: waited for until the plane tells the rosters changed, never spun)
     if !box.wait(box.wait_ms(plane.on_mesh(), host_shim::wall_ms())) {
       break
     }
@@ -185,10 +189,8 @@ fn run_sync(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncB
         None => break
       }
     }
-    if !plane.on_mesh() {
-      continue
-    }
-    if box.take_rosters() {
+    let on_mesh = plane.on_mesh()
+    if on_mesh && box.take_rosters() {
       // (the rosters read after the word was taken, never a look from before it)
       let store = store_of(w, data)
       let wss : Array[String] = []
@@ -198,7 +200,7 @@ fn run_sync(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncB
       box.mark_dirty(wss)
     }
     while !host_runtime::cancelled(stop) {
-      match box.claim(host_shim::wall_ms()) {
+      match box.claim_on(host_shim::wall_ms(), on_mesh) {
         None => break
         Some(job) => {
           box.nudge()
@@ -219,12 +221,18 @@ fn run_job(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncBo
   }
   if !is_full_here(store, ws) {
     // (a workspace this station left: nothing of it is due again)
+    for l in job.locals {
+      refuse_local(l, 403, "this station is not a full station of the workspace")
+    }
     box.forget_workspace(ws)
     return
   }
   match job.offer {
     Some(p) => take_offer(w, data, plane, store, cache, box, ws, p)
     None => ()
+  }
+  for l in job.locals {
+    take_local(w, data, plane, store, cache, box, ws, l)
   }
   let peers : Array[String] = []
   if job.all {

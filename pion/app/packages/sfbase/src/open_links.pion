@@ -578,3 +578,19 @@ pub fn open_link(href : String) -> Unit {
     Option::None => elsewhere()
   }
 }
+
+///|
+/// A link opened explicitly in the app's own browser (for example from a link menu while the device's default is the
+/// system browser): still routes still.fail's own links and keeps all scheme and account sign-out guards.
+pub fn open_link_in_app(href : String) -> Unit {
+  if web_scheme_refused(href) {
+    toast_later(sf::t("web-pages.webPage.refused"))
+    return
+  }
+  let tap = web_tap_now()
+  let elsewhere = fn() { open_web_link(href, tap, in_app=true) }
+  match link_src.v {
+    Some(src) => open_link_in(src, href, or_else=elsewhere)
+    Option::None => elsewhere()
+  }
+}

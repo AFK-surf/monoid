@@ -49,11 +49,14 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     }
     None => None
   }
-  let profile = match select_profile(w,db,owner,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true) { Ok(p) => p; Err(e) => return reply(400,e) }
+  let profile = match select_profile(w,db,owner,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=false) {
+    Ok(p) => p
+    Err(_) => match select_profile(w,db,owner,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true) { Ok(p) => p; Err(e) => return reply(400,e) }
+  }
   let model = match req.model { Some(m) => base_codec::json_str(m); None => match profile.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() } }
   let effort = match req.effort { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
   let opened = db.tx(fn(t : sql_db::Db) -> Result[(String,Int64),sql_db::SqlError] {
-    let pair = new_chat(w,t,owner.data,req.title.unwrap_or(""),base_codec::json_str(creator),base_codec::json_str(mode),base_codec::json_str(profile.id),model,effort,match ws { Some(v) => base_codec::json_str(v); None => base_codec::json_null() },clock_now_ms(w),fixed_id=fixed_id)?
+    let pair = new_chat(w,t,owner.data,req.title.unwrap_or(""),base_codec::json_str(creator),base_codec::json_str(mode),base_codec::json_str(profile.id),model,effort,match ws { Some(v) => base_codec::json_str(v); None => base_codec::json_null() },owner.wall_ms(w),fixed_id=fixed_id)?
     if wanted.length()>0 {
       let ids : Array[base_codec::Json] = []
       for id in wanted { ids.push(base_codec::json_str(id)) }

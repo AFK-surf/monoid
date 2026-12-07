@@ -113,7 +113,7 @@ fn call(t : PluginTools, p : reg::SafeModePolicy, name : String, args : String, 
       Err(e) => Err(e)
     }
   }
-  t.call(WS, p, name, args, CallEnv::{ secret, net, stop: host_runtime::CancelToken::new(), now_ms: now })
+  t.call(WS, p, name, args, CallEnv::{ secret, net, stop: host_runtime::CancelToken::new(), now_ms: now, clock: fn() { now } })
 }
 
 fn tools_here(tag : String, keep : (String) -> Bool) -> (String, PluginTools) {
@@ -156,7 +156,8 @@ test "tools: listed by their names, called over HTTPS with the host's secret, ea
   fake.serve = fn(_r) { "HTTP/1.1 201 Created\r\ncontent-length: 2\r\n\r\n{}" }
   let c = call(tools, locked(), tool_name("monoid.example.tool-linear", "linear_comment"), "{\"id\":\"ENG-1\",\"body\":\"Done\"}", vault(secrets), fake.net(), 3000L)
   ck(!c.is_error && c.text.contains("ENG-1") && fake.sent[2].starts_with("POST /v1/issues/ENG-1/comments "), "commented: " + c.text)
-  ck(call(tools, reg::SafeModePolicy::Locked([]), get, "{\"id\":\"ENG-1\"}", vault(secrets), fake.net(), 4000L).is_error, "no owner key in force: nothing runs")
+  let unowned = call(tools, reg::SafeModePolicy::Locked([]), get, "{\"id\":\"ENG-1\"}", vault(secrets), fake.net(), 4000L)
+  ck(unowned.is_error && unowned.text.contains("needs an owner's approval again") && fake.dials.length() == 3, "no owner key in force: nothing runs, and why: " + unowned.text)
   // (a new version granting one tool alone: what is listed and called is that checked entry's)
   install_tools(data, linear_manifest().replace("\"version\": \"0.1.0\"", "\"version\": \"0.2.0\""), linear_wasm(), fn(k) { k != "tool:linear_get_issue" })
   ck(names(tools.list(WS, locked(), fn(_n) { false })) == [tool_name("monoid.example.tool-linear", "linear_comment")], "the new version's tools alone")
@@ -278,16 +279,16 @@ test "tools: a used lease, the station stopping, a broken or coded answer, and n
   }
   let f0 = FakeNet::new()
   let stop = host_runtime::CancelToken::new()
-  let a0 = tools.call(WS, locked(), get, "{\"id\":\"ENG-9\"}", CallEnv::{ secret: ending, net: f0.net(), stop, now_ms: 1L })
+  let a0 = tools.call(WS, locked(), get, "{\"id\":\"ENG-9\"}", CallEnv::{ secret: ending, net: f0.net(), stop, now_ms: 1L, clock: fn() { 1L } })
   ck(a0.is_error && a0.text.contains("secret_unavailable") && f0.dials.length() == 1 && f0.sent.length() == 0 && f0.closes.length() == 1, "ended while connecting: " + a0.text)
   let f9 = FakeNet::new()
   f9.serve = fn(_r) { "HTTP/1.1 302 Found\r\nlocation: /v1/issues/ENG-9x\r\ncontent-length: 0\r\n\r\n" }
   checks.push(true)
-  let a9 = tools.call(WS, locked(), get, "{\"id\":\"ENG-9\"}", CallEnv::{ secret: ending, net: f9.net(), stop: host_runtime::CancelToken::new(), now_ms: 1L })
+  let a9 = tools.call(WS, locked(), get, "{\"id\":\"ENG-9\"}", CallEnv::{ secret: ending, net: f9.net(), stop: host_runtime::CancelToken::new(), now_ms: 1L, clock: fn() { 1L } })
   ck(a9.is_error && a9.text.contains("secret_unavailable") && f9.sent.length() == 1 && f9.closes.length() == 2 && asked.length() == 2, "no next hop on an ended lease: " + a9.text)
   host_runtime::cancel(stop)
   let f1 = FakeNet::new()
-  let a1 = tools.call(WS, locked(), get, "{\"id\":\"ENG-9\"}", CallEnv::{ secret: ending, net: f1.net(), stop, now_ms: 1L })
+  let a1 = tools.call(WS, locked(), get, "{\"id\":\"ENG-9\"}", CallEnv::{ secret: ending, net: f1.net(), stop, now_ms: 1L, clock: fn() { 1L } })
   ck(a1.is_error && a1.text.contains("stopped") && f1.dials.length() == 0, "the station stopping: " + a1.text)
   let f2 = FakeNet::new()
   f2.broken = true
@@ -351,4 +352,82 @@ test "tools: an answer past 256 KiB is cut at a character's start" {
   let b = a.text.to_bytes()
   ck(b.length() < 300000 && a.text.contains("[cut at 262144 bytes]"), "cut")
   ck(proto::is_valid_utf8(a.text), "still UTF-8")
+}
+
+fn kv_wasm() -> Bytes {
+  first_file(["host_plugins/testdata/kv_counter.wasm", "testdata/kv_counter.wasm"])
+}
+
+fn kv_manifest() -> String {
+  first_file(["../plugin_sdk/examples/kv_counter/manifest.json", "plugin_sdk/examples/kv_counter/manifest.json"]).to_string()
+}
+
+fn tallied(t : PluginTools) -> String {
+  t.tally.registry.load().to_string() + " " + t.tally.heads.load().to_string() + " " + t.tally.modules.load().to_string()
+}
+
+test "tools: the committed kv_counter module is the build its manifest names" {
+  ck(kv_manifest().contains("\"sha256\": \"" + crypto::sha256_hex(kv_wasm()) + "\""), "testdata/kv_counter.wasm is stale: copy the example's build")
+}
+
+test "tools: listing reads the registry once and no module; a call reads the registry once and its own module" {
+  let (data, tools) = tools_here("tools-reckon", fn(_k) { true })
+  install_tools(data, kv_manifest(), kv_wasm(), fn(_k) { true })
+  let listed = tools.list(WS, locked(), fn(_n) { false })
+  ck(listed.length() == 6, "two plugins' six tools listed")
+  ck(tallied(tools) == "1 1 0", "one registry read, one head check, no module: " + tallied(tools))
+  let get = tool_name("monoid.example.kv-counter", "kv_get")
+  let a = call(tools, locked(), get, "{\"key\":\"n\"}", vault(Map::new()), FakeNet::new().net(), 1L)
+  ck(!a.is_error && tallied(tools) == "2 2 1", "a call: one more registry read and its module alone: " + tallied(tools) + " " + a.text)
+  // (no module is read to list: with every module gone the tools are still listed, and a call is refused)
+  for e in must(load_registry(data, WS), "registry").entries {
+    let _ = station_sys::unlink(blob_path(data, WS, e.wasm_sha256))
+  }
+  ck(tools.list(WS, locked(), fn(_n) { false }).length() == 6 && tallied(tools) == "3 3 1", "listed without a module: " + tallied(tools))
+  let gone = call(tools, locked(), get, "{\"key\":\"n\"}", vault(Map::new()), FakeNet::new().net(), 2L)
+  ck(gone.is_error && gone.text == "the plugin monoid.example.kv-counter cannot run here: monoid.example.kv-counter: its module is not on this station" && tallied(tools) == "4 4 2", "the call reads it and says why: " + gone.text)
+  // (a head no owner key takes lists nothing, and reads no module)
+  ck(tools.list(WS, reg::SafeModePolicy::Locked([]), fn(_n) { false }).length() == 0 && tallied(tools) == "5 5 2", "no head: nothing")
+  remove_tree(data)
+}
+
+test "kv: a real module gets, puts, deletes and bumps through tools/call, held to its quota, its memory let go of" {
+  let data = temp_data("kv-e2e")
+  install_tools(data, kv_manifest(), kv_wasm(), fn(_k) { true })
+  let tools = PluginTools::new(data, SyncBox::new())
+  let kv = fn(tool : String, args : String) -> ToolAnswer {
+    call(tools, locked(), tool_name("monoid.example.kv-counter", tool), args, vault(Map::new()), FakeNet::new().net(), 1L)
+  }
+  let said = fn(a : ToolAnswer) { (if a.is_error { "error " } else { "" }) + a.text }
+  ck(said(kv("kv_get", "{\"key\":\"n\"}")) == "{\"value\":null}", "absent")
+  ck(said(kv("kv_put", "{\"key\":\"n\",\"value\":\"41\"}")) == "{\"ok\":true}", "put")
+  let file = data + "/workspaces/" + WS + "/plugin-kv/" + reg::sha256_text("monoid.example.kv-counter") + ".json"
+  ck(station_sys::read_file_strict(file) is Ok(_), "kept in the plugin's own file")
+  ck(said(kv("kv_get", "{\"key\":\"n\"}")) == "{\"value\":\"41\"}", "read back")
+  ck(said(kv("kv_bump", "{\"key\":\"n\"}")) == "{\"count\":\"42\"}", "bumped over two steps")
+  ck(said(kv("kv_del", "{\"key\":\"n\"}")) == "{\"ok\":true}" && said(kv("kv_get", "{\"key\":\"n\"}")) == "{\"value\":null}", "deleted")
+  ck(said(kv("kv_put", "{\"key\":\"a\",\"value\":\"0123456789012345678901234567890123456789\"}")) == "{\"ok\":true}", "41 of 64 bytes")
+  let over = kv("kv_put", "{\"key\":\"b\",\"value\":\"01234567890123456789012345\"}")
+  ck(over.is_error && over.text.starts_with("kv_quota: "), "past the quota: " + said(over))
+  ck(said(kv("kv_get", "{\"key\":\"b\"}")) == "{\"value\":null}", "nothing of it kept")
+  // (the instance a call ran in holds no memory once it ended)
+  let env = CallEnv::{ secret: fn(_p, _k, _h) { Err(proto::policy_err("secret_unset", "")) }, net: FakeNet::new().net(), stop: host_runtime::CancelToken::new(), now_ms: 1L, clock: fn() { 1L } }
+  let (ran, mem, left) = run_held(tools, tool_name("monoid.example.kv-counter", "kv_bump"), "{\"key\":\"c\"}", env)
+  ck(ran is Ran::Answered(proto::InvokeResult::Done(_)) && mem.length() > 0 && left == 0L, "memory 0 after the call")
+  remove_tree(data)
+}
+
+test "kv: a workspace that is not an id names no store" {
+  let data = temp_data("kv-ws")
+  let m = match proto::parse_manifest(kv_manifest()) {
+    Ok(m) => m
+    Err(_) => panic("manifest")
+  }
+  let lock : Mutex[Map[String, Int]] = Mutex::new(Map::new())
+  for ws in ["../ws_disk", "ws_disk/../../x", "", "ws disk"] {
+    ck(kv_effect(lock, data, ws, m, proto::Effect::KvPut(1L, "a", "b")) is proto::AsyncResult::Failed(_, "kv_unavailable", _), "refused: " + ws)
+    ck(kv_effect(lock, data, ws, m, proto::Effect::KvGet(2L, "a")) is proto::AsyncResult::Failed(_, "kv_unavailable", _), "nothing read: " + ws)
+  }
+  ck(station_sys::read_dir(data + "/workspaces") is None, "nothing written anywhere")
+  remove_tree(data)
 }

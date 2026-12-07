@@ -176,6 +176,10 @@
         {
           "file": "pion/station-host/host_sessions/src/pending_policy_parity_test.pion",
           "test": "parity(pending-existence): 2000 pending messages stops after 1 row, never reads body columns, and merges multi-session pending order"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave3-pending-existence): deliveries_pending/letter_deliveries_pending index plans, keyset skip over 2000 rows, and 200-idle restart takeUp"
         }
       ],
       "bugs_fixed": [

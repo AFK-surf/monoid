@@ -7,8 +7,8 @@
 // Every file is written whole (tmp + rename, 0600) and no larger than it may be read back. Nothing read here is
 // trusted for having been written here: the registry is parsed strictly (its workspace must be the directory's), a
 // module is served only while it still hashes to its name (`BlobCache`), and a module is handed to be loaded only
-// through `load_plugin`, which runs `plugin_registry::verify_install` on the bytes it just read. A workspace id and
-// a hash are checked before either names a path.
+// through `load_entry` (`load_plugin`: from a reckoning of its own), which runs `plugin_registry::verify_install`
+// on the bytes it just read. A workspace id and a hash are checked before either names a path.
 
 import "crypto"
 import "plugin_proto"
@@ -276,62 +276,111 @@ pub fn BlobCache::source(self : BlobCache, data : String, ws : String) -> reg::B
   }
 }
 
-/// The one way to a module to load: the registry and this station's state read now, its head one the policy takes
-/// (a registry whose head no current owner signed, or a file changed on disk, runs nothing), the entry enabled for the
-/// workspace, not quarantined here, approved as the lock says now, and `verify_install` passed on exactly the bytes
-/// read. A byte changed on disk is refused here.
-pub fn load_plugin(data : String, ws : String, id : String, policy : reg::SafeModePolicy) -> Result[(reg::InstalledPlugin, Bytes), String] {
-  let r = load_registry(data, ws)?
-  match reg::verify_registry(r, policy) {
+/// What one reckoning read, counted where a `PluginTools` asks (the registry, its head checked, the modules read).
+pub struct DiskTally {
+  registry : AtomicInt
+  heads : AtomicInt
+  modules : AtomicInt
+}
+
+pub fn DiskTally::new() -> DiskTally {
+  DiskTally::{ registry: AtomicInt::new(0), heads: AtomicInt::new(0), modules: AtomicInt::new(0) }
+}
+
+fn count(tally : Option[DiskTally], pick : (DiskTally) -> AtomicInt) -> Unit {
+  match tally {
+    Some(t) => {
+      let _ = pick(t).fetch_add(1)
+    }
+    None => ()
+  }
+}
+
+/// A workspace's plugins as this station takes them now, read once: the registry and this station's state, and
+/// whether its head is one the policy takes (a registry whose head no current owner signed, or a file changed on
+/// disk, runs nothing). Each entry is then judged from it (`Reckoning::usable`) without reading any module, and a
+/// module is read only to be loaded (`load_entry`).
+pub struct Reckoning {
+  pub ws : String
+  pub registry : reg::PluginRegistry
+  pub local : reg::LocalState
+  pub head_ok : Result[Unit, String]
+  policy : reg::SafeModePolicy
+  tally : Option[DiskTally]
+}
+
+pub fn reckon(data : String, ws : String, policy : reg::SafeModePolicy, tally : Option[DiskTally] = None) -> Result[Reckoning, String] {
+  count(tally, fn(t) { t.registry })
+  let registry = load_registry(data, ws)?
+  let local = load_local(data, ws)?
+  count(tally, fn(t) { t.heads })
+  Ok(Reckoning::{ ws, registry, local, head_ok: reg::verify_registry(registry, policy), policy, tally })
+}
+
+/// Entry `id` if it may run here: the head taken, enabled for the workspace, not quarantined here, approved as the lock
+/// says now (its module unread).
+pub fn Reckoning::usable(self : Reckoning, id : String) -> Result[reg::InstalledPlugin, String] {
+  match self.head_ok {
     Ok(_) => ()
     Err(why) => return Err(id + " needs an owner's approval again: " + why)
   }
-  let e = match reg::find_entry(r, id) {
+  let e = match reg::find_entry(self.registry, id) {
     Some(e) => e
     None => return Err("no plugin " + id + " is installed")
   }
   if !e.enabled {
     return Err(id + " is disabled for the workspace")
   }
-  match reg::quarantine_of(load_local(data, ws)?, id) {
+  match reg::quarantine_of(self.local, id) {
     Some(q) => return Err(id + " is quarantined on this station: " + q.reason)
     None => ()
   }
-  match reg::entry_state(ws, e, policy) {
-    reg::EntryState::Ready => ()
-    reg::EntryState::NeedsReapproval(why) => return Err(id + " needs an owner's approval again: " + why)
-    reg::EntryState::Invalid(why) => return Err(why)
+  match reg::entry_state(self.ws, e, self.policy) {
+    reg::EntryState::Ready => Ok(e)
+    reg::EntryState::NeedsReapproval(why) => Err(id + " needs an owner's approval again: " + why)
+    reg::EntryState::Invalid(why) => Err(why)
   }
-  let bytes = match read_blob_raw(data, ws, e.wasm_sha256) {
+}
+
+/// The one way to a module to load: entry `id` usable in the reckoning, and `verify_install` passed on exactly the
+/// bytes read now. A byte changed on disk is refused here.
+pub fn load_entry(data : String, rk : Reckoning, id : String) -> Result[(reg::InstalledPlugin, Bytes), String] {
+  let e = rk.usable(id)?
+  count(rk.tally, fn(t) { t.modules })
+  let bytes = match read_blob_raw(data, rk.ws, e.wasm_sha256) {
     Some(b) => b
     None => return Err(id + ": its module is not on this station")
   }
-  let _ = reg::verify_install(ws, e, bytes, policy)?
+  let _ = reg::verify_install(rk.ws, e, bytes, rk.policy)?
   Ok((e, bytes))
+}
+
+/// `load_entry` from a reckoning of its own.
+pub fn load_plugin(data : String, ws : String, id : String, policy : reg::SafeModePolicy) -> Result[(reg::InstalledPlugin, Bytes), String] {
+  load_entry(data, reckon(data, ws, policy)?, id)
 }
 
 /// Each installed plugin's state here, for people and agents to see: `ready`, `disabled`, `quarantined`,
 /// `needs_reapproval` (every one of them where the registry's head is not one the policy takes) or `invalid`, with
 /// why.
 pub fn plugin_states(data : String, ws : String, policy : reg::SafeModePolicy) -> Result[Array[(String, String, String)], String] {
-  let r = load_registry(data, ws)?
-  let local = load_local(data, ws)?
+  let rk = reckon(data, ws, policy)?
   let out : Array[(String, String, String)] = []
-  match reg::verify_registry(r, policy) {
+  match rk.head_ok {
     Ok(_) => ()
     Err(why) => {
-      for e in r.entries {
+      for e in rk.registry.entries {
         out.push((e.id, "needs_reapproval", why))
       }
       return Ok(out)
     }
   }
-  for e in r.entries {
+  for e in rk.registry.entries {
     let state = match reg::entry_state(ws, e, policy) {
       reg::EntryState::Invalid(why) => ("invalid", why)
       reg::EntryState::NeedsReapproval(why) => ("needs_reapproval", why)
       reg::EntryState::Ready =>
-      match reg::quarantine_of(local, e.id) {
+      match reg::quarantine_of(rk.local, e.id) {
         Some(q) => ("quarantined", q.reason)
         None => if e.enabled { ("ready", "") } else { ("disabled", "") }
       }

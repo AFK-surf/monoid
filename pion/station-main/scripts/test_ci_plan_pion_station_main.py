@@ -91,6 +91,8 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         for path in [
             "pion/plugin_registry/packages/plugin_registry/src/sync.pion",
             "pion/plugin_sdk/packages/plugin_proto/src/manifest.pion",
+            "pion/sched/packages/sched_plugin/src/runtime.pion",
+            "pion/wasm_vm/packages/wasm_vm/src/exec.pion",
         ]:
             res = planner.plan_paths([path])
             self.assertFalse(res["main_unit"], path)
@@ -225,6 +227,19 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         for k in planner.ALL_WORK_KEYS:
             self.assertTrue(res[k], k)
         self.assertFalse(res["c_shims"])
+
+    def test_sched_core_runs_what_links_it(self) -> None:
+        # The station host links pion/sched's sched_core: a change to it runs the host's checks as one to a package
+        # of its own does, its tests alone only this workspace's unit job; the CLI beside it is not the station's.
+        res = planner.plan_paths(["pion/sched/packages/sched_core/src/decide.pion"])
+        for k in planner.ALL_WORK_KEYS:
+            self.assertTrue(res[k], k)
+        res = planner.plan_paths(["pion/sched/packages/sched_core/sched_test.pion"])
+        self.assertTrue(res["main_unit"])
+        self.assertFalse(res["host_unit"])
+        self.assertFalse(res["host_e2e"])
+        res = planner.plan_paths(["pion/sched/packages/sched_cli/src/main.pion"])
+        self.assertFalse(any(res.values()))
 
     def test_guards_only_files_enable_zero_heavy_jobs(self) -> None:
         # launcher-and-guards runs independently in ~18s using prebuilt launcher.

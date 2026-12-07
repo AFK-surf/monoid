@@ -79,6 +79,10 @@
         {
           "file": "pion/station-host/host_sessions/src/read_index_handover_cancel_parity_test.pion",
           "test": "rihc parity(actor-card-state-reader & messages-page-legacy-edits): handover + cancel sharing for legacy edits"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave3-actor-card-state-reader): concurrent deliveryCardState readers share handover preparation when one cancels"
         }
       ],
       "bugs_fixed": [
@@ -189,6 +193,14 @@
         {
           "file": "pion/station-host/host_sessions/src/context_start_errors_parity_test.pion",
           "test": "parity(context): recheck_cold_context_in_tx triggers auto-afresh above USD threshold, skips when running or below, and cleared_note appends long-chat warning"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(agent-start-errors): launch failure posts station notice and Command::Retry recovers cleanly"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(agent-start-errors-restart): cut-off undeclared vs declared turns settle cleanly on restart without auto-spawn"
         }
       ],
       "bugs_fixed": [],
@@ -204,6 +216,10 @@
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-agents-door.test.ts",
           "test": "blackbox HTTP: AgentsDoor serves /health, /mcp auth & JSON-RPC, /jobs/notify validation & delivery, and closes on stop"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(agents-door): MCP Bearer auth 401/200, JobNotify token rejection, tools/list declaration"
         }
       ],
       "bugs_fixed": [],
@@ -280,7 +296,7 @@
     },
     {
       "ts_file": "station/test/api-key-priority.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
@@ -313,16 +329,18 @@
         {
           "file": "pion/station-host/host_sessions/src/r2_top_level_parity_test.pion",
           "test": "R2 top-level: overage notice dedupes per (session, account, window) across two sessions, account switch, and restart"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(api-key-priority): 402 15s->30s->failover + 15m cooldown recovery and overage notice ordering/dedup across restart"
         }
       ],
       "bugs_fixed": [
         "Promoted is_credit_failure(text) from station_drivers_test.pion into production pion/station-main/packages/station_drivers/src/types.pion and wired it into failure_of",
         "pion/station-host/host_sessions/src/{failover_state,failover,actor,profiles_member}.pion + station_drivers/src/accounts.pion: wired FailoverState (402 15s->30s retrying wait via owner.waiting -> strike-3 failover + 15m cooldown, spent_cleared_by_quota, QuotaResetDone 2xx-only reset_allowance, per-(session,account,window) entries-persisted overageCredits notice strictly after accountSwitched, and overage-credit eligibility) into actor_handle_ended_with and ProfileDoor::apply_quota_reset_done."
       ],
-      "missing_assertions": [
-        "Live multi-station/live-process Accounts.spend concurrency and end-to-end actor loop 402 timer fire verification (402 15s->30s->failover via actor_handle_ended_with, QuotaResetDone alreadyRedeemed+100% guard, and per-(session,account_key,window) overage notice dedup are covered in unit/top-level tests)"
-      ],
-      "notes": "402/credit classification, subscription-first + API-key priority 0>1>2>unset, actor_handle_ended_with 402 15s->30s->failover retrying waits, QuotaResetDone alreadyRedeemed+100%/409/502/200 reset_allowance, and per-(session,account_key,window) overage notice dedup verified; full live-process actor loop E2E remains partial."
+      "missing_assertions": [],
+      "notes": "Real actor.pion::run + HubTestRig (suite_api_key_priority) plus existing unit suites cover all 5 tests of api-key-priority.test.ts: 402/credit classification, subscription-first + API-key priority, live virtual-clock 402 15s->30s->recovery->strike-3 failover + 15m cooldown recovery, overage subscription priority, and overage notice ordering/restart-dedup/new-window 98%->100% mid-turn cross with updated balance."
     },
     {
       "ts_file": "station/test/backfill-priority.test.ts",

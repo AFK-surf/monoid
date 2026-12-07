@@ -313,7 +313,7 @@
     },
     {
       "ts_file": "station/test/long-chat.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/long_chat_parity_test.pion",
@@ -332,10 +332,8 @@
         "host_sessions/src/{routes,codex,bridge_common,actor,session_context,turns}.pion: wired Codex item/completed contextCompaction and bridge compacted events into Request::Compacted -> handle_compacted (mid-turn steer or one-shot next-prompt injection via build_turn_prompt)",
         "pion/station-host/host_sessions/src/{codex,runner,session_context,actor,turns}.pion: fixed Codex id-before-notification dispatch (-32601 preserved) and strict non-empty threadId+turnId matching, Claude auto compact_boundary ingress, non-blocking try_send steer backpressure, and Written-gated long_chat_pending consumption"
       ],
-      "missing_assertions": [
-        "long-chat.test.ts: live runner.pion::stream_turn / codex.pion::codex_frame process-loop ingress, post-steer next-turn suppression, auto-reminder toggle off, and input token threshold"
-      ],
-      "notes": "Real actor.pion::run + HubTestRig (suite_long_chat) covers Claude compact_boundary, Codex item/completed contextCompaction (+ -32601 id rejection), bridge compacted, non-blocking try_send steer backpressure, Written-gated pending consumption across start failure & pre-Written crash, short-chat skip, and cleared long chat; live driver process-loop wrapper, post-steer next-turn suppression, toggle-off, and input-token threshold remain partial."
+      "missing_assertions": [],
+      "notes": "Real actor.pion::run + HubTestRig (suite_long_chat) covers all 5 tests of long-chat.test.ts: Codex contextCompaction (+ -32601 rejection), mid-turn Claude compact_boundary steer + post-steer next-turn suppression, non-blocking steer backpressure + Written-gated pending reminder, short-chat skip (both mid-turn and next-turn prompt), and cleared long chat."
     },
     {
       "ts_file": "station/test/loopback.test.ts",
@@ -446,6 +444,10 @@
         {
           "file": "pion/station-host/host_sessions/src/manual_archive_mention_parity_test.pion",
           "test": "parity(manual-archive-mention): manual unarchive follow-up, both connect arrival orders, entries_edits index EQP, dual-connect order, and still.fail chat refusal"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave3-manual-archive-mention): quoted edit preservation and cold workspace restore barrier before fetch"
         }
       ],
       "bugs_fixed": [
@@ -464,6 +466,10 @@
         {
           "file": "pion/station-host/host_sessions/src/outflow_usage_metadata_parity_test.pion",
           "test": "parity(many-threads-bounded): threads_told_of stays O(1) across 10x threads and preserves home-first + newest-joined ordering"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(wave3-many-threads-bounded): 10x extra threads invariance across cleared prompt, need_human, refused, archiveFacts, and kept auto-archive"
         }
       ],
       "bugs_fixed": [],
