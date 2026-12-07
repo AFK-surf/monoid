@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { keyPart, sandboxName } from "../src/agents/sandbox-name.ts";
-import { disableSandboxIndex, enableSandboxIndex, readRunnerNameSessions, readRunnerTakeUpSessions, readSandboxSessions, SANDBOX_SESSION, sandboxIndexEnabled, sandboxIndexReady, sandboxIndexState, sandboxIndexStep, sandboxSessions } from "./reference/backfill/sandbox-index.ts";
+import { disableSandboxIndex, enableSandboxIndex, readRunnerNameSessions, readRunnerTakeUpSessions, SANDBOX_SESSION, sandboxIndexEnabled, sandboxIndexReady, sandboxIndexState, sandboxIndexStep, sandboxSessions } from "./reference/backfill/sandbox-index.ts";
 
 const schema = `CREATE TABLE sessions (key TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, last_active_at INTEGER NOT NULL)`;
 const add = `INSERT INTO sessions (key, token, last_active_at) VALUES (?, ?, ?)`;
@@ -235,7 +235,7 @@ test("the readiness check and sandbox ownership use one snapshot", () => {
     const observed = new Proxy(db, { get(target, property) {
       if (property === "prepare") return (sql: string) => {
         const stmt = target.prepare(sql);
-        if (!sql.startsWith("SELECT 1 FROM sandbox_name_meta")) return stmt;
+        if (!sql.includes("FROM sandbox_name_meta")) return stmt;
         return new Proxy(stmt, { get(statement, part) {
           if (part === "get") return (...args: Parameters<typeof stmt.get>) => {
             const result = statement.get(...args);
@@ -277,7 +277,7 @@ test("sandbox index reads never scan sqlite_master when sandbox_name_meta is mis
     assert.equal(sandboxIndexEnabled(tracked), false);
     assert.equal(sandboxIndexReady(tracked), false);
     assert.equal(sandboxIndexState(tracked), null);
-    assert.equal(readSandboxSessions(tracked, [name("s")]), null);
+    assert.equal(sandboxSessions(tracked, [name("s")]), null);
     assert.deepEqual(readRunnerNameSessions(tracked, [{ id: "r1", part: "s" }]), { sessions: null, dirty: false });
     assert.deepEqual(readRunnerTakeUpSessions(tracked, ["s"]), { sessions: null, dirty: false });
     assert.equal(preparedSql.some((s) => s.includes("sqlite_master")), false, `unexpected sqlite_master query: ${preparedSql.join(" | ")}`);
@@ -290,7 +290,7 @@ test("sandbox index reads never scan sqlite_master when sandbox_name_meta is mis
     assert.equal(sandboxIndexEnabled(tracked), true);
     assert.equal(sandboxIndexReady(tracked), true);
     assert.deepEqual(sandboxIndexState(tracked), { enabled: true, ready: true });
-    assert.deepEqual(readSandboxSessions(tracked, [name("s")]), new Map([[name("s"), "s"]]));
+    assert.deepEqual(sandboxSessions(tracked, [name("s")]), new Map([[name("s"), "s"]]));
     assert.deepEqual(readRunnerNameSessions(tracked, [{ id: "r1", part: "s" }]), { sessions: new Map([["r1", "s"]]), dirty: false });
     assert.equal(preparedSql.some((s) => s.includes("sqlite_master")), false, `unexpected sqlite_master query: ${preparedSql.join(" | ")}`);
 

@@ -163,7 +163,6 @@ export function installWinJobCommand(binDir: string, source?: string): boolean {
 export class RunnerCopies {
   private copies = new Map<string, string>();
   private inflight = new Map<string, Promise<string>>();
-  private partSeq = 0;
   private dir: string;
   constructor(dir: string) {
     this.dir = dir;
@@ -184,10 +183,6 @@ export class RunnerCopies {
     return work;
   }
 
-  private nextPartTag(): string {
-    return `${process.pid}${++this.partSeq}`;
-  }
-
   private async copyUncachedSoon(source: string): Promise<string> {
     try {
       const dll = join(dirname(source), RUNNER_DLL);
@@ -196,7 +191,7 @@ export class RunnerCopies {
       const copy = join(this.dir, `stillfail-runner-${hash}.exe`);
       if (!(await fileExists(copy))) {
         await mkdir(this.dir, { recursive: true });
-        const part = `${copy}.${this.nextPartTag()}.part`;
+        const part = `${copy}.${process.pid}.part`;
         await copyFile(source, part);
         try {
           await rename(part, copy);
@@ -218,7 +213,7 @@ export class RunnerCopies {
     const home = join(this.dir, `stillfail-runner-${hash}`);
     const copy = join(home, "stillfail-runner.exe");
     if (!(await fileExists(copy))) {
-      const part = `${home}.${this.nextPartTag()}.part`;
+      const part = `${home}.${process.pid}.part`;
       await rm(part, { recursive: true, force: true });
       await mkdir(part, { recursive: true });
       await Promise.all([

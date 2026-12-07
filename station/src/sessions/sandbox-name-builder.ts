@@ -1,7 +1,7 @@
 import { MbBackfill } from "../read/mb-reader.ts";
 import { log } from "../ops/log.ts";
 import { releaseStoppedBackfill } from "../store/backfill.ts";
-import { readRunnerNameSessions, readRunnerTakeUpSessions, readSandboxSessions, sandboxIndexEnabled, sandboxIndexState } from "../store/sandbox-index.ts";
+import { readRunnerNameSessions, readRunnerTakeUpSessions, sandboxIndexEnabled, sandboxIndexState, sandboxSessions } from "../store/sandbox-index.ts";
 import type { SessionRow, Store } from "../store/store.ts";
 
 /// Prepare the session-name lookup only when an idle sandbox or a runner needs it. Old sessions and old writers'
@@ -34,7 +34,7 @@ export class SandboxNameBuilder {
     await Promise.resolve();
     try {
       while (!this.stopped && this.enabled()) {
-        const sessions = readSandboxSessions(this.store.db, names);
+        const sessions = sandboxSessions(this.store.db, names);
         if (sessions !== null) return sessions;
         const preparing = this.prepare();
         // The old station may take a long time to leave. The caller can keep the existing immediate sweep meanwhile;
