@@ -8,8 +8,9 @@
 //     language is first said: sfbase's and settings' `lazy_words_table`). Each key's words are what
 //     client/i18n/catalog/<lang> says (a count's: its `other`, then its `one`). A word is added by adding its key to
 //     `words_keys` (this writes its words in the five), and changed in the catalog alone. A key of the catalog that the
-//     app's or pion/ui's sources name as a string and neither package's `words_keys` has fails it (the app would show
-//     the key itself); a key put together as it runs is not seen here.
+//     app's or pion/ui's sources name as a string and the tables it is looked up in lack fails it (the app would show
+//     the key itself): `sf::t` looks in both packages' tables, settings' own `tr` and `fill` in settings' alone. A key
+//     put together as it runs is not seen here.
 //   - the web's own files a page of the app's carries (packages/sfbase/src/00_init_order.pion, each as `#|` lines):
 //     viz_css web/src/viz/viz.css, viz_bridge web/src/viz/bridge.js, viz_components web/src/viz/components.js,
 //     page_js pion/app/assets/preview/page.js, viz_icons design/icons/*.svg (each one's inside by its name, as JSON).
@@ -121,7 +122,8 @@ const lines = (rel) => {
   return files.get(rel);
 };
 
-const carried = new Set();
+// (each package's keys, once its words_keys is read: none of the sources' checked while one is not)
+const tableKeys = new Map();
 for (const pkg of PACKAGES) {
   const rel = `${pkg}/src/00_init_order.pion`;
   const ls = lines(rel);
@@ -134,8 +136,8 @@ for (const pkg of PACKAGES) {
   for (const k of keys) {
     if (k === "" || /[\u{1e}\u{1f}]/u.test(k) || seen.has(k)) fatal.push(`${rel}: words_keys says ${JSON.stringify(k)} (each key once, not empty)`);
     seen.add(k);
-    carried.add(k);
   }
+  tableKeys.set(pkg, seen);
   for (const [ident, dir] of LANGS) {
     const [at, have] = stringAt(ls, `${ident}_packed`);
     if (at < 0) { fatal.push(`${rel}: no ${ident}_packed`); continue; }
@@ -161,24 +163,78 @@ for (const pkg of PACKAGES) {
   }
 }
 
-// the sources' strings that are a catalog's key, each in the tables (sf::t looks in sfbase's, then settings')
-if (carried.size) {
-  const named = new Map();
+// A Pion source's strings that could be a key, each [text, line, the innermost call it is in an argument of that looks
+// words up, or ""]: `"…"` (in another's `\{…}` too) and a `#|` line alone; nothing in a comment.
+function strings(src) {
+  const out = [];
+  // (the open brackets: a call's name for its `(`, `\{` where a string's expression ends at its `}`)
+  const open = [];
+  const called = () => open.findLast((o) => /^(sf::t(_around)?|tr|fill)$/.test(o)) ?? "";
+  const lineAt = (i) => { let n = 1; for (let k = src.indexOf("\n"); k >= 0 && k < i; k = src.indexOf("\n", k + 1)) n++; return n; };
+  const say = (text, i) => { if (/^[\w.-]+$/.test(text)) out.push([text, lineAt(i), called()]); };
+  let i = 0;
+  // (from inside a string at `i`, begun there or gone on after an expression in it; `from` -1 in the second)
+  const string = (from) => {
+    for (; i < src.length; i++) {
+      if (src[i] === "\\") {
+        if (src[i + 1] === "{") { open.push("\\{"); i += 2; return; }
+        i++;
+      } else if (src[i] === '"') {
+        if (from >= 0) say(src.slice(from, i), from);
+        i++;
+        return;
+      } else if (src[i] === "\n") return;
+    }
+  };
+  while (i < src.length) {
+    const c = src[i];
+    if (c === "/" && src[i + 1] === "/") i = (src.indexOf("\n", i) + 1 || src.length + 1) - 1;
+    else if (c === "#" && src[i + 1] === "|") {
+      const from = i;
+      const ls = [];
+      for (let m; (m = /^[ \t]*#\|(.*)(\n|$)/.exec(src.slice(i, (src.indexOf("\n", i) + 1) || src.length))); ) {
+        ls.push(m[1]);
+        i += m[0].length;
+        if (i >= src.length) break;
+      }
+      if (ls.length === 1) say(ls[0], from);
+    } else if (c === "'") {
+      const m = /^'(\\u\{[0-9a-fA-F]+\}|\\.|[^\\'\n]{1,2})'/.exec(src.slice(i, i + 14));
+      i += m ? m[0].length : 1;
+    } else if (c === '"') string(++i);
+    else {
+      if (c === "(") open.push(/[\w:]*$/.exec(src.slice(Math.max(0, i - 60), i))[0]);
+      else if (c === "[" || c === "{") open.push(c);
+      else if (c === ")" || c === "]" || c === "}") {
+        if (open.pop() === "\\{") { i++; string(-1); continue; }
+      }
+      i++;
+    }
+  }
+  return out;
+}
+
+if (tableKeys.size === PACKAGES.length) {
+  const named = new Set();
+  const [sfbase, settings] = PACKAGES.map((pkg) => tableKeys.get(pkg));
   for (const packages of ["pion/app/packages", "pion/ui/packages"]) {
     for (const pkg of fs.readdirSync(path.join(ROOT, packages)).sort()) {
       const src = `${packages}/${pkg}/src`;
       if (!fs.existsSync(path.join(ROOT, src))) continue;
       for (const f of fs.readdirSync(path.join(ROOT, src)).filter((n) => n.endsWith(".pion") && !n.endsWith("_test.pion")).sort()) {
-        fs.readFileSync(path.join(ROOT, src, f), "utf8").split("\n").forEach((l, i) => {
-          if (/^\s*(\/\/|#\|)/.test(l)) return;
-          for (const [, k] of l.matchAll(/"([\w.-]+)"/g)) {
-            if (!carried.has(k) && !named.has(k) && LANGS.some(([, dir]) => cats.get(dir).has(k))) named.set(k, `${src}/${f}:${i + 1}`);
-          }
-        });
+        for (const [k, line, call] of strings(fs.readFileSync(path.join(ROOT, src, f), "utf8"))) {
+          if (!LANGS.some(([, dir]) => cats.get(dir).has(k))) continue;
+          // (settings' own words, but what it says by sf::t)
+          const own = src === "pion/app/packages/settings/src" && !call.startsWith("sf::");
+          if (settings.has(k) || (!own && sfbase.has(k))) continue;
+          const table = `packages/${own ? "settings" : "sfbase"}/src/00_init_order.pion`;
+          if (named.has(`${table} ${k}`)) continue;
+          named.add(`${table} ${k}`);
+          fatal.push(`${src}/${f}:${line} says ${k}, which ${own ? "settings' words_keys lacks" : "no words_keys has"}: add it to ${table}'s`);
+        }
       }
     }
   }
-  for (const [k, at] of named) fatal.push(`${at} says ${k}, which no words_keys has: add it to packages/sfbase/src/00_init_order.pion's`);
 }
 
 {
