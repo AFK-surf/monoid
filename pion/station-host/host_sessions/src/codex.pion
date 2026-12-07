@@ -75,14 +75,14 @@ fn codex_prompt(w : World, child : proc::Child, state : CodexState, turn : Threa
   Ok(())
 }
 
-fn codex_finish(state : CodexState, turn : ThreadTurn, why : Option[String]) -> Unit {
+fn codex_finish(state : CodexState, turn : ThreadTurn, why : Option[String], fail_kind : TurnFailKind = TurnFailKind::Other) -> Unit {
   let input = turn.request.input
   for id in state.pending.keys() {
     match state.pending[id] { Open(t) | Release(t) | Started(t) => if t.request.input.turn == input.turn { let _ = state.pending.remove(id) }; Renew => () }
   }
   let _ = state.turns.remove(input.key)
   input.inbox.stop()
-  let _ = input.report(Request::Ended(input.key,input.turn,why))
+  let _ = input.report(Request::Ended(input.key,input.turn,why,fail_kind))
 }
 
 fn codex_turn_completed(state : CodexState, params : base_codec::Json) -> Unit {
@@ -104,7 +104,8 @@ fn codex_turn_completed(state : CodexState, params : base_codec::Json) -> Unit {
       let why = if reason == "model_unsupported" {
         if message.trim() != "" { "model_unsupported: " + message.trim() } else { reason }
       } else if bare { "{\"detail\":\"Bad Request\"}" } else { "Codex turn failed" }
-      codex_finish(state,turn,Some(why))
+      let kind = if reason == "model" && !bare { TurnFailKind::Model } else { TurnFailKind::Other }
+      codex_finish(state,turn,Some(why),fail_kind=kind)
     }
     break
   }
@@ -114,25 +115,68 @@ fn codex_is_compaction_item(method : String, params : base_codec::Json) -> Bool 
   method == "item/completed" && field(prop(params, "item"), "type") == "contextCompaction"
 }
 
+fn codex_handle_notification_for_turn(
+  method : String,
+  params : base_codec::Json,
+  key : String,
+  turn : String,
+  thread_id : String,
+  turn_id : String,
+  sessions : host_runtime::Mailbox[Request],
+) -> Bool {
+  if codex_is_compaction_item(method, params) {
+    let tid = field(params, "threadId")
+    let p_turn_id = field(params, "turnId")
+    if tid != "" && thread_id != "" && thread_id == tid && p_turn_id != "" && turn_id != "" && turn_id == p_turn_id {
+      if sessions.send(Request::Compacted(key, turn)) { wake() }
+      return true
+    }
+  }
+  false
+}
+
 fn codex_handle_notification(state : CodexState, frame : base_codec::Json) -> Bool {
+  if !(prop(frame, "id") is Null) {
+    return false
+  }
   let method = field(frame, "method")
   if method == "turn/completed" {
     codex_turn_completed(state, prop(frame, "params"))
     return true
   }
-  if codex_is_compaction_item(method, prop(frame, "params")) {
-    let tid = field(prop(frame, "params"), "threadId")
-    let turn_id = field(prop(frame, "params"), "turnId")
+  let params = prop(frame, "params")
+  if codex_is_compaction_item(method, params) {
     for key in state.turns.keys() {
       let turn = state.turns[key]
-      if (tid == "" || turn.thread_id == tid) && (turn_id == "" || turn.turn_id == "" || turn.turn_id == turn_id) {
-        if state.sessions.send(Request::Compacted(turn.request.input.key, turn.request.input.turn)) { wake() }
-        break
+      if codex_handle_notification_for_turn(method, params, turn.request.input.key, turn.request.input.turn, turn.thread_id, turn.turn_id, state.sessions) {
+        return true
       }
     }
-    return true
+    return false
   }
   false
+}
+
+fn codex_dispatch_single_frame_for_turn(
+  frame : base_codec::Json,
+  key : String,
+  turn : String,
+  thread_id : String,
+  turn_id : String,
+  sessions : host_runtime::Mailbox[Request],
+) -> Result[Option[String], String] {
+  let method = field(frame, "method")
+  let id_val = prop(frame, "id")
+  let has_id = !(id_val is Null)
+  if !has_id {
+    let _ = codex_handle_notification_for_turn(method, prop(frame, "params"), key, turn, thread_id, turn_id, sessions)
+    return Ok(None)
+  }
+  if method != "" {
+    let failure = RpcFailure::{ jsonrpc: "2.0", id: id_val, error: RpcError::{ code: -32601, message: "unsupported app-server request" } }
+    return Ok(Some(failure.to_json()))
+  }
+  Ok(None)
 }
 
 fn codex_frame(w : World, child : proc::Child, state : CodexState, frame : base_codec::Json) -> Result[Unit,String] {
@@ -140,13 +184,16 @@ fn codex_frame(w : World, child : proc::Child, state : CodexState, frame : base_
     return Ok(())
   }
   let method = field(frame,"method")
-  let id = match prop(frame,"id") { Num(n,_) => n.to_int(); _ => return Ok(()) }
+  let id_val = prop(frame,"id")
+  if id_val is Null { return Ok(()) }
+  let id = match id_val { Num(n,_) => n.to_int(); _ => -1 }
   if method != "" {
     // The station advertises only its MCP server. Unsupported app-server
     // requests must be answered, including requests from a detached thread.
-    let failure = RpcFailure::{jsonrpc:"2.0",id:prop(frame,"id"),error:RpcError::{code:-32601,message:"unsupported app-server request"}}
+    let failure = RpcFailure::{jsonrpc:"2.0",id:id_val,error:RpcError::{code:-32601,message:"unsupported app-server request"}}
     return write_line(w,child,failure.to_json()+"\n")
   }
+  if id < 0 { return Ok(()) }
   if id == 1 && !state.ready {
     if !matches_null(prop(frame,"error")) { return Err("Codex initialization failed") }
     state.ready = true
@@ -270,7 +317,7 @@ fn codex_actor(w : World, account : AccountRunner, spec : station_drivers::Drive
   while true { match account.renew.try_recv() { Ok(Some(_)) => { if state.sessions.send(Request::Renewed(state.profile,"Codex app-server stopped")) { wake() } }; _ => break } }
   for key in state.turns.keys() { match state.turns.get(key) { Some(t) => codex_finish(state,t,Some("Codex app-server stopped")); None => () } }
   while true {
-    match account.box.receive() { Some(t) => { let _ = t.input.report(Request::Ended(t.input.key,t.input.turn,Some("Codex app-server stopped"))) }; None => break }
+    match account.box.receive() { Some(t) => { let _ = t.input.report(Request::Ended(t.input.key,t.input.turn,Some("Codex app-server stopped"),TurnFailKind::Other)) }; None => break }
   }
   result
 }
@@ -284,7 +331,7 @@ fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec :
   spawn(s,fn() -> Unit {
     let state = CodexState::{profile:profile,sessions:sessions,pending:Map::new(),turns:Map::new(),loaded:Map::new(),refused:Map::new(),next_id:2,ready:false}
     let result = codex_actor(w,account,move spec,state,request)
-    if result.is_err() && !state.ready { let _ = sessions.send(Request::Ended(request.input.key,request.input.turn,Some("Codex initialization failed"))); wake() }
+    if result.is_err() && !state.ready { let _ = sessions.send(Request::Ended(request.input.key,request.input.turn,Some("Codex initialization failed"),TurnFailKind::Other)); wake() }
     if sessions.send(Request::AccountClosed(profile)) { wake() }
   })
   Ok(())
