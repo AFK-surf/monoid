@@ -117,6 +117,12 @@ export type MeshWireEnv = {
   lockWaiting?: (workspace: string, station: string) => CoreError | null;
 };
 
+/// Whether a request is a transfer that keeps its station active while in flight (`MeshWire.isActive`): a bulk read asked
+/// in the foreground (a download), or a write with a body (an upload's part). An event stream is neither.
+export function transfer(bulk: boolean, noHedge: boolean, write: boolean, body: Uint8Array): boolean {
+  return (bulk && !noHedge) || (write && body.length > 0);
+}
+
 /// Each request goes on the link to its station's address (`Mesh.link`): its workspace's.
 export class MeshWire implements StationWire {
   readonly #env: MeshWireEnv;
@@ -124,14 +130,16 @@ export class MeshWire implements StationWire {
   readonly #idempotent = new Set<string>();
   /// By station address: until when a recent foreground request keeps the station active.
   readonly #activeUntil = new Map<string, number>();
-  /// By station address: open interactive duplex sockets (screen, terminal, farview, socket).
+  /// By station address: open interactive duplex sockets (screen, terminal, farview, socket) and transfers in flight (a
+  /// foreground bulk read or a write with a body, until its reply is read: `transfer`).
   readonly #liveSockets = new Map<string, number>();
 
   constructor(env: MeshWireEnv) {
     this.#env = env;
   }
 
-  /// Whether `addr` has an open interactive socket or handled a foreground request within `IDLE_GRACE_MS`.
+  /// Whether `addr` has an open interactive socket or transfer in flight, or handled a foreground request within
+  /// `IDLE_GRACE_MS`.
   isActive(addr: string, now: number): boolean {
     return (this.#liveSockets.get(addr) ?? 0) > 0 || (this.#activeUntil.get(addr) ?? -Infinity) > now;
   }
@@ -187,6 +195,8 @@ export class MeshWire implements StationWire {
       const noHedge = head.headers.some(([k]) => k.toLowerCase() === NO_HEDGE);
       const write = !["GET", "HEAD"].includes(head.method.toUpperCase()) && !onlyReads(head);
       if (!noHedge || write) self.#noteActive(key, mesh);
+      // (a transfer outlasting the grace, its window hidden meanwhile, keeps its station active until its reply is read)
+      if (transfer(bulk, noHedge, write, body)) yield* self.#holdSocket(key, mesh);
       // (why the Hub handed it here, said on the dial's span: `stillfail.hub_fallback_code`)
       const fallback = head.headers.find(([k]) => k.toLowerCase() === HUB_FALLBACK_CODE)?.[1];
       const said = fallback !== undefined ? { hub_fallback_code: fallback } : undefined;
@@ -662,10 +672,16 @@ function takes(inner: Inner): Pick<MeshEnv, "takes" | "incoming"> {
 }
 
 /// Whether `addr` has no visible UI focus, no active station-scoped topic subscription, and no recent foreground wire traffic.
+/// With every window of every UI hidden (`Attend.shownNow`, not merely out of focus), what the hidden pages still hold
+/// subscribed keeps nothing active: only the wire does (a foreground request within `IDLE_GRACE_MS`, a stream both ways
+/// or a transfer in flight: `MeshWire.isActive`), and the mesh's own leases (`Mesh.busy`, which an on-demand link's
+/// release waits on). A UI that never said where it is counts as looking, as before.
 export function isStationIdle(inner: Inner, addr: string, wireActive?: (addr: string) => boolean, onDemand = false): boolean {
   if (wireActive?.(addr)) return false;
   if (onDemand) return true;
-  if (inner.attention?.attend.focusedStations().has(addr)) return false;
+  const attend = inner.attention?.attend;
+  if (attend?.focusedStations().has(addr)) return false;
+  if (attend?.shownNow?.() === false) return true;
   if (typeof inner.store?.liveTopics === "function") {
     for (const t of inner.store.liveTopics()) {
       if (t.station === addr && ACTIVE_STATION_TOPICS.has(t.topic) && inner.store.inUse(t)) return false;

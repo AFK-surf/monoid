@@ -46,3 +46,34 @@ test "station activity: a file's part kept up in the background says so to the w
   }
   sa_must(said(sx.reads[0]) && !said(sx.reads[1]), "only the one kept up in the background")
 }
+
+test "station activity: a transfer in flight is a foreground bulk read or a write with a body, as mesh-wire.ts transfer" {
+  sa_must(request_is_transfer("GET", [("Stillfail-Bulk", "1")], 0), "a download asked in the foreground")
+  sa_must(!request_is_transfer("GET", [(BULK_HEADER, "1"), (NO_HEDGE_HEADER, "1")], 0), "a bulk read kept up in the background")
+  sa_must(request_is_transfer("POST", [], 3), "an upload's part")
+  sa_must(request_is_transfer("PUT", [(NO_HEDGE_HEADER, "1")], 3), "a write with a body all the same")
+  sa_must(!request_is_transfer("POST", [], 0), "a write with no body")
+  sa_must(!request_is_transfer("POST", [("stillfail-reads", "1")], 9), "a POST that only reads")
+  sa_must(!request_is_transfer("GET", [("accept", "text/event-stream")], 0), "an event stream")
+}
+
+test "station activity: every window hidden, what the pages hold shows no station; one in view, out of focus or another window, does" {
+  let rt = effect::Runtime::new()
+  let core = nr_core(rt)
+  let st = ch_st("st1")
+  // (a topic of it held: as a chat page's subscription would be)
+  core.set_runtime_topics(Some(fn(addr : String) -> Bool { addr == st }))
+  sa_must(core.station_shown(st), "no window said where it is: taken as looking")
+  fw_focus(core, 1, "{\"window\":0,\"visible\":true,\"focused\":true,\"workspace\":\"" + CH_WS + "\"}")
+  sa_must(core.station_shown(st), "in view and in front")
+  fw_focus(core, 2, "{\"window\":0,\"focused\":false}")
+  sa_must(core.station_shown(st), "in view, out of focus: still shown")
+  fw_focus(core, 3, "{\"window\":0,\"visible\":false}")
+  sa_must(!core.attend_shown() && !core.station_shown(st), "every window hidden: what it holds shows nothing")
+  fw_focus(core, 4, "{\"window\":1,\"visible\":true,\"workspace\":\"" + CH_WS + "\"}")
+  sa_must(core.station_shown(st), "another window in view: what the hidden one holds counts")
+  fw_focus(core, 5, "{\"window\":1,\"closed\":true}")
+  sa_must(!core.station_shown(st), "the last in view closed")
+  fw_focus(core, 6, "{\"window\":0,\"visible\":true}")
+  sa_must(core.station_shown(st), "shown again at once")
+}

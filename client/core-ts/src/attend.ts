@@ -193,7 +193,13 @@ export class Attend {
   /// be shown (a station's connection) is measured only then.
   shown(): boolean {
     this.#seen.read("focus");
-    return this.#focus.size === 0 || this.seen();
+    return this.shownNow();
+  }
+
+  /// `shown` without recording a reactive read: false only once some UI said where it is and none of its windows is in
+  /// view (hidden, not merely out of focus).
+  shownNow(): boolean {
+    return this.#focus.size === 0 || this.#windows().some((f) => f.visible);
   }
 
   /// Returns once a page is in view (at once if one is).
