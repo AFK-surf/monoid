@@ -706,12 +706,12 @@ pub fn ClientCore::fresh_link(self : ClientCore, st : String, resumed : Option[B
   if state != "online" {
     self.client_reports.fresh.opening.remove(st)
   }
-  let cloud_off = self.station_cloud_says_offline(st)
+  let cloud_off = state != "online" && self.station_cloud_says_offline(st)
   let cause : Option[String] = match ev {
     Some(e) => if e.link.lock { Some("lock") } else if cloud_off { Some("station") } else { None }
     None => if cloud_off { Some("station") } else { None }
   }
-  let presumed_off = cloud_off || (match ev { Some(e) => e.link.lock || e.link.old.is_some(); None => false })
+  let presumed_off = state != "online" && (cloud_off || (match ev { Some(e) => e.link.lock || e.link.old.is_some(); None => false }))
   let (catching, behind) = match self.history.links.get(st) {
     Some(hl) => match hl.catching {
       None => if state == "online" && self.client_reports.fresh.opening.contains(st) { ("checking", 0) } else { ("none", 0) }
