@@ -98,3 +98,84 @@ test "parity(linux-cgroup): a job killed in its scope is not run again: its exit
   jl_must(jf_read(dir + "/log") == note + "\n" && note.contains("or at all jobs' together of 3072 MiB"), "its log says why: " + jf_read(dir + "/log"))
   jf_clean(dir)
 }
+
+test "parity(linux-cgroup): a job's own exit 137 writes no memory ceiling note, and exit 3 is recorded" {
+  if station_sys::os_name() == "win32" {
+    return ()
+  }
+  let dir = jl_temp_dir("jf-own137")
+  let fence = jf_fence(dir, true)
+  let code = jf_run(dir, fence, "echo mine; exit 137", 920021L)
+  jl_must(code == 137, "job's own 137 passed on, got " + code.to_string())
+  jl_must(jf_read(dir + "/exit") == "137", "exit file is 137")
+  jl_must(jf_read(dir + "/log") == "mine\n", "no memory ceiling note on job's own 137: " + jf_read(dir + "/log"))
+  jf_clean(dir)
+
+  let dir3 = jl_temp_dir("jf-exit3")
+  let code3 = jf_run(dir3, jf_fence(dir3, true), "exit 3", 920022L)
+  jl_must(code3 == 3, "exit 3 passed on, got " + code3.to_string())
+  jl_must(jf_read(dir3 + "/exit") == "3", "exit file is 3")
+  jf_clean(dir3)
+}
+
+test "parity(linux-cgroup): fenced jobs keep their leader process group and stop whole (scoped and fallen back)" {
+  if station_sys::os_name() == "win32" {
+    return ()
+  }
+  let mut event = 920031L
+  for ok in [true, false] {
+    let dir = jl_temp_dir("jf-group")
+    let pids = dir + "/pids"
+    let fence = jf_fence(dir, ok)
+    let opts = station_sys::SpawnOptions::{
+      program: "/bin/sh",
+      args: station_jobs::lasting_job_args_under(Some(fence), "sleep 300 & echo \"$! $(ps -o pgid= -p $!)\" >'" + pids + "'; wait", dir + "/exit", dir + "/log"),
+      env: Some(["PATH=/usr/local/bin:/usr/bin:/bin"]),
+      cwd: dir,
+      new_pgid: true,
+      strip_malloc_space_efficient: false,
+      pipe_stdin: false,
+      pipe_stdout: false,
+      pipe_stderr: false,
+    }
+    let cp = match station_sys::proc_spawn(event, opts) {
+      Ok(c) => c
+      Err(e) => panic("proc_spawn group job: " + e)
+    }
+    event += 1L
+    let pgid = cp.pid
+    let deadline = host_shim::now_ms() + 10000L
+    let mut text = ""
+    while host_shim::now_ms() < deadline {
+      text = jf_read(pids)
+      if text.ends_with("\n") {
+        break
+      }
+      let _ = host_shim::wait(10L)
+    }
+    jl_must(text.ends_with("\n"), "pids file written")
+    let parts : Array[String] = []
+    for tok in text.trim().split(" ") {
+      if tok != "" {
+        parts.push(tok)
+      }
+    }
+    jl_must(parts.length() == 2, "expected sleeper pid and pgid, got: " + text)
+    let sleeper = match sql_db::parse_int64_strict(parts[0]) { Some(n) => n.to_int(); None => panic("bad sleeper pid") }
+    let group = match sql_db::parse_int64_strict(parts[1]) { Some(n) => n.to_int(); None => panic("bad pgid") }
+    jl_must(group == pgid, "sleeper pgid must equal leader pgid")
+    jl_must(!station_sys::proc_kill_is_esrch(station_sys::proc_kill(pgid, 0, true)), "leader process group alive before stop")
+    let _ = cp.kill(station_sys::SIG_KILL, true)
+    let _ = jl_wait_exit(event - 1L, host_shim::now_ms() + 5000L)
+    let _ = cp.close()
+    let stop_deadline = host_shim::now_ms() + 5000L
+    while host_shim::now_ms() < stop_deadline && !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pgid, 0, true)) {
+      let _ = host_shim::wait(10L)
+    }
+    jl_must(station_sys::proc_kill_is_esrch(station_sys::proc_kill(pgid, 0, true)), "leader process group stopped whole")
+    jl_must(station_sys::proc_kill_is_esrch(station_sys::proc_kill(sleeper, 0, false)), "sleeper process killed with group")
+    jl_must(station_sys::lstat_raw(dir + "/scoped").is_some() == ok, "systemd-run asked")
+    let _ = station_sys::unlink(pids)
+    jf_clean(dir)
+  }
+}

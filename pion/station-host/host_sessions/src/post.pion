@@ -6,7 +6,7 @@ import "station_store"
 import "station_sys"
 
 fn post_state(w : World, db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, post : Bool) -> base_codec::Json {
-  post_state_at(db, owner, key, args, post, clock_now_ms(w))
+  post_state_at(db, owner, key, args, post, owner.wall_ms(w), now_mono_ms=owner.mono_ms())
 }
 
 fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, post : Bool, now_ms : Int64, now_mono_ms : Int64 = -1L) -> base_codec::Json {
@@ -243,7 +243,7 @@ fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_c
             let is_watch = prop(args, "watch") is Bool(true)
             let raw_secs = match prop(args, "seconds") { Num(n, _) if n > 0.0 => clamp_wait_seconds(n); _ => if is_watch { WATCH_WAIT_SECONDS } else { 0L } }
             if raw_secs > 0L {
-              let eff_mono = if now_mono_ms >= 0L { now_mono_ms } else { clock_monotonic_us() / 1000L }
+              let eff_mono = if now_mono_ms >= 0L { now_mono_ms } else { owner.mono_ms() }
               arm_mid_turn_wait(owner, key, run.turn, raw_secs, eff_mono, watch=is_watch)
             }
           }

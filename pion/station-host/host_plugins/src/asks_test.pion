@@ -51,7 +51,8 @@ fn status(db : sql_db::Db, id : String) -> String {
   }
 }
 
-fn asked(text : String) -> String {
+fn asked(r : (String, OpenedAsk)) -> String {
+  let text = r.0
   match base_codec::json_parse(text) {
     Ok(j) =>
     match base_codec::json_get(j, "request") {
@@ -105,10 +106,10 @@ fn same(a : Bytes, b : Bytes) -> Bool {
   a.length() == b.length() && crypto::sha256_hex(a) == crypto::sha256_hex(b)
 }
 
-/// `cards` cards closed, each by `viewer`, and no card's entry rewritten: every one still says `pending`.
+/// `cards` cards closed, each by `viewer`, and no card's entry rewritten: none says a state (its outcome is an edit's).
 fn cards_closed(db : sql_db::Db, cards : Int, viewer : String) -> Bool {
   ask_rows(db, "SELECT COUNT(*) AS n FROM closed_cards c JOIN plugin_asks p ON p.card_thread = c.thread AND p.card_n = c.n WHERE c.viewer = '" + viewer + "'") == cards &&
-  ask_rows(db, "SELECT COUNT(*) AS n FROM entries WHERE card IS NOT NULL AND json_extract(card, '$.plugin.status') != 'pending'") == 0
+  ask_rows(db, "SELECT COUNT(*) AS n FROM entries WHERE card IS NOT NULL AND json_extract(card, '$.plugin.status') IS NOT NULL") == 0
 }
 
 fn installed[T](r : Result[AskInstalled, AskRefusal]) -> AskInstalled {
@@ -129,7 +130,7 @@ test "asks: plugin_install to the registry on disk: listed, its manifest and mod
     Ok(Some(row)) => text_of(row, "card")
     _ => panic("no card")
   }
-  ck(card.length() < 1024 && card.contains("\"request\":\"" + id + "\"") && card.contains("\"status\":\"pending\"") && !card.contains("contributes") && !card.contains("permissions"), "the card: " + card)
+  ck(card.length() < 1024 && card.contains("\"request\":\"" + id + "\"") && !card.contains("\"status\"") && !card.contains("contributes") && !card.contains("permissions"), "the card: " + card)
   let listed = base_codec::json_stringify(base_codec::json_obj(match asks_here(db, d, WS, T0 + 1000L) {
     Ok(f) => f
     Err(x) => panic(x.why)
@@ -153,7 +154,7 @@ test "asks: plugin_install to the registry on disk: listed, its manifest and mod
   // once: again, or rejected after, is 410
   ck(said_of(install_ask_here(db, d, WS, text, id, 0L, "sub_lin", open_policy(), admitted(), BlobCache::new(), T0 + 3000L)) == "410 plugin_ask_gone", "approved once")
   ck(said_of(reject_here(db, d, WS, id, "sub_lin", T0 + 3000L)) == "410 plugin_ask_gone" && status(db, id) == "approved", "no reject after")
-  ck(must(settle_ask(db, id, "rejected", "x", T0), "settle") == false && cards_closed(db, 1, "sub_lin"), "the row leaves pending once")
+  ck(must(settle_ask(db, id, "rejected", "x", T0), "settle").is_none() && cards_closed(db, 1, "sub_lin"), "the row leaves pending once")
   refused(settle_ask(db, id, "approved", "", T0), "decided by a person", "no one decides for nobody")
   db.close()
   remove_tree(d)
@@ -229,7 +230,7 @@ test "asks: a package that fails its checks, a quota that is full or a chat that
   ck(quota_refusal(7, 1, ASKS_STAGED_MOST - 100L, 100L) is None && quota_refusal(1, 0, ASKS_STAGED_MOST - 100L, 101L) is Some(why) && why.contains("32 MiB"), "the staged bytes' quota")
   // an archived chat's asks are withdrawn with their cards, and make room
   let _ = db.exec("UPDATE sessions SET archived_at = 5 WHERE key = 's1'")
-  must(withdraw_asks(db, d, "s1", T0 + 1000L), "withdraw")
+  let _ = must(withdraw_asks(db, d, "s1", T0 + 1000L), "withdraw")
   ck(status(db, ids[0]) == "withdrawn" && status(db, ids[1]) == "withdrawn" && status(db, ids[2]) == "pending" && !staged(d, ids[0]) && !staged(d, ids[1]) && staged(d, ids[2]), "withdrawn and unstaged")
   ck(cards_closed(db, 2, "s1") && ask_rows(db, "SELECT COUNT(*) AS n FROM closed_cards") == 2, "their cards closed by the session itself, as no person's answer")
   ck(said_of(reject_here(db, d, WS, ids[0], "u", T0 + 2000L)) == "410 plugin_ask_gone", "a withdrawn ask is gone")
@@ -317,7 +318,7 @@ test "asks: an install whose ask cannot be closed keeps what it staged; the same
   let id = asked(must(ask_install(db, d, WS, "s1", m, w, "r", T0), "asked"))
   let text = reg::canonical_json(next_registry(d, m, w, 0, ""))
   let mut tried = 0
-  let busy = fn() -> Result[Bool, String] {
+  let busy = fn() -> Result[Option[SettledAsk], String] {
     tried = tried + 1
     Err("database is locked")
   }

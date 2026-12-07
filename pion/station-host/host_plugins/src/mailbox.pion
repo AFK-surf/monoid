@@ -118,10 +118,63 @@ pub struct SyncBox {
   wake : host_mesh::RosterLatch
   closed : AtomicInt
   seq : AtomicInt
+  // The asks settled here (on a syncing thread or a tool call's), waiting for the station's bridge to tell their chats
+  // (`settled`, `next_settled`), at most `MAX_SETTLED`: what came of each is kept in the store already, and those let go
+  // are counted, so their chats' deliveries and the outbox are looked at again whole.
+  settled_q : Mutex[Array[SettledAsk]]
+  settled_wake : host_mesh::RosterLatch
+  // How many were let go past `MAX_SETTLED` since last taken.
+  settled_lost : AtomicInt
 }
 
+/// Asks settled waiting to be told their chats.
+let MAX_SETTLED : Int = 256
+
 pub fn SyncBox::new() -> SyncBox {
-  SyncBox::{ state: Mutex::new(Map::new()), wake: host_mesh::RosterLatch::new(), closed: AtomicInt::new(0), seq: AtomicInt::new(0) }
+  SyncBox::{
+    state: Mutex::new(Map::new()),
+    wake: host_mesh::RosterLatch::new(),
+    closed: AtomicInt::new(0),
+    seq: AtomicInt::new(0),
+    settled_q: Mutex::new([]),
+    settled_wake: host_mesh::RosterLatch::new(),
+    settled_lost: AtomicInt::new(0),
+  }
+}
+
+/// An ask settled here, to be told its chat's devices and agent by whoever takes `next_settled`.
+pub fn SyncBox::settled(self : SyncBox, s : SettledAsk) -> Unit {
+  let q = self.settled_q.lock()
+  if q.length() < MAX_SETTLED {
+    q.push(s)
+  } else {
+    let _ = self.settled_lost.fetch_add(1)
+  }
+  self.settled_q.unlock()
+  self.settled_wake.notify()
+}
+
+/// The asks settled since last asked and how many were let go meanwhile, waiting for one; None once the box is closed.
+pub fn SyncBox::next_settled(self : SyncBox) -> Option[(Array[SettledAsk], Int)] {
+  while true {
+    let q = self.settled_q.lock()
+    let out : Array[SettledAsk] = []
+    for s in q {
+      out.push(s)
+    }
+    q.clear()
+    // (counted and taken under the same lock)
+    let lost = self.settled_lost.load()
+    self.settled_lost.store(0)
+    self.settled_q.unlock()
+    if out.length() > 0 || lost > 0 {
+      return Some((out, lost))
+    }
+    if !self.settled_wake.wait() {
+      return None
+    }
+  }
+  None
 }
 
 fn pair_key(ws : String, peer : String) -> String {
@@ -552,4 +605,5 @@ pub fn SyncBox::close(self : SyncBox) -> Unit {
     refuse_local(l, 503, "the station is stopping; try again shortly")
   }
   self.wake.close()
+  self.settled_wake.close()
 }

@@ -24,6 +24,9 @@ on:
       - "station/src/read/runtime-view.ts"
       - "station/src/agents/runtime.ts"
       - "pion/station-host/host_sessions/src/runtime_compat.pion"
+      - "pion/station-host/host_sessions/src/plugins_door.pion"
+      - "pion/station-host/host_plugins/src/install.pion"
+      - "pion/station-host/host_plugins/src/asks.pion"
       - "pion/base/**"
       - "pion/rules/**"
       - "pion/sched/**"
@@ -3636,6 +3639,9 @@ jobs:
             station/src/ops
             station/src/mesh/serve.ts
             pion/station-host/host_sessions/src/runtime_compat.pion
+            pion/station-host/host_sessions/src/plugins_door.pion
+            pion/station-host/host_plugins/src/install.pion
+            pion/station-host/host_plugins/src/asks.pion
             client/core-ts/src/station
             client/core-ts/src/shapes
             # (the TypeScript core's database layer the cross-core test writes and reads with: ts-account-db.mjs)

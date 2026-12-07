@@ -1,7 +1,8 @@
 // The admin API (the Rust station's admin/mod.rs `route`): a table of routes, each a method, a path pattern and what answers
 // it, gathered from src/api/routes (one module a part of the API). Reads go to the readers (off the main thread); what
 // is not here answers 404 as an unknown route does.
-import { runtimeCompatible } from "./runtime-compat.ts";
+import { clientProfileServices, clientRuntimes, runtimeCompatible } from "./runtime-compat.ts";
+import { matchesIfNoneMatch, s1aTag, sortedRuntimesCsv } from "./s1a-tag.ts";
 import { BUILD_HEADER, stationBuild } from "./oldest.ts";
 import { join } from "node:path";
 import type { ConfigFile } from "../ops/config.ts";
@@ -12,7 +13,7 @@ import type { SimDebug } from "../screens/sim-debug.ts";
 import type { Readers } from "../read/pool.ts";
 import type { PackedProgram } from "../sessions/packed-mb.ts";
 import { toEntry } from "../store/rows.ts";
-import { type Answer, type Request, Refused, codedError, error, genericError, json, queryPairs, refusedAnswer, thrownAnswer } from "./request.ts";
+import { type Answer, type Request, Refused, codedError, error, genericError, json, param, queryPairs, refusedAnswer, thrownAnswer } from "./request.ts";
 import { routes as chats } from "./routes/chats.ts";
 import { routes as projectRoutes } from "./routes/projects.ts";
 import { routes as usage } from "./routes/usage.ts";
@@ -138,11 +139,54 @@ const SEND_PATH = /^\/*threads\/+([^/]+)\/+messages(?:\/.*)?$/;
 /// A key's first write: its answer once there (none: not kept), and when it was kept.
 type Slot = { at: number | null; bodyHash?: string; answer: Promise<Kept | null> };
 
+const NOT_MODIFIED_EMPTY = Buffer.alloc(0);
+
+function applyS1aTag(r: Request, projected: Answer, sharedChangedTag: string | undefined): Answer {
+  if (projected.status !== 200 || !Buffer.isBuffer(projected.body)) return projected;
+  const keepBase = () => {
+    const headers: Record<string, string> = {};
+    for (const [k, v] of Object.entries(projected.headers)) {
+      const low = k.toLowerCase();
+      if (low === "stillfail-idempotent" || low === BUILD_HEADER) headers[k] = v;
+    }
+    return headers;
+  };
+  if (r.method === "GET" && r.path === "/overview") {
+    const compat = `${sortedRuntimesCsv(clientRuntimes(r.headers))}|${clientProfileServices(r.headers) ? "1" : "0"}`;
+    const tag = s1aTag("overview", r.viewer, compat, projected.body);
+    if (matchesIfNoneMatch(r.headers, tag)) return { status: 304, headers: { ...keepBase(), etag: tag }, body: NOT_MODIFIED_EMPTY };
+    return { ...projected, headers: { ...projected.headers, etag: tag } };
+  }
+  if (r.method === "GET" && r.path === "/chats") {
+    const some = r.query.some(([k]) => k === "session" || k === "thread");
+    if (!some && param(r, "archived") !== "1") {
+      if (param(r, "marks") === "1" && param(r, "own") === "1") {
+        const tag = s1aTag("marks", r.viewer, r.lang, projected.body);
+        if (matchesIfNoneMatch(r.headers, tag)) return { status: 304, headers: { ...keepBase(), etag: tag }, body: NOT_MODIFIED_EMPTY };
+        return { ...projected, headers: { ...projected.headers, etag: tag } };
+      }
+      if (param(r, "shared") === "1") {
+        const tag = s1aTag("shared", r.viewer, `${r.lang}\0${sortedRuntimesCsv(clientRuntimes(r.headers))}`, projected.body);
+        if (matchesIfNoneMatch(r.headers, tag)) return { status: 304, headers: { ...keepBase(), etag: tag }, body: NOT_MODIFIED_EMPTY };
+        if (param(r, "check") === "1") {
+          return { status: 200, headers: { ...keepBase(), "content-type": "application/json", etag: tag }, body: Buffer.from('{"changed":true}') };
+        }
+        return { ...projected, headers: { ...projected.headers, etag: tag } };
+      }
+    }
+  }
+  if (r.method === "POST" && r.path === "/changed/shared" && sharedChangedTag !== undefined) {
+    return { ...projected, headers: { ...projected.headers, etag: sharedChangedTag } };
+  }
+  return projected;
+}
+
 export class Admin {
   private slots = new Map<string, Slot>();
   private routes: Route[];
   /// What the routes are given; the station's parts' too (parts.ts).
   private tools: Tools;
+  private sharedChangedTags = new WeakMap<Request, string>();
   readonly readers: Readers;
 
   readonly host: Host;
@@ -162,7 +206,8 @@ export class Admin {
       read: async (r, op, args) => {
         try {
           const signal = r.method === "GET" || (r.method === "POST" && READS.test(r.path)) ? r.signal : undefined;
-          const options = { background: r.background === true, signal };
+          const onTag = op === "changed" && (args as { op?: unknown } | null)?.op === "sharedChats" ? (tag: string) => { this.sharedChangedTags.set(r, tag); } : undefined;
+          const options = { background: r.background === true, signal, ...(onTag ? { onTag } : {}) };
           // (as bytes, passed on as the reader gave them; a test's stand-in for the readers may give text alone)
           return json(200, "readBytes" in this.readers ? await this.readers.readBytes(op, args, r.lang, options) : await (this.readers as Readers).read(op, args, r.lang, options));
         } catch (e) {
@@ -325,7 +370,10 @@ export class Admin {
     // Every answer says this station keeps writes to once, and its build (api/oldest.ts).
     answer.headers["stillfail-idempotent"] = "1";
     answer.headers[BUILD_HEADER] = stationBuild();
-    return runtimeCompatible(r, answer);
+    const projected = runtimeCompatible(r, answer);
+    const sharedTag = this.sharedChangedTags.get(r);
+    this.sharedChangedTags.delete(r);
+    return applyS1aTag(r, projected, sharedTag);
   }
 
   /// The messages written under a key to threads `threads` here (each to its id on the station it went to), as a

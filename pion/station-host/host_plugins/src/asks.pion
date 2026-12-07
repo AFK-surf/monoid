@@ -78,27 +78,47 @@ pub fn unstage(data : String, ws : String, id : String) -> Unit {
   }
 }
 
-/// Makes every ask past its time `expired` and removes what those staged.
-pub fn expire_asks(db : sql_db::Db, data : String, now_ms : Int64) -> Result[Unit, String] {
-  for a in expire_due(db, now_ms)? {
-    unstage(data, a.workspace, a.id)
-  }
-  Ok(())
+/// Makes every ask past its time `expired` (their chats told unless `quiet`) and removes what those staged: what came
+/// of them, for the caller to tell their chats' devices (`SyncBox::settled`).
+pub fn expire_asks(db : sql_db::Db, data : String, now_ms : Int64, quiet : Bool = false) -> Result[Array[SettledAsk], String] {
+  unstaged(data, expire_due(db, now_ms, quiet=quiet)?)
 }
 
-/// An archived chat's asks withdrawn, their cards closed and their staged bytes removed.
-pub fn withdraw_asks(db : sql_db::Db, data : String, session : String, now_ms : Int64) -> Result[Unit, String] {
-  for a in withdraw_session(db, session, now_ms)? {
-    unstage(data, a.workspace, a.id)
+/// Ask `id` made `expired` once past its time, as `expire_asks` (the system cards' clock as its day ends).
+pub fn expire_ask(db : sql_db::Db, data : String, id : String, now_ms : Int64, quiet : Bool = false) -> Result[Array[SettledAsk], String] {
+  unstaged(data, expire_due_one(db, id, now_ms, quiet=quiet)?)
+}
+
+/// An archived chat's asks withdrawn, their cards closed and their staged bytes removed (no one told).
+pub fn withdraw_asks(db : sql_db::Db, data : String, session : String, now_ms : Int64) -> Result[Array[SettledAsk], String] {
+  unstaged(data, withdraw_session(db, session, now_ms)?)
+}
+
+/// Each ask settled told (`told`: its chat's devices and agent, `SyncBox::settled`).
+pub fn tell_all(told : Option[(SettledAsk) -> Unit], settled : Array[SettledAsk]) -> Unit {
+  match told {
+    Some(f) => {
+      for s in settled {
+        f(s)
+      }
+    }
+    None => ()
   }
-  Ok(())
+}
+
+fn unstaged(data : String, settled : Array[SettledAsk]) -> Result[Array[SettledAsk], String] {
+  for s in settled {
+    unstage(data, s.ask.workspace, s.ask.id)
+  }
+  Ok(settled)
 }
 
 /// As the sessions actor starts, on its own connection once the store is ready and before any agent can ask: every
 /// directory under a workspace's `plugin-asks` that no pending ask names is removed (an ask decided as the station
 /// stopped, a staging its row never followed). Nothing is removed where the asks cannot be read.
 pub fn sweep_asks(db : sql_db::Db, data : String, now_ms : Int64) -> Unit {
-  let _ = expire_asks(db, data, now_ms)
+  // (quiet: what was left as the station stopped is no one's to answer now; its cards' outcomes are queued all the same)
+  let _ = expire_asks(db, data, now_ms, quiet=true)
   for ws in station_sys::read_dir(data + "/workspaces").unwrap_or([]) {
     if !reg::is_workspace_id(ws) {
       continue
@@ -137,13 +157,13 @@ fn ask_failed(why : String) -> AskRefusal {
 
 /// Ask `id` of `ws` while it is pending and not past its time; 410 otherwise. A read writes nothing; a `write`
 /// first makes what is past its time `expired`.
-fn pending_ask(db : sql_db::Db, data : String, ws : String, id : String, now_ms : Int64, write : Bool = false) -> Result[PluginAsk, AskRefusal] {
+fn pending_ask(db : sql_db::Db, data : String, ws : String, id : String, now_ms : Int64, write : Bool = false, told : Option[(SettledAsk) -> Unit] = None) -> Result[PluginAsk, AskRefusal] {
   if !is_ask_id(id) {
     return Err(gone(id))
   }
   if write {
     match expire_asks(db, data, now_ms) {
-      Ok(_) => ()
+      Ok(settled) => tell_all(told, settled)
       Err(e) => return Err(ask_failed(e))
     }
   }
@@ -214,19 +234,20 @@ fn asked_text(a : PluginAsk) -> String {
 
 /// An agent of chat `session` asks to install the package (`manifest`'s text, `wasm`) in workspace `ws`: checked
 /// whole, then staged and kept with its card. Refused with nothing staged and no card where the package fails
-/// `build_approval_request`, a quota is full or the chat cannot take a card.
-pub fn ask_install(db : sql_db::Db, data : String, ws : String, session : String, manifest : String, wasm : Bytes, reason : String, now_ms : Int64) -> Result[String, String] {
+/// `build_approval_request`, a quota is full or the chat cannot take a card. The tool's answer and the card posted;
+/// `told` hears of each ask this let go past its time.
+pub fn ask_install(db : sql_db::Db, data : String, ws : String, session : String, manifest : String, wasm : Bytes, reason : String, now_ms : Int64, told : Option[(SettledAsk) -> Unit] = None) -> Result[(String, OpenedAsk), String] {
   if manifest.length() > MAX_MANIFEST_BYTES {
     return Err("the manifest is larger than 64 KiB")
   }
   let card = reg::build_approval_request(ws, manifest, wasm)?
-  expire_asks(db, data, now_ms)?
+  tell_all(told, expire_asks(db, data, now_ms)?)
   let a = new_ask(ws, session, "install", card, reason, now_ms)?
   // (the chat and the quotas read before a byte is written; `open_ask` holds them again as it keeps the ask)
   let _ = ask_room(db, a)?
   stage(data, ws, a.id, manifest, wasm)?
   match open_ask(db, a, card.name, now_ms) {
-    Ok(_) => Ok(asked_text(a))
+    Ok(opened) => Ok((asked_text(a), opened))
     Err(why) => {
       unstage(data, ws, a.id)
       Err(why)
@@ -236,7 +257,7 @@ pub fn ask_install(db : sql_db::Db, data : String, ws : String, session : String
 
 /// An agent asks an owner to approve installed plugin `id` again, where the registry `rk` read says it needs it:
 /// nothing staged, the ask names the entry's own hashes.
-pub fn ask_reapprove(db : sql_db::Db, data : String, rk : Reckoning, session : String, id : String, reason : String, now_ms : Int64) -> Result[String, String] {
+pub fn ask_reapprove(db : sql_db::Db, data : String, rk : Reckoning, session : String, id : String, reason : String, now_ms : Int64, told : Option[(SettledAsk) -> Unit] = None) -> Result[(String, OpenedAsk), String] {
   let e = match reg::find_entry(rk.registry, id) {
     Some(e) => e
     None => return Err("no plugin " + id + " is installed in this workspace")
@@ -253,10 +274,10 @@ pub fn ask_reapprove(db : sql_db::Db, data : String, rk : Reckoning, session : S
     None => return Err(id + ": its module is not on this station")
   }
   let card = reg::build_approval_request(rk.ws, e.manifest_json, wasm, granted_caps=e.granted_caps)?
-  expire_asks(db, data, now_ms)?
+  tell_all(told, expire_asks(db, data, now_ms)?)
   let a = new_ask(rk.ws, session, "reapprove", card, reason, now_ms)?
-  open_ask(db, a, card.name, now_ms)?
-  Ok(asked_text(a))
+  let opened = open_ask(db, a, card.name, now_ms)?
+  Ok((asked_text(a), opened))
 }
 
 fn ask_json(a : PluginAsk, epoch : Int64) -> base_codec::Json {
@@ -367,9 +388,10 @@ pub fn install_ask_here(
   admitted_now : () -> Result[Unit, String],
   cache : BlobCache,
   now_ms : Int64,
-  settle : Option[() -> Result[Bool, String]] = None,
+  settle : Option[() -> Result[Option[SettledAsk], String]] = None,
+  told : Option[(SettledAsk) -> Unit] = None,
 ) -> Result[AskInstalled, AskRefusal] {
-  let a = pending_ask(db, data, ws, id, now_ms, write=true)?
+  let a = pending_ask(db, data, ws, id, now_ms, write=true, told=told)?
   let (manifest, wasm) = ask_bytes(data, a)?
   let theirs = match reg::parse_registry(text) {
     Ok(r) => r
@@ -399,15 +421,23 @@ pub fn install_ask_here(
       Err((status, why)) => return Err(refusal(status, "", why))
     }
   }
-  let close = fn() -> Result[Bool, String] {
+  let close = fn() -> Result[Option[SettledAsk], String] {
     match settle {
       Some(f) => f()
       None => settle_ask(db, id, "approved", by, now_ms)
     }
   }
-  let closed = match close() {
-    Ok(_) => true
-    Err(_) => close() is Ok(_)
+  let settled = match close() {
+    Ok(s) => Ok(s)
+    Err(_) => close()
+  }
+  let closed = match settled {
+    Ok(Some(s)) => {
+      tell_all(told, [s])
+      true
+    }
+    Ok(None) => true
+    Err(_) => false
   }
   // (a row that left `pending`, by this or by an archive meanwhile: only then do its bytes go)
   if closed {
@@ -418,14 +448,15 @@ pub fn install_ask_here(
 
 /// `POST /plugins/asks/<id>/reject`: pending ask `id` made `rejected` by `by`, its card closed, what it staged
 /// removed; 410 for one answered already.
-pub fn reject_here(db : sql_db::Db, data : String, ws : String, id : String, by : String, now_ms : Int64) -> Result[Unit, AskRefusal] {
-  let a = pending_ask(db, data, ws, id, now_ms, write=true)?
+pub fn reject_here(db : sql_db::Db, data : String, ws : String, id : String, by : String, now_ms : Int64, told : Option[(SettledAsk) -> Unit] = None) -> Result[Unit, AskRefusal] {
+  let a = pending_ask(db, data, ws, id, now_ms, write=true, told=told)?
   match settle_ask(db, a.id, "rejected", by, now_ms) {
-    Ok(true) => {
+    Ok(Some(s)) => {
       unstage(data, ws, a.id)
+      tell_all(told, [s])
       Ok(())
     }
-    Ok(false) => Err(gone(id))
+    Ok(None) => Err(gone(id))
     Err(e) => Err(ask_failed(e))
   }
 }
