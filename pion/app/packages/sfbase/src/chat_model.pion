@@ -937,6 +937,9 @@ pub struct ChatView {
   pub pending : Bool
   pub key : String
   pub asks : Array[Double]
+  /// Those of `asks` the viewer is the one to decide (ChatAsk `mine`), the oldest first: where the chat opens
+  /// (sfpages' chat_open_place).
+  pub mine_asks : Array[Double]
   pub station_update : Option[codec::Json]
   pub me : String
   pub tabs : ChatTabs
@@ -1099,6 +1102,9 @@ fn chat_view_of(v : codec::Json, messages : Array[Message], was : Option[(codec:
     archived: settings::flag(s, "archived"),
     archivable: settings::flag(s, "archivable"),
     asks: chat_part(v, was, "asks", fn(w) { w.asks }, fn() { collections::arr_map(settings::items(s, "asks"), fn(a) { settings::number(Some(a), "seq") }) }),
+    mine_asks: chat_part(v, was, "asks", fn(w) { w.mine_asks }, fn() {
+      collections::arr_filter_map(settings::items(s, "asks"), fn(a) { if settings::flag(Some(a), "mine") { Some(settings::number(Some(a), "seq")) } else { Option::None } })
+    }),
     station_update: settings::field(s, "stationUpdate"),
     me: settings::text(settings::field(s, "me"), "email"),
     pending: settings::flag(s, "pending"),

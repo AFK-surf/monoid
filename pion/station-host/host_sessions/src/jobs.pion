@@ -139,6 +139,7 @@ fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : J
     match persist_job_state(db, schedule, j) { Some(e) => io_eprintln(w, e); None => () }
   }
   jobs.fence = fence
+  match hydrate_job_asks(db,jobs.asks) { Err(e) => io_eprintln(w,"jobs: what queued tasks asked of the machine not read: "+e); Ok(_) => () }
   let report = jobs.relaunch(clock_now_ms(w),Some(fn(id : String) -> Result[Option[(String,Option[Int],Option[Int64])],String] { station_store::lookup_job_status(db,id) }))
   for id in report.adopted { schedule.adopted.set(id,true) }
   // (jobs the station before this one started, Node's at a handover, kept only in the store: followed as they run)

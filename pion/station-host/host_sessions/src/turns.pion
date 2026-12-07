@@ -541,7 +541,7 @@ fn retry_failed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
 
 // A `resume` turn of session `key` (its row `srow`) told `words`, in `thread` (actor.ts `startTurn("resume", ...)`): its
 // launch planned before the store is written, so one that cannot start leaves no turn and says why in the chat.
-fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None) -> Result[Unit, (Int, String)] {
+fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], key : String, thread : Int64, words : String, cmft_prepared : Option[CmftPrepared] = None, fail_on_plan_err~ : Bool = false, pending~ : Option[PendingInput] = None) -> Result[Unit, (Int, String)] {
   let cmft_prep = match cmft_prepared {
     Some(_) => cmft_prepared
     None => match cmft_prepare_turn(db, owner.cmft, key) { Err(err) => return Err((if err == "session is busy" { 409 } else { 500 }, err)); Ok(p) => p }
@@ -552,13 +552,13 @@ fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner :
   // Preflight launch plan before writing SQLite so fail-before-spawn never fabricates a turn row.
   let lent = match owner.borrow.take(w, owner, text_column(srow, "profile"), text_column(srow, "runtime"), text_column(srow, "ws")) {
     Ok(v) => v
-    Err(err) => { post_retry_failure_notice(w, db, thread, err); return Ok(()) }
+    Err(err) => if fail_on_plan_err { return Err((500, err)) } else { post_retry_failure_notice(w, db, thread, err); return Ok(()) }
   }
   let (_, _, plan_row) = turn_afresh_plan(db, owner, srow, key, false)
   let has_in_proc = match owner.hooks { Some(h) => h.runner_launches.is_some(); None => false }
   let planned = match plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, plan_row, lent, in_process_runner=has_in_proc) {
     Ok(p) => p
-    Err(err) => { post_retry_failure_notice(w, db, thread, err); return Ok(()) }
+    Err(err) => if fail_on_plan_err { return Err((500, err)) } else { post_retry_failure_notice(w, db, thread, err); return Ok(()) }
   }
   // Persist the `resume` turn in SQLite STRICTLY BEFORE launching the runner/prompt so a DB write failure
   // returns 500 without ever executing the prompt a second time.
@@ -576,11 +576,13 @@ fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner :
         Ok(())
       })
       let _ = e.store("setRunning", [target, base_codec::json_bool(false)])
+      if fail_on_plan_err { return Err((500, err)) }
       post_retry_failure_notice(w, db, thread, err)
       Ok(())
     }
     Ok(_) => {
       owner.active[key].thread_id = thread
+      if pending.is_some() { owner.active[key].pending = pending }
       Ok(())
     }
   }

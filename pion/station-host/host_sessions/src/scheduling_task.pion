@@ -1,0 +1,205 @@
+import "base_codec"
+import "form"
+import "host_http"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_rules_bridge"
+import "station_tools"
+
+// station_task's `run` and `prepare` with station "auto" (or none): the workspace's scheduler names the station, the
+// task then goes there as if the agent had named it (remote.pion `Remoting::tool`). Which station is pion/sched's
+// `compute_task` decision alone (`sched_core::decide_json` over `project_world_json`'s world of the workspace's
+// stations as they say they are now): its `require` checks, taints, pools, spillover and scores, none of them read
+// here. The policy is the workspace's where one is in force, else the one with no rule of its own (pion/sched's
+// built-in task rule); one that cannot be read picks nothing. The stations are listed through the plane and the
+// decision is made on the wait pool, never on the actor, which hears it as `Request::TaskPlaced`. A station named
+// goes as ever: nothing here is asked.
+
+// Whether a station_task call is placed here: station "auto" whatever it asks (only run and prepare are placed, the
+// rest told so), or none named for run or prepare.
+fn sched_task_auto(args : base_codec::Json) -> Bool {
+  let station = field(args,"station").trim()
+  let action = field(args,"action").trim()
+  station == "auto" || (station == "" && (action == "run" || action == "prepare"))
+}
+
+// What pion/sched takes of the call, by its own names (sched_core `request_of`): `taskClass` (`small` is "small"),
+// `require` and `prefer` as given. Never what would loosen a policy for the task (tolerations, which a rule of the
+// policy gives) nor who asked (`requester`: whose chat it is). `key`: what a weighted split hashes.
+fn sched_task_request(args : base_codec::Json, session : String, requester : String) -> base_codec::Json {
+  let out : Array[(String,base_codec::Json)] = [("kind",base_codec::json_str("compute_task")),("key",base_codec::json_str(session + "/" + field(args,"key")))]
+  if requester != "" { out.push(("requester",base_codec::json_str(requester))) }
+  let class = field(args,"taskClass").trim()
+  if class != "" { out.push(("taskClass",base_codec::json_str(class))) } else if prop(args,"small") is Bool(true) { out.push(("taskClass",base_codec::json_str("small"))) }
+  for k in ["require","prefer"] { match prop(args,k) { Obj(given) => out.push((k,base_codec::json_obj(given))); _ => () } }
+  base_codec::json_obj(out)
+}
+
+// Why a call is not placed at all ("": it is): what follows a task names its station; a run wants its key and
+// command; `require` and `prefer` are objects; and a task that takes the screen is refused, since no station says
+// whether it has one (pion/sched's projection says none), so it would go to a station with none: it names its station.
+fn sched_task_unplaced(args : base_codec::Json) -> String {
+  let action = field(args,"action").trim()
+  if action != "run" && action != "prepare" { return "station \"auto\" places run and prepare alone: name the station the task was placed on (the station its answer said)" }
+  match station_tools::station_task_refusal(args) { Some(why) => return why; None => () }
+  for k in ["require","prefer"] { match prop(args,k) { Null | Obj(_) => (); _ => return k + ": an object, as station_task's schema says it" } }
+  if prop(args,"screen") is Bool(true) || prop(prop(args,"require"),"screen") is Bool(true) { return "station \"auto\" places no task that takes the screen: nothing was started. Name a station that has one (station_list)" }
+  ""
+}
+
+// The policy a task of workspace `ws` is placed by, and whose it is: the workspace's own in force ("workspace"), else
+// (none kept, off or shadowed) the one every station takes then ("builtin"). One that cannot be read places nothing.
+fn sched_task_policy(db : sql_db::Db, ws : String) -> Result[(base_codec::Json,String),String] {
+  let kept = match sched_policy_standing(db,ws) { Ok(p) => p; Err(e) => return Err(e) }
+  if kept.epoch <= 0L { return Ok((default_policy(),"builtin")) }
+  let policy = kept.policy()
+  match field(policy,"mode") {
+    "enforce" => Ok((policy,"workspace"))
+    "off" | "shadow" => Ok((default_policy(),"builtin"))
+    _ => Err("the scheduling policy kept cannot be read")
+  }
+}
+
+// The stations a task is placed among: a task-only one is its owner's, lent chat by chat (`station_use`), so it runs
+// what names it, never what the scheduler would send it unasked.
+fn sched_task_rows(rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for row in rows { if field(row,"mode") != "tasks" && prop(row,"rig") is Null { out.push(row) } }
+  out
+}
+
+// The decision over `world` as the call's answer carries it: `Ok` `{station, placement}` (`placement`: the decision's
+// action, tier, rule, best candidates, `why` where it waits, and whose policy; `trace` beside it when `explain`), or
+// `Err` the refusal as JSON text, with every station left out and why (`filteredOut`). A task the decision queues or
+// backfills goes to its station, which queues it itself; one it rejects, or selects no station for, goes nowhere.
+fn sched_task_placed(policy : base_codec::Json, source : String, world : base_codec::Json, request : base_codec::Json, now_ms : Int64, explain : Bool) -> Result[String,String] {
+  let given : Array[(String,form::Json)] = [
+    ("policy",station_rules_bridge::base_to_form(policy)),("world",station_rules_bridge::base_to_form(world)),("nowMs",station_rules_bridge::base_to_form(base_codec::json_int64(now_ms))),
+  ]
+  let out = sched_decide(given,request)
+  if !(prop(out,"ok") is Bool(true)) { return Err(base_codec::json_stringify(base_codec::json_obj([("error",prop(out,"error")),("errors",prop(out,"errors"))]))) }
+  let decision = prop(out,"decision")
+  let trace = prop(out,"trace")
+  let selected = prop(decision,"selected")
+  let placement : Array[(String,base_codec::Json)] = [("action",prop(decision,"action")),("policy",base_codec::json_str(source)),("rule",prop(trace,"matchedRuleId"))]
+  match prop(decision,"why") { Null => (); why => placement.push(("why",why)) }
+  let station = field(selected,"targetId")
+  if station == "" || field(decision,"action") == "reject" {
+    return Err(base_codec::json_stringify(base_codec::json_obj([
+      ("error",base_codec::json_str("no station fits this task: nothing was started. Loosen require, or name a station to run it there")),
+      ("placement",base_codec::json_obj(placement)),("filteredOut",prop(trace,"filteredOut")),
+    ])))
+  }
+  placement.push(("tier",prop(selected,"tier")))
+  placement.push(("candidates",prop(decision,"candidates")))
+  let fields : Array[(String,base_codec::Json)] = [("station",base_codec::json_str(station)),("placement",base_codec::json_obj(placement))]
+  if explain { fields.push(("trace",trace)) }
+  Ok(base_codec::json_stringify(base_codec::json_obj(fields)))
+}
+
+// A placement on the wait pool, everything it needs as text: the world projected there (`sched_projected`) and
+// decided over, the decision handed back to the actor, which alone reaches the remote tasks.
+struct SchedTaskJob {
+  box : host_runtime::Mailbox[Request]
+  session : String
+  rid : String
+  args : String
+  policy : String
+  source : String
+  input : String
+  request : String
+  now_ms : Int64
+  done : host_http::Pending
+}
+
+// What a placement came to (`placed`: `sched_task_placed`'s), with the call it answers.
+pub struct TaskPlaced {
+  session : String
+  rid : String
+  args : String
+  placed : Result[String,String]
+  done : host_http::Pending
+}
+
+fn SchedTaskJob::run(self : SchedTaskJob) -> Unit {
+  let j = fn(text : String) -> base_codec::Json { match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_null() } }
+  let args = j(self.args)
+  let placed = sched_task_placed(j(self.policy),self.source,sched_projected(j(self.input)),j(self.request),self.now_ms,prop(args,"explain") is Bool(true))
+  if self.box.send(Request::TaskPlaced(TaskPlaced::{session:self.session,rid:self.rid,args:self.args,placed:placed,done:self.done})) { wake() } else { answer(self.rid,Err("station stopping"),self.done) }
+}
+
+// Where the tasks placed by this process went, by session and key: the same key again is the same task, sent where
+// it was placed (never a second one on another station after an uncertain answer). Bounded: emptied once full.
+let TASK_PLACES_MOST : Int = 4096
+
+fn Remoting::task_keep(self : Remoting, session : String, key : String, station : String) -> Unit {
+  if key == "" { return }
+  if self.task_places.keys().length() >= TASK_PLACES_MOST { self.task_places.clear() }
+  self.task_places.set(session + "\u{0}" + key,station)
+}
+
+// station_task with no station named (`sched_task_auto`): refused, sent where its key was placed before, or placed.
+fn Remoting::task_auto(self : Remoting, w : World, owner : TurnOwner, pool : WaitPool, session : String, workspace : Option[String], args : base_codec::Json, rid : String, done : host_http::Pending) -> Unit {
+  let unplaced = sched_task_unplaced(args)
+  if unplaced != "" { answer(rid,Err(unplaced),done); return }
+  let explain = prop(args,"explain") is Bool(true)
+  match self.task_places.get(session + "\u{0}" + field(args,"key")) {
+    Some(station) if !explain => { self.task_send(session,args,station,base_codec::json_obj([("action",base_codec::json_str("kept"))]),rid,done); return }
+    _ => ()
+  }
+  let ws = match workspace { Some(v) if v != "" => v; _ => home_workspace(w,owner.data).unwrap_or("") }
+  if ws == "" { answer(rid,Err("no station is picked outside a workspace: name one"),done); return }
+  let (policy,source) = match sched_task_policy(self.db,ws) { Ok(p) => p; Err(e) => { answer(rid,Err(e + ": no station is picked without it. Name one"),done); return } }
+  let requester = match self.db.first("SELECT created_by FROM sessions WHERE key=?1",[base_codec::json_str(session)]) { Ok(Some(row)) => text_column(row,"created_by"); _ => "" }
+  let request = sched_task_request(args,session,requester)
+  self.station_directory(Some(ws),fn(rows : Result[Array[base_codec::Json],String]) -> Unit {
+    match rows {
+      Err(e) => answer(rid,Err("the workspace's stations could not be listed: " + e + ". Name a station"),done)
+      Ok(rs) => {
+        if !pool.has_room() { answer(rid,Err("the station is busy; ask again shortly"),done); return }
+        // (the world /scheduling/place decides over, read on the actor that keeps it; projected and decided on the pool)
+        let input = sched_live_input(w,self.db,owner,ws,sched_task_rows(rs))
+        let job = SchedTaskJob::{box:self.box,session:session,rid:rid,args:base_codec::json_stringify(args),policy:base_codec::json_stringify(policy),source:source,input:base_codec::json_stringify(input),request:base_codec::json_stringify(request),now_ms:host_shim::wall_ms(),done:done}
+        if !pool.submit(SchedTask(job)) { answer(rid,Err("the station is busy; ask again shortly"),done) }
+      }
+    }
+  })
+}
+
+// A placement decided (on the actor again): refused or explained as it is, else the task sent where it was placed.
+fn Remoting::task_placed(self : Remoting, p : TaskPlaced) -> Unit {
+  let said = match p.placed { Ok(text) => text; Err(e) => { answer(p.rid,Err(e),p.done); return } }
+  let args = match base_codec::json_parse(p.args) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  if prop(args,"explain") is Bool(true) { answer(p.rid,Ok(said),p.done); return }
+  let placed = match base_codec::json_parse(said) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  self.task_send(p.session,args,field(placed,"station"),prop(placed,"placement"),p.rid,p.done)
+}
+
+// The call with `station` named, as the agent would have named it.
+fn sched_task_named(args : base_codec::Json, station : String) -> base_codec::Json {
+  let fields : Array[(String,base_codec::Json)] = []
+  match args { Obj(given) => { for kv in given { if kv.0 != "station" { fields.push(kv) } } }; _ => () }
+  fields.push(("station",base_codec::json_str(station)))
+  base_codec::json_obj(fields)
+}
+
+// The task sent to `station` as one named there, its answer saying where it went (`station`) and why (`placement`),
+// a refusal too: what follows (get, log, stop, station_file, start) names that station. Its place is kept once it may
+// run there: as a run's start is asked, or a prepare took.
+fn Remoting::task_send(self : Remoting, session : String, args : base_codec::Json, station : String, placement : base_codec::Json, rid : String, done : host_http::Pending) -> Unit {
+  let key = field(args,"key")
+  let prepare = field(args,"action").trim() == "prepare"
+  self.tool("station_task",session,sched_task_named(args,station),fn(r : Result[base_codec::Json,String]) -> Unit {
+    match r {
+      Err(e) => answer(rid,Err("placed on " + station + ": " + e),done)
+      Ok(v) => {
+        if prepare { self.task_keep(session,key,station) }
+        let fields : Array[(String,base_codec::Json)] = match v { Obj(given) => given; other => [("answer",other)] }
+        base_codec::json_obj_set(fields,"station",base_codec::json_str(station))
+        base_codec::json_obj_set(fields,"placement",placement)
+        answer(rid,Ok(base_codec::json_stringify(base_codec::json_obj(fields))),done)
+      }
+    }
+  },stepped=Some(fn(step : String) -> Unit { if step == "start" { self.task_keep(session,key,station) } }))
+}

@@ -204,6 +204,8 @@ fn HubTestRig::start_in_dir(
   auto_serving~ : Bool = true,
   initial_wall_ms~ : Int64 = 1700000000000L,
   initial_mono_ms~ : Int64 = 100000L,
+  launcher_handed_over~ : Bool = false,
+  ops~ : host_sessions::MemberOps = host_sessions::MemberOps::none(),
 ) -> HubTestRig {
   let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(256)
   let admin = match admin_res {
@@ -301,8 +303,9 @@ fn HubTestRig::start_in_dir(
     runner_launches: Some(launch_ch),
   }
 
+  let ho_flag : Option[AtomicInt] = if launcher_handed_over { Some(AtomicInt::new(1)) } else { None }
   spawn(s, fn() -> Unit {
-    let res = host_sessions::run(w, data, "", 1, admin, events, box, ready, stop, plane=Some(plane), hooks=Some(hooks))
+    let res = host_sessions::run(w, data, "", 1, admin, events, box, ready, stop, plane=Some(plane), ops=ops, hooks=Some(hooks), launcher_handed_over=ho_flag)
     let _ = actor_done.send(res)
   })
   let is_ready = match ready.recv_timeout(10000L) {
@@ -360,6 +363,7 @@ fn HubTestRig::start(
   auto_serving~ : Bool = true,
   initial_wall_ms~ : Int64 = 1700000000000L,
   initial_mono_ms~ : Int64 = 100000L,
+  ops~ : host_sessions::MemberOps = host_sessions::MemberOps::none(),
 ) -> HubTestRig {
   let seq = HUB_RIG_SEQ.fetch_add(1)
   let data = station_sys::tmpdir() + "/sf-hub-rig-" + station_sys::random_hex(6).unwrap_or("0") + "-" + seq.to_string()
@@ -395,6 +399,7 @@ fn HubTestRig::start(
     auto_serving=auto_serving,
     initial_wall_ms=initial_wall_ms,
     initial_mono_ms=initial_mono_ms,
+    ops=ops,
   )
 }
 
@@ -668,7 +673,7 @@ fn HubTestRig::write_config(self : HubTestRig, cfg_json : String) -> Unit {
   rig_assert(station_sys::write_file_atomic(self.data + "/config.json", cfg_json.to_bytes()), "write rig config.json")
 }
 
-fn HubTestRig::member_req(self : HubTestRig, method : String, path : String, body : String, ws~ : String = "ws") -> (Int, String) {
+fn HubTestRig::member_req(self : HubTestRig, method : String, path : String, body : String, ws~ : String = "ws", role~ : String = "admin") -> (Int, String) {
   let mq_opt = self.member_q.lock()
   let (mq, wake_id) = match mq_opt {
     Some(pair) => pair
@@ -687,7 +692,7 @@ fn HubTestRig::member_req(self : HubTestRig, method : String, path : String, bod
     sub: "u-rig",
     email: "alice@example.com",
     name: "Alice",
-    role: "admin",
+    role: role,
     workspace: ws,
     home: true,
     device: "dev-rig",
@@ -703,8 +708,8 @@ fn HubTestRig::member_req(self : HubTestRig, method : String, path : String, bod
   }
 }
 
-fn HubTestRig::member_post(self : HubTestRig, path : String, body : String, ws~ : String = "ws") -> (Int, String) {
-  self.member_req("POST", path, body, ws=ws)
+fn HubTestRig::member_post(self : HubTestRig, path : String, body : String, ws~ : String = "ws", role~ : String = "admin") -> (Int, String) {
+  self.member_req("POST", path, body, ws=ws, role=role)
 }
 
 fn HubTestRig::member_delete(self : HubTestRig, path : String) -> (Int, String) {

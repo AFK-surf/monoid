@@ -3406,6 +3406,8 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     } else {
       codec::Json::Array([])
     })]))
+    // (a page deciding of the lock shown: says nothing more)
+    "lockLive" => Some(codec::Json::True)
     "lockDraft" =>
     Some(obj([("available", codec::Json::True), ("loading", codec::Json::False), ("canSign", codec::Json::True), ("owner", codec::Json::True), ("ready", codec::Json::True), ("members", codec::Json::Array([obj([("sub", str("u1")), ("email", str("lin@example.com")), ("name", str("林")), ("role", str("owner")), ("nameText", str("林")), ("roleText", str("Owner"))]), obj([("sub", str("u2")), ("email", str("ana@example.com")), ("name", str("Ana")), ("role", str("admin")), ("nameText", str("Ana")), ("roleText", str("管理员"))])])), ("devices", codec::Json::Array([obj([("id", str("d1")), ("person", str("林")), ("kind", str("app")), ("label", str("这台手机")), ("older", codec::Json::False), ("current", codec::Json::True), ("on", codec::Json::True), ("fixed", codec::Json::True), ("nameText", str("林 · 此设备")), ("howText", str("客户端 · 受信任"))]), obj([("id", str("d3")), ("person", str("Ana")), ("kind", str("app")), ("label", str("MacBook")), ("older", codec::Json::False), ("current", codec::Json::False), ("on", codec::Json::True), ("fixed", codec::Json::False), ("nameText", str("Ana · MacBook")), ("howText", str("客户端"))])])), ("stations", codec::Json::Array([obj([("id", str("st1")), ("name", str("Willow")), ("version", str("0.1.4600")), ("state", str("ok")), ("on", codec::Json::True), ("fixed", codec::Json::False)]), obj([("id", str("st2")), ("name", str("Maple")), ("state", str("offline")), ("on", codec::Json::False), ("fixed", codec::Json::True), ("stateText", str("离线 · 上线后可在此保护"))])]))]),)
     _ => Option::None
