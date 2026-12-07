@@ -63,6 +63,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let comma_bridge = host_connects::CommaBridge::new()
   let remoting = open_remoting(w,engine,data,assets,port,db,jobs,notices,plane,box,admin,copies,comma_bridge,devices=match devices { Some(d) => Some(d.clone()); None => None },feedback=feedback_offered(w,data,app),connects=connects)
   remoting.xshare = xshare
+  remoting.sched_stands_all()
   remoting.events.status_sink = status_events
   remoting.events.status_procs = status_procs
   let store_watch = StoreWatch::new(db)
@@ -456,6 +457,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           remoting.reconcile_rig_revocations(w)
         }
         screens.publish(data,remoting.events,connect_pool)
+        remoting.account_summary_tick(w,owner)
         let warm = trim_warm(w,owner)
         let due = remoting.delay(remote_now())
         let login_due = profile_logins.delay(remote_now())
@@ -734,7 +736,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(PostProgress(key, is_prog)) => {
                 match owner.active.get(key) { Some(run) => run.progress_post = is_prog; None => () }
               }
-              Some(PublishOverview) => if serving { publish(); owner.comma_bridge.push_metadata_all() }
+              Some(PublishOverview) => {
+                // (config.json's profiles may have changed)
+                account_summary_due()
+                if serving { publish(); owner.comma_bridge.push_metadata_all() }
+              }
               Some(CatalogRepriced(keys_raw)) => {
                 let rows : Array[base_codec::Json] = []
                 for k in keys_raw.split("\n") {

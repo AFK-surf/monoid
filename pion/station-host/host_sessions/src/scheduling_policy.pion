@@ -39,46 +39,37 @@ fn SchedPolicy::fields(self : SchedPolicy, before : Array[(String,base_codec::Js
   out
 }
 
-// Which of two kept policies stands: the higher epoch, then the larger hash (bytewise); the same one either way.
-// Commutative and associative, with no clock: every station settles on one whatever the order it hears them in.
+// `{"epoch", "policyHash", "policy"}` as JSON text, the policy's own normalized text as it is kept (the bytes its hash
+// is of, never parsed and written again): the hub's `scheduling_policy` record.
+fn SchedPolicy::record(self : SchedPolicy) -> String {
+  "{\"epoch\":" + self.epoch.to_string() + ",\"policyHash\":" + base_codec::json_stringify(base_codec::json_str(self.hash)) + ",\"policy\":" + (if self.text == "" { "null" } else { self.text }) + "}"
+}
+
+// The kept policy where it is in force (`mode` "enforce"): what places a connect's chats and picks accounts. None
+// where none is kept or it is off or only shadowed: everything then goes as before.
+fn SchedPolicy::enforced(self : SchedPolicy) -> Option[base_codec::Json] {
+  if self.epoch < 1L { return None }
+  let policy = self.policy()
+  if field(policy,"mode") == "enforce" { Some(policy) } else { None }
+}
+
+// Which of two kept policies stands, as pion/sched says it (`policy_wire_is_newer`: the higher epoch, then the larger
+// hash, bytewise); the same one either way. Commutative and associative, with no clock: every station settles on one
+// whatever the order it hears them in.
 fn newer_scheduling_policy(local : SchedPolicy, remote : SchedPolicy) -> SchedPolicy {
-  if remote.epoch != local.epoch { return if remote.epoch > local.epoch { remote } else { local } }
-  if sched_core::str_cmp(remote.hash,local.hash) > 0 { remote } else { local }
+  if sched_core::policy_wire_is_newer(remote.epoch,remote.hash,local.epoch,local.hash) { remote } else { local }
 }
 
-// The most a normalized policy may be: `sched.policy` carries it in a peer request's head (host_mesh peer_rpc.pion
-// `MAX_HEAD`, 1 MiB) or, through the hub, in one ask or reply frame (station_mesh hub.pion, 256 KiB), with room left for
-// the frame's own fields.
-let SCHED_POLICY_CANONICAL_MOST : Int = 196608
+// The most a normalized policy may be (pion/sched's bound: a record fits a peer request's head and a hub frame).
+let SCHED_POLICY_CANONICAL_MOST : Int = sched_core::policy_canonical_most
 
-// A policy as sched_core takes it: Ok with its normalized JSON (every object's keys in order, so a policy that differs
-// only in the order of its keys is the same one) and that JSON's SHA-256, or sched_core's errors.
+// A policy as it is kept, by pion/sched alone (`canonical_policy_json`): Ok with its normalized JSON's canonical bytes
+// (every object's keys in order, so a policy that differs only in the order of its keys is the same one) and their
+// SHA-256, or sched_core's errors.
 fn canonical_policy(policy : base_codec::Json) -> Result[(String,String),base_codec::Json] {
-  let checked = sched_core::validate_policy_json(station_rules_bridge::base_to_form(policy))
-  match sched_core::jget(checked,"policy") {
-    Some(normalized) => {
-      let text = form::json_stringify(keys_ordered(normalized))
-      Ok((text,station_rules_bridge::sha256_hex_str(text)))
-    }
-    None => Err(station_rules_bridge::form_to_base(sched_core::jfield(checked,"errors")))
-  }
-}
-
-// `j` with every object's keys ordered bytewise (sched_core `str_cmp`), arrays as they are.
-fn keys_ordered(j : form::Json) -> form::Json {
-  match j {
-    form::Json::Arr(xs) => {
-      let out : Array[form::Json] = []
-      for x in xs { out.push(keys_ordered(x)) }
-      form::Json::Arr(out)
-    }
-    form::Json::Obj(fields) => {
-      let out : Array[(String,form::Json)] = []
-      for kv in fields { out.push((kv.0,keys_ordered(kv.1))) }
-      sched_core::stable_sort(out,fn(a : (String,form::Json), b : (String,form::Json)) -> Int { sched_core::str_cmp(a.0,b.0) })
-      form::Json::Obj(out)
-    }
-    _ => j
+  match sched_core::canonical_policy_json(station_rules_bridge::base_to_form(policy)) {
+    Ok(kept) => Ok(kept)
+    Err(errors) => Err(station_rules_bridge::form_to_base(errors))
   }
 }
 
@@ -123,24 +114,11 @@ fn sched_policy_told(events : MemberEvents, ws : String, p : SchedPolicy) -> Uni
 }
 
 // A policy as `sched.policy` carries it (`{epoch, policyHash, policy}`; none of them: the asker keeps none or only
-// asks): None for none, else one whose epoch is a whole number from 1, whose policy sched_core takes and whose hash is
-// that of its normalized JSON. Anything else is refused whole.
+// asks), read by pion/sched alone (`validate_policy_wire`): None for none, else one whose epoch is a whole number from
+// 1, whose policy sched_core takes and whose hash is that of its canonical bytes. Anything else is refused whole.
 fn sched_policy_of_wire(j : base_codec::Json) -> Result[Option[SchedPolicy],String] {
-  let epoch = base_codec::json_get(j,"epoch")
-  let hash = base_codec::json_get(j,"policyHash")
-  let policy = base_codec::json_get(j,"policy")
-  // (none kept says epoch 0, no hash and no policy, or nothing)
-  let no_epoch = match epoch { None | Some(Null) => true; Some(Num(n,_)) => n == 0.0; _ => false }
-  let no_hash = match hash { None | Some(Null) => true; Some(Str(s)) => s == ""; _ => false }
-  let no_policy = match policy { None | Some(Null) => true; _ => false }
-  if no_epoch && no_hash && no_policy { return Ok(None) }
-  let e = match epoch { Some(Num(n,_)) if n >= 1.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n => n.to_int64(); _ => return Err("sched.policy: epoch is a whole number from 1") }
-  let h = match hash { Some(Str(s)) => s; _ => return Err("sched.policy: policyHash is the policy's SHA-256") }
-  let (text,sum) = match canonical_policy(policy.unwrap_or(base_codec::json_null())) {
-    Ok(c) => c
-    Err(errors) => return Err("sched.policy: the policy is invalid: " + base_codec::json_stringify(errors))
+  match sched_core::validate_policy_wire(station_rules_bridge::base_to_form(j))? {
+    Some(w) => Ok(Some(SchedPolicy::{epoch:w.epoch,hash:w.hash,text:w.text}))
+    None => Ok(None)
   }
-  if text.to_bytes().length() > SCHED_POLICY_CANONICAL_MOST { return Err("sched.policy: the policy is larger than " + SCHED_POLICY_CANONICAL_MOST.to_string() + " bytes") }
-  if sum != h { return Err("sched.policy: policyHash is not the policy's SHA-256") }
-  Ok(Some(SchedPolicy::{epoch:e,hash:h,text:text}))
 }

@@ -160,6 +160,8 @@ fn Borrowing::release_slot(self : Borrowing, session : String) -> Unit {
 }
 
 fn Borrowing::sync_local_active(self : Borrowing, owner : TurnOwner) -> Unit {
+  // (a turn started or ended: what the station says of its accounts' sessions follows, account_summary.pion)
+  account_summary_due()
   match self.share {
     Some(sh) => {
       let counts : Map[String,Int] = Map::new()

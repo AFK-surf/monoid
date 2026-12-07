@@ -1,0 +1,134 @@
+import "base_codec"
+import "form"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "station_rules_bridge"
+
+// Where a connect's new chat starts when the workspace's scheduling policy is in force (`mode` "enforce"): the stations
+// the connect may start chats on (its list, or those taking chats assigned automatically: connect_peer_routing.pion's
+// own rules, which a policy never widens) become the targets of one `chat_placement` decision of pion/sched, as Monoid
+// Hub places a connector's thread, over the same world (`sched_core::project_world_json`). It picks a station, not an
+// account: each station's accounts are those its own account summary says (how many of each runtime, egress group and
+// billing it can run, how many sessions of their caps are taken), so a station whose accounts are full, or has none
+// the chat may run on, is passed over, and the station picks the account itself when the turn runs. A station that
+// did not take the chat is left out and the policy asked again, so its tiers and spillover say who is next; one it
+// refuses is never handed the chat, this station neither.
+
+// A station of a connect's as pion/sched's projection takes it (a row of `project_world_json`'s `stations`): what it
+// said of itself (`describe`, or the plane's word on this station), its id, and the chats this station is handing it
+// now, which its own count of turns does not say yet.
+fn connect_row(station : String, described : base_codec::Json, here : String, inflight : Int) -> base_codec::Json {
+  let row : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(station))]
+  if station == here { row.push(("here", base_codec::json_bool(true))) }
+  match described { Obj(fields) => { for kv in fields { if kv.0 != "id" && kv.0 != "here" && kv.0 != "inflight" { row.push(kv) } } }; _ => () }
+  if inflight > 0 { row.push(("inflight", base_codec::json_int(inflight))) }
+  base_codec::json_obj(row)
+}
+
+// What is asked of the policy for a connect's new chat (`key`: what a weighted split hashes, the thread's own).
+fn connect_placement_request(connect_id : String, key : String, channel : String, runtime : String, model : String) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("kind", base_codec::json_str("chat_placement")), ("source", base_codec::json_str("connect")),
+    ("connectId", base_codec::json_str(connect_id)), ("key", base_codec::json_str(key)),
+  ]
+  for kv in [("channel", channel), ("runtime", runtime), ("model", model)] {
+    if kv.1 != "" { fields.push((kv.0, base_codec::json_str(kv.1))) }
+  }
+  base_codec::json_obj(fields)
+}
+
+// The station `policy` starts the chat on among `rows`, or why none (the decision's `why`, else its error). The world
+// is pion/sched's projection of the rows: every station's accounts by the summary it says of them, this station's
+// too (none is given in full, so none is read past its summary), and one of its own for a station from before that
+// says no summary, so a workspace being updated station by station keeps placing.
+fn connect_placed(policy : base_codec::Json, rows : Array[base_codec::Json], request : base_codec::Json, now_ms : Int64) -> Result[String, String] {
+  if rows.length() == 0 { return Err("no station to place it on") }
+  let input : Array[(String, base_codec::Json)] = [
+    ("stations", base_codec::json_arr(rows)), ("fullAccountStations", base_codec::json_arr([])), ("allowLegacyFallback", base_codec::json_bool(true)),
+  ]
+  let world = sched_projected(base_codec::json_obj(input), runtime=field(request, "runtime"))
+  let given : Array[(String, form::Json)] = [
+    ("policy", station_rules_bridge::base_to_form(policy)), ("world", station_rules_bridge::base_to_form(world)),
+    ("nowMs", station_rules_bridge::base_to_form(base_codec::json_int64(now_ms))),
+  ]
+  let out = sched_decide(given, request)
+  let decision = prop(out, "decision")
+  let action = field(decision, "action")
+  let chosen = field(prop(decision, "selected"), "targetId")
+  if (action == "admit_now" || action == "wakeup") && chosen != "" { return Ok(chosen) }
+  Err(match prop(decision, "why") { Str(why) => why; _ => match prop(out, "error") { Str(e) => e; _ => "no station" } })
+}
+
+fn PeerConnectRouteJob::place_by_policy(
+  self : PeerConnectRouteJob,
+  w : World,
+  policy : base_codec::Json,
+  raw_pool : Array[String],
+  pool : Array[String],
+  drop_old : Option[(String, String, String)],
+) -> Unit {
+  // (a one-station list whose station left the workspace or only runs tasks is the connect's own station's, as it is
+  // with no policy)
+  let among = if !self.auto_mode && raw_pool.length() == 1 && pool.length() == 0 { [self.here] } else { pool }
+  let described = describe_stations_concurrent(w, self.plane, self.stop, self.data, self.ws, self.here, among)
+  let mut left : Array[(String, base_codec::Json)] = []
+  for idx in 0..<among.length() {
+    let station = among[idx]
+    match described.get(idx) {
+      // (the stations that may take it at all, as with no policy: full ones, of the whitelist where it is followed)
+      Some(desc) if parse_station_load_candidate(station, idx, desc, self.auto_mode).is_some() => left.push((station, desc))
+      _ => ()
+    }
+  }
+  let request = connect_placement_request(self.connect_id, self.connect_id + "/" + self.ev.channel + "/" + self.ev.thread_ts, self.ev.channel, self.runtime, self.model)
+  let mut refused = ""
+  while true {
+    if host_runtime::cancelled(self.stop) {
+      self.settle(None, drop_old, None)
+      return
+    }
+    // (read anew each time: the chats this station is handing a station now count as its turns)
+    let rows : Array[base_codec::Json] = []
+    for t in left { rows.push(connect_row(t.0, t.1, self.here, inflight_get(self.connect_id, t.0))) }
+    let chosen = match connect_placed(policy, rows, request, host_shim::wall_ms()) {
+      Ok(station) => station
+      Err(why) => { refused = why; break }
+    }
+    if chosen == self.here {
+      self.settle(None, drop_old, Some(self.local_item))
+      return
+    }
+    inflight_add(self.connect_id, chosen, 1)
+    let asked = self.plane.ask_cancel(self.stop, Some(self.ws), chosen, self.request, None)
+    inflight_add(self.connect_id, chosen, -1)
+    match asked {
+      Ok(_) => {
+        match self.on_done { Some(cb) => cb(w, true); None => () }
+        self.settle(Some((self.connect_id, self.ev.channel, self.ev.thread_ts, chosen)), None, None)
+        return
+      }
+      Err(e) => {
+        if may_have_taken_connect_error(e) {
+          io_eprintln(w, "connect.event hand-off by the scheduling policy ambiguous; pinning to " + chosen + ": " + e)
+          match self.on_done { Some(cb) => cb(w, false); None => () }
+          self.settle(Some((self.connect_id, self.ev.channel, self.ev.thread_ts, chosen)), None, None)
+          return
+        }
+        io_eprintln(w, "connect.event: " + chosen + ", placed by the scheduling policy, did not take the fresh chat; asking the policy again without it: " + e)
+        let rest : Array[(String, base_codec::Json)] = []
+        for t in left { if t.0 != chosen { rest.push(t) } }
+        left = rest
+      }
+    }
+  }
+  // (none the policy admits took it: said as the connect's stations being away, never run where the policy refused)
+  io_eprintln(w, "connect.event: the scheduling policy places connect " + self.connect_id + "'s fresh chat on none of its stations (" + refused + ")")
+  let words = host_upkeep::config_lang(w, self.data)
+  let names : Array[String] = []
+  for s in raw_pool { names.push(station_display_name(self.plane, self.ws, s)) }
+  let notice = "⚠️ " + words.tr("station.connect.stationAway", [("station", names.join(words.tr("station.list.separator", [])))])
+  post_connect_route_notice(w, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups)
+  match self.on_done { Some(cb) => cb(w, false); None => () }
+  self.settle(None, drop_old, None)
+}

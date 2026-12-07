@@ -73,6 +73,8 @@ pub enum PlaneMessage {
   ConnectorAsk(String,String,String,Reply)
   ConnectorStream(String,String,String,Option[station_sys::ReadOnlyFile],host_runtime::CancelToken,Reply)
   ConnectorRetry(Int64,String)
+  // What stands here for a workspace's scheduling policy (hub_sched.pion): workspace, epoch, hash, the record's text.
+  SchedPolicy(String,Int64,String,String)
   // The mesh directory's asks (mesh_plane.pion): its rosters, an endpoint mesh operation, the front's word on scopes.
   MeshRosters(Reply)
   MeshOp(String,String,Reply)
@@ -106,6 +108,9 @@ pub struct PlaneInbox {
   description_generation : AtomicInt
   // Raised each time the station's scheduling is said apart from a sample (`set_host_scheduling`).
   scheduling_generation : AtomicInt
+  // What the sessions actor says of the station's accounts and sessions (`set_host_account_summary`): its JSON text,
+  // "" until it has said any. Kept apart from the sampler's snapshot, which is written whole at each sample.
+  account_summary : Mutex[String]
   hub_connectors_available : AtomicInt
   relay_load : Mutex[String]
   // Whether the endpoint is bound and listening now (1): what asks other stations by itself waits for it, never asking
@@ -168,7 +173,7 @@ pub fn PlaneInbox::stop(self : PlaneInbox, ms : Int64) -> Unit {
   }
 }
 
-pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),description_generation:AtomicInt::new(0),scheduling_generation:AtomicInt::new(0),hub_connectors_available:AtomicInt::new(0),relay_load:Mutex::new("null"),listening:AtomicInt::new(0),relay_conflict:AtomicInt::new(0),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None)} }
+pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),description_generation:AtomicInt::new(0),scheduling_generation:AtomicInt::new(0),account_summary:Mutex::new(""),hub_connectors_available:AtomicInt::new(0),relay_load:Mutex::new("null"),listening:AtomicInt::new(0),relay_conflict:AtomicInt::new(0),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None)} }
 
 // Applies rig downgrade delta for `due_ws` through the live Plane CloudStore writer so concurrent
 // presence updates (revocations, memberships, locks) are never clobbered.
@@ -783,6 +788,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       Ok(Some(NetworkChanged)) => p.apply_congestion()
       Ok(Some(Fanout(ws,request,ms,reply))) => p.hub_fanout(ws,decoded(request),ms,reply,now,secs)
       Ok(Some(ConnectorRetry(token,why))) => p.hub_connector_retry(token,why,now,secs)
+      Ok(Some(SchedPolicy(ws,epoch,hash,value))) => p.hub_sched_set(ws,epoch,hash,value,secs)
       Ok(Some(ConnectorAsk(ws,kind,request,reply))) => p.hub_connector_ask(ws,kind,decoded(request),reply,now,secs)
       Ok(Some(ConnectorStream(ws,id,request,body,stop,reply))) => p.hub_connector_open(ws,id,decoded(request),body,stop,reply,now,secs)
       Ok(Some(MeshRosters(reply))) => reply.tell(Ok(PeerAnswer::of(p.mesh_rosters(secs),None)))

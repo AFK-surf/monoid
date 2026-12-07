@@ -256,6 +256,7 @@ test("plan.sh triggers station on pion-reader and station-pion production inputs
     ["pion/station-host/host_main/src/main.pion", true],
     ["pion/station-host/host_native/native/net.h", true],
     ["pion/rules/packages/lock/src/lock.pion", true],
+    ["pion/sched/packages/sched_core/src/decide.pion", true],
     ["client/i18n/catalog/zh/station.json", true],
     ["client/i18n/brand.ts", true],
     ["pion/station/packages/readops_chats/src/readops_chats_test.pion", false],
@@ -276,6 +277,8 @@ test("plan.sh triggers station on pion-reader and station-pion production inputs
     ["pion/rules/packages/lock/src/lock_test.pion", false],
     ["pion/rules/packages/AGENTS.md", false],
     ["pion/rules/packages/README.md", false],
+    ["pion/sched/packages/sched_core/sched_test.pion", false],
+    ["pion/sched/packages/sched_cli/src/main.pion", false],
   ];
   const script = `PLAN_SOURCE=1; . scripts/plan.sh; range=
 while IFS= read -r changed; do decide; echo "$changed $station"; done`;

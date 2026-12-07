@@ -3419,6 +3419,9 @@ jobs:
             "$RUNNER_TEMP/stillfail-sched" conformance pion/sched/vectors/conformance.json
             "$RUNNER_TEMP/stillfail-sched" embed-vectors pion/sched/vectors/conformance.json \
               --check pion/sched/packages/sched_core/conformance_vectors_test.pion
+            "$RUNNER_TEMP/stillfail-sched" projection pion/sched/vectors/projection.json
+            "$RUNNER_TEMP/stillfail-sched" embed-vectors pion/sched/vectors/projection.json \
+              --check pion/sched/packages/sched_core/projection_vectors_test.pion
           ) > "$RUNNER_TEMP/rules.log" 2>&1 &
           PID_RULES=$!
           (

@@ -1,61 +1,27 @@
 import "base_codec"
+import "sched_core"
+import "sql_db"
+import "station_rules_bridge"
 
-// The world pion/sched decides over (`{targets, accounts}`), made of what the workspace's stations say of themselves
-// now (station_directory.pion: `describe`'s load, os, arch and `scheduling`) and the accounts this station's config.json
-// keeps for the workspace. A read for explaining and simulating only: nothing is placed by it.
+// The world pion/sched decides over (`{targets, accounts}`), made by pion/sched's own projection
+// (`sched_core::project_world_json`, the one the hub and the client core make theirs by) of what the workspace's
+// stations say of themselves now (station_directory.pion: `describe`'s load, os, arch and `scheduling`, its
+// `accountSummary` among it) and the accounts this station's config.json keeps for the workspace. Nothing of a
+// station is read here: a fact it does not say stays unsaid.
 
-let GIB : Double = 1073741824.0
-
-fn num_or_none(j : base_codec::Json) -> Option[Double] { match j { Num(n,_) => Some(n); _ => None } }
-
-// How short of memory a station says it is, as pion/sched's "ok", "warn" or "critical": its sampler's word
-// (`pressure`: host_upkeep `MemoryWatch`, PSI and memory with no swap), else, from a station that does not say it, by
-// what of its memory is available; none where it says neither.
-fn sched_mem_pressure(row : base_codec::Json, load : base_codec::Json) -> Option[String] {
-  match prop(row,"pressure") {
-    Str("critical") => return Some("critical")
-    Str("high") | Str("warn") => return Some("warn")
-    Str("normal") | Str("ok") => return Some("ok")
-    _ => ()
+// One station's row (the directory's, or a `describe` with its id) as a pion/sched target. `inflight`: chats this
+// station is handing it now, which its own count of turns does not say yet (connect_peer_sched.pion).
+fn sched_target(row : base_codec::Json, inflight : Int = 0) -> base_codec::Json {
+  let given = match row {
+    Obj(fields) if inflight > 0 => {
+      let more : Array[(String,base_codec::Json)] = []
+      for kv in fields { if kv.0 != "inflight" { more.push(kv) } }
+      more.push(("inflight",base_codec::json_int(inflight)))
+      base_codec::json_obj(more)
+    }
+    _ => row
   }
-  let memory = prop(load,"memory")
-  match (num_or_none(prop(memory,"availableBytes")),num_or_none(prop(memory,"totalBytes"))) {
-    (Some(free),Some(total)) if total > 0.0 => Some(if free / total < 0.05 { "critical" } else if free / total < 0.15 { "warn" } else { "ok" })
-    _ => None
-  }
-}
-
-// One row of the station directory as a pion/sched target.
-fn sched_target(row : base_codec::Json) -> base_codec::Json {
-  let load = prop(row,"load")
-  let sched = prop(row,"scheduling")
-  let here = prop(row,"here") is Bool(true)
-  let gone = !(prop(row,"offline") is Null) || !(prop(row,"unanswered") is Null) || (!here && !(load is Obj(_)))
-  // (a task-only station or a rig takes tasks alone, never a chat: pion/sched's "rig")
-  let rig = field(row,"mode") == "tasks" || !(prop(row,"rig") is Null)
-  let fields : Array[(String,base_codec::Json)] = [
-    ("id",base_codec::json_str(field(row,"id"))),("kind",base_codec::json_str(if rig { "rig" } else { "station" })),
-    ("wakeState",base_codec::json_str(if gone { "offline" } else { "hot" })),
-  ]
-  match prop(row,"acceptAutoChats") { Bool(b) => fields.push(("acceptAutoChats",base_codec::json_bool(b))); _ => () }
-  for key in ["os","arch"] { match prop(row,key) { Str(s) => fields.push((key,base_codec::json_str(s))); _ => () } }
-  let usage : Array[(String,base_codec::Json)] = []
-  match num_or_none(prop(load,"cpus")) {
-    Some(n) => { fields.push(("cpus",base_codec::json_num(n))); usage.push(("cores",base_codec::json_num(n))) }
-    None => ()
-  }
-  match num_or_none(prop(prop(load,"memory"),"totalBytes")) { Some(n) => fields.push(("memGiB",base_codec::json_num(n / GIB))); None => () }
-  match num_or_none(prop(prop(load,"disk"),"freeBytes")) { Some(n) => fields.push(("diskGiB",base_codec::json_num(n / GIB))); None => () }
-  match prop(load,"gpus") { Arr(gs) if gs.length() > 0 => fields.push(("gpu",base_codec::json_bool(true))); _ => () }
-  match prop(load,"loadAvg") { Arr(xs) if xs.length() > 1 => match xs[1] { Num(n,_) => usage.push(("load5m",base_codec::json_num(n))); _ => () }; _ => () }
-  match num_or_none(prop(prop(load,"running"),"turns")) { Some(n) => usage.push(("turns",base_codec::json_num(n))); None => () }
-  match sched_mem_pressure(row,load) { Some(p) => usage.push(("memPressure",base_codec::json_str(p))); None => () }
-  match prop(sched,"labels") { Obj(_) => fields.push(("labels",prop(sched,"labels"))); _ => () }
-  match prop(sched,"taints") { Arr(_) => fields.push(("taints",prop(sched,"taints"))); _ => () }
-  match prop(sched,"egressGroup") { Str(g) => fields.push(("egressGroup",base_codec::json_str(g))); _ => () }
-  match prop(sched,"taskCpuSlots") { Num(_,_) => fields.push(("capacity",base_codec::json_obj([("cpuSlots",prop(sched,"taskCpuSlots"))]))); _ => () }
-  if usage.length() > 0 { fields.push(("usage",base_codec::json_obj(usage))) }
-  base_codec::json_obj(fields)
+  station_rules_bridge::form_to_base(sched_core::project_target(station_rules_bridge::base_to_form(given)))
 }
 
 // Which stations may run on a profile, as pion/sched says it (`shareScope`): its `share.selector` where set; a copy lent
@@ -81,7 +47,9 @@ fn sched_share_scope(p : base_codec::Json, here : String, auto : Array[String]) 
 }
 
 // One of config.json's profiles as a pion/sched account (`here`: this station, the host of its own ones).
-fn sched_account(p : base_codec::Json, here : String, auto : Array[String]) -> base_codec::Json {
+fn sched_account(p : base_codec::Json, here : String, auto : Array[String]) -> base_codec::Json { base_codec::json_obj(sched_account_fields(p,here,auto)) }
+
+fn sched_account_fields(p : base_codec::Json, here : String, auto : Array[String]) -> Array[(String,base_codec::Json)] {
   let id = field(p,"id")
   let share = prop(p,"share")
   let host = if prop(share,"borrowed") is Bool(true) { field(share,"host") } else { here }
@@ -96,29 +64,72 @@ fn sched_account(p : base_codec::Json, here : String, auto : Array[String]) -> b
   match prop(p,"taints") { Arr(_) => fields.push(("taints",prop(p,"taints"))); _ => () }
   match prop(p,"labels") { Obj(_) => fields.push(("labels",prop(p,"labels"))); _ => () }
   fields.push(("shareScope",sched_share_scope(p,here,auto)))
-  base_codec::json_obj(fields)
+  // (a copy lent here says so itself: it never runs on its host, whose own word says what it has)
+  if prop(share,"borrowed") is Bool(true) { fields.push(("borrowedCopy",base_codec::json_bool(true))) }
+  fields
 }
 
-fn sched_world_of(rows : Array[base_codec::Json], cfg : base_codec::Json, here : String, ws : String, home : Option[String]) -> base_codec::Json {
-  let targets : Array[base_codec::Json] = []
+// What pion/sched projects the world of (`project_world_json`'s input): the stations' rows as they are, this
+// station's accounts for workspace `ws` in full (so its own summary is read no further: `fullAccountStations`), every
+// other station's by the summary it says, and one of its own for a station from before that says none. `usable`: the
+// accounts of this station's that can run a session now with their sessions and caps (account_summary.pion), so this
+// station is judged by what it tells the others of itself; none given, every enabled profile of the workspace, with
+// nothing said of its sessions.
+fn sched_world_input(rows : Array[base_codec::Json], cfg : base_codec::Json, here : String, ws : String, home : Option[String], usable : Option[Array[UsableAccount]] = None) -> base_codec::Json {
+  // (the stations that take chats assigned automatically: what a profile shared with `allowAuto` reaches by name)
   let auto : Array[String] = []
   for row in rows {
     let id = field(row,"id")
-    if id != "" && !id.starts_with("sandbox:") {
-      let t = sched_target(row)
-      targets.push(t)
-      if field(t,"kind") == "station" && prop(t,"acceptAutoChats") is Bool(true) { auto.push(id) }
-    }
+    let rig = field(row,"mode") == "tasks" || !(prop(row,"rig") is Null)
+    if id != "" && !id.starts_with("sandbox:") && !rig && prop(row,"acceptAutoChats") is Bool(true) { auto.push(id) }
   }
   let accounts : Array[base_codec::Json] = []
-  for p in values(prop(cfg,"profiles")) {
-    if field(p,"id") == "" || prop(p,"enabled") is Bool(false) || !profile_serves_ws(p,Some(ws),home) { continue }
-    accounts.push(sched_account(p,here,auto))
+  match usable {
+    Some(given) => {
+      for a in given {
+        let fields = sched_account_fields(a.entry,here,auto)
+        base_codec::json_obj_set(fields,"runtime",base_codec::json_str(a.runtime))
+        let health : Array[(String,base_codec::Json)] = [("globalActiveSessions",base_codec::json_int(a.active))]
+        match a.cap { Some(cap) if cap > 0 => health.push(("maxConcurrentSessions",base_codec::json_int(cap))); _ => () }
+        fields.push(("health",base_codec::json_obj(health)))
+        accounts.push(base_codec::json_obj(fields))
+      }
+    }
+    None => {
+      for p in values(prop(cfg,"profiles")) {
+        if field(p,"id") == "" || prop(p,"enabled") is Bool(false) || !profile_serves_ws(p,Some(ws),home) { continue }
+        accounts.push(sched_account(p,here,auto))
+      }
+    }
   }
-  base_codec::json_obj([("targets",base_codec::json_arr(targets)),("accounts",base_codec::json_arr(accounts))])
+  base_codec::json_obj([
+    ("stations",base_codec::json_arr(rows)),("accounts",base_codec::json_arr(accounts)),
+    ("fullAccountStations",base_codec::json_arr([base_codec::json_str(here)])),("allowLegacyFallback",base_codec::json_bool(true)),
+  ])
 }
 
-fn sched_world(w : World, data : String, ws : String, rows : Array[base_codec::Json]) -> base_codec::Json {
-  let (here,_) = sched_here(data)
-  sched_world_of(rows,base_codec::json_obj(read_config_obj(w,data)),here,ws,home_workspace(w,data))
+// The world of a projection's input, for a request of `runtime` ("": any; what a station from before is taken to run).
+fn sched_projected(input : base_codec::Json, runtime : String = "") -> base_codec::Json {
+  let given = match input {
+    Obj(fields) if runtime != "" => {
+      let more : Array[(String,base_codec::Json)] = []
+      for kv in fields { more.push(kv) }
+      more.push(("requestRuntime",base_codec::json_str(runtime)))
+      base_codec::json_obj(more)
+    }
+    _ => input
+  }
+  station_rules_bridge::form_to_base(sched_core::project_world_json(station_rules_bridge::base_to_form(given)))
+}
+
+fn sched_world_of(rows : Array[base_codec::Json], cfg : base_codec::Json, here : String, ws : String, home : Option[String]) -> base_codec::Json {
+  sched_projected(sched_world_input(rows,cfg,here,ws,home))
+}
+
+// The live world's projection input for workspace `ws`, from config.json and this station's accounts as they are now.
+fn sched_live_input(w : World, db : sql_db::Db, owner : TurnOwner, ws : String, rows : Array[base_codec::Json]) -> base_codec::Json {
+  let (here,_) = sched_here(owner.data)
+  let cfg = base_codec::json_obj(read_config_obj(w,owner.data))
+  let home = home_workspace(w,owner.data)
+  sched_world_input(rows,cfg,here,ws,home,usable=Some(usable_accounts(Some(w),db,owner,cfg,home,ws,active_by_account(owner),clock_now_ms(w))))
 }

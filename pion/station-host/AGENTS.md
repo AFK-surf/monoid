@@ -68,7 +68,19 @@ a list here. Never add a per-file inventory, a "not here yet" list or a wave's p
   peer station ID and partitioned by `(workspace, station)`, cut at once on revoke, detach or leave.
 - A workspace's scheduling policy is kept as `pion/sched` normalizes it and settles between stations by epoch, then
   hash, never by a clock or by which station spoke last; a policy whose hash is not that of its normalized JSON is
-  refused whole.
+  refused whole. Each full station puts what stands there on the hub under its own id (STATE `scheduling_policy`), once
+  a connection and as it changes, never a task-only one; a hub record is taken only as its writer's own `sched.policy`.
+- A policy in force (`mode` "enforce") only narrows and orders what the station would do without it: a connect's new
+  chat among the stations the connect may start on, a session's account among `select_profile`'s candidates. It never
+  widens them, and what it refuses is never done another way (no local fallback). With none in force, or one off or
+  shadowed, nothing changes. Each such judgment is `sched_core::decide_json`'s over the world
+  `sched_core::project_world_json` makes: no reading of a pool, share scope, taint or egress group, and no world of
+  its own, is written in this host.
+- A station says its accounts to the others only as `describe.scheduling.accountSummary`: buckets with no account's
+  id, the asking workspace's alone, each account folded through that workspace's `accountPolicies` first. The sessions
+  actor says it as a turn starts or ends and as an account's standing changes, never the sampler; the same bytes again
+  tell nobody. It is left out until first counted (a station from before says none), then `[]` where no account is
+  usable.
 - A move or connect claim is kept on disk before it is acted on, settled before it is asked again, and never taken
   because a station went quiet. A connect moving is neither edited nor deleted (409).
 

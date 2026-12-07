@@ -232,7 +232,21 @@ fn select_profile_with_config(
       if unsup && !h.spent { station_drivers::ProfileHealth::{ ..h, spent: true } } else { h }
     },
   }
-  station_drivers::pick_profile(candidates, model, signals, strict)
+  pick_among(db, owner.data, cfg, match ws { Some(id) => id; None => home.unwrap_or("") }, raw, candidates, runtime, model, strict, signals, down)
+}
+
+// The pick among `candidates` (their entries in `raw`, config.json's profiles) for a session of workspace `ws`:
+// `pick_profile`'s, as ever; where the workspace's scheduling policy is in force and says anything of this pick or a
+// candidate sets what it judges by, the policy's among the very same candidates (account_route_sched.pion). Nothing
+// but the policy's mark is read where none is in force.
+fn pick_among(db : sql_db::Db, data : String, cfg : base_codec::Json, ws : String, raw : Array[base_codec::Json], candidates : Array[station_drivers::Profile], runtime : String, model : Option[String], strict : Bool, signals : station_drivers::PoolSignals, down : Map[String, Bool]) -> Result[station_drivers::Profile, String] {
+  let picked = station_drivers::pick_profile(candidates, model, signals, strict)
+  if picked.is_err() { return picked }
+  let routed = match sched_route_policy(db, ws) { Some(r) => r; None => return picked }
+  let (here, _) = sched_here(data)
+  let request = sched_route_request(here, runtime, model)
+  if !routed.of_accounts(request, signals.now_ms) && !sched_candidates_marked(raw, candidates) { return picked }
+  sched_pick_account(routed.policy, request, cfg, here, raw, candidates, runtime, model, strict, signals, down, signals.now_ms)
 }
 
 fn select_profile_at(w : Option[World], db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, now_ms : Int64, allow_unhealthy_fallback~ : Bool = false) -> Result[station_drivers::Profile, String] {
@@ -892,6 +906,7 @@ fn on_quota_updated(w : World, db : sql_db::Db, owner : TurnOwner, profile_id : 
 }
 
 fn on_quota_updated_at(w : Option[World], db : sql_db::Db, owner : TurnOwner, profile_id : String, now_ms : Int64) -> Unit {
+  account_summary_due()
   let cfg = match failover_disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
   let label = profile_label_in_cfg(cfg, profile_id)
   let acc_key = resolve_account_key_by_id(w, db, cfg, owner.data, profile_id, "")

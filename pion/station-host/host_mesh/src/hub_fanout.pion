@@ -215,6 +215,7 @@ fn Plane::hub_finish_put(
     Some(n) if code == "cas_mismatch" => h.state.set(p.key, n)
     _ => { let _ = h.state.remove(p.key) }
   }
+  self.hub_sched_put_failed(p.key)
   if p.ex_id != 0L {
     match h.dir_exchanges.get(p.ex_id) {
       Some(ex) => {

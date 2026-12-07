@@ -479,6 +479,10 @@ fn maybe_forward_connect_inbound(
         ev,
         on_done,
         groups,
+        // (read only where a fresh chat may be placed: a brand-new thread, or one whose station left)
+        policy: if needs_fresh_route || (needs_existing_route && is_message && ev.is_mention) { sched_policy_read(db, ws).unwrap_or(SchedPolicy::none()) } else { SchedPolicy::none() },
+        runtime: if ev.explicit_runtime != "" { ev.explicit_runtime } else { entry.bind_runtime },
+        model: if ev.explicit_model != "" { ev.explicit_model } else { field(entry.bind_json, "model") },
       }))
       if route is ForwardFailed {
         let _ = thread_route_finish(rkey)

@@ -1,0 +1,141 @@
+import "base_codec"
+
+// `describe.scheduling.accountSummary` as account_summary.pion counts it, over made-up accounts.
+
+fn summary_account(runtime : String, egress : String, billing : String, cap : Option[Int], active : Int, labels : String = "", taints : String = "") -> SummaryAccount {
+  SummaryAccount::{
+    runtime:runtime,egress:egress,billing:billing,cap:cap,active:active,priority:base_codec::json_null(),
+    labels:if labels == "" { base_codec::json_null() } else { sched_j(labels) },
+    taints:if taints == "" { base_codec::json_null() } else { sched_j(taints) },
+  }
+}
+
+fn summary_text(accounts : Array[SummaryAccount]) -> String { base_codec::json_stringify(account_summary_of(accounts)) }
+
+test "the account summary counts usable accounts by runtime, egress group and billing, with no account's id" {
+  // No usable account is said as none, never left out.
+  sched_must(summary_text([]) == "[]", "no account: an empty list")
+  // Two subscriptions of one bucket, 7 of 8 and 8 of 8: 15 of 16, one free.
+  let one_free = [summary_account("claude","egress-east","prepaid",Some(8),7),summary_account("claude","egress-east","prepaid",Some(8),8)]
+  sched_must(summary_text(one_free) == "[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"egressGroup\":\"egress-east\",\"usableCount\":2,\"maxConcurrent\":16,\"activeSessions\":15}]", "one bucket: " + summary_text(one_free))
+  // An account past its cap (9 of 8, its cap lowered under running sessions) fills itself, never the other's room:
+  // 15 of 16 still, where adding the counts up would say 16 of 16 and send every chat away from a free slot.
+  let over = [summary_account("claude","egress-east","prepaid",Some(8),9),summary_account("claude","egress-east","prepaid",Some(8),7)]
+  sched_must(summary_text(over) == summary_text(one_free), "an account counts at most its cap: " + summary_text(over))
+  // Both full: 16 of 16, the bucket has no room.
+  let full = [summary_account("claude","egress-east","prepaid",Some(8),8),summary_account("claude","egress-east","prepaid",Some(8),11)]
+  sched_must(summary_text(full).contains("\"maxConcurrent\":16,\"activeSessions\":16"), "full: " + summary_text(full))
+  // An account with no cap in the bucket: the bucket has room, and says neither a cap nor its sessions.
+  let open = [summary_account("claude","egress-east","prepaid",Some(8),8),summary_account("claude","egress-east","prepaid",None,40)]
+  sched_must(summary_text(open) == "[{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"egressGroup\":\"egress-east\",\"usableCount\":2}]", "an uncapped account: " + summary_text(open))
+  // Its sessions changing change nothing said: no word to the workspace's stations for a turn on an account with room.
+  let open_busier = [summary_account("claude","egress-east","prepaid",Some(8),3),summary_account("claude","egress-east","prepaid",None,41)]
+  sched_must(summary_text(open_busier) == summary_text(open), "an uncapped bucket's bytes do not follow its turns")
+}
+
+test "the account summary keeps apart what a policy tells accounts apart by, in one order whatever the accounts' order" {
+  // A full subscription bucket stays full beside a metered key of the same runtime and group, which has room: a tier
+  // that takes no metered account still finds the subscriptions full.
+  let mixed = [
+    summary_account("claude","egress-east","prepaid",Some(8),8),
+    summary_account("claude","egress-east","metered",None,3),
+    summary_account("claude","egress-west","prepaid",Some(4),1),
+    summary_account("codex","egress-east","prepaid",Some(2),0),
+    summary_account("claude","","prepaid",Some(8),2),
+  ]
+  let said = account_summary_of(mixed)
+  let rows = values(said)
+  sched_must(rows.length() == 5, "five buckets: " + base_codec::json_stringify(said))
+  let of = fn(runtime : String, egress : String, billing : String) -> base_codec::Json {
+    for r in rows { if field(r,"runtime") == runtime && field(r,"egressGroup") == egress && field(r,"billing") == billing { return r } }
+    panic("no bucket " + runtime + "/" + egress + "/" + billing)
+  }
+  sched_must(sched_num(prop(of("claude","egress-east","prepaid"),"activeSessions")) == 8.0 && sched_num(prop(of("claude","egress-east","prepaid"),"maxConcurrent")) == 8.0, "the subscriptions of the east are full")
+  sched_must(prop(of("claude","egress-east","metered"),"maxConcurrent") is Null && sched_num(prop(of("claude","egress-east","metered"),"usableCount")) == 1.0, "the metered key has room, apart")
+  sched_must(sched_num(prop(of("claude","egress-west","prepaid"),"maxConcurrent")) == 4.0 && sched_num(prop(of("codex","egress-east","prepaid"),"maxConcurrent")) == 2.0, "another group, another runtime: apart")
+  sched_must(base_codec::json_get(of("claude","","prepaid"),"egressGroup").is_none(), "an account of no group says none")
+  // The same accounts listed in another order: the same bytes.
+  let shuffled = [mixed[3],mixed[1],mixed[4],mixed[0],mixed[2]]
+  sched_must(summary_text(shuffled) == summary_text(mixed), "one order: " + summary_text(shuffled))
+  // Labels and taints where set (labels' keys in any order): accounts that differ in them are not counted together.
+  let marked = [
+    summary_account("claude","","prepaid",Some(8),1,labels="{\"tier\":\"gold\",\"team\":\"proofs\"}"),
+    summary_account("claude","","prepaid",Some(8),2,labels="{\"team\":\"proofs\",\"tier\":\"gold\"}"),
+    summary_account("claude","","prepaid",Some(8),3,taints="[{\"key\":\"dedicated\",\"value\":\"proofs\",\"effect\":\"NoSchedule\"}]"),
+    summary_account("claude","","prepaid",Some(8),4,labels="{}",taints="[]"),
+  ]
+  let apart = values(account_summary_of(marked))
+  sched_must(apart.length() == 3, "gold, tainted, plain: " + summary_text(marked))
+  let mut gold = false
+  for r in apart {
+    if base_codec::json_stringify(prop(r,"labels")) == "{\"team\":\"proofs\",\"tier\":\"gold\"}" { gold = sched_num(prop(r,"usableCount")) == 2.0 && sched_num(prop(r,"activeSessions")) == 3.0 }
+  }
+  sched_must(gold, "the two gold accounts together, their labels' keys in order")
+  // Nothing of an account's own is in it.
+  sched_must(!summary_text(mixed).contains("\"id\"") && !summary_text(mixed).contains("profile"), "no account id")
+}
+
+fn summary_cfg() -> base_codec::Json {
+  sched_j("{\"scheduling\":{\"egressGroup\":\"egress-east\",\"maxSessions\":12},\"disabledRuntimes\":[\"grok\"],\"profiles\":[" +
+    "{\"id\":\"acct-a\",\"runtime\":\"claude\",\"home\":\"homes/acct-a\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8,\"egressGroup\":\"egress-east\",\"withheld\":[\"w2\"]}," +
+    "{\"id\":\"acct-b\",\"runtime\":\"claude\",\"home\":\"homes/acct-b\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8,\"egressGroup\":\"egress-east\",\"withheld\":[\"w2\"]}," +
+    "{\"id\":\"acct-key\",\"runtime\":\"claude\",\"home\":\"homes/acct-key\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-test\"},\"priority\":2,\"withheld\":[\"w2\"]}," +
+    "{\"id\":\"acct-off\",\"runtime\":\"claude\",\"home\":\"homes/acct-off\",\"access\":{\"kind\":\"subscription\"},\"enabled\":false}," +
+    "{\"id\":\"acct-login\",\"runtime\":\"claude\",\"home\":\"homes/acct-login\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":4,\"withheld\":[\"w2\"]}," +
+    "{\"id\":\"acct-grok\",\"runtime\":\"grok\",\"home\":\"homes/acct-grok\",\"access\":{\"kind\":\"subscription\"}}," +
+    "{\"id\":\"acct-w2\",\"runtime\":\"codex\",\"home\":\"homes/acct-w2\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":2,\"withheld\":[\"w1\"]}" +
+    "]}")
+}
+
+test "the station counts its usable accounts for each workspace from config.json and what it knows of them, the workspace's policy folded in" {
+  let db = sched_db()
+  let dir = sched_scratch("summary")
+  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-a\",\"workspace\":\"w1\",\"joined\":[{\"workspace\":\"w2\"}]}".to_bytes(), 384), "cloud.json")
+  sched_must(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(summary_cfg()).to_bytes(), 384), "config.json")
+  let owner = wt_test_owner(dir)
+  // One account asks to be signed in again: not usable.
+  sched_must(db.run("INSERT INTO profile_status(profile,check_json,checked_at) VALUES('acct-login','{\"state\":\"login\"}',1)", []) is Ok(_), "a check kept")
+  let active : Map[String, Int] = Map::new()
+  active.set("acct-a", 9)
+  active.set("acct-b", 7)
+  active.set("acct-key", 3)
+  let cfg = summary_cfg()
+  let w1 = account_summary_of(summary_accounts(None, db, owner, cfg, Some("w1"), "station-a", "w1", active, 1800000000000L))
+  // The two subscriptions of the east together, 15 of 16 (one past its cap); the key apart, with no cap; the disabled
+  // one, the one to sign in, the one of a runtime turned off and the other workspace's left out.
+  sched_must(base_codec::json_stringify(w1) == "[{\"runtime\":\"claude\",\"billing\":\"metered\",\"priority\":2,\"usableCount\":1},{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"egressGroup\":\"egress-east\",\"usableCount\":2,\"maxConcurrent\":16,\"activeSessions\":15}]", "w1's summary: " + base_codec::json_stringify(w1))
+  let w2 = account_summary_of(summary_accounts(None, db, owner, cfg, Some("w1"), "station-a", "w2", active, 1800000000000L))
+  sched_must(base_codec::json_stringify(w2) == "[{\"runtime\":\"codex\",\"billing\":\"prepaid\",\"usableCount\":1,\"maxConcurrent\":2,\"activeSessions\":0}]", "w2's own account alone: " + base_codec::json_stringify(w2))
+  // The world this station decides over takes its own accounts in full, the usable ones alone, each with the sessions
+  // on it and its cap: it judges itself by what it tells the others, and an account that is full is full here too.
+  let own = values(prop(sched_world_input([sched_j("{\"id\":\"station-a\",\"here\":true}")], cfg, "station-a", "w1", Some("w1"), usable=Some(usable_accounts(None, db, owner, cfg, Some("w1"), "w1", active, 1800000000000L))), "accounts"))
+  sched_must(own.length() == 3 && field(own[0], "id") == "acct-a" && sched_num(prop(prop(own[0], "health"), "globalActiveSessions")) == 9.0 && sched_num(prop(prop(own[0], "health"), "maxConcurrentSessions")) == 8.0 && field(own[1], "id") == "acct-b" && sched_num(prop(prop(own[1], "health"), "globalActiveSessions")) == 7.0, "its own accounts with their sessions: " + base_codec::json_stringify(base_codec::json_arr(own)))
+  sched_must(field(own[2], "id") == "acct-key" && base_codec::json_get(prop(own[2], "health"), "maxConcurrentSessions").is_none(), "a key billed per use has no cap")
+  // What the plane is told: each workspace's, and the station's turns since config.json caps its sessions.
+  let told = match account_summaries_text(None, db, owner, 1800000000000L) { Some(t) => sched_j(t); None => panic("config.json reads") }
+  sched_must(values(prop(prop(told, "summaries"), "w1")).length() == 2 && values(prop(prop(told, "summaries"), "w2")).length() == 1 && sched_num(prop(told, "activeSessions")) == 0.0, "told: " + base_codec::json_stringify(told))
+  // The workspace's policy in force says one subscription is metered and never borrowed: it leaves the subscriptions'
+  // bucket for one of its own, as the hub and the apps (which see no profile id) must read it.
+  let policy = SchedPolicy::{ ..sched_kept("{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[],\"accountPolicies\":[{\"profileId\":\"acct-b\",\"billing\":\"metered\",\"priority\":5,\"noBorrow\":true}]}"), epoch: 7L }
+  sched_must(sched_policy_merge(db, "w1", policy) is Ok((_, true)), "the policy kept")
+  let folded = account_summary_of(summary_accounts(None, db, owner, cfg, Some("w1"), "station-a", "w1", active, 1800000000000L))
+  let rows = values(folded)
+  sched_must(rows.length() == 3, "three buckets once folded: " + base_codec::json_stringify(folded))
+  let mut moved = false
+  let mut left = false
+  for r in rows {
+    if field(r, "billing") == "metered" && field(r, "egressGroup") == "egress-east" { moved = sched_num(prop(r, "priority")) == 5.0 && base_codec::json_stringify(prop(r, "taints")) == "[{\"key\":\"NoBorrow\",\"effect\":\"NoSchedule\"}]" && sched_num(prop(r, "activeSessions")) == 7.0 }
+    if field(r, "billing") == "prepaid" { left = sched_num(prop(r, "usableCount")) == 1.0 && sched_num(prop(r, "maxConcurrent")) == 8.0 && sched_num(prop(r, "activeSessions")) == 8.0 }
+  }
+  sched_must(moved && left, "the policy's word on the account, folded before it is counted: " + base_codec::json_stringify(folded))
+  db.close()
+}
+
+test "config.json's scheduling may cap the station's sessions" {
+  let ok = match validate_station_scheduling(sched_j("{\"maxSessions\":8,\"egressGroup\":\"egress-east\"}")) { Ok(s) => s; Err(_) => panic("a cap is taken") }
+  sched_must(base_codec::json_stringify(ok) == "{\"egressGroup\":\"egress-east\",\"maxSessions\":8}", "kept in the fixed order: " + base_codec::json_stringify(ok))
+  for bad in ["{\"maxSessions\":0}", "{\"maxSessions\":-1}", "{\"maxSessions\":1.5}", "{\"maxSessions\":\"8\"}"] {
+    sched_must(validate_station_scheduling(sched_j(bad)) is Err(_), "refused: " + bad)
+  }
+  sched_must(validate_station_scheduling(sched_j("{\"maxSessions\":null}")) is Ok(_), "null says none")
+}

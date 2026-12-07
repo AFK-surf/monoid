@@ -29,8 +29,10 @@ pub let HUB_PING_MS : Int64 = 25000L
 /// A serverless station idle this long asks to sleep.
 pub let HUB_IDLE_MS : Int64 = 300000L
 
+/// (`scheduling_policy`: each full station's record of the workspace policy it keeps, station-host hub_sched.pion.
+/// A frame whose item is of a kind not named here is dropped whole, a sync's answer with it.)
 pub let HUB_STATE_KINDS : Array[String] = [
-  "lock", "person", "bodies", "ways", "marks", "scope", "relays", "memory", "describe", "life",
+  "lock", "person", "bodies", "ways", "marks", "scope", "relays", "memory", "describe", "life", "scheduling_policy",
 ]
 
 pub fn hub_is_state_kind(k : String) -> Bool {
