@@ -190,6 +190,21 @@ test "turn route keeps a session under its cap but not over it" {
   sched_must(path_str(over, "decision.selected.accountId") == "alt", "over the cap it moves")
 }
 
+test "models match as the station's driver matches them" {
+  let a = fn(models : String, off : String) -> Account {
+    account_of(parse("{\"id\":\"a\",\"models\":" + models + ",\"disabledModels\":" + off + "}"))
+  }
+  let off_base = a("[]", "[\"x\"]")
+  sched_must(model_refused(off_base, "x") && model_refused(off_base, "x[1m]"), "a turned-off base takes its variants")
+  sched_must(model_refused(off_base, "x[1m") && model_refused(off_base, "x[1m][2]"), "the base ends at the first [")
+  sched_must(!model_refused(off_base, "xy[1m]") && !model_refused(off_base, "[1m]"), "only that base")
+  sched_must(model_refused(a("[]", "[\"\"]"), "[1m]"), "an empty base before the [ is a base too")
+  sched_must(!model_refused(a("[]", "[\"x[1m]\"]"), "x"), "a turned-off variant leaves its base")
+  sched_must(model_refused(a("[\"x\"]", "[]"), "x[1m]"), "a listed base never serves its variant")
+  sched_must(!model_refused(a("[\"x[1m]\"]", "[]"), "x[1m]"), "a listed variant serves itself")
+  sched_must(model_refused(a("[\"x[1m]\"]", "[\"x\"]"), "x[1m]"), "turned off wins over listed")
+}
+
 test "stable sort orders ties by target then profile" {
   let xs = ["b", "a", "c", "a"]
   stable_sort(xs, str_cmp)
