@@ -34,7 +34,7 @@ fn suite_wave7_cold_hub_policy(w : World) -> Unit {
   let ws1 = room1 + "/workspace"
   rig_assert(station_sys::mkdir_p(ws1 + "/uploads"), "mkdir ws1/uploads")
   rig_assert(fs_write(w, ws1 + "/uploads/shot.png", "pic").is_ok(), "write shot.png")
-  rig_assert(fs_write(w, ws1 + "/huge.bin", wave7_repeat_byte("A", 4096)).is_ok(), "write huge.bin")
+  rig_assert(fs_write(w, ws1 + "/huge.bin", wave7_repeat_byte("A", 65536)).is_ok(), "write huge.bin")
   rig_assert(
     db.run(
       "INSERT INTO sessions(key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, archived_at, archived_by, ws) VALUES('s-over','ember','s-over','claude','cc',?1,'t1',1000,1000,10000,'manual','w1')",
@@ -61,11 +61,12 @@ fn suite_wave7_cold_hub_policy(w : World) -> Unit {
   let n2 = cad.pack_unfinished_archived_limit(w, t, db, root, 0L, 16, owner, now_ms=30000L, archived_ms=604800000L, max_bytes=2048L)
   rig_assert(n2 == Ok(0) && hist_packs == 1, "already-cold oversize workspace is not re-packed")
 
-  // 2. Cleaning rebuildable directory (node_modules) drops size below max_bytes=4096 -> compresses workspace!
+  // 2. Cleaning rebuildable directory (node_modules) drops size below max_bytes=32768 (32 KiB, matching cold-hub.test.ts:399) -> compresses workspace!
+  //    (ext4 allocates 4 KiB blocks per dir/file, so 4 KiB threshold fails on ext4 even after removing node_modules.)
   let room2 = root + "/sessions/ember/s-rebuild"
   let ws2 = room2 + "/workspace"
   rig_assert(station_sys::mkdir_p(ws2 + "/app/node_modules/pkg"), "mkdir node_modules")
-  rig_assert(fs_write(w, ws2 + "/app/node_modules/pkg/big.js", wave7_repeat_byte("B", 8192)).is_ok(), "write big.js")
+  rig_assert(fs_write(w, ws2 + "/app/node_modules/pkg/big.js", wave7_repeat_byte("B", 131072)).is_ok(), "write big.js")
   rig_assert(fs_write(w, ws2 + "/small.txt", "tiny").is_ok(), "write small.txt")
   rig_assert(
     db.run(
@@ -75,7 +76,7 @@ fn suite_wave7_cold_hub_policy(w : World) -> Unit {
     "seed s-rebuild",
   )
 
-  let n3 = cad.pack_unfinished_archived_limit(w, t, db, root, 0L, 16, owner, now_ms=40000L, archived_ms=604800000L, max_bytes=4096L)
+  let n3 = cad.pack_unfinished_archived_limit(w, t, db, root, 0L, 16, owner, now_ms=40000L, archived_ms=604800000L, max_bytes=32768L)
   rig_assert(n3 == Ok(1), "rebuildable-cleaned workspace packed")
   rig_assert(station_sys::lstat_raw(ws2 + "/app/node_modules").is_none(), "rebuildable node_modules removed")
   rig_assert(station_sys::lstat_raw(room2 + "/workspace.tar.zst").is_some(), "workspace compressed once rebuildables removed")
