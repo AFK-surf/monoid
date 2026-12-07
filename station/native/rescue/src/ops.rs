@@ -1016,7 +1016,7 @@ fn split_arguments(args: &str) -> Vec<String> {
                 quoted = !quoted;
                 any = true;
             }
-            c if c.is_whitespace() && !quoted => {
+            ' ' | '\t' if !quoted => {
                 if any {
                     out.push(std::mem::take(&mut cur));
                     any = false;
@@ -1046,15 +1046,19 @@ fn xml_unescape(s: &str) -> String {
 /// without the task's own arguments, which may hold what is none of the asker's (the answer and the audit log keep it).
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn task_runs_data(xml: &str, data_dir: &Path) -> Result<(), String> {
+    let opens = |s: &str, tag: &str| s.strip_prefix(tag).is_some_and(|r| r.starts_with(['>', ' ', '\t', '\r', '\n']));
     let actions = xml
-        .find("<Actions")
-        .and_then(|at| Some(&xml[at + xml[at..].find('>')? + 1..at + xml[at..].find("</Actions>")?]))
+        .match_indices("<Actions")
+        .find(|(at, _)| opens(&xml[*at..], "<Actions"))
+        .and_then(|(at, _)| Some(&xml[at + xml[at..].find('>')? + 1..at + xml[at..].find("</Actions>")?]))
         .ok_or("it has no actions")?
         .trim();
-    let exec = actions
-        .strip_prefix("<Exec>")
-        .and_then(|rest| rest.strip_suffix("</Exec>"))
-        .filter(|inner| !inner.contains("<Exec>"))
+    // (one Exec, with an `id` or none, and nothing beside it: another action, or an Exec more, is not the installer's)
+    let exec = Some(actions)
+        .filter(|a| opens(a, "<Exec"))
+        .and_then(|a| a.strip_suffix("</Exec>"))
+        .and_then(|a| a.find('>').map(|at| &a[at + 1..]))
+        .filter(|inner| !inner.contains("</Exec>") && !inner.contains("<Exec"))
         .ok_or("its actions are not one Exec alone")?;
     let field = |tag: &str| {
         let open = format!("<{tag}>");
@@ -2244,6 +2248,13 @@ mod tests {
         assert_eq!(task_runs_data(&task(&format!("{}<ComHandler><ClassId>{{x}}</ClassId></ComHandler>", exec(launcher, run_args))), data), Err("its actions are not one Exec alone".into()));
         assert_eq!(task_runs_data(&task("<ShowMessage><Title>t</Title></ShowMessage>"), data), Err("its actions are not one Exec alone".into()));
         assert_eq!(task_runs_data("<Task></Task>", data), Err("it has no actions".into()));
+        // Task Scheduler gives an Exec an `id`: one alone is ours, a second one beside it never.
+        let with_id = |id: &str, args: &str| format!("<Exec id=\"{id}\"><Command>{launcher}</Command><Arguments>{args}</Arguments></Exec>");
+        assert_eq!(task_runs_data(&task(&with_id("1", run_args)), data), Ok(()));
+        assert_eq!(task_runs_data(&task(&format!("{}{}", exec(launcher, run_args), with_id("2", "/c secret"))), data), Err("its actions are not one Exec alone".into()));
+        assert_eq!(task_runs_data(&task(&format!("{}{}", with_id("1", run_args), with_id("2", run_args))), data), Err("its actions are not one Exec alone".into()));
+        assert_eq!(task_runs_data(&task(&format!("<ComHandler><ClassId>{{x}}</ClassId></ComHandler>{}", exec(launcher, run_args))), data), Err("its actions are not one Exec alone".into()));
+        assert_eq!(task_runs_data(&task(&format!("<Execute>{}", exec(launcher, run_args))), data), Err("its actions are not one Exec alone".into()));
         // A launcher of the same name elsewhere (another station's release), or another program.
         let elsewhere = task(&exec(r"C:\Users\a\.monoid\app\mesh\target\release\stillfail-station-w.exe", run_args));
         assert_eq!(task_runs_data(&elsewhere, data), Err("its command is not this data directory's launcher".into()));
@@ -2273,6 +2284,7 @@ mod tests {
         assert_eq!(split_arguments(r#"--data="C:\a b""#), [r"--data=C:\a b"]);
         assert_eq!(split_arguments(r#"a "" b"#), ["a", "", "b"]);
         assert!(split_arguments("  ").is_empty());
+        assert_eq!(split_arguments("a\tb\u{3000}c"), ["a", "b\u{3000}c"], "spaces and tabs part them, as CommandLineToArgvW");
     }
 
     #[tokio::test]
