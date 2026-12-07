@@ -50,8 +50,9 @@ fn ClientCore::vault_changed_meanwhile(self : ClientCore, code : String, ws : St
 }
 
 /// Whether no safe mode is on and the person has no lock of their own anywhere (`personalNone`).
+/// By all this device knows (`personalKnown` `none`): never where the cloud said a lock no station was read for yet.
 fn ClientCore::vault_personal_none(self : ClientCore, ws : String) -> Bool {
-  !self.vault_safe(ws) && self.membership.effective_sub().length() > 0 && self.personal_standing() == "none"
+  !self.vault_safe(ws) && self.membership.effective_sub().length() > 0 && self.personal_lock_known() == "none"
 }
 
 /// Every station of `ws` read again (`readAllStations`): `k` with those read whole, once all answered, a second after

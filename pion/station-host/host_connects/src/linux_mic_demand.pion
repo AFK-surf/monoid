@@ -105,42 +105,53 @@ fn pulse_recorders_text(raw : String, names : Map[String,String], own : String, 
   ids
 }
 
-fn linux_mic_recorders(w : World, stop : host_runtime::CancelToken, remap : String) -> Result[String,String] {
-  let names = pulse_source_names(pactl(w,stop,["list","short","sources"])?)
+fn linux_mic_recorders_with(run : (Array[String]) -> Result[String,String], own : String, remap : String) -> Result[String,String] {
+  let names = pulse_source_names(run(["list","short","sources"])?)
   let mut listed = false
   for key in names.keys() {
     if names[key] == LINUX_MIC_SOURCE { listed = true; break }
   }
   if !listed { return Err("the virtual microphone is gone") }
-  let own = host_shim::pid().to_string()
-  let result = pactl(w,stop,["-f","json","list","source-outputs"])
+  let result = run(["-f","json","list","source-outputs"])
   let ids = match result {
     Ok(raw) => pulse_recorders_json(raw,names,own,remap)
     Err(reason) => Err(reason)
   }
   match ids {
     Ok(records) => Ok(records.join(","))
-    Err(_) => Ok(pulse_recorders_text(pactl(w,stop,["list","source-outputs"])?,names,own,remap).join(","))
+    Err(_) => Ok(pulse_recorders_text(run(["list","source-outputs"])?,names,own,remap).join(","))
   }
+}
+
+fn linux_mic_recorders(w : World, stop : host_runtime::CancelToken, remap : String) -> Result[String,String] {
+  linux_mic_recorders_with(fn(args : Array[String]) -> Result[String,String] { pactl(w,stop,args) }, host_shim::pid().to_string(), remap)
+}
+
+fn pulse_unload_mic_with(run : (Array[String]) -> Result[String,String], ids : Array[String]) -> Unit {
+  for i in 0..<ids.length() { let _ = run(["unload-module",ids[ids.length()-1-i]]) }
 }
 
 fn pulse_unload_mic(w : World, ids : Array[String]) -> Unit {
   // A cancelled view still owns these modules until it unloads them.
   let cleanup = host_runtime::CancelToken::new()
-  for i in 0..<ids.length() { let _ = pactl(w,cleanup,["unload-module",ids[ids.length()-1-i]]) }
+  pulse_unload_mic_with(fn(args : Array[String]) -> Result[String,String] { pactl(w,cleanup,args) }, ids)
 }
 
-fn pulse_load_mic(w : World, stop : host_runtime::CancelToken, ids : Array[String]) -> Result[Unit,String] {
-  let old = pulse_our_modules(pactl(w,stop,["list","short","modules"])?)
+fn pulse_load_mic_with(run : (Array[String]) -> Result[String,String], cancelled : () -> Bool, ids : Array[String]) -> Result[Unit,String] {
+  let old = pulse_our_modules(run(["list","short","modules"])?)
   for i in 0..<old.length() {
-    let _ = pactl(w,stop,["unload-module",old[old.length()-1-i]])
-    if host_runtime::cancelled(stop) { return Err("the microphone view closed") }
+    let _ = run(["unload-module",old[old.length()-1-i]])
+    if cancelled() { return Err("the microphone view closed") }
   }
-  let sink = pactl(w,stop,["load-module","module-null-sink","sink_name="+LINUX_MIC_SINK,"sink_properties=device.description=still.fail.Mic.Feed","rate=48000","channels=1"])?.trim()
+  let sink = run(["load-module","module-null-sink","sink_name="+LINUX_MIC_SINK,"sink_properties=device.description=still.fail.Mic.Feed","rate=48000","channels=1"])?.trim()
   if base_codec::parse_int64_str(sink).is_none() { return Err("pactl did not name the microphone sink") }
   ids.push(sink)
-  let source = pactl(w,stop,["load-module","module-remap-source","master="+LINUX_MIC_SINK+".monitor","source_name="+LINUX_MIC_SOURCE,"source_properties=device.description=still.fail.Microphone"])?.trim()
+  let source = run(["load-module","module-remap-source","master="+LINUX_MIC_SINK+".monitor","source_name="+LINUX_MIC_SOURCE,"source_properties=device.description=still.fail.Microphone"])?.trim()
   if base_codec::parse_int64_str(source).is_none() { return Err("pactl did not name the microphone source") }
   ids.push(source)
   Ok(())
+}
+
+fn pulse_load_mic(w : World, stop : host_runtime::CancelToken, ids : Array[String]) -> Result[Unit,String] {
+  pulse_load_mic_with(fn(args : Array[String]) -> Result[String,String] { pactl(w,stop,args) }, fn() -> Bool { host_runtime::cancelled(stop) }, ids)
 }

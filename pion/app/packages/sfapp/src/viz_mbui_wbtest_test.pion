@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "hostapi"
 import "motion"
 import "sf"
 import "sfbase"
@@ -7,6 +8,7 @@ import "sffixture"
 import "sfpages"
 import "signals"
 import "ui"
+import "view"
 
 // Native mbui declarative visualizations (.mbui) and sandboxed Wasm 1.0 mini-programs (.wasm) in chat messages,
 // full-screen layer, and chat-to-image export.
@@ -310,4 +312,102 @@ test "a .mbui widget's words are picked with the mouse in its message, a table's
       panic("abort: fail at viz_mbui_wbtest.mbt:329: the widget beside the chat not drawn")
     }
   }
+}
+
+///|
+/// The bytes of linear memory each widget's mini-program holds, of those shown (`shown`) or not.
+fn mbui_held(shown : Bool) -> Array[Int64] {
+  collections::arr_map(collections::arr_filter(sfbase::viz_mbui_held(), fn(h) { (h.1 > 0) == shown }), fn(h) { h.2 })
+}
+
+///|
+test "a phone's app gone behind lets go of its mini-programs' memory, and one pressed after goes on from its state" {
+  for platform in [1, 2] {
+    new_run()
+    let src = sffixture::fixture("chat-mbui")
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=platform, loc="src/sfapp/viz_mbui_wbtest.mbt:300@stillfail")
+    t.run_for(ui::move_most_ms)
+    t.tap_text("Wasm 复核")
+    t.frame()
+    if !(t.find("第 2 轮") is Some(_)) { panic("\{platform}: pressed once") }
+    if !(mbui_held(true).length() == 1 && mbui_held(true)[0] > 0L) { panic("\{platform}: its memory held as it is shown") }
+    t.app_state(false, false)
+    if !(sfbase::viz_mbui_held().length() > 0 && collections::arr_iter(sfbase::viz_mbui_held()).all(fn(h) { h.2 == 0L })) { panic("\{platform}: memory held behind") }
+    t.app_state(true, true)
+    t.frame()
+    if !(t.find("第 2 轮") is Some(_) && t.find("门禁 96%") is Some(_)) { panic("\{platform}: as it was, back in front") }
+    t.tap_text("Wasm 复核")
+    t.frame()
+    if !(t.find("第 3 轮") is Some(_)) { panic("\{platform}: counted on from 2") }
+    if !(mbui_held(true)[0] > 0L) { panic("\{platform}: running again") }
+    if !(t.find("Wasm 沙箱拦截") is Option::None) { panic("\{platform}: a trap told") }
+  }
+}
+
+///|
+test "a desktop's window covered or minimized keeps its mini-programs' memory" {
+  for platform in [0, 3, 5] {
+    new_run()
+    let src = sffixture::fixture("chat-mbui")
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=844.0, platform=platform, loc="src/sfapp/viz_mbui_wbtest.mbt:325@stillfail")
+    t.run_for(ui::move_most_ms)
+    let before = mbui_held(true)
+    if !(before.length() == 1 && before[0] > 0L) { panic("\{platform}: its memory held as it is shown") }
+    t.app_state(false, false)
+    if !(mbui_held(true) == before) { panic("\{platform}: let go of behind") }
+  }
+}
+
+///|
+// Its module:
+// (module
+//   (memory (export "memory") 1)
+//   (global $n (export "n") (mut i32) (i32.const 0))
+//   (func (export "mbui_init") (global.set $n (i32.const 0)))
+//   (func (export "mbui_event") (global.set $n (i32.add (global.get $n) (i32.const 1)))))
+test "short of memory, the app lets go of the mini-programs no page shows and of no other" {
+  let raw = "{\"title\":\"NAME\",\"wasm\":\"AGFzbQEAAAABBAFgAAADAwIAAAUDAQABBgYBfwFBAAsHJwQGbWVtb3J5AgABbgMACW1idWlfaW5pdAAACm1idWlfZXZlbnQAAQoSAgYAQQAkAAsJACMAQQFqJAAL\",\"state\":{\"n\":0},\"root\":{\"type\":\"column\",\"children\":[{\"type\":\"text\",\"text\":\"NAME 计数 {n}\"},{\"type\":\"button\",\"label\":\"NAME 加一\"}]}}"
+  let hears = sfbase::VizHears::{ keep: Option::None, failed: Option::None, follow_up: Option::None }
+  let both : signals::Signal[Bool] = signals::signal(true)
+  new_run()
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
+    let put = fn(v : view::View, name : String) {
+      let widget = collections::opt_unwrap(sfbase::viz_mbui_parse(name + ".mbui", raw.split("NAME").join(name)))
+      sfbase::viz_mbui_node(v, "test:memory:" + name, widget, fn() { codec::Json::Null }, hears)
+    }
+    root.box(fn(v) { put(v, "甲") }) |> ignore
+    root.show(at_once=true, fn() { both.get() }, fn(v) { put(v, "乙") })
+  }, w=420.0, h=600.0, loc="src/sfapp/viz_mbui_wbtest.mbt:350@stillfail")
+  t.frame()
+  t.tap_text("乙 加一")
+  t.tap_text("乙 加一")
+  t.tap_text("甲 加一")
+  t.frame()
+  if !(t.find("乙 计数 2") is Some(_) && t.find("甲 计数 1") is Some(_)) { panic("both count") }
+  if !(mbui_held(true) == [65536L, 65536L]) { panic("both shown") }
+  both.set(false)
+  t.frame()
+  if !(mbui_held(true) == [65536L] && mbui_held(false) == [65536L]) { panic("one shown, the other's node gone") }
+  // what is no warning lets go of nothing
+  for said in ["{\"memory_warning\":false}", "{\"memory_warning\":", "{\"memory_warning\":\"true\"}", "{}"] {
+    t.post(hostapi::system_channel, said)
+    t.frame()
+    if !(mbui_held(false) == [65536L]) { panic("let go of by " + said) }
+  }
+  t.post(hostapi::system_channel, "{\"memory_warning\":true}")
+  t.frame()
+  if !(mbui_held(true) == [65536L] && mbui_held(false) == [0L]) { panic("the one not shown alone let go of") }
+  t.tap_text("甲 加一")
+  t.frame()
+  if !(t.find("甲 计数 2") is Some(_)) { panic("the one shown goes on") }
+  // shown again: as it was left, and on from there though its mbui_init sets n to 0
+  both.set(true)
+  t.frame()
+  if !(t.find("乙 计数 2") is Some(_)) { panic("as it was left") }
+  t.tap_text("乙 加一")
+  t.frame()
+  if !(t.find("乙 计数 3") is Some(_)) { panic("counted on from 2") }
+  if !(mbui_held(true) == [65536L, 65536L]) { panic("both running") }
 }

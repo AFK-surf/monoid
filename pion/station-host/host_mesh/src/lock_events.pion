@@ -8,7 +8,7 @@ import "station_rules_bridge"
 // - `lock`: the head of a workspace's lock moved (or, where moved, its `force_word` changed):
 //   data `{ workspace, head }`, key `"lock\u{0}" + workspace`, to `{ workspace }`.
 // - `person`: a person's own lock changed (added, extended, or fork-switched):
-//   data `{ genesis, length }`, key `"person\u{0}" + genesis`, to `{ subs: [sub] }`.
+//   data `{ genesis, length, head }` (`head` the hash of its last entry), key `"person\u{0}" + genesis`, to `{ subs: [sub] }`.
 
 struct LockEvents {
   last_locks : Map[String, String]
@@ -42,11 +42,18 @@ fn lock_event_token(
   }
 }
 
+fn person_event_head(entries : Array[form::Json]) -> String {
+  if entries.length() == 0 {
+    return ""
+  }
+  station_cloud::hash_of_entry(entries[entries.length() - 1])
+}
+
 fn person_event_token(entries : Array[form::Json]) -> String {
   if entries.length() == 0 {
     return ""
   }
-  entries.length().to_string() + ":" + station_cloud::hash_of_entry(entries[entries.length() - 1])
+  entries.length().to_string() + ":" + person_event_head(entries)
 }
 
 /// Records the initial on-disk lock & person-chain baseline without emitting events,
@@ -114,6 +121,7 @@ fn LockEvents::look(
           let data_j = base_codec::json_obj([
             ("genesis", base_codec::json_str(genesis)),
             ("length", base_codec::json_int(entries.length())),
+            ("head", base_codec::json_str(person_event_head(entries))),
           ])
           let to_j = base_codec::json_obj([("subs", base_codec::json_arr([base_codec::json_str(sub)]))])
           tell("person", base_codec::json_stringify(data_j), base_codec::json_stringify(to_j), "person\u{0}" + genesis)

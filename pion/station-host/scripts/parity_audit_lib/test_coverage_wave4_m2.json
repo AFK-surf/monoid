@@ -179,15 +179,19 @@
         {
           "file": "pion/station-host/host_sessions/src/r2_top_level_parity_test.pion",
           "test": "R2 top-level: actor_handle_ended_with 402 15s->30s->failover, auth recheck+tried cap+accountKey spent, Codex modelWhy"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/claude_codex_live_parity_test.pion",
+          "test": "parity(codex-model-failover): live subprocess codex app-server notification drives codex_handle_notification model_unsupported and compaction"
         }
       ],
       "bugs_fixed": [
         "pion/station-host/host_sessions/src/{failover_state,failover,actor,turns}.pion: wired accountKey-keyed model_unsupported negative cache (10m TTL, stale-vs-converged check auto-clear, unified resolve_account_key including Codex auth.json account_id+JWT sub), production on_refresh_models WaitPool CheckAny hook, unlisted custom model strict=false fix, and coded station.notice.modelWhy in finish_with."
       ],
       "missing_assertions": [
-        "Live Codex app-server subprocess E2E with async WaitPool CheckAny model-list convergence (codex_turn_completed -> actor_handle_ended_with -> finish_with coded station.notice.modelWhy preserving raw provider reason and sibling auth.json account_id negative cache are covered)"
+        "station/test/codex-model-failover.test.ts:131-162: full codex_actor app-server main-loop account failover and async WaitPool model-list convergence clearing negative cache"
       ],
-      "notes": "Codex driver codex_turn_completed -> actor_handle_ended_with -> finish_with coded station.notice.modelWhy preserving raw provider reason, WaitPool on_refresh_models enqueue, and sibling auth.json account_id negative cache verified; live Codex app-server subprocess E2E remains partial."
+      "notes": "Codex live subprocess notification -> codex_handle_notification/codex_turn_completed (model_unsupported + contextCompaction), actor_handle_ended_with, and sibling auth.json account_id negative cache covered; full codex_actor async model-list convergence remains partial."
     },
     {
       "ts_file": "station/test/codex-repair.test.ts",
@@ -298,6 +302,10 @@
         {
           "file": "pion/station-host/host_connects/src/browser_farview_parity_test.pion",
           "test": "parity(colab-cdp): run_login_passkeys_tab captures Page.frameNavigated arriving before WebAuthn reply"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/colab_full_parity_test.pion",
+          "test": "parity(colab-service): drain_login_page_urls rejects wrong state and dispatches valid callback into WaitPool LoginFinish"
         }
       ],
       "bugs_fixed": [
@@ -306,9 +314,9 @@
         "host_connects/src/chrome_login_passkeys.pion: passed navigation event callback as heard to chrome_cdp_exchange so Page.frameNavigated/Page.navigatedWithinDocument arriving before WebAuthn command replies are never dropped."
       ],
       "missing_assertions": [
-        "Live World actor loop drain_login_page_urls + WaitPool ProfileJob::run(LoginFinish) dispatch end-to-end (unit tests drive run_login_passkeys_tab and run_interactive_finish_and_settle_with directly)"
+        "Live host_sessions actor loop waking WaitPool to exchange OAuth code and close login page end-to-end (drain_login_page_urls dispatch and run_interactive_finish_and_settle_with verified in unit tests)"
       ],
-      "notes": "Colab OAuth2 PKCE start_login, state-mismatch 400 without abort, submit_code WaitPool settle, 0600 colab-auth.json, refresh-vs-relogin and deleted-file CAS guard, non-ENOENT fail-closed read error, check/quota, existing profile login_profile, CDP nav-before-reply capture, and stillfail-profile-services overview compat are all fixed and verified; kept partial only for live World actor/WaitPool loop wiring."
+      "notes": "Colab OAuth2 PKCE start_login, state-mismatch 400 without abort, submit_code, drain_login_page_urls WaitPool queueing, run_interactive_finish_and_settle_with, 0600 colab-auth.json, refresh-vs-relogin and deleted-file CAS guard, non-ENOENT fail-closed read error, check/quota, existing profile login_profile, CDP nav-before-reply capture, and stillfail-profile-services overview compat verified; live host_sessions actor loop waking WaitPool to exchange OAuth code and close login page remains partial."
     },
     {
       "ts_file": "station/test/compress.test.ts",
@@ -538,13 +546,19 @@
         {
           "file": "pion/station-host/host_main/src/copilot_door_test.pion",
           "test": "copilot_door: strict session auth checks runtime, archived, profile, bound workspace and borrowed config"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/runtime_drivers_live_parity_test.pion",
+          "test": "parity(cursor+copilot): live subprocess cursor_bridge_exchange handles Cursor and Copilot turns, rules folder, compaction, and errors"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Copilot SDK bridge subprocess turns, borrowed profile /meta 401 renewal and /models fallback, missing-SDK wait, and tool restriction propagation"
+      "bugs_fixed": [
+        "host_sessions/src/cursor.pion & agent_io.pion: extracted private cursor_bridge_exchange(AgentIo) with prompt validation before spawn and non-starving stderr/stdout child_io polling."
       ],
-      "notes": "Borrowed door auth tested in copilot_door_test.pion; full 555-line Copilot driver/SDK bridge suite not yet ported."
+      "missing_assertions": [
+        "station/test/copilot.test.ts:201-249,434+: Copilot SDK bridge borrowed profile /meta 401 renewal, /models fallback, credential isolation, tool restrictions, usage, steer, cancel, and resume"
+      ],
+      "notes": "Borrowed door auth (copilot_door_test.pion), copilot_prepare_launch, and live subprocess Copilot compact/Notice/end exchange covered; full SDK bridge lifecycle remains partial."
     },
     {
       "ts_file": "station/test/cpu-profile.test.ts",
@@ -627,13 +641,17 @@
         {
           "file": "pion/station/packages/parse_cursor/src/cases_test.pion",
           "test": "parse_cursor: lone surrogate round-trip preserves distinct \\\\ud800 and \\\\ud801"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/runtime_drivers_live_parity_test.pion",
+          "test": "parity(cursor+copilot): live subprocess cursor_bridge_exchange handles Cursor and Copilot turns, rules folder, compaction, and errors"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Cursor SDK bridge subprocess turn, steer, abort, toolsLost, resume-without-transcript refusal, rules folder rewrite, and snapshot/crash handover"
+        "station/test/cursor.test.ts:178-277: live steer, abort, toolsLost, resume-without-transcript refusal, and reattaching an in-flight turn"
       ],
-      "notes": "Cursor bridge line parsing, crash replay, and lone surrogate parity covered in parse_cursor/src/cases_test.pion."
+      "notes": "parse_cursor line/replay/lone-surrogate, cursor_prepare_launch rules folder, and live subprocess cursor_bridge_exchange (open, RuntimeId, tool_call, end, secret-redacted open refusal) covered; steer/abort/toolsLost/resume-reattach remains partial."
     },
     {
       "ts_file": "station/test/delete-marks-bounded.test.ts",

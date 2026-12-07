@@ -88,3 +88,81 @@ test "json: nesting is bounded" {
 test "json: strings serialise escaped" {
   ck(json_quote("a\"b\\c\n\u{7F}") == "\"a\\\"b\\\\c\\n\\u007f\"", json_quote("a\"b\\c\n\u{7F}"))
 }
+
+test "json: a memo gives the same values, skipping braces in strings and refusing what it cannot end" {
+  let memo = JsonMemo::new()
+  let big = "{\"id\":\"t-1\",\"note\":\"a } and a { and \\\" quote\",\"labels\":{\"region\":\"vn\"},\"tags\":[\"x\",\"y\"],\"pad\":\"0123456789012345678901234567890123456789\"}"
+  let doc = "{\"targets\":[" + big + "," + big + "],\"n\":1}"
+  for round in 0..<3 {
+    let a = match parse_json_memo(doc, memo) {
+      Ok(v) => json_text(v)
+      Err(e) => panic(e)
+    }
+    let b = match parse_json(doc) {
+      Ok(v) => json_text(v)
+      Err(e) => panic(e)
+    }
+    if a != b {
+      panic("round " + round.to_string() + ": " + a + " != " + b)
+    }
+  }
+  if memo.entries.length() != 1 {
+    panic("one object kept, met three times twice: " + memo.entries.length().to_string())
+  }
+  // A kept object never hides an error after it, and a broken one is never kept.
+  for bad in ["{\"targets\":[" + big + "],}", "{\"targets\":[" + big.slice(0, big.length() - 1) + "]}"] {
+    match parse_json_memo(bad, memo) {
+      Ok(_) => panic("accepted: " + bad)
+      Err(_) => ()
+    }
+  }
+  if memo.entries.length() != 1 {
+    panic("a broken object was kept")
+  }
+}
+
+test "json: a copy is the caller's own: changing it changes neither the original nor a later parse" {
+  let memo = JsonMemo::new()
+  let big = "{\"id\":\"t-1\",\"labels\":{\"region\":\"vn\"},\"tags\":[\"x\",\"y\"],\"pad\":\"0123456789012345678901234567890123456789012345678901234567890\"}"
+  let doc = "{\"targets\":[" + big + "," + big + "],\"n\":1}"
+  let want = match parse_json(doc) {
+    Ok(v) => json_text(v)
+    Err(e) => panic(e)
+  }
+  for round in 0..<3 {
+    let got = match parse_json_memo(doc, memo) {
+      Ok(v) => v
+      Err(e) => panic(e)
+    }
+    if json_text(got) != want {
+      panic("round " + round.to_string() + ": " + json_text(got) + " != " + want)
+    }
+    // Change a copy of what this parse gave, every object and array in it, as a filter adding fields would.
+    let mine = json_copy(got)
+    scribble(mine, round)
+    if json_text(got) != want || json_text(mine) == want {
+      panic("round " + round.to_string() + ": the copy is not its own")
+    }
+  }
+  if memo.entries.length() != 1 {
+    panic("one object kept: " + memo.entries.length().to_string())
+  }
+}
+
+fn scribble(v : Json, round : Int) -> Unit {
+  match v {
+    Json::Obj(es) => {
+      for e in es {
+        scribble(e.1, round)
+      }
+      es.push(("derived", Json::Int(round.to_int64())))
+    }
+    Json::Arr(xs) => {
+      for x in xs {
+        scribble(x, round)
+      }
+      xs.push(Json::Str("z"))
+    }
+    _ => ()
+  }
+}

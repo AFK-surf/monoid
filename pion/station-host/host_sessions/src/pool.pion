@@ -149,6 +149,7 @@ enum Job {
   Infer(InferJob)
   McpList(McpListJob)
   McpCall(McpCallJob)
+  PluginCall(PluginCallJob)
   MemoryEdit(MemoryEditJob)
   AirplayInstall(AirplayInstallJob)
   DeviceScan(DeviceScanJob)
@@ -185,6 +186,8 @@ enum Job {
   CcSend(CcSendJob)
   FeishuQuotedFetch(FeishuQuotedFetchJob)
   LocalFeishuWorking(LocalFeishuWorkingJob)
+  // A chat the scheduling policy let no account of this station run, said in its thread (connect_account_sched.pion).
+  ConnectRefused(ConnectRefusedJob)
 }
 
 // A member's drive request (members.pion `drive_route`), answered with the headers the drive gives.
@@ -406,6 +409,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(Infer(job)) => job.run(w)
           Some(McpList(job)) => job.run(w)
           Some(McpCall(job)) => job.run(w)
+          Some(PluginCall(job)) => job.run(w, stop_tok)
           Some(MemoryEdit(job)) => job.run()
           Some(AirplayInstall(job)) => job.run(w)
           Some(DeviceScan(job)) => job.run(w)
@@ -454,6 +458,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(CcSend(job)) => job.run(w)
           Some(FeishuQuotedFetch(job)) => job.run(w)
           Some(LocalFeishuWorking(job)) => job.run(w)
+          Some(ConnectRefused(job)) => job.run(w)
         }
         let _ = held.fetch_add(-1)
       }
@@ -507,6 +512,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     Infer(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     McpList(j) => answer(j.rid, Err("station stopping"), j.done)
     McpCall(j) => answer(j.rid, Err("station stopping"), j.done)
+    PluginCall(j) => answer(j.rid, Err("station stopping"), j.done)
     MemoryEdit(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     AirplayInstall(j) => j.finish(said(503, "station stopping"))
     DeviceScan(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
@@ -560,6 +566,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     CcSend(_) => ()
     FeishuQuotedFetch(_) => ()
     LocalFeishuWorking(_) => ()
+    ConnectRefused(_) => ()
   }
 }
 

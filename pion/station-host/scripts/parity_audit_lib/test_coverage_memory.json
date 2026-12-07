@@ -400,5 +400,48 @@
     "bugs_fixed": [],
     "missing_assertions": [],
     "notes": "All memory.test.ts assertions covered end-to-end against compiled stillfail-station-pion binary in blackbox-http-memory-lock.test.ts (companion .md files, conflict/non-md filtering, project flag, and live GET /memory version timestamps at, author station name by, and previous blob text prev)."
+  },
+  {
+    "ts_file": "station/test/windows-memory-watch.test.ts",
+    "status": "partial",
+    "pion_tests": [
+      {
+        "file": "pion/station-host/host_upkeep/src/process_watch_win_test.pion",
+        "test": "the runner's table is read each process its own group, its lines ended as Windows ends them"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/process_watch_win_test.pion",
+        "test": "the runner's entries without a pid, a parent or bytes are passed over"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/process_watch_win_test.pion",
+        "test": "what the runner says that is not an array is no table"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/process_watch_win_test.pion",
+        "test": "a job's processes are found under its runner and a command named by its program on Windows"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/process_watch_win_test.pion",
+        "test": "the runner is looked for in STILLFAIL_RUNNER, then beside the station, then the release's station directory"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/process_watch_win_test.pion",
+        "test": "the runner is given a unit at once, a long one in calls a command line holds"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/process_watch_win_test.pion",
+        "test": "a runner call that fails is said and the rest still go; with no runner nothing runs and that is said"
+      },
+      {
+        "file": "pion/station-host/host_upkeep/src/process_watch_win_test.pion",
+        "test": "what a station before paused goes on in one call before its record goes, and never by a signal"
+      }
+    ],
+    "bugs_fixed": [],
+    "missing_assertions": [
+      "MemoryWatch pausing units under pressure through `pause`, closing after pauses asked, and ending a paused unit as it is (windows-memory-watch.test.ts:99,116,186,242): the Pion process watch pauses nothing under pressure"
+    ],
+    "notes": "The runner's process table (`--ps`), a job's processes under its runner, the runner's whereabouts, batched `--suspend`/`--resume` calls and resuming what a station before paused through the runner are tested in process_watch_win_test.pion; pausing under memory pressure is not in the Pion watch."
   }
 ]

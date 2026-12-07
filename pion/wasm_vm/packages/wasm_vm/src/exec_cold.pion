@@ -23,6 +23,29 @@ fn bits32(x : Float) -> Int64 {
   x.to_bits().to_int64()
 }
 
+///| A NaN an arithmetic op computes is the positive canonical one, whatever the host's FPU makes of it (x86 gives
+///| 0/0 the sign bit, arm64 not): Wasm leaves the sign and payload of such a NaN to the engine, and a plugin that
+///| reads them must read the same bits on every host.
+pub let CANONICAL_NAN32 : Int64 = 0x7fc00000L
+
+pub let CANONICAL_NAN64 : Int64 = 0x7ff8000000000000L
+
+fn canon32(x : Float) -> Int64 {
+  if x != x {
+    CANONICAL_NAN32
+  } else {
+    bits32(x)
+  }
+}
+
+fn canon64(x : Double) -> Int64 {
+  if x != x {
+    CANONICAL_NAN64
+  } else {
+    x.to_bits()
+  }
+}
+
 fn b64(c : Bool) -> Int64 {
   if c {
     1L
@@ -537,6 +560,8 @@ fn load_extend(sub : Int, v : Int64) -> Int64 {
   }
 }
 
+///| Float ops: arithmetic, rounding, `sqrt` and `promote`/`demote` answer the canonical NaN for any NaN; `abs`,
+///| `neg` and `copysign` only move the sign bit (Wasm keeps their payload as is), comparisons answer a Bool.
 fn exec_float(op : Int, fp : Int64, a : Int64, b : Int64, c : Int64) -> Int {
   let vb = g(fp, b)
   let vc = g(fp, c)
@@ -546,20 +571,20 @@ fn exec_float(op : Int, fp : Int64, a : Int64, b : Int64, c : Int64) -> Int {
     let y = f32_of(vc)
     let xb = vb.to_int()
     r = match op {
-      211 => bits32(x + y)
-      212 => bits32(x - y)
-      213 => bits32(x * y)
-      214 => bits32(x / y)
-      215 => bits32(fmin32(x, y))
-      216 => bits32(fmax32(x, y))
+      211 => canon32(x + y)
+      212 => canon32(x - y)
+      213 => canon32(x * y)
+      214 => canon32(x / y)
+      215 => canon32(fmin32(x, y))
+      216 => canon32(fmax32(x, y))
       217 => ((xb & 0x7fffffff) | (vc.to_int() & SIGN32)).to_int64()
       218 => (xb & 0x7fffffff).to_int64()
       219 => (xb ^ SIGN32).to_int64()
-      220 => bits32(ceil32(x))
-      221 => bits32(floor32(x))
-      222 => bits32(trunc32(x))
-      223 => bits32(nearest32(x))
-      224 => bits32(sqrt32(x))
+      220 => canon32(ceil32(x))
+      221 => canon32(floor32(x))
+      222 => canon32(trunc32(x))
+      223 => canon32(nearest32(x))
+      224 => canon32(sqrt32(x))
       225 => b64(x == y)
       226 => b64(x != y)
       227 => b64(x < y)
@@ -571,20 +596,20 @@ fn exec_float(op : Int, fp : Int64, a : Int64, b : Int64, c : Int64) -> Int {
     let x = f64_of(vb)
     let y = f64_of(vc)
     r = match op {
-      231 => (x + y).to_bits()
-      232 => (x - y).to_bits()
-      233 => (x * y).to_bits()
-      234 => (x / y).to_bits()
-      235 => fmin64(x, y).to_bits()
-      236 => fmax64(x, y).to_bits()
+      231 => canon64(x + y)
+      232 => canon64(x - y)
+      233 => canon64(x * y)
+      234 => canon64(x / y)
+      235 => canon64(fmin64(x, y))
+      236 => canon64(fmax64(x, y))
       237 => (vb & 0x7fffffffffffffffL) | (vc & SIGN64)
       238 => vb & 0x7fffffffffffffffL
       239 => vb ^ SIGN64
-      240 => ceil64(x).to_bits()
-      241 => floor64(x).to_bits()
-      242 => trunc64(x).to_bits()
-      243 => nearest64(x).to_bits()
-      244 => x.sqrt().to_bits()
+      240 => canon64(ceil64(x))
+      241 => canon64(floor64(x))
+      242 => canon64(trunc64(x))
+      243 => canon64(nearest64(x))
+      244 => canon64(x.sqrt())
       245 => b64(x == y)
       246 => b64(x != y)
       247 => b64(x < y)
@@ -627,8 +652,8 @@ fn exec_float(op : Int, fp : Int64, a : Int64, b : Int64, c : Int64) -> Int {
       272 => (vb & 0xffffffffL).to_double().to_bits()
       273 => vb.to_double().to_bits()
       274 => u64_to_f64(vb).to_bits()
-      275 => bits32(f64_of(vb).to_float())
-      _ => f32_of(vb).to_double().to_bits()
+      275 => canon32(f64_of(vb).to_float())
+      _ => canon64(f32_of(vb).to_double())
     }
   }
   st(fp + a, r)

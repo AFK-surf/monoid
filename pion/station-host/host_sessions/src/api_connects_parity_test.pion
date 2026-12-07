@@ -380,7 +380,7 @@ test "R3: actor route settlement replays queued Slack card callback and Group ed
   settle_connect_route_core(
     db, rkey, "grp-1", "sp-1", "top-1", "st-b", false,
     fn(e : String) -> Unit { panic("unexpected settle error: " + e) },
-    fn(_item : PendingInboundItem) -> Unit {},
+    fn(_item : PendingInboundItem) -> Bool { false },
     fn(item : PendingInboundItem) -> Unit {
       match item {
         PendingInboundItem::Direct(_, Some(_)) => replayed_card_with_cb = replayed_card_with_cb + 1
@@ -426,7 +426,7 @@ test "R3: actor route settlement replays queued Slack card callback and Group ed
   settle_connect_route_core(
     db, rkey2, "grp-1", "sp-1", "top-2", "st-b", false,
     fn(_e : String) -> Unit { err_logged = err_logged + 1 },
-    fn(_item : PendingInboundItem) -> Unit { replayed_on_err = replayed_on_err + 1 },
+    fn(_item : PendingInboundItem) -> Bool { replayed_on_err = replayed_on_err + 1; false },
     fn(_item : PendingInboundItem) -> Unit { replayed_on_err = replayed_on_err + 1 },
     fn(item : PendingInboundItem) -> Unit {
       match item {
@@ -548,7 +548,7 @@ test "R4: queued slack-login-code replays via handle_slack_login_code and actor 
   settle_connect_route_core(
     db, rkey, "sl-1", "C1", "1.1", "", false,
     fn(e : String) -> Unit { panic("unexpected error: " + e) },
-    fn(_item : PendingInboundItem) -> Unit {},
+    fn(_item : PendingInboundItem) -> Bool { false },
     fn(item : PendingInboundItem) -> Unit {
       match item {
         PendingInboundItem::SlackLoginCode(s) => {
@@ -578,7 +578,7 @@ test "R4: queued slack-login-code replays via handle_slack_login_code and actor 
   settle_connect_route_core(
     db, rkey2, "sl-1", "C1", "1.2", "st-b", false,
     fn(_e : String) -> Unit {},
-    fn(_item : PendingInboundItem) -> Unit { debug_assert(false, "must not run local on pin failure") },
+    fn(_item : PendingInboundItem) -> Bool { debug_assert(false, "must not run local on pin failure"); false },
     fn(_item : PendingInboundItem) -> Unit { debug_assert(false, "must not replay on pin failure") },
     fn(item : PendingInboundItem) -> Unit {
       match item {

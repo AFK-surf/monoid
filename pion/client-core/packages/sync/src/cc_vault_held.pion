@@ -141,7 +141,7 @@ struct VaultMem {
   /// arrived for that station meanwhile (deferred until the vault read finishes, matching `core-ts` Priority.background).
   mut opening_seq : Int64
   opening_read : Map[String, Int64]
-  opening_person : Map[String, Int64]
+  opening_person : Map[String, (Int64, base_codec::Json, Bool)]
 }
 
 fn VaultMem::new() -> VaultMem {

@@ -160,6 +160,8 @@ fn Borrowing::release_slot(self : Borrowing, session : String) -> Unit {
 }
 
 fn Borrowing::sync_local_active(self : Borrowing, owner : TurnOwner) -> Unit {
+  // (a turn started or ended: what the station says of its accounts' sessions follows, account_summary.pion)
+  account_summary_due()
   match self.share {
     Some(sh) => {
       let counts : Map[String,Int] = Map::new()
@@ -188,6 +190,16 @@ fn Borrowing::remote_active(self : Borrowing, w : World, data : String, profile_
 
 fn Borrowing::remote_cap(self : Borrowing, w : World, data : String, profile_id : String) -> Option[Int] {
   match self.share { Some(sh) => sh.remote_cap(w, data, profile_id); None => None }
+}
+
+// The share's slots (the sessions other stations run on shared accounts, their hosts' caps, the hosts that cannot be
+// reached) read once, and whether any of it changed since last asked (account_summary.pion).
+fn Borrowing::slots_snapshot(self : Borrowing) -> Map[String,String] {
+  match self.share { Some(sh) => sh.slots_snapshot(); None => Map::new() }
+}
+
+fn Borrowing::slots_changed(self : Borrowing) -> Bool {
+  match self.share { Some(sh) => sh.take_slots_changed(); None => false }
 }
 
 fn Borrowing::is_host_unreachable(self : Borrowing, host : String) -> Bool {

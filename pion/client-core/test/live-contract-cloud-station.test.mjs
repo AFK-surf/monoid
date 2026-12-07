@@ -333,6 +333,7 @@ class Loopback {
     this.inflight = 0;
     this.idleWaiters = [];
     this.cloudDown = false;
+    this.meWorkspaces = new Map(); // sub -> the workspaces its `/v1/me` lists (`{ id, name }`), else the one `WS`
     this.stationBuild = "0.1.9999";
     this.stationChats = [{
       id: "chat-1", session: "s-1", thread: 1, title: "", lastActiveAt: 1700000000000,
@@ -640,9 +641,10 @@ class Loopback {
     }
     if (method === "GET" && p === "/v1/me") {
       if (this.meError) return this.#json(res, this.meError.status, { error: this.meError.code });
+      const listed = this.meWorkspaces.get(account.sub) ?? [{ id: WS, name: "Contract Workspace" }];
       return this.#json(res, 200, {
         user: { sub: account.sub, email: account.email, name: account.name },
-        workspaces: [{ id: WS, name: "Contract Workspace", role: "owner", created_at: 1700000000, stations: 1, members: 1 }],
+        workspaces: listed.map((w) => ({ id: w.id, name: w.name, role: "owner", created_at: 1700000000, stations: 1, members: 1 })),
         relay_urls: [],
         invitations: [],
       });
@@ -651,9 +653,11 @@ class Loopback {
     if (method === "GET" && p === "/v1/auth/sessions") {
       return this.#json(res, 200, { sessions: [{ id: "01J0000000000000000000SESS", name: "Live", created_at: 1700000000, expires_at: 1900000000, refresh_expires_at: 1900000000, current: true }] });
     }
-    if (method === "GET" && p === `/v1/workspaces/${WS}`) {
+    // (one of the workspaces the account's `/v1/me` lists; none other: `api.ts`' membership check)
+    const listedWs = (this.meWorkspaces.get(account.sub) ?? [{ id: WS, name: "Contract Workspace" }]).find((w) => p === `/v1/workspaces/${w.id}`);
+    if (method === "GET" && listedWs) {
       return this.#json(res, 200, {
-        id: WS, name: "Contract Workspace", rev: 1, role: "owner",
+        id: listedWs.id, name: listedWs.name, rev: 1, role: "owner",
         members: [{ sub: account.sub, email: account.email, role: "owner" }],
         stations: [{ id: STATION_ID, name: "Contract Station", online: true }],
       });
@@ -1024,6 +1028,28 @@ function signedIn(dataDir, server) {
   fs.writeFileSync(path.join(dataDir, "accounts"), JSON.stringify([{ sub: "u-live", email: "lin@example.com", name: "Lin", picture: "", access, refresh, access_expires: 1900000000, session: "01ARZ3NDEKTSV4RRFFQ69G5FAV" }]));
 }
 
+/// A device storage record (`storage.set`'s file under the data directory, `client/shell/src/fs_ops.rs` `storage_path`).
+function keepStorage(dataDir, key, value) {
+  const name = [...Buffer.from(key)].map((b) => /[A-Za-z0-9_-]/.test(String.fromCharCode(b)) ? String.fromCharCode(b) : "%" + b.toString(16).toUpperCase().padStart(2, "0")).join("");
+  fs.writeFileSync(path.join(dataDir, name), JSON.stringify(value));
+}
+
+/// A second account signed in here after `signedIn`'s, its tokens the server's.
+function signedInToo(dataDir, server, account) {
+  const access = jwtLike("access");
+  const refresh = jwtLike("refresh");
+  server.sessions.set(access, { ...account, kind: "access" });
+  server.sessions.set(refresh, { ...account, kind: "refresh" });
+  server.issued.set(access, { ...account, kind: "access" });
+  server.issued.set(refresh, { ...account, kind: "refresh" });
+  server.current.set(account.sid, refresh);
+  const file = path.join(dataDir, "accounts");
+  const accounts = JSON.parse(fs.readFileSync(file, "utf8"));
+  accounts.push({ sub: account.sub, email: account.email, name: account.name, picture: "", access, refresh, access_expires: 1900000000, session: "01ARZ3NDEKTSV4RRFFQ69G5FB" + account.sid.toUpperCase() });
+  fs.writeFileSync(file, JSON.stringify(accounts));
+  return access;
+}
+
 test("live contract: a two-account startup reports only the mounted account's completed local reads", { timeout: 60_000 }, async (t) => {
   const cloud = await new Loopback().listen();
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-startup-trace-"));
@@ -1032,6 +1058,9 @@ test("live contract: a two-account startup reports only the mounted account's co
   const accounts = JSON.parse(fs.readFileSync(file, "utf8"));
   accounts.push({ ...accounts[0], sub: "u-standby", email: "standby@example.com", name: "Standby" });
   fs.writeFileSync(file, JSON.stringify(accounts));
+  // (the workspace in view kept as the mounted account's: the other one opens after its first chats, `core.ts`)
+  keepStorage(dataDir, "device/prefs", { device: { workspace: WS } });
+  keepStorage(dataDir, "device/choice", { workspaceOwners: { [WS]: "u-live" } });
   const core = new Core(dataDir, cloud.origin);
   const state = { step: "startup telemetry" };
   onAbort(t, core, cloud, state);
@@ -1282,6 +1311,193 @@ test("live contract: station runtime-compat headers keep agy/hermes chats and se
   }
 });
 
+const WS_COMPANY = "01BX5ZZKBKACTAV9WEVGEMMVRZ";
+
+/// What subscription `id` holds now, its whole values and the plain changes said after them (`set`, `append`, `remove`)
+/// applied in order.
+function viewOf(core, id) {
+  let view;
+  for (const m of core.messages) {
+    if (m.id !== id) continue;
+    if ("value" in m) view = structuredClone(m.value);
+    else if (Array.isArray(m.delta)) {
+      for (const op of m.delta) {
+        const at = op.path.slice(0, -1).reduce((o, k) => o?.[k], view);
+        const last = op.path.at(-1);
+        if ("set" in op) {
+          if (op.path.length === 0) view = structuredClone(op.set);
+          else at[last] = structuredClone(op.set);
+        } else if ("append" in op) (op.path.length === 0 ? view : at[last]).push(...structuredClone(op.append));
+        else if (op.remove) delete at[last];
+        else throw new Error(`a change not read here: ${JSON.stringify(op)}`);
+      }
+    }
+  }
+  return view;
+}
+
+for (const kept of [true, false]) {
+  test(`live contract: two accounts run at once, each workspace read and its stations told by its own account${kept ? ", the one in view first" : ", none kept: both at once"}`, { timeout: 60_000 }, async (t) => {
+    const server = await new Loopback().listen();
+    server.cloudDown = false;
+    server.stationProfiles = [{ id: "p-agy", name: "Antigravity", runtime: "agy", access: { kind: "subscription" } }];
+    server.stationChats.push({
+      id: "chat-agy", session: "s-agy", thread: 2, runtime: "agy", title: "", lastActiveAt: 1700000000020,
+      named: { thread: { title: "AGY 公司" }, firstText: null, channelName: null },
+      mineOf: [{ email: "boss@example.com" }],
+      said: { n: 2, other: 1, authorKind: "person", author: "boss@example.com" }, ws: null,
+    });
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-two-accounts-"));
+    signedIn(dataDir, server);
+    const company = { sub: "u-company", email: "boss@example.com", name: "Boss", sid: "c" };
+    const companyAccess = signedInToo(dataDir, server, company);
+    server.meWorkspaces.set("u-live", [{ id: WS, name: "Personal Workspace" }]);
+    server.meWorkspaces.set("u-company", [{ id: WS_COMPANY, name: "Company Workspace" }]);
+    keepStorage(dataDir, "device/prefs", { device: { workspace: WS_COMPANY } });
+    if (kept) keepStorage(dataDir, "device/choice", { workspaceOwners: { [WS_COMPANY]: "u-company", [WS]: "u-live" } });
+    const core = new Core(dataDir, server.origin);
+    const state = { step: "two accounts start" };
+    onAbort(t, core, server, state);
+    try {
+      await core.waitFor((m) => m.id === 0 && m.auth);
+      if (kept) {
+        const opened = fs.readdirSync(path.join(dataDir, "databases")).filter((n) => n.startsWith("account-") && n.endsWith(".db"));
+        assert.deepEqual(opened, ["account-u-company.db"], "the company account, second signed in, opened first");
+      }
+      assert.ok(!(await core.call(1, "client.device", { app: "desktop", build: BUILD, locale: "en" })).error);
+      state.step = "every account's workspaces";
+      core.send({ id: 10, subscribe: { topic: "workspaces" } });
+      const entryOf = (v, sub) => (Array.isArray(v) ? v : []).find((e) => e.account?.sub === sub);
+      const loaded = () => { const v = viewOf(core, 10); return entryOf(v, "u-live")?.loaded && entryOf(v, "u-company")?.loaded; };
+      await core.waitFor((m) => m.id === 10 && loaded(), "both accounts loaded");
+      const both = viewOf(core, 10);
+      assert.deepEqual(both.map((e) => e.account.sub), ["u-live", "u-company"], "in sign-in order");
+      assert.deepEqual(entryOf(both, "u-live").workspaces.map((w) => w.id), [WS]);
+      assert.deepEqual(entryOf(both, "u-company").workspaces.map((w) => w.id), [WS_COMPANY]);
+      assert.deepEqual(entryOf(both, "u-live").ownedWorkspaces, [WS]);
+      assert.deepEqual(entryOf(both, "u-company").ownedWorkspaces, [WS_COMPANY]);
+      state.step = "each workspace by its own account";
+      core.send({ id: 11, subscribe: { topic: "workspace", workspace: WS_COMPANY } });
+      core.send({ id: 12, subscribe: { topic: "workspace", workspace: WS } });
+      await core.waitFor((m) => m.id === 11 && viewOf(core, 11)?.name === "Company Workspace", "the company workspace");
+      await core.waitFor((m) => m.id === 12 && viewOf(core, 12)?.name === "Personal Workspace", "the personal workspace");
+      const mes = server.seen.filter((e) => e.path === "/v1/me" && !e.upgrade);
+      assert.ok(mes.some((e) => e.headers.authorization === `Bearer ${companyAccess}`), "the company account read its own /v1/me");
+      if (!kept) {
+        await core.stop();
+        assert.deepEqual(server.broken, []);
+        return;
+      }
+      // (the loopback station is the station the account in view links by itself, as `station.connect` with no
+      // workspace links one: the company's, its slot the primary)
+      state.step = "the company's station";
+      assert.equal((await core.call(2, "station.connect", { station: STATION_ID })).ok?.connecting, true);
+      await server.heard((e) => e.method === "GET" && e.path === "/events");
+      core.send({ id: 13, subscribe: { topic: "chats", scope: "" } });
+      const titlesOf = (v) => (v?.days ?? []).flatMap((d) => (d.items ?? []).map((item) => item.title));
+      await core.waitFor((m) => m.id === 13 && titlesOf(m.value).includes("AGY 公司"), "the company's agy chat");
+      server.pushSse("session", { key: "s-agy", runtime: "agy", process: "running", thread: 2 }, "two.1");
+      server.pushSse("chat-shared", { id: "chat-after", session: "s-after", thread: 4, title: "After", lastActiveAt: 1700000000040 }, "two.2");
+      const after = await core.waitFor((m) => m.id === 13 && titlesOf(m.value).includes("After"), "the stream went on");
+      assert.ok(titlesOf(after.value).includes("AGY 公司"), "its agy chat kept through runtimeCompatible()");
+      const stationAsks = server.seen.filter((e) => !e.path.startsWith("/v1/") && !e.upgrade);
+      assert.ok(stationAsks.length >= 2);
+      for (const e of stationAsks) {
+        assert.equal(e.headers["stillfail-build"], BUILD, `${e.method} ${e.path} said the app's build`);
+        assert.equal(e.headers[STATION.runtimesHeader], STATION.runtimeKinds.join(","), `${e.method} ${e.path} advertised every station runtime`);
+        assert.equal(e.headers[STATION.langHeader], "en", `${e.method} ${e.path} said the device's language`);
+      }
+      await core.stop();
+      // each account's workspaces kept in its own database alone
+      const dbs = fs.readdirSync(dataDir, { recursive: true });
+      {
+        const file = dbs.find((n) => path.basename(n) === "account-u-company.db");
+        const db = new DatabaseSync(path.join(dataDir, file), { readOnly: true });
+        try {
+          const chats = db.prepare("SELECT id FROM chat WHERE archived = 0").all().map((r) => r.id);
+          assert.ok(chats.includes("chat-agy"), `the company's agy chat kept in its own database: ${JSON.stringify(chats)}`);
+        } finally { db.close(); }
+        const personal = dbs.find((n) => path.basename(n) === "account-u-live.db");
+        const pdb = new DatabaseSync(path.join(dataDir, personal), { readOnly: true });
+        try {
+          assert.deepEqual(pdb.prepare("SELECT id FROM chat WHERE id = 'chat-agy'").all(), [], "nothing of it in the personal one");
+        } finally { pdb.close(); }
+      }
+      const wsOf = (name) => {
+        const file = dbs.find((n) => path.basename(n) === name);
+        assert.ok(file, name);
+        const db = new DatabaseSync(path.join(dataDir, file), { readOnly: true });
+        try { return db.prepare("SELECT id FROM workspace ORDER BY id").all().map((r) => r.id); } finally { db.close(); }
+      };
+      assert.deepEqual(wsOf("account-u-live.db"), [WS]);
+      assert.deepEqual(wsOf("account-u-company.db"), [WS_COMPANY]);
+      assert.deepEqual(server.broken, [], "every request is one still.fail cloud and the station take");
+    } finally {
+      state.ended = true;
+      await core.stop();
+      await server.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+}
+
+test("live contract: the personal account in view, the company's composer, draft and chat list on its own slot; the personal one refused for good hands the primary on", { timeout: 60_000 }, async (t) => {
+  const server = await new Loopback().listen();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-second-slot-"));
+  signedIn(dataDir, server);
+  const company = { sub: "u-company", email: "boss@example.com", name: "Boss", sid: "c" };
+  signedInToo(dataDir, server, company);
+  server.meWorkspaces.set("u-live", [{ id: WS, name: "Personal Workspace" }]);
+  server.meWorkspaces.set("u-company", [{ id: WS_COMPANY, name: "Company Workspace" }]);
+  keepStorage(dataDir, "device/prefs", { device: { workspace: WS } });
+  keepStorage(dataDir, "device/choice", { workspaceOwners: { [WS_COMPANY]: "u-company", [WS]: "u-live" } });
+  const core = new Core(dataDir, server.origin);
+  const state = { step: "personal in view" };
+  onAbort(t, core, server, state);
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    assert.ok(!(await core.call(1, "client.device", { app: "desktop", build: BUILD, locale: "en" })).error);
+    state.step = "the company's workspace and composer";
+    core.send({ id: 10, subscribe: { topic: "workspace", workspace: WS_COMPANY } });
+    await core.waitFor((m) => m.id === 10 && viewOf(core, 10)?.name === "Company Workspace", "the company's workspace, its slot opened for it");
+    const key = `new:${WS_COMPANY}`;
+    core.send({ id: 11, subscribe: { topic: "composer", key } });
+    await core.waitFor((m) => m.id === 11 && ("value" in m || "error" in m), "the company's composer");
+    assert.ok(!("error" in core.messages.find((m) => m.id === 11)), "its composer answered");
+    const text = "公司草稿 company draft";
+    const wrote = await core.call(2, "composer.text", { key, text });
+    assert.ok(!wrote.error, JSON.stringify(wrote));
+    core.send({ id: 12, subscribe: { topic: "composer", key } });
+    await core.waitFor((m) => m.id === 12 && JSON.stringify(viewOf(core, 12) ?? "").includes("company draft"), "read again with its text");
+    state.step = "the company's chat list";
+    const window = await core.call(3, "chats.window", { scope: WS_COMPANY, rows: 30 });
+    assert.ok(!window.error, JSON.stringify(window));
+    core.send({ id: 13, subscribe: { topic: "chats", scope: WS_COMPANY } });
+    await core.waitFor((m) => m.id === 13 && ("value" in m || "error" in m), "the company's chat list");
+    assert.ok(!("error" in core.messages.find((m) => m.id === 13)), "its chat list answered");
+    state.step = "the personal account refused for good";
+    server.revoke("s");
+    const refreshed = await core.call(4, "auth.refresh", { sub: "u-live" });
+    assert.ok(refreshed.error, JSON.stringify(refreshed));
+    core.send({ id: 14, subscribe: { topic: "workspaces" } });
+    await core.waitFor((m) => m.id === 14 && Array.isArray(viewOf(core, 14)) && viewOf(core, 14).length === 1 && viewOf(core, 14)[0].account?.sub === "u-company" && viewOf(core, 14)[0].loaded, "the company's workspaces said on");
+    core.send({ id: 15, subscribe: { topic: "workspace", workspace: WS_COMPANY } });
+    await core.waitFor((m) => m.id === 15 && viewOf(core, 15)?.name === "Company Workspace", "the company's page read on");
+    await core.stop();
+    // the company's draft kept in its own database alone, never the personal one's
+    const files = fs.readdirSync(dataDir, { recursive: true }).map(String);
+    const bytesOf = (base) => files.filter((n) => path.basename(n).startsWith(base)).map((n) => fs.readFileSync(path.join(dataDir, n))).reduce((a, b) => Buffer.concat([a, b]), Buffer.alloc(0));
+    assert.ok(bytesOf("account-u-company.db").includes(Buffer.from("company draft")), "kept in the company's database");
+    assert.ok(!bytesOf("account-u-live.db").includes(Buffer.from("company draft")), "nothing of it in the personal one's");
+    assert.deepEqual(server.broken, []);
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await server.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 function readAccountDb(dir, read) {
   const file = fs.readdirSync(dir, { recursive: true }).find((name) => path.basename(name) === "account-u-live.db");
   assert.ok(file, "the signed-in account's SQLite database");
@@ -1523,7 +1739,9 @@ test("live contract: auth.password signs in as /v1/auth/password takes it, the p
     const secondRefresh = cloud.lastRefresh;
     await untilFile(path.join(dataDir, "accounts"), (text) => text.includes(subOf(SECOND.email)) && text.includes(subOf(REVIEW.email)), core);
     const kept = JSON.parse(accountsKept());
-    assert.equal(kept[0].sub, subOf(SECOND.email), "the one signed in last mounted, first");
+    // (kept after the first, in sign-in order, the first running on beside it: `accounts.ts` `#put`)
+    assert.equal(kept[0].sub, subOf(REVIEW.email), "the one signed in first stays first");
+    assert.equal(kept[1].sub, subOf(SECOND.email), "the one signed in last after it");
     assert.deepEqual(kept.map((a) => a.sub).sort(), [subOf(REVIEW.email), subOf(SECOND.email)].sort(), "both kept");
 
     state.step = "the second account signed out";

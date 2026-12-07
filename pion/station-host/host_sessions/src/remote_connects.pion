@@ -136,17 +136,17 @@ fn remote_hub_wire_id(data : String, local : String) -> String {
   optional(field(prop(remote_connects_kept(data), local), "connectId")).unwrap_or(connect_known_of(local, "").0)
 }
 
-/// `RemoteConnects.moved` (Node `connects/remote.ts:584-593`): updates a remote connect's station in
-/// `<data>/remote-connects.json`, or removes it when it moved onto this station (`station == here`).
-/// Refuses cross-workspace updates/deletions matching `remote_connect_learn`.
-fn remote_connect_moved(data : String, local : String, workspace : String, station : String, here : String) -> Result[Unit, String] {
+/// `RemoteConnects.moved` (Node `connects/remote.ts`): updates a remote connect's station in
+/// `<data>/remote-connects.json`, records `connectId` when moved to `"hub"`, or removes it when
+/// moved onto this station (`station == here`). Refuses cross-workspace updates/deletions.
+fn remote_connect_moved(data : String, local : String, workspace : String, station : String, here : String, hub_connect_id : String = "") -> Result[Unit, String] {
   let _ = REMOTE_CONNECTS_LOCK.lock()
-  let res = remote_connect_moved_locked(data, local, workspace, station, here)
+  let res = remote_connect_moved_locked(data, local, workspace, station, here, hub_connect_id)
   REMOTE_CONNECTS_LOCK.unlock()
   res
 }
 
-fn remote_connect_moved_locked(data : String, local : String, workspace : String, station : String, here : String) -> Result[Unit, String] {
+fn remote_connect_moved_locked(data : String, local : String, workspace : String, station : String, here : String, hub_connect_id : String) -> Result[Unit, String] {
   let kept = remote_connects_kept(data)
   let had = match base_codec::json_get(kept, local) {
     Some(r) => r
@@ -164,6 +164,26 @@ fn remote_connect_moved_locked(data : String, local : String, workspace : String
         let out = base_codec::json_obj(next_fs)
         if station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(out) + "\n").to_bytes(), mode=384) {
           remote_meta_drop_route(data, local)
+          remote_meta_invalidate(local)
+          Ok(())
+        } else {
+          Err("the remote connect was not updated")
+        }
+      } else if station == station_mesh::HUB_PEER {
+        if !is_hub_connect_id(hub_connect_id) { return Err("no such connect") }
+        for kv in fs {
+          if kv.0 != local && field(kv.1, "station") == station_mesh::HUB_PEER && field(kv.1, "connectId") == hub_connect_id && field(prop(kv.1, "described"), "workspace") == had_ws {
+            return Ok(())
+          }
+        }
+        let updated = base_codec::json_obj([
+          ("station", base_codec::json_str(station_mesh::HUB_PEER)),
+          ("described", prop(had, "described")),
+          ("connectId", base_codec::json_str(hub_connect_id)),
+        ])
+        base_codec::json_obj_set(fs, local, updated)
+        if station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(kept) + "\n").to_bytes(), mode=384) {
+          remote_meta_note_route(data, local)
           remote_meta_invalidate(local)
           Ok(())
         } else {
@@ -252,7 +272,10 @@ fn decode_remote_post_ts(v : base_codec::Json) -> Result[String, String] {
 
 /// Validates and persists a `connect.event` request (Node `connects/workspace.ts:382-417`).
 /// Returns whether a deliverable message was persisted, or why it could not be handled.
-fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json, imported : Option[String] = None) -> Result[Bool, String] {
+/// `account`: a new chat's run and why it is refused where the workspace's scheduling policy is in force
+/// (connect_account_sched.pion `connect_run`, of the event and the connect's bind as its station said it: the hub's
+/// description's, else the one the forwarding station sent), none given: as with no policy.
+fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json, imported : Option[String] = None, account : Option[(host_connects::ConnectInboundEvent, base_codec::Json) -> (Option[InboundRun], String)] = None) -> Result[Bool, String] {
   let known = prop(request, "connect")
   let (id, origin) = if peer == station_mesh::HUB_PEER {
     let wire = field(request, "connect")
@@ -263,7 +286,22 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
   } else { (field(known, "id"), field(known, "origin")) }
   if id == "" || origin == "" || workspace == "" || peer == "" { return Err("no such connect") }
   let from_hub = peer == station_mesh::HUB_PEER
-  let local = if from_hub { imported.unwrap_or(remote_hub_alias(data,workspace,id).unwrap_or(connect_local_of(id,origin,here))) } else { connect_local_of(id,origin,here) }
+  let is_hub_relay = prop(request, "hubRelay") is Bool(true)
+  let local = if from_hub {
+    match imported {
+      Some(imp) => imp
+      None => if is_hub_relay {
+        remote_hub_alias(data, workspace, id).unwrap_or(connect_local_of(id, origin, here))
+      } else {
+        let ev_obj = prop(request, "event")
+        let ev_kind = field(ev_obj, "type")
+        let ev_item = if ev_kind == "message" || ev_kind == "ownNotice" { prop(ev_obj, "message") } else { ev_obj }
+        remote_hub_resolve_alias(db, data, here, home_ws.unwrap_or(""), workspace, id, prop(request, "described"), field(ev_item, "channel"), field(ev_item, "threadTs")).unwrap_or(connect_local_of(id, origin, here))
+      }
+    }
+  } else {
+    connect_local_of(id, origin, here)
+  }
   let ev_opt = if imported.is_some() {
     let c = match local_connect_entry(data,local) { Some(c) => c; None => return Err("Imported connector is not available yet") }
     let event = prop(request,"event")
@@ -322,7 +360,9 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
       let desc = if from_hub {
         match remote_connect_of(data,local) { Some((_,known)) => known; None => prop(request,"described") }
       } else { base_codec::json_null() }
-      handle_connect_inbound_in_db(db,data,home_ws,now,ev,hub_description=desc,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json)
+      let bind = prop(if from_hub { desc } else { prop(request,"described") },"bind")
+      let (picked, refused) = match account { Some(f) => f(ev, bind); None => (None, "") }
+      handle_connect_inbound_in_db(db,data,home_ws,now,ev,hub_description=desc,picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json)
     }
   }
 }
@@ -367,19 +407,6 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
       req.answer(Err("Invalid Hub connector binding for this workspace"))
       return
     }
-    let alias = remote_hub_alias(self.data,req.workspace,connect)
-    if relayed && alias.is_none() { req.answer(Err("Hub connector handover not found")); return }
-    if from_hub {
-      let home = home_workspace(w,self.data).unwrap_or("")
-      for c in connects_of(base_codec::json_obj(read_config_obj(w,self.data))) {
-        let ws = optional(field(c,"workspace")).unwrap_or(home)
-        if ws == req.workspace && !(prop(c,"enabled") is Bool(false)) && field(c,"hubImported") == connect {
-          imported = Some(field(c,"id"))
-          break
-        }
-      }
-    }
-    let local = imported.unwrap_or(alias.unwrap_or(connect_local_of(connect,"hub." + req.workspace,here)))
     let event = prop(request,"event")
     let kind = field(event,"type")
     let message = kind == "message" || kind == "ownNotice"
@@ -391,6 +418,35 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
       req.answer(Err("Invalid Hub connector event"))
       return
     }
+    let home = home_workspace(w,self.data).unwrap_or("")
+    if from_hub {
+      for c in connects_of(base_codec::json_obj(read_config_obj(w,self.data))) {
+        let ws = optional(field(c,"workspace")).unwrap_or(home)
+        if ws == req.workspace && !(prop(c,"enabled") is Bool(false)) && field(c,"hubImported") == connect {
+          imported = Some(field(c,"id"))
+          break
+        }
+      }
+    }
+    let direct_alias = remote_hub_alias(self.data,req.workspace,connect)
+    let alias = if relayed {
+      direct_alias
+    } else if imported.is_some() {
+      None
+    } else {
+      match direct_alias {
+        Some(a) => Some(a)
+        None => remote_hub_resolve_alias(self.db,self.data,here,home,req.workspace,connect,desc,channel,thread)
+      }
+    }
+    if relayed && alias.is_none() { req.answer(Err("Hub connector handover not found")); return }
+    if from_hub && !relayed && imported.is_none() && direct_alias.is_none() {
+      match alias {
+        Some(adopted) => { let _ = remote_connect_learn(self.data,adopted,station_mesh::HUB_PEER,desc,wire_id=connect) }
+        None => ()
+      }
+    }
+    let local = imported.unwrap_or(alias.unwrap_or(connect_local_of(connect,"hub." + req.workspace,here)))
     let args = [base_codec::json_str(local),base_codec::json_str(channel),base_codec::json_str(thread),base_codec::json_str(req.workspace)]
     let target = match self.db.first("SELECT h.station FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN handed_over h ON h.session=m.session WHERE m.connect=?1 AND t.channel=?2 AND t.thread_ts=?3 AND h.ws=?4 LIMIT 1",args) {
       Ok(Some(row)) => text_column(row,"station")
@@ -468,7 +524,14 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
     }
   }
   let author = if relayed { station_mesh::HUB_PEER } else { req.peer }
-  match handle_connect_event_db(self.db, self.data, here, home_workspace(w, self.data), clock_now_ms(w), author, req.workspace, request, imported=imported) {
+  // (a chat this event begins runs on the account the workspace's scheduling policy picks where one is in force, and is
+  // refused where it lets none: the station that placed it here then asks the policy again without this one)
+  let home = home_workspace(w, self.data)
+  // (kept to the runtime, model and accounts its connect binds, as the connect's station said them)
+  let account = fn(ev : host_connects::ConnectInboundEvent, bind : base_codec::Json) -> (Option[InboundRun], String) {
+    connect_run(Some(w), self.db, owner, if ev.workspace != "" { Some(ev.workspace) } else { home }, None, fn() -> InboundRun { inbound_run(self.data, ev, bind, None) }, clock_now_ms(w), bound=connect_bound(ev, bind))
+  }
+  match handle_connect_event_db(self.db, self.data, here, home, clock_now_ms(w), author, req.workspace, request, imported=imported, account=Some(account)) {
     Ok(deliver) => {
       if deliver {
         match deliver_pending(w, s, engine, self.db, owner) { Err(e) => io_eprintln(w, e); _ => () }
@@ -479,7 +542,9 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
       if from_hub && (e == "the remote connect was not kept" || sql_db::is_busy(sql_db::sql_error(0, e))) {
         req.retry_hub_event(e)
       } else {
-        if !from_hub { io_eprintln(w, "connect inbound error: " + e) }
+        // (the Hub hears no refusal of what it gave this station's mailbox: a chat not begun here is said in its
+        // thread, never dropped without a word)
+        if from_hub { let _ = hub_refused_told(owner, self.plane, home, req.workspace, request, e) } else { io_eprintln(w, "connect inbound error: " + e) }
         req.answer(Err(e))
       }
     }

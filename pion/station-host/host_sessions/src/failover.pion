@@ -142,6 +142,9 @@ fn select_profile_with_config(
   tried : Array[String],
   strict : Bool,
   allow_unhealthy_fallback~ : Bool = false,
+  // (every account's sessions taken as none: asked by a pick that failed, to learn whether it failed for sessions
+  // alone: connect_account_sched.pion)
+  uncapped~ : Bool = false,
 ) -> Result[station_drivers::Profile, String] {
   // (a runtime turned off on this station runs nothing: sessions/accounts.ts `runOn`)
   match w_opt {
@@ -172,7 +175,7 @@ fn select_profile_with_config(
       (None, Some(b)) => Some(b)
       (None, None) => None
     }
-    if station_drivers::is_session_capped(prof, eff_cap, active.get(id).unwrap_or(0) + remote) { continue }
+    if !uncapped && station_drivers::is_session_capped(prof, eff_cap, active.get(id).unwrap_or(0) + remote) { continue }
     let host_down = owner.borrow.is_host_unreachable(borrowed_host_of(entry))
     if host_down { down.set(id, true) }
     let acc_key = resolve_account_key(db, prof)
@@ -232,13 +235,47 @@ fn select_profile_with_config(
       if unsup && !h.spent { station_drivers::ProfileHealth::{ ..h, spent: true } } else { h }
     },
   }
-  station_drivers::pick_profile(candidates, model, signals, strict)
+  let loads = fn() -> Map[String, Int] { account_loads(db, cfg, owner.data, active, owner.borrow.slots_snapshot()) }
+  pick_among(db, owner.data, cfg, match ws { Some(id) => id; None => home.unwrap_or("") }, raw, candidates, runtime, model, strict, signals, down, accounts, loads, uncapped=uncapped)
 }
 
-fn select_profile_at(w : Option[World], db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, now_ms : Int64, allow_unhealthy_fallback~ : Bool = false) -> Result[station_drivers::Profile, String] {
+// The pick among `candidates` (their entries in `raw`, config.json's profiles) for a session of workspace `ws`:
+// `pick_profile`'s, as ever, and nothing but the policy's mark read, where no scheduling policy is in force. Where
+// one is: an account's sessions are the station's one count of them (`loads`, account_summary.pion `account_loads`,
+// by each candidate's account in `accounts`: what its summary tells the other stations), held against its cap; a
+// copy whose host said nothing of its egress group is no candidate; and where the policy says anything of this pick
+// or a candidate sets
+// what it judges by, the pick is the policy's among the same candidates (account_route_sched.pion). `uncapped`: the
+// sessions taken as none.
+fn pick_among(db : sql_db::Db, data : String, cfg : base_codec::Json, ws : String, raw : Array[base_codec::Json], candidates : Array[station_drivers::Profile], runtime : String, model : Option[String], strict : Bool, signals : station_drivers::PoolSignals, down : Map[String, Bool], accounts : Map[String, String], loads : () -> Map[String, Int], uncapped~ : Bool = false) -> Result[station_drivers::Profile, String] {
+  let routed = match sched_route_policy(db, ws) {
+    Ok(Some(r)) => r
+    Ok(None) => return station_drivers::pick_profile(candidates, model, signals, strict)
+    Err(e) => return Err(e)
+  }
+  // (the one count, read wherever the pick reads an account's sessions: here, elsewhere, or both)
+  let counted : Map[String, Int] = if uncapped { Map::new() } else { loads() }
+  let sessions = fn(id : String) -> Int { counted.get(account_of(runtime, accounts.get(id).unwrap_or(id))).unwrap_or(0) }
+  let judged = station_drivers::PoolSignals::{ ..signals, load_fn: sessions, local_active_fn: sessions, remote_active_fn: fn(_ : String) -> Int { 0 } }
+  // (an account whose sessions fill it by that count is no candidate, as one full by its own turns is none above)
+  let known : Array[station_drivers::Profile] = []
+  for p in candidates {
+    let mut unsaid = false
+    for entry in raw { if field(entry, "id") == p.id { unsaid = is_unsaid_borrowed(entry); break } }
+    if !unsaid && !station_drivers::is_session_capped(p, (signals.max_sessions_fn)(p.id), sessions(p.id)) { known.push(p) }
+  }
+  let picked = station_drivers::pick_profile(known, model, judged, strict)
+  if picked.is_err() { return picked }
+  let (here, _) = sched_here(data)
+  let request = sched_route_request(here, runtime, model)
+  if !routed.of_accounts(request, signals.now_ms) && !sched_candidates_marked(raw, known) { return picked }
+  sched_pick_account(routed.policy, request, cfg, here, raw, known, runtime, model, strict, judged, down, signals.now_ms)
+}
+
+fn select_profile_at(w : Option[World], db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, now_ms : Int64, allow_unhealthy_fallback~ : Bool = false, uncapped~ : Bool = false) -> Result[station_drivers::Profile, String] {
   let cfg = failover_disk_json(w, owner.data + "/config.json")?
   let home = failover_home_ws(w, owner.data)
-  select_profile_with_config(w, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, allow_unhealthy_fallback=allow_unhealthy_fallback)
+  select_profile_with_config(w, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, allow_unhealthy_fallback=allow_unhealthy_fallback, uncapped=uncapped)
 }
 
 fn select_profile(w : World, db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool, allow_unhealthy_fallback~ : Bool = false) -> Result[station_drivers::Profile, String] {
@@ -898,6 +935,7 @@ fn on_quota_updated(w : World, db : sql_db::Db, owner : TurnOwner, profile_id : 
 }
 
 fn on_quota_updated_at(w : Option[World], db : sql_db::Db, owner : TurnOwner, profile_id : String, now_ms : Int64) -> Unit {
+  account_summary_due()
   let cfg = match failover_disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_obj([]) }
   let label = profile_label_in_cfg(cfg, profile_id)
   let acc_key = resolve_account_key_by_id(w, db, cfg, owner.data, profile_id, "")

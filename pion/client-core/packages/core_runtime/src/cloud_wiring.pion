@@ -118,6 +118,8 @@ fn wire_live_cloud_sync(
         }
         _ => ()
       }
+      // (heard this run whether or not it changed: a page waiting on every account's answer goes on, `mes.has`)
+      slots_changed(sess)
     }),
     on_me_not_beta=Some(fn(sub : String, seq : Int64) -> Unit { runtime_not_beta(sess, sub, seq) }),
     on_me_fetched=Some(fn(me : sync::CloudMe, req_seq : Int64) -> Unit {
@@ -137,6 +139,7 @@ fn wire_live_cloud_sync(
         }
         _ => ()
       }
+      slots_changed(sess)
     }),
     on_workspace_fetched_with_epoch=Some(fn(ws : sync::CloudWorkspace, req_seq : Int64, cap_ep : Int64) -> Unit {
       if sess.core.membership.is_session_invalidated() {
@@ -331,7 +334,15 @@ fn runtime_make_refresh_host(
           remaining_count = kept_accts.length()
         }
       }
-      if invalidated && (was_active_sub || remaining_count == 0) {
+      // (an account among several running in slots of their own: its slot alone let go of, the primary handed on where
+      // it was the primary, the others running on as they were: `account_slots.pion`)
+      if invalidated && remaining_count > 0 && sign_out_slot(sess, inv_sub) {
+        let d = slot_dev(sess)
+        for s in all_slots(d) {
+          persist_accounts_doc(s.db, s.core)
+        }
+        emit_account_switch_refresh(d)
+      } else if invalidated && (was_active_sub || remaining_count == 0) {
         runtime_switch_to_unauth_memory_db(sess, clear_desired_stations=true)
         persist_accounts_doc(sess.db, sess.core)
         emit_account_switch_refresh(sess)

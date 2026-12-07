@@ -29,6 +29,7 @@ import "station_cloud"
 let REFUSED_NOT_FULL : String = "plugin requests are answered for the workspace's full stations only"
 
 pub struct PluginsHandle {
+  pub tools : PluginTools
   peers : host_mesh::PeerQueue
   box : SyncBox
   latch : host_mesh::RosterLatch
@@ -73,7 +74,8 @@ fn peer_ids(store : station_cloud::CloudStore, ws : String) -> Array[String] {
 }
 
 pub fn PluginsHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox) -> PluginsHandle {
-  let h = PluginsHandle::{ peers: host_mesh::PeerQueue::new(), box: SyncBox::new(), latch: host_mesh::RosterLatch::new(), stop: host_runtime::CancelToken::new() }
+  let box = SyncBox::new()
+  let h = PluginsHandle::{ tools: PluginTools::new(data, box), peers: host_mesh::PeerQueue::new(), box, latch: host_mesh::RosterLatch::new(), stop: host_runtime::CancelToken::new() }
   spawn(s, fn() -> Unit {
     let cache = BlobCache::new()
     while true {
@@ -172,6 +174,16 @@ fn run_sync(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncB
     // (off the mesh nothing is due: waited for until the plane tells the rosters changed, never spun)
     if !box.wait(box.wait_ms(plane.on_mesh(), host_shim::wall_ms())) {
       break
+    }
+    // (what a plugin's calls saw is kept on or off the mesh)
+    while true {
+      match box.claim_traps() {
+        Some((ws, recs)) => {
+          keep_traps(data, ws, recs)
+          box.release(ws)
+        }
+        None => break
+      }
     }
     if !plane.on_mesh() {
       continue

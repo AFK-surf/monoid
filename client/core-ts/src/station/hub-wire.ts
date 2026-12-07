@@ -11,7 +11,7 @@ import { laterSleep, type Runner } from "../runtime.ts";
 import { utf8 } from "../util.ts";
 import type { Mesh } from "../mesh.ts";
 import { StationAddr } from "./addr.ts";
-import { BULK, BULK_LANE, WAKE, wireHeaders } from "./requests.ts";
+import { BULK, BULK_LANE, HUB_FALLBACK_CODE, WAKE, wireHeaders } from "./requests.ts";
 import { HubTransfer, type HubInbound } from "./hub-stream.ts";
 import type { HubStatus, LinkNet, PeerDiag, RequestHead, ScreenAsk, StationWire, TerminalAsk, WireReply, WireSocket } from "./wire.ts";
 
@@ -19,8 +19,15 @@ import type { HubStatus, LinkNet, PeerDiag, RequestHead, ScreenAsk, StationWire,
 type J = any;
 
 export const HUB_PROTOCOL = 1;
-/// Single WebSocket keepalive interval shared across all stations on one Hub.
+/// Single WebSocket keepalive interval shared across all stations on one Hub: each wake after the handshake sends a
+/// probe `ping` (`hub_wire.pion` `HUB_PING_MS`).
 export const HUB_PING_MS = 25_000;
+/// How long a probe sent as the socket fell under suspicion waits for anything to come back before the socket is given up
+/// (`hub_wire.pion` `HUB_PROBE_GRACE_MS`).
+export const HUB_PROBE_GRACE_MS = 5_000;
+/// How long the challenge, hello, welcome and first rosters may take before the socket is given up (`hub_wire.pion`
+/// `HUB_HANDSHAKE_MS`).
+export const HUB_HANDSHAKE_MS = 10_000;
 /// Default RPC deadline over the Hub.
 export const HUB_REQ_TIMEOUT_MS = 30_000;
 export type HubConnectorMethod =
@@ -232,6 +239,10 @@ class SharedHubLink {
   #rxBytes = 0;
   #txBytes = 0;
   #ping: { id: string; at: number } | null = null;
+  /// The liveness probe sent at the last wake with nothing heard since (any frame heard lets it go), and whether the
+  /// socket is under suspicion: a probe went unanswered for a whole wake, the next one gets `HUB_PROBE_GRACE_MS`.
+  #probe: { id: string; sentAt: number } | null = null;
+  #suspect = false;
   readonly #stationsReq = new Map<string, string>();
   readonly #connectorCalls = new Map<string, { method: HubConnectorMethod; reply: Deferred.Deferred<J, CoreError> }>();
   #clientWake = false;
@@ -484,6 +495,8 @@ class SharedHubLink {
     this.#rosterChanged();
     this.#ids = 0;
     this.#ping = null;
+    this.#probe = null;
+    this.#suspect = false;
     if (ready !== null) Deferred.doneUnsafe(ready, Effect.fail(failure));
     for (const stream of this.#streams.values()) {
       if (remoteEOF && !stream.finished()) {
@@ -511,17 +524,20 @@ class SharedHubLink {
         if (self.#generation !== generation) return;
         self.#socket = sock;
         self.#heardAt = self.#host.monotonicMs();
-        const keepalive = Effect.forever(laterSleep(HUB_PING_MS).pipe( // timer: one keepalive per Hub WebSocket
-          Effect.andThen(Effect.suspend(() => {
-            const now = self.#host.monotonicMs();
-            if (now - self.#heardAt >= 2 * HUB_PING_MS) return Effect.fail(new CoreError("hub_down", "hub ping timeout"));
-            if (!self.#negotiated) return Effect.void;
-            const id = `p${++self.#control}`;
-            self.#ping = { id, at: now };
-            return self.#text(sock, { type: "ping", id });
-          })),
+        self.#probe = null;
+        self.#suspect = false;
+        // The handshake bounded by HUB_HANDSHAKE_MS alone (the keepalive neither probes nor judges before the welcome).
+        const handshake = Deferred.await(ready).pipe(
+          Effect.timeoutOrElse({ // timer: bound one Hub WebSocket's handshake
+            duration: HUB_HANDSHAKE_MS,
+            orElse: () => Effect.fail(new CoreError("hub_down", "hub handshake timed out")),
+          }),
+          Effect.andThen(Effect.never),
+        );
+        const keepalive = Effect.forever(Effect.suspend(() => laterSleep(self.#suspect ? HUB_PROBE_GRACE_MS : HUB_PING_MS)).pipe( // timer: one keepalive per Hub WebSocket
+          Effect.andThen(Effect.suspend(() => self.#keepalive(sock))),
         ));
-        yield* Effect.raceFirst(self.#read(sock, ready), keepalive);
+        yield* Effect.raceFirst(self.#read(sock, ready), Effect.raceFirst(handshake, keepalive));
       })).pipe(
         Effect.catch((error) => Effect.sync(() => {
           if (generation === self.#generation) self.#closed(error);
@@ -532,6 +548,24 @@ class SharedHubLink {
       ));
       return Deferred.await(ready);
     });
+  }
+
+  /// One wake of the keepalive (`hub_wire.pion` `heartbeat_k`): silence alone never closes the socket, since a timer
+  /// held back (a tab in the background, the machine asleep) wakes long after anything could have been heard. A probe
+  /// is sent instead; one still unanswered at the next wake puts the socket under suspicion and sends another, given
+  /// HUB_PROBE_GRACE_MS; that one unanswered as well (two wakes in a row with nothing heard) the Hub is down.
+  #keepalive(sock: DuplexSocket): Effect.Effect<void, CoreError> {
+    if (!this.#negotiated) return Effect.void;
+    const now = this.#host.monotonicMs();
+    const probe = this.#probe;
+    if (probe !== null && this.#heardAt < probe.sentAt) {
+      if (this.#suspect) return Effect.fail(new CoreError("hub_down", "hub ping timeout"));
+      this.#suspect = true;
+    } else this.#suspect = false;
+    const id = `p${++this.#control}`;
+    this.#probe = { id, sentAt: now };
+    this.#ping = { id, at: now };
+    return this.#text(sock, { type: "ping", id });
   }
 
   #read(sock: DuplexSocket, ready: Deferred.Deferred<void, CoreError>): Effect.Effect<void, CoreError> {
@@ -547,6 +581,9 @@ class SharedHubLink {
         }
         self.counts.heard++;
         self.#heardAt = self.#host.monotonicMs();
+        // (anything heard answers the probe: the socket is alive)
+        self.#probe = null;
+        self.#suspect = false;
         if (typeof message !== "string") {
           self.#rxBytes += message.length;
           if (!self.#negotiated) continue;
@@ -812,6 +849,13 @@ export class HubStationWire implements StationWire {
       this.#env.lockActive?.(workspace) !== true;
   }
 
+  /// The Hub carries the station (on it now, else its workspace routed to a Hub: `cc_personal_read.pion` `carried`) and
+  /// no P2P link to it is up (`wire.coldP2p`).
+  coldP2p(station: StationAddr): boolean {
+    const carried = this.#onlineLink(station) !== undefined || this.hubConfigured(station.workspace);
+    return carried && (this.#inner.net?.(station) ?? null) === null;
+  }
+
   hubRouted(station: StationAddr): boolean {
     return this.#onlineLink(station) !== undefined;
   }
@@ -998,7 +1042,9 @@ export class HubStationWire implements StationWire {
       if (direct || !fallback || mustUseHub || sleeping() || !HUB_FALLBACK.has(attempted.failure.code)) {
         return yield* Effect.fail(attempted.failure);
       }
-      const meshRequest = self.#inner.request(station, head, body, wrote, guard);
+      // (why: said on the P2P dial's span, `stillfail.hub_fallback_code`; the wire alone reads it)
+      const fellBack: RequestHead = { ...head, headers: [...head.headers, [HUB_FALLBACK_CODE, attempted.failure.code]] };
+      const meshRequest = self.#inner.request(station, fellBack, body, wrote, guard);
       if (!isEventsRequest(head)) return yield* meshRequest;
       const reconnect = linkAt?.reconnect();
       if (reconnect !== undefined) yield* reconnect;

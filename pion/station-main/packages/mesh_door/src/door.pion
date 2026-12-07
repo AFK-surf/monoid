@@ -500,8 +500,10 @@ pub fn direct_iroh_connect(
   let addr_fields : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str(remote_id)),
     ("relays", str_arr_json(relays)),
-    ("ips", str_arr_json(ips)),
   ]
+  if ips.length() > 0 {
+    addr_fields.push(("ips", str_arr_json(ips)))
+  }
   if disabled_relays.length() > 0 {
     addr_fields.push(("disabledRelays", str_arr_json(disabled_relays)))
   }

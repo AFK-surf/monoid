@@ -270,7 +270,7 @@ pub fn ClientCore::verify_call_auth(self : ClientCore, name : String, params : b
 /// connection's protected writes must say it).
 fn ClientCore::verify_call_auth_for(self : ClientCore, t : CallAuthTarget) -> Option[protocol::CoreError] {
   let conn = self.auth.conn_seq()
-  let must = t.protected_write && conn > 0L && self.call_auth_enforced
+  let must = t.protected_write && conn > 0L && self.auth.call_auth_enforced
   let a = match self.call_auth {
     Some(a) => a
     None => return if must { Some(self.auth_stale_err()) } else { None }

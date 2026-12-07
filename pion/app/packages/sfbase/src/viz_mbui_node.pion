@@ -11,6 +11,11 @@ import "view"
 // Maps declarative `.mbui` JSON widgets and sandboxed `.wasm` mini-programs directly to native
 // `@view.View` and `@ui.Ctx` nodes, `@signals.Signal[Json]` reactive state, `@sf` components, and
 // native chart/SVG primitives (`viz_chart_node.mbt`), eliminating `NativeView::page` WebView overhead.
+//
+// A mini-program's linear memory (up to 4 MiB each) is let go of while it is not needed (`viz_mbui_release_idle`) and
+// its module begun again as it is next called (`viz_wasm_live`): `mbui_init` on the signals as they are by then. The
+// state in signals and the tree shown are kept; what the module kept in its own memory or globals alone, never written
+// to the state, is not.
 
 ///|
 pub struct VizMbuiWidget {
@@ -29,6 +34,12 @@ struct VizMbuiStore {
   signals : collections::OrderedMap[String, signals::Signal[codec::Json]]
   mut synced_raw : codec::Json
   mut wasm : Option[VizWasmInstance]
+  // The module, for a mini-program let go of to begin again. None: a widget of JSON alone.
+  wasm_bytes : Option[Bytes]
+  // Let go of (viz_mbui_release_idle): `wasm` is None till it is next called (viz_wasm_live).
+  mut released : Bool
+  // The nodes showing it (viz_mbui_node).
+  mut mounts : Int
   gas_limit : Int
   root_sig : signals::Signal[codec::Json]
   title_sig : signals::Signal[String]
@@ -51,11 +62,13 @@ pub fn viz_mbui_states_clear() -> Unit {
   for s in viz_mbui_stores {
     match s.wasm {
       Some(inst) => {
-        viz_wasm_release_memory(inst)
+        viz_wasm_release_memory(inst) |> ignore
         s.wasm = Option::None
       }
       Option::None => ()
     }
+    // (a node still showing it begins nothing again)
+    s.released = false
   }
   viz_mbui_stores.clear()
   viz_mbui_meta_cache.clear()
@@ -717,8 +730,110 @@ fn viz_sync_from_wasm(store : VizMbuiStore, inst : VizWasmInstance, ret_vals : A
 }
 
 ///|
+/// The store's mini-program begun from its module on the signals as they are: `mbui_init` with them as JSON, then
+/// `mbui_update` and `mbui_render`. `takes`: what it answers becomes the widget's; not as it is begun again
+/// (viz_wasm_live), where the signals and the tree shown are newer than what it begins with.
+fn viz_wasm_start(store : VizMbuiStore, bytes : Bytes, takes : Bool) -> Unit {
+  let state : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  { let it = collections::ordered_map_iter_lazy(store.signals); while true { match (it.next)() { Some((k, sig)) => {
+    state.set(k, sig.untracked())
+  }, None => break } } }
+  let inst = match viz_wasm_instantiate(bytes, state) {
+    Ok(inst) => inst
+    Err(e) => {
+      store.wasm_error.set(e)
+      return
+    }
+  }
+  store.wasm = Some(inst)
+  viz_sync_state_to_wasm(store, inst)
+  let run = fn(name : String, args : Array[Int64]) {
+    match viz_wasm_call(inst, name, args, gas_limit=store.gas_limit) {
+      Ok(ret) =>
+      if takes {
+        viz_sync_from_wasm(store, inst, ret, Option::None)
+      }
+      Err(e) => store.wasm_error.set(e)
+    }
+  }
+  if viz_wasm_has_export(inst, "mbui_init") {
+    let init_json = codec::Json::Object(state).stringify()
+    let (ptr, len) = match viz_wasm_pass_input(inst, utf16::encode_utf8(init_json), gas_limit=store.gas_limit) {
+      Ok(p) => p
+      Err(_) => (0, 0)
+    }
+    let n_params = viz_wasm_func_param_count(inst, "mbui_init")
+    let args : Array[Int64] = if n_params >= 2 {
+      [ptr.to_int64() & 0xffffffffL, len.to_int64() & 0xffffffffL]
+    } else if n_params == 1 {
+      [ptr.to_int64() & 0xffffffffL]
+    } else {
+      []
+    }
+    run("mbui_init", args)
+  }
+  if viz_wasm_has_export(inst, "mbui_update") {
+    run("mbui_update", [])
+  }
+  if viz_wasm_has_export(inst, "mbui_render") {
+    run("mbui_render", [])
+  }
+  if !takes {
+    inst.host.out_tree = Option::None
+    inst.host.out_state = Option::None
+    inst.host.state_dirty = false
+    inst.host.follow_up_draft = Option::None
+  }
+}
+
+///|
+/// The store's mini-program to call, begun again first where it was let go of (viz_mbui_release_idle). None: the
+/// widget has none, or it did not start (`wasm_error` says why). The caller puts the signals into it
+/// (viz_sync_state_to_wasm) before it calls, so what `mbui_init` wrote over them does not count.
+fn viz_wasm_live(store : VizMbuiStore) -> Option[VizWasmInstance] {
+  match store.wasm_bytes {
+    Some(bytes) if store.released => {
+      viz_wasm_start(store, bytes, false)
+      store.released = store.wasm is Option::None
+    }
+    _ => ()
+  }
+  store.wasm
+}
+
+///|
+/// Lets go of the mini-programs' linear memory: of every one (`include_shown`, a phone's app gone behind), or of those
+/// no page shows (the system short of memory with the app in front). One in the middle of a call is left as it is.
+pub fn viz_mbui_release_idle(include_shown : Bool) -> Unit {
+  for s in viz_mbui_stores {
+    if s.mounts > 0 && !include_shown {
+      continue
+    }
+    match s.wasm {
+      Some(inst) if s.wasm_bytes is Some(_) && viz_wasm_release_memory(inst) => {
+        s.wasm = Option::None
+        s.released = true
+      }
+      _ => ()
+    }
+  }
+}
+
+///|
+/// Each widget's place, how many nodes show it and the bytes of linear memory its mini-program holds (0: let go of, or
+/// none).
+pub fn viz_mbui_held() -> Array[(String, Int, Int64)] {
+  collections::arr_map(viz_mbui_stores, fn(s) {
+    (s.key, s.mounts, match s.wasm {
+      Some(inst) => inst.vm.memory_size()
+      Option::None => 0L
+    })
+  })
+}
+
+///|
 fn viz_notify_wasm_event(store : VizMbuiStore, hears : VizHears, ev_json : codec::Json) -> Unit {
-  match store.wasm {
+  match viz_wasm_live(store) {
     Some(inst) => {
       viz_sync_state_to_wasm(store, inst)
       let ev_bytes = utf16::encode_utf8(ev_json.stringify())
@@ -778,7 +893,7 @@ fn viz_store_of(key : String, widget : VizMbuiWidget, external_state : codec::Js
             Option::None => s.signals.set(k, signals::signal(v))
           }
         }, None => break } } }
-        match s.wasm {
+        match viz_wasm_live(s) {
           Some(inst) => {
             viz_sync_state_to_wasm(s, inst)
             if viz_wasm_has_export(inst, "mbui_update") {
@@ -794,15 +909,12 @@ fn viz_store_of(key : String, widget : VizMbuiWidget, external_state : codec::Js
       return s
     }
   }
-  let merged_state : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   let signals : collections::OrderedMap[String, signals::Signal[codec::Json]] = collections::ordered_map_new()
   { let it = collections::ordered_map_iter_lazy(widget.init_state); while true { match (it.next)() { Some((k, v)) => {
-    merged_state.set(k, v)
     signals.set(k, signals::signal(v))
   }, None => break } } }
   let ext = viz_extract_state_map(external_state)
   { let it = collections::ordered_map_iter_lazy(ext); while true { match (it.next)() { Some((k, v)) => {
-    merged_state.set(k, v)
     signals.set(k, signals::signal(v))
   }, None => break } } }
   let store : VizMbuiStore = VizMbuiStore::{
@@ -810,6 +922,9 @@ fn viz_store_of(key : String, widget : VizMbuiWidget, external_state : codec::Js
     signals: signals,
     synced_raw: external_state,
     wasm: Option::None,
+    wasm_bytes: widget.wasm_bytes,
+    released: false,
+    mounts: 0,
     gas_limit: widget.gas_limit,
     root_sig: signals::signal(widget.root),
     title_sig: signals::signal(widget.title),
@@ -819,45 +934,7 @@ fn viz_store_of(key : String, widget : VizMbuiWidget, external_state : codec::Js
     wasm_error: signals::signal(""),
   }
   match widget.wasm_bytes {
-    Some(bytes) =>
-    match viz_wasm_instantiate(bytes, merged_state) {
-      Ok(inst) => {
-        store.wasm = Some(inst)
-        viz_sync_state_to_wasm(store, inst)
-        if viz_wasm_has_export(inst, "mbui_init") {
-          let init_json = codec::Json::Object(merged_state).stringify()
-          let (ptr, len) = match viz_wasm_pass_input(inst, utf16::encode_utf8(init_json), gas_limit=store.gas_limit) {
-            Ok(p) => p
-            Err(_) => (0, 0)
-          }
-          let n_params = viz_wasm_func_param_count(inst, "mbui_init")
-          let args : Array[Int64] = if n_params >= 2 {
-            [ptr.to_int64() & 0xffffffffL, len.to_int64() & 0xffffffffL]
-          } else if n_params == 1 {
-            [ptr.to_int64() & 0xffffffffL]
-          } else {
-            []
-          }
-          match viz_wasm_call(inst, "mbui_init", args, gas_limit=store.gas_limit) {
-            Ok(ret) => viz_sync_from_wasm(store, inst, ret, Option::None)
-            Err(e) => store.wasm_error.set(e)
-          }
-        }
-        if viz_wasm_has_export(inst, "mbui_update") {
-          match viz_wasm_call(inst, "mbui_update", [], gas_limit=store.gas_limit) {
-            Ok(ret) => viz_sync_from_wasm(store, inst, ret, Option::None)
-            Err(e) => store.wasm_error.set(e)
-          }
-        }
-        if viz_wasm_has_export(inst, "mbui_render") {
-          match viz_wasm_call(inst, "mbui_render", [], gas_limit=store.gas_limit) {
-            Ok(ret) => viz_sync_from_wasm(store, inst, ret, Option::None)
-            Err(e) => store.wasm_error.set(e)
-          }
-        }
-      }
-      Err(e) => store.wasm_error.set(e)
-    }
+    Some(bytes) => viz_wasm_start(store, bytes, true)
     Option::None => ()
   }
   viz_mbui_stores.push(store)
@@ -1128,7 +1205,7 @@ fn viz_run_action_map(store : VizMbuiStore, hears : VizHears, obj : collections:
   }
   let wasm_fn = viz_json_str(obj, "wasm_call", viz_json_str(obj, "wasmCall", viz_json_str(obj, "call", "")))
   if wasm_fn != "" {
-    match store.wasm {
+    match viz_wasm_live(store) {
       Some(inst) => {
         mutated = true
         viz_sync_state_to_wasm(store, inst)
@@ -1168,7 +1245,7 @@ fn viz_run_action_map(store : VizMbuiStore, hears : VizHears, obj : collections:
     Some(codec::Json::Object(_)) => true
     _ => false
   }
-  if mutated || ev_id != "" || (store.wasm is Some(_) && !has_sub_action) {
+  if mutated || ev_id != "" || ((store.wasm is Some(_) || store.released) && !has_sub_action) {
     if wasm_fn == "" {
       let ev_map : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
         ("type", codec::Json::String(if ev_id != "" { ev_id } else { "action" })),
@@ -2231,6 +2308,8 @@ pub fn viz_mbui_node(parent : view::View, place : String, widget : VizMbuiWidget
   let store = viz_store_of(place, widget, state())
   let in_shell = place.starts_with("beside/") || place.starts_with("viewer/")
   parent.box(fn(root) {
+    store.mounts += 1
+    root.owns(fn() { store.mounts -= 1 }) |> ignore
     root.reacts(fn() { store.wasm_error.get() }, fn(err) {
       viz_persist_diagnostics(store, hears, err)
     })

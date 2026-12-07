@@ -6,6 +6,7 @@ import "station_store"
 // all came: then what nothing is shared with any more is forgotten, and what was not told is told again later.
 
 fn XShares::reconcile(self : XShares) -> Unit {
+  prepare_chat_share_index(self.data)
   if self.round { self.again = true; return }
   if self.home() == "" || self.world.station == "" { return }
   self.round = true

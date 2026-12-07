@@ -37,6 +37,8 @@ fn emit_me_changes(sess : RuntimeSession) -> Unit {
   if changes.account {
     emit_refresh_for(sess, sync::RefreshCause::AccountRecordChanged)
   }
+  // (another account's workspaces moved: their owners decided again, `recomputeOwners`)
+  slots_changed(sess)
   if changes.workspaces.length() == 0 { return }
   for name in sync::topics_for_refresh(sync::RefreshCause::CloudCommit) {
     emit_topic_refresh(sess, name, only=fn(topic : protocol::Topic) -> Bool {
@@ -50,9 +52,14 @@ fn emit_me_changes(sess : RuntimeSession) -> Unit {
   }
 }
 
-fn runtime_former_history_turn(sess : RuntimeSession) -> Bool {
-  former_history_turn(sess.pool, changed=fn(sub : String, table : String, owners : Map[String,Bool]) -> Unit {
-    if sess.core.db_account_sub != Some(sub) { return }
+/// One turn of the former records' import, for every account's database the pool holds (once a wake, by the primary):
+/// what it brought told to the slot of the account it is of.
+fn runtime_former_history_turn(dev : RuntimeSession) -> Bool {
+  former_history_turn(dev.pool, changed=fn(sub : String, table : String, owners : Map[String,Bool]) -> Unit {
+    let sess = match slot_of(dev, sub) {
+      Some(s) => s
+      None => return
+    }
     if table == "entry" {
       sess.core.imported_chat_entries(owners)
       emit_topic_refresh(sess,"chat",touched_threads=Some(owners))
@@ -115,6 +122,11 @@ fn emit_topic_refresh(
   only : (protocol::Topic) -> Bool = fn(_topic) { true },
   deferred_only : Bool = false,
 ) -> Unit {
+  // (every account's entries are the primary's to say: `merge_workspaces`)
+  if (topic_name == "workspaces" || topic_name == "accounts") && !is_primary_slot(sess) {
+    emit_topic_refresh(slot_dev(sess), topic_name)
+    return
+  }
   let include = fn(topic : protocol::Topic) -> Bool {
     if !only(topic) {
       return false

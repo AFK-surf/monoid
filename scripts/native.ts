@@ -132,7 +132,7 @@ export async function fetchNative(at: string, init: RequestInit = {}, redirects 
 }
 /// still.fail Helper's icon (design/brand/make.py draws it): in its own directory, one of its inputs.
 const HELPER_ICON = "station/native/helper/icon.png";
-const VENDORED = ["vendor/iroh", "vendor/iroh-mdns-address-lookup", "vendor/n0-mainline", "vendor/noq-udp", "vendor/swarm-discovery"];
+const VENDORED = ["vendor/iroh", "vendor/iroh-mdns-address-lookup", "vendor/n0-mainline", "vendor/netwatch", "vendor/noq-udp", "vendor/swarm-discovery"];
 /// The Hermes of the core's engine: React Native's `rn` (on Android its hermes-android, libhermes.so and its headers, as
 /// pion/app/scripts/android-core.sh packs it), and on Windows, which has no prebuilt one with its C++ API,
 /// facebook/hermes at the tag that Hermes is made from.
@@ -200,6 +200,7 @@ const STATION_PION_INPUTS = [
   "pion/station/packages/live_wire",
   "pion/station/packages/pieces",
   "pion/rules/packages",
+  "pion/sched/packages/sched_core",
   "pion/base/packages/base_codec",
   "client/i18n/catalog/zh/station.json",
   "client/i18n/catalog/zh-TW/station.json",
@@ -222,6 +223,10 @@ const STATION_PION_INPUTS = [
   ":(exclude,glob)pion/rules/packages/**/AGENTS.md",
   ":(exclude,glob)pion/rules/packages/**/CLAUDE.md",
   ":(exclude,glob)pion/rules/packages/**/README.md",
+  ":(exclude,glob)pion/sched/packages/sched_core/**/*_test.pion",
+  ":(exclude,glob)pion/sched/packages/sched_core/**/AGENTS.md",
+  ":(exclude,glob)pion/sched/packages/sched_core/**/CLAUDE.md",
+  ":(exclude,glob)pion/sched/packages/sched_core/**/README.md",
   ":(exclude,glob)pion/base/packages/base_codec/**/*_test.pion",
   ":(exclude,glob)pion/base/packages/base_codec/**/AGENTS.md",
   ":(exclude,glob)pion/base/packages/base_codec/**/CLAUDE.md",
@@ -503,7 +508,7 @@ const PARTS: Record<string, Part> = {
   // With libghostty-vt linked (macOS, Linux, Windows), the screen of a terminal it keeps (its build.rs, src/ghostty.rs).
   runner: withGhosttyVt({ ...stationCrate("station/native/runner", exe("stillfail-runner"), exe("stillfail-runner")), targets: STATION_BINS, env: "STILLFAIL_RUNNER" }),
   // Independent out-of-band rescue daemon (station/native/rescue): minimal iroh mesh server installed outside <data>/app/.
-  rescue: { ...stationCrate("station/native/rescue", exe("stillfail-rescue"), exe("stillfail-rescue"), ["vendor/noq-udp"]), targets: STATION_BINS, env: "STILLFAIL_RESCUE" },
+  rescue: { ...stationCrate("station/native/rescue", exe("stillfail-rescue"), exe("stillfail-rescue"), ["vendor/noq-udp", "vendor/netwatch"]), targets: STATION_BINS, env: "STILLFAIL_RESCUE" },
   // Windows' display as the station's desktop screen, what still.fail Helper is on macOS,
   // with its optional LocalSystem service binary beside it for UAC / elevated windows / lock screen.
   screen: withScreenService(stationCrate("station/native/screen", () => "stillfail-screen.exe", "stillfail-screen.exe")),

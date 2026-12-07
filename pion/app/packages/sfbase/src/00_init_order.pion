@@ -430,6 +430,18 @@ let stations_made : signals::Ref[Option[(Array[codec::Json], Array[Station])]] =
 // origin: chat_model.mbt:1474:1:38:38
 let chat_openings : Array[Opening] = []
 
+// origin: chat_model.pion: opening_looks
+/// How many times chat_opening looked whether a post of a chat's value is one of the value before's (physical_equal),
+/// in this run: what a test of what a chat's next value costs counts.
+// kept across runs: a count a test reads as the difference over what it does, never its value
+let opening_looks : signals::Ref[Int] = signals::ref_new(0)
+
+// origin: chat_model.pion: opening_indexed
+/// How many times chat_opening indexed the posts of a chat's value before by their key, in this run: what a test of
+/// what a chat's next value costs counts.
+// kept across runs: a count a test reads as the difference over what it does, never its value
+let opening_indexed : signals::Ref[Int] = signals::ref_new(0)
+
 // origin: chat_move_watch.mbt:6:1:52:71
 let chat_move_watchers : collections::OrderedMap[String, () -> Unit] = collections::ordered_map_new()
 

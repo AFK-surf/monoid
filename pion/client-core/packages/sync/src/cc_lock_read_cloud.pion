@@ -86,6 +86,10 @@ fn ClientCore::read_lock_said(self : ClientCore, ws : String, says : String) -> 
       return
     }
   }
+  // (one held turned off, nothing said of another head: nothing to verify, `offSettled`, as `workspace_lock_read_wanted`)
+  if self.lock_off_settled(ws, says=Some(says)) {
+    return
+  }
   if !self.lock_read_stands(self.lock_read_fence(ws)) {
     return
   }

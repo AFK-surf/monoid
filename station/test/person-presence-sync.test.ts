@@ -178,8 +178,8 @@ test("presence open batches kept personal locks on stillfail; later-dated archiv
   assert.deepEqual(personFold(chains.kept(g0.genesis)!, "alice").devices.map((d) => d.label), ["first"]);
   assert.deepEqual(personFold(chains.kept(g1.genesis)!, "alice").devices.map((d) => d.label), ["first"]);
   assert.equal(s.state.vaultLock(ws)?.persons.get("alice"), g1.genesis, "later-dated archived revocation on G0 MUST NOT reselect G0 over G1");
-  assert.ok(events.some((e) => e.event === "person" && e.data.genesis === g0.genesis && e.data.length === 3), "SSE person event emitted for G0");
-  assert.ok(events.some((e) => e.event === "person" && e.data.genesis === g1.genesis && e.data.length === 3), "SSE person event emitted for G1");
+  assert.ok(events.some((e) => e.event === "person" && e.data.genesis === g0.genesis && e.data.length === 3 && e.data.head === entryHash(rev0)), "SSE person event emitted for G0, with its head");
+  assert.ok(events.some((e) => e.event === "person" && e.data.genesis === g1.genesis && e.data.length === 3 && e.data.head === entryHash(rev1)), "SSE person event emitted for G1, with its head");
 
   // Reload from disk verifies persistence AND preserved G1 selection after restart.
   const reloaded = new Cloud(s.data);

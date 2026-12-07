@@ -59,8 +59,8 @@ fn find_stored_idx(xs : Array[views::StoredAccount], sub : String) -> Int {
   -1
 }
 
-/// Serialize a read-modify-write upsert of `account` (`session_id`) into host `accounts`,
-/// placing the newly signed-in active account at index 0 (`[account, ...others]`), preserving all
+/// Serialize a read-modify-write upsert of `account` (`session_id`) into host `accounts`
+/// (`accounts.ts` `#put`): in its own place where it is signed in here, else after the others, preserving all
 /// sibling accounts verbatim, running an optional `pre_write_check` inside `self.lock` BEFORE
 /// touching disk, and aborting on `ReadError`.
 pub fn AccountRefreshCoordinator::upsert_account_cas_k(
@@ -109,18 +109,25 @@ pub fn AccountRefreshCoordinator::upsert_account_cas_k(
             Some(list) => (list, parse_stored_account_sessions(doc))
           }
         }
-        let next_list : Array[views::StoredAccount] = [account]
+        // (where it stands, else after the others: `accounts.ts` `#put`, the sign-in order every account's workspaces
+        // are owned by)
+        let next_list : Array[views::StoredAccount] = []
+        let mut found = false
         for previous in disk_list {
           if previous.sub == account.sub {
+            found = true
             // Token exchanges may omit the profile while this sign-in reads it again.
-            next_list[0] = views::StoredAccount::{
+            next_list.push(views::StoredAccount::{
               ..account,
               name: if account.name.length() > 0 { account.name } else { previous.name },
               picture: if account.picture.length() > 0 { account.picture } else { previous.picture },
-            }
+            })
           } else {
             next_list.push(previous)
           }
+        }
+        if !found {
+          next_list.push(account)
         }
         if session_id.length() > 0 {
           disk_sessions.set(account.sub, session_id)

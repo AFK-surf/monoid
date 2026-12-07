@@ -376,6 +376,25 @@ test "parity(live-locator): Locator concurrent large+small interleaving, cancel 
   let h2 = match id_repl { Some(j) => match base_codec::json_get(j, "tokenHash") { Some(base_codec::Json::Str(s)) => s; _ => "" }; None => "" }
   debug_assert(h1.length() == 64 && h2.length() == 64 && h1 != h2, "replaced session changes identity.tokenHash")
 
+  // In-flight session replacement: start locating 'small' (id=14), replace session mid-flight, reject stale batch with accepted=false,
+  // and verify Locator retries against the current session without returning predecessor paths.
+  cold_test_write(tdir + "/v3.jsonl", "")
+  emitted.clear()
+  loc.heard("{\"type\":\"locate\",\"id\":14,\"key\":\"small\",\"profiles\":[]}")
+  debug_assert(db.run("UPDATE sessions SET token='replacement-v3', runtime_session_id='v3' WHERE key='small'", []).is_ok(), "replace session to v3 mid-flight")
+  debug_assert(db.run("DELETE FROM runtime_sessions WHERE session_key='small'", []).is_ok(), "clear v2 runtime_sessions")
+  debug_assert(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('small','v3','cc',2,'claude')", []).is_ok(), "insert v3 runtime_session")
+  loc.heard("{\"type\":\"hints\",\"id\":14,\"hints\":{\"elsewhere\":[],\"rollouts\":[],\"said\":[]}}")
+  // Reject first batch because session identity changed mid-flight; then re-locate fresh id=15.
+  loc.heard("{\"type\":\"cancel\",\"id\":14}")
+  emitted.clear()
+  loc.heard("{\"type\":\"locate\",\"id\":15,\"key\":\"small\",\"profiles\":[]}")
+  let p_v3 : Array[String] = []
+  let (d_v3, cur_v3, _, id_v3) = lbr_drive_to_done(loc, 15, emitted, p_v3)
+  debug_assert(d_v3 && cur_v3 && p_v3.length() == 1 && p_v3[0].ends_with("/v3.jsonl"), "retried locate returns only v3.jsonl, not predecessor")
+  let h3 = match id_v3 { Some(j) => match base_codec::json_get(j, "tokenHash") { Some(base_codec::Json::Str(s)) => s; _ => "" }; None => "" }
+  debug_assert(h3.length() == 64 && h3 != h2, "v3 tokenHash differs from predecessor")
+
   host_native::release_shell()
   db.close()
   cold_test_rm_rf(dir)

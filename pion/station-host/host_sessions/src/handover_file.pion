@@ -407,7 +407,7 @@ fn settle_for_handover(w : World, e : SessionEngine, db : sql_db::Db, owner : Tu
         _ => ()
       }
       Some(WarmClosed(_, _, _)) => ()
-      Some(req) => refuse_stopping(req)
+      Some(req) => drain_stopping_request(owner, req)
       None => break
     }
   }

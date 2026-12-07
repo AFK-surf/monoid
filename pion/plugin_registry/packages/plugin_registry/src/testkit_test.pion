@@ -100,7 +100,7 @@ fn vn_manifest(sha : String, v : String) -> String {
   "  \"summary\": \"Keeps Vietnamese data on Vietnamese stations and prefers them for the Vietnamese connect.\",\n" +
   "  \"abi\": \"monoid-plugin-v1\",\n" +
   "  \"wasm\": { \"file\": \"plugin.wasm\", \"sha256\": \"" + sha + "\", \"profile\": \"core1+bulk+signext\" },\n" +
-  "  \"contributes\": { \"sched\": { \"hooks\": [\"filter\", \"score\"] } },\n" +
+  "  \"contributes\": { \"sched\": { \"hooks\": [\"filter\", \"score\"], \"protocol\": 2 } },\n" +
   "  \"limits\": { \"maxMemoryPages\": 64, \"fuelPerCall\": 2000000 }\n}\n"
 }
 

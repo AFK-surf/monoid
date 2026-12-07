@@ -328,10 +328,12 @@ fn clear_ended_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, events : M
   let told : Array[base_codec::Json] = []
   for g in gone {
     let (id,log) = g
-    // (its log only where the station keeps logs; the exit file the job's wrapper wrote, whole or not)
+    // (its log only where the station keeps logs; the exit file the job's wrapper wrote, whole or not, and the marker
+    // its scope left where it was fenced)
     if log.starts_with(jobs.jobs_dir + jobs.fs.sep) { let _ = station_sys::unlink(log) }
     let _ = station_sys::unlink(jobs.exit_file(id))
     let _ = station_sys::unlink(jobs.exit_file(id) + ".tmp")
+    let _ = station_sys::unlink(jobs.exit_file(id) + ".scope")
     ids.push(id)
     told.push(base_codec::json_obj([("type",base_codec::json_str("jobRemoved")),("id",base_codec::json_str(id)),("session",k)]))
   }

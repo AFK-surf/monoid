@@ -40,9 +40,12 @@ export const BULK = "stillfail-bulk";
 export const BULK_LANE = "stillfail-bulk-lane";
 /// Explicit consent for this request to start a sleeping station. Consumed by the wire.
 export const WAKE = "stillfail-wake";
+/// Why the Hub handed the request to the P2P link (hub-wire.ts `HUB_FALLBACK`'s code): said on the dial's span as
+/// `stillfail.hub_fallback_code` (mesh-wire.ts). Said to the wire alone, never sent.
+export const HUB_FALLBACK_CODE = "stillfail-hub-fallback";
 
 export function wireHeaders(headers: RequestHead["headers"]): RequestHead["headers"] {
-  return headers.filter(([key]) => ![NO_HEDGE, BULK, BULK_LANE, WAKE].includes(key.toLowerCase()));
+  return headers.filter(([key]) => ![NO_HEDGE, BULK, BULK_LANE, WAKE, HUB_FALLBACK_CODE].includes(key.toLowerCase()));
 }
 /// What a batch's answer is as a station streams it (station/src/api/admin.ts `batchLines`): a line of JSON a read,
 /// in order. New clients ask for `BATCH_LINES` so older stations whose streaming zstd encoder did not finish its frame

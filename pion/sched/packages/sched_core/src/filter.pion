@@ -195,7 +195,7 @@ pub fn Ctx::chat_target_ok(self : Ctx, t : Target, tier : Tier, tols : Array[Tol
       } else if t.max_sessions > 0.0 && t.active_sessions >= t.max_sessions {
         ("CAPACITY_FULL", num_text(t.active_sessions) + "/" + num_text(t.max_sessions) + " sessions")
       } else {
-        self.hook_blocker(t, None, tier)
+        pass()
       }
     }
   }
@@ -206,7 +206,8 @@ pub fn Ctx::chat_target_ok(self : Ctx, t : Target, tier : Tier, tols : Array[Tol
   true
 }
 
-///| What keeps an account from any target, whatever its runtime: excluded by the request, its model not served, an
+///| What keeps an account from any target, whatever its runtime: excluded by the request, its model not served (not
+///| in its `models` where it lists any, or among its `disabledModels`), an
 ///| untolerated `NoSchedule` taint of its own, its circuit open, its quota spent, its global session cap reached
 ///| (`at_cap_blocks`: at the cap for a new session; otherwise only past it, for a session already counted), or
 ///| metered where the tier takes none.
@@ -214,7 +215,7 @@ pub fn Ctx::account_blocker(self : Ctx, a : Account, tier : Tier, tols : Array[T
   if has_str(self.req.excluded, a.profile_id) || has_str(self.req.excluded, a.id) {
     return ("EXCLUDED_PROFILE", a.profile_id + " is excluded by the request")
   }
-  if self.req.model != "" && a.models.length() > 0 && !has_str(a.models, self.req.model) {
+  if self.req.model != "" && ((a.models.length() > 0 && !has_str(a.models, self.req.model)) || has_str(a.disabled_models, self.req.model)) {
     return ("MODEL_UNSUPPORTED", a.id + " does not serve " + self.req.model)
   }
   match untolerated(a.taints, tols, self.now) {
@@ -295,18 +296,14 @@ pub fn Ctx::scope_blocker(self : Ctx, t : Target, a : Account) -> (String, Strin
   pass()
 }
 
-///| What keeps an account from a target: where it may not run (`scope_blocker`), then the tier's constraints and a
-///| plugin's filter.
+///| What keeps an account from a target: where it may not run (`scope_blocker`), then the tier's constraints. A
+///| plugin's filter is asked after, of the whole batch (`hook_filter`).
 pub fn Ctx::pair_blocker(self : Ctx, t : Target, a : Account, tier : Tier, constraints : Array[(String, Program)]) -> (String, String) {
   let (code, detail) = self.scope_blocker(t, a)
   if code != "" {
     return (code, detail)
   }
-  let (code, detail) = self.constraints_blocker(t, Some(a), constraints)
-  if code != "" {
-    return (code, detail)
-  }
-  self.hook_blocker(t, Some(a), tier)
+  self.constraints_blocker(t, Some(a), constraints)
 }
 
 pub fn Ctx::pair_ok(self : Ctx, t : Target, a : Account, tier : Tier, constraints : Array[(String, Program)]) -> Bool {
@@ -363,33 +360,6 @@ pub fn Ctx::constraints_blocker(self : Ctx, t : Target, a : Option[Account], cs 
     i = i + 1
   }
   pass()
-}
-
-pub fn Ctx::hook_context(self : Ctx, t : Target, a : Option[Account], tier : Tier) -> form::Json {
-  form::Json::Obj([
-    ("workload", form::Json::Str(self.req.kind)),
-    ("tier", form::Json::Str(tier.name)),
-    ("target", t.raw),
-    (
-      "account",
-      match a {
-        Some(x) => x.raw
-        None => form::Json::Null
-      },
-    ),
-    ("req", self.req.raw),
-    ("nowMs", form::Json::Num(self.now)),
-  ])
-}
-
-pub fn Ctx::hook_blocker(self : Ctx, t : Target, a : Option[Account], tier : Tier) -> (String, String) {
-  match self.hooks.custom_filter {
-    None => pass()
-    Some(f) => match f(self.hook_context(t, a, tier)) {
-      None => pass()
-      Some(why) => ("PLUGIN_FILTER", why)
-    }
-  }
 }
 
 ///| Hardware and placement filters of a compute task: a station or rig, awake (or sleeping where the tier wakes),
@@ -464,11 +434,7 @@ fn Ctx::task_hardware_blocker(self : Ctx, t : Target, tier : Tier, tols : Array[
     }
     _ => ()
   }
-  let (code, detail) = self.constraints_blocker(t, None, cs)
-  if code != "" {
-    return (code, detail)
-  }
-  self.hook_blocker(t, None, tier)
+  self.constraints_blocker(t, None, cs)
 }
 
 ///| Why a task that fits a target's hardware cannot start there now: "person" or "screen" (its screen is held),
