@@ -109,6 +109,10 @@ fn MoveHandle::move_rest(self : MoveHandle, w : World, data : String, plane : ho
     if box.send(Request::ConnectsChanged) { wake() }
     match r { Ok(_) => done.push(base_codec::json_str("connects " + item)); Err(e) => return failed_item("connects",item,e) }
   }
+  // (and the plugins' connects this station holds)
+  let (went,stayed) = self.move_plugin_connects(w,data,plane,box,ws,to)
+  for id in went { done.push(base_codec::json_str("connects " + id)) }
+  if stayed.length() > 0 { return failed_item("connects",stayed[0].0,stayed[0].1) }
   match host_upkeep::mapped_clear(w,data,ws,to) { Err(e) => io_eprintln(w,"move: what a move kept of its logins' ids there not let go: " + e); Ok(_) => () }
   base_codec::json_null()
 }
@@ -255,7 +259,12 @@ fn connect_answer(w : World, data : String, plane : host_mesh::PlaneInbox, box :
       if field(base_codec::json_get(c,"known").unwrap_or(base_codec::json_null()),"id") == field(known,"id") && field(base_codec::json_get(c,"known").unwrap_or(base_codec::json_null()),"origin") == field(known,"origin") && field(c,"holder") == here { tell_claims(plane,here,[c]) }
     }
     Ok(r)
-  } else if method == "connect.holds" { host_upkeep::connect_holds(w,data,here,home,req.workspace,request) }
+  } else if method == "connect.holds" {
+    let held = host_upkeep::connect_holds(w,data,here,home,req.workspace,request)?
+    let known = prop(request,"connect")
+    // (`runs`: whether this station could run a connect plugin's handed to it)
+    Ok(if field(known,"origin") == PLUGIN_ORIGIN { with_key(held,"runs",base_codec::json_bool(host_plugins::connect_runs(w,data,req.workspace,field(known,"id")))) } else { held })
+  }
   // (whether a connect being added on another station runs here already: workspace.ts `LIST`)
   else if method == "connect.list" { Ok(connect_list_answer(w,data,home,req.workspace,request,active_only=req.peer == "hub")) }
   // (a connect moved to another station or Monoid Hub: update or drop `<data>/remote-connects.json`, workspace.ts:291-302)

@@ -1,0 +1,192 @@
+// The workspace's provider plugins on this station (`contributes.provider`).
+//
+// A `credentials` provider gives a connect's secret (`PluginTools::provider_secret`): asked with `OP_CRED_REQUEST`
+// `{key, host, workspace, plugin}` (`plugin`: who the secret is for), it answers `{"value": <the secret>}`, or
+// `{"value": null}` (or an error) where it has none. It runs as a tool's call runs (one reckoning, its effective manifest alone, an
+// instance of its own, its traps counted), within `CRED_OP_MS`, and its own requests' secrets come from the vault
+// alone, never from a provider. What it gives goes to the host's handshake or request and into the asker's `given`
+// (nothing echoing it reaches the asker), never to disk, a log or an agent; an error's code and words are the
+// provider's own, so neither is said.
+//
+// A `signal` provider (granted `sched.signal` too) runs on every full station, as schedule signals are a station's own
+// (signals.pion). It is started, told its timers and stopped as a connect is (`ConnectDriver`, `OP_CONNECT_START`,
+// `_TIMER`, `_STOP`): the protocol lets only that class set a timer, and with no `contributes.connect` every socket and
+// message it asks for is refused. A plugin with a connect signals from its connect, never run twice.
+
+import "host_runtime"
+import "lock"
+import "plugin_proto" as proto
+import "plugin_registry" as reg
+import "station_store"
+
+pub let CRED_OP_MS : Int64 = 10000L
+/// The longest secret taken from a provider (it goes into one header).
+pub let CRED_VALUE_MOST : Int = 4096
+/// The shortest timer of a signal provider: what it looks at has no push of its own, and a signal lives up to an hour.
+pub let SIGNAL_TIMER_MS : Int64 = 5000L
+
+/// Plugin `e` as provider of `kind` where the workspace granted it.
+fn provider_of(e : reg::InstalledPlugin, kind : String) -> Option[proto::Manifest] {
+  match effective_of(e) {
+    Some(m) if m.contributes.provider == Some(kind) => Some(m)
+    _ => None
+  }
+}
+
+// A provider's value as the host takes it: one header's worth of printable bytes.
+fn cred_value(j : proto::Json) -> Result[Option[String], String] {
+  let v = match proto::jget(j, "value") {
+    Some(proto::Json::Str(v)) => v
+    Some(proto::Json::Null) | None => return Ok(None)
+    _ => return Err("bad_value")
+  }
+  if v.length() > CRED_VALUE_MOST {
+    return Err("secret_too_long")
+  }
+  for i in 0..<v.length() {
+    let b = v.code_unit_at(i) & 0xFF
+    if b < 32 || b == 127 {
+      return Err("secret_invalid")
+    }
+  }
+  match proto::check_secret_value(v) {
+    Ok(_) => Ok(Some(v))
+    Err(pe) => Err(pe.code)
+  }
+}
+
+/// Secret `key` of plugin `plugin` for `host` from the workspace's `credentials` providers, the first in the registry's
+/// order that has one (never `plugin` itself); None where none has. `env.secret` is what a provider's own requests are
+/// given; `said` is told why a provider gave none (its id and the host's own word for it, never the provider's).
+pub fn PluginTools::provider_secret(self : PluginTools, ws : String, policy : reg::SafeModePolicy, plugin : String, key : String, host : String, env : CallEnv, said : (String) -> Unit) -> Option[Secret] {
+  let deadline = (env.clock)() + CRED_OP_MS
+  let rk = match reckon(self.data, ws, policy, tally=Some(self.tally)) {
+    Ok(rk) => rk
+    Err(_) => return None
+  }
+  for entry in rk.registry.entries {
+    let m = match provider_of(entry, "credentials") {
+      Some(m) if entry.id != plugin && rk.usable(entry.id) is Ok(_) => m
+      _ => continue
+    }
+    if host_runtime::cancelled(env.stop) || (env.clock)() >= deadline {
+      return None
+    }
+    let wasm = match load_entry(self.data, rk, entry.id) {
+      Ok((_, b)) => b
+      Err(_) => {
+        said("the provider " + entry.id + " cannot run here")
+        continue
+      }
+    }
+    let run = Run::{ tools: self, ws, id: entry.id, m, cls: proto::OpClass::Cred, op: proto::OP_CRED_REQUEST, env: CallEnv::{ ..env, now_ms: (env.clock)() }, given: [], deadline, signalled: 0, fx: None }
+    let req = proto::obj([("key", proto::js(key)), ("host", proto::js(host)), ("workspace", proto::js(ws)), ("plugin", proto::js(plugin))])
+    let gave = match self.kept(ws, entry.id, entry.wasm_sha256, run.go(wasm, req)) {
+      Ran::Trapped(_) => Err("trap")
+      Ran::Answered(proto::InvokeResult::Done(j)) => cred_value(j)
+      Ran::Answered(proto::InvokeResult::Err(_, _)) => Err("error")
+      Ran::Answered(proto::InvokeResult::Pending(_, _)) => Err("pending")
+    }
+    match gave {
+      Ok(Some(value)) => {
+        let (id, sha) = (entry.id, entry.wasm_sha256)
+        // (in force while that very provider still may run here)
+        return Some(Secret::{ value, active: fn() { still_provides(self.data, ws, policy, id, sha) } })
+      }
+      Ok(None) => ()
+      Err(code) => said("the provider " + entry.id + " gave no secret (" + code + ")")
+    }
+  }
+  None
+}
+
+fn still_provides(data : String, ws : String, policy : reg::SafeModePolicy, id : String, sha : String) -> Bool {
+  match reckon(data, ws, policy) {
+    Ok(rk) =>
+    match rk.usable(id) {
+      Ok(e) => e.wasm_sha256 == sha && provider_of(e, "credentials") is Some(_)
+      Err(_) => false
+    }
+    Err(_) => false
+  }
+}
+
+/// Whether plugin manifest `m` (effective) runs as a signal provider here.
+fn signals_alone(m : proto::Manifest) -> Bool {
+  m.contributes.provider == Some("signal") && m.contributes.connect.is_none() && m.capabilities.sched_signal_prefix.is_some()
+}
+
+/// Whether plugin manifest `m` (effective) may take its external users for members who claimed them.
+fn claims_identities(m : proto::Manifest) -> Bool {
+  match m.contributes.connect {
+    Some(cc) => cc.identity_mode == "claimed" && m.capabilities.identity_claim
+    None => false
+  }
+}
+
+/// The plugins of this reckoning that may claim identities: usable here, the claim granted.
+pub fn Reckoning::claiming(self : Reckoning) -> Array[String] {
+  let out : Array[String] = []
+  for e in self.registry.entries {
+    match effective_of(e) {
+      Some(m) if claims_identities(m) && self.usable(e.id) is Ok(_) => out.push(e.id)
+      _ => ()
+    }
+  }
+  out
+}
+
+// (one settling at a time, its reckoning made under it: what is kept last is never from a registry read before)
+let IDENTITIES_SETTLING : Mutex[Bool] = Mutex::new(false)
+
+/// Which plugins of `ws` may claim identities now, as the registry, `local-state.json` and the rosters say now, kept for
+/// every judgment of a session (station_store `plugin_identity.pion`); what closes one wakes whoever runs the connects.
+pub fn settle_identities(w : World, data : String, ws : String) -> Unit {
+  let _ = IDENTITIES_SETTLING.lock()
+  let store = store_of(w, data)
+  let changed = if !is_full_here(store, ws) {
+    station_store::open_plugin_identities(ws, [], None)
+  } else {
+    let policy = policy_of(store, ws, now_secs())
+    let ids = match reckon(data, ws, policy) {
+      Ok(rk) => rk.claiming()
+      Err(_) => []
+    }
+    let (members, whole) = match policy {
+      reg::SafeModePolicy::Open => (None, true)
+      reg::SafeModePolicy::Locked(_) =>
+      match store.locked(now_secs(), ws=Some(ws)) {
+        Some(eff) =>
+        match eff.state {
+          Some(st) if !eff.waiting => (Some(lock_emails(st)), true)
+          _ => (None, false)
+        }
+        None => (None, false)
+      }
+    }
+    station_store::open_plugin_identities(ws, if whole { ids } else { [] }, members)
+  }
+  IDENTITIES_SETTLING.unlock()
+  if changed {
+    connects_changed()
+  }
+}
+
+fn lock_emails(st : lock::LockState) -> Array[String] {
+  let out : Array[String] = []
+  for m in st.members.values() {
+    out.push(m.email)
+  }
+  out.sort()
+  out
+}
+
+/// After the rosters changed: no plugin claims an identity in a workspace not among `wss` (this station's full ones).
+pub fn forget_identities(wss : Array[String]) -> Unit {
+  for ws in station_store::open_identity_workspaces() {
+    if !wss.contains(ws) {
+      let _ = station_store::open_plugin_identities(ws, [], None)
+    }
+  }
+  connects_changed()
+}

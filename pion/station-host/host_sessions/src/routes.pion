@@ -149,6 +149,8 @@ pub enum Request {
   ConnectsResume
   // The connect directory exchanged as the station starts (connect_claims.pion `fence`): its connects start now.
   ConnectsFenced
+  // Which plugins may claim members' identities may have changed (plugin_identity_door.pion).
+  PluginClaimsChanged
   // The station's Linux cgroup job fence probe finished off the actor thread (`job_fence_probe.pion`).
   JobFenceReady
   // This one paused to run again as config.json says, the others staying paused (a connect's own move ended).

@@ -193,6 +193,7 @@ fn run_sync(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncB
           keep_traps(data, ws, recs)
           // (a plugin quarantined lets its schedule signals go at once)
           settle_signals(w, data, signals, ws)
+          settle_identities(w, data, ws)
           box.release(ws)
         }
         None => break
@@ -208,6 +209,7 @@ fn run_sync(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncB
       }
       // (a workspace this station left lets its plugins' schedule signals go at once: no job of it is due again)
       forget_left(signals, wss)
+      forget_identities(wss)
       box.mark_dirty(wss)
     }
     while !host_runtime::cancelled(stop) {
@@ -218,6 +220,7 @@ fn run_sync(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncB
           run_job(w, data, plane, box, cache, job)
           // (a plugin removed, disabled or no longer approved lets its schedule signals go at once)
           settle_signals(w, data, signals, job.ws)
+          settle_identities(w, data, job.ws)
           box.release(job.ws)
         }
       }

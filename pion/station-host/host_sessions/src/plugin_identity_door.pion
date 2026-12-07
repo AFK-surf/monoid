@@ -1,0 +1,96 @@
+// A member's own claims of a connect plugin's external users (station_store `plugin_identity.pion`), as their devices ask
+// over the mesh: `GET /plugins/identity-claims` the claims they hold, `POST` and `DELETE` with `{plugin, uid}` one made or
+// let go. The member is the `Viewer`'s, as the mesh admitted them, never a name a request gives: nobody claims or lets go
+// for another, no plugin or external user claims at all, and a claim another member holds is not taken from them.
+//
+// What a claim gives is judged each time a message comes in or a session is given anything (`claimed_member`). A session it
+// no longer holds for may still have a process of a member's, with a shell: it is ended at once (`end_reverted_claims`),
+// its turn stopped, as a claim goes here or the plugins' thread says which plugins may claim changed.
+
+import "base_codec"
+import "host_connects"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "plugin_proto" as proto
+import "sql_db"
+import "station_jobs"
+import "station_store"
+
+let IDENTITY_PATH : String = "/plugins/identity-claims"
+
+/// Plugin message `ev` as the member who claimed its author wrote it, in a thread of their own; as it is for anyone else.
+fn plugin_claimed_event(db : sql_db::Db, ev : host_connects::ConnectInboundEvent, ws : String) -> host_connects::ConnectInboundEvent {
+  let id = match plugin_of_connect(ev.connect_id) { Some(id) => id; None => return ev }
+  let prefix = "plugin:" + id + ":"
+  if !ev.author.starts_with(prefix) { return ev }
+  let uid = ev.author.slice(prefix.length(), ev.author.length())
+  match station_store::claimed_member(db, ws, id, uid) {
+    "" => ev
+    email => host_connects::ConnectInboundEvent::{ ..ev, author: email, thread_ts: station_store::claimed_thread_ts(uid, email) }
+  }
+}
+
+/// What `viewer` asks of their own claims (None: not this route), and whether a claim of theirs went.
+fn plugin_identity_asked(db : sql_db::Db, viewer : host_mesh::Viewer, verb : String, path : String, body : String, now_ms : Int64) -> Option[(host_http::Reply, Bool)] {
+  if path != IDENTITY_PATH || (verb != "GET" && verb != "POST" && verb != "DELETE") { return None }
+  let refuse = fn(status : Int, why : String) { Some((said(status, why), false)) }
+  let ws = viewer.workspace
+  if !sched_member(viewer) || !station_store::is_member_email(viewer.email) { return refuse(403, "only a signed-in member of the workspace claims an identity") }
+  if verb == "GET" {
+    return match station_store::plugin_identities_of(db, ws, viewer.email) {
+      Ok(cs) => {
+        let out : Array[base_codec::Json] = []
+        for c in cs { out.push(base_codec::json_obj([("plugin", base_codec::json_str(c.plugin_id)), ("uid", base_codec::json_str(c.external_uid)), ("claimedAt", sql_db::int64_to_json(c.claimed_at))])) }
+        Some((reply(200, base_codec::json_stringify(base_codec::json_obj([("claims", base_codec::json_arr(out))]))), false))
+      }
+      Err(e) => refuse(500, e.message)
+    }
+  }
+  if viewer.read_only() { return refuse(403, "read-only members cannot change this station") }
+  let asked = match base_codec::json_parse(body) { Ok(j) => j; Err(_) => return refuse(400, "invalid JSON") }
+  let (id, uid) = (field(asked, "plugin"), field(asked, "uid"))
+  if id == "" || !proto::is_valid_external_uid(uid) { return refuse(400, "expected {plugin, uid}: the plugin's id and your user id on its service") }
+  let ok = reply(200, "{\"ok\":true}")
+  if verb == "DELETE" {
+    return match station_store::release_plugin_identity(db, ws, id, uid, viewer.email) {
+      Ok(true) => Some((ok, true))
+      Ok(false) => refuse(404, "you hold no such claim")
+      Err(e) => refuse(500, e.message)
+    }
+  }
+  if !station_store::plugin_identity_open(ws, id, email=viewer.email) { return refuse(409, "the plugin " + id + " may not take its users for members here: an owner of the workspace has to install it with that permission") }
+  match station_store::claim_plugin_identity(db, ws, id, uid, viewer.email, now_ms) {
+    Ok(station_store::Claimed::Kept) => Some((ok, false))
+    Ok(station_store::Claimed::Taken) => refuse(409, "another member claimed that user: they have to let it go first")
+    Ok(station_store::Claimed::TooMany) => refuse(409, "you hold as many claims as a member may (" + station_store::IDENTITY_CLAIMS_MOST.to_string() + "): let one go first")
+    Err(e) => refuse(500, e.message)
+  }
+}
+
+fn plugin_identity_route(w : World, db : sql_db::Db, owner : TurnOwner, jobs : station_jobs::JobManager, ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply] {
+  let (r, gone) = plugin_identity_asked(db, ask.viewer, ask.method, path, ask.body, clock_now_ms(w))?
+  if gone { end_reverted_claims(w, db, owner, jobs) }
+  Some(r)
+}
+
+/// Whether `session` is one a member began through a claim that holds no more.
+fn is_reverted_claim(db : sql_db::Db, session : String) -> Bool {
+  match db.first("SELECT 1 FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN sessions s ON s.key=m.session WHERE m.session=?1 AND t.surface LIKE 'plugin:%' AND t.thread_ts LIKE '@%' AND s.created_by NOT LIKE 'plugin:%' LIMIT 1", [base_codec::json_str(session)]) {
+    Ok(None) => false
+    _ => station_store::external_plugin_session(db, session)
+  }
+}
+
+/// Every process here of a session whose claim holds no more ended, its turn and what it runs stopped. One started again for
+/// it since has none of a member's, and is ended once more at most.
+fn end_reverted_claims(w : World, db : sql_db::Db, owner : TurnOwner, jobs : station_jobs::JobManager) -> Unit {
+  let keys = owner.warm.keys()
+  for k in owner.active.keys() { if !keys.contains(k) { keys.push(k) } }
+  for key in keys {
+    let local = match owner.warm.get(key) { Some(r) => !r.signature.contains("no-local-tools"); None => true }
+    if !local || !is_reverted_claim(db, key) { continue }
+    if owner.active.contains(key) { match stop_session(w, db, owner, key, jobs) { Err((_, e)) => io_eprintln(w, "plugins: a chat whose claim went not stopped: " + e); Ok(_) => () } }
+    match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
+  }
+}

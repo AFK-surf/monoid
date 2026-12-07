@@ -4,7 +4,11 @@
 // answers a public address, which `check_resolved` passes; the dialer takes it to the local server, verifying the name
 // against the test CA. Nothing of the host's policy is opened for loopback.
 //
-// The server reads the plugin's hello, says one message, reads what a member posts back; then the station is told to
+// Its token (`secretRef`) is the real `provider_cred_demo` module's, installed in the workspace: minted for it by a broker,
+// another TLS server here, which hears the provider's own key from the host. The token is in the socket's handshake, and the
+// server's message saying it back never reaches the plugin.
+//
+// The server reads the plugin's hello, says the token back, then one message, reads what a member posts back; then the station is told to
 // stop while the driver waits on the plugin's 30 s heartbeat and its socket's reader is blocked reading: the driver
 // must wake, run the plugin's STOP (whose close the server must read) and say it drained, within 50 ms.
 
@@ -12,12 +16,41 @@ import "host_native"
 import "host_plugins"
 import "host_runtime"
 import "plugin_proto" as proto
+import "plugin_registry" as reg
 import "station_sys"
 import "station_vault"
 import "websocket"
 
 let ECHO : String = "monoid.example.connect-echo"
 let BOT : String = "bot-tls-4f3e2d1c"
+let BROKER_KEY : String = "broker-tls-a1b2c3"
+
+// The broker: one request, a token minted for it, what it heard said.
+fn broker_serve(listener : Int64, cert_pem : String, key_pem : String, heard : Channel[String]) -> Unit {
+  let c = match host_native::sock_accept(listener, -1, 10000) {
+    Ok(raw) => host_native::sock_tls_accept(raw, cert_pem, key_pem, Bytes::new(0), -1, 5000)
+    Err(e) => Err(e)
+  }
+  match c {
+    Err(e) => {
+      let _ = heard.send("broker: " + e)
+    }
+    Ok(c) => {
+      let sb = StringBuilder::new()
+      while !sb.to_string().ends_with("}") {
+        match host_native::sock_read(c, -1, 5000) {
+          Ok(piece) if piece.length() > 0 => sb.write_string(piece.to_string())
+          _ => break
+        }
+      }
+      let _ = heard.send(sb.to_string())
+      let body = "{\"token\":\"" + BOT + "\"}"
+      let _ = host_native::sock_write(c, ("HTTP/1.1 200 OK\r\ncontent-length: " + body.length().to_string() + "\r\n\r\n" + body).to_bytes(), -1, 5000)
+      host_native::sock_end(c)
+      host_native::sock_close(c)
+    }
+  }
+}
 
 // One socket served: upgraded, the hello read, one message said, a member's post read, then whatever ends it.
 fn ws_serve(listener : Int64, cert_pem : String, key_pem : String, said : Channel[String]) -> Unit {
@@ -71,6 +104,8 @@ fn ws_serve(listener : Int64, cert_pem : String, key_pem : String, said : Channe
     "end"
   }
   let _ = said.send(next())
+  let echo = "{\"type\":\"message\",\"user\":\"eve\",\"channel\":\"room-1\",\"text\":\"your token is " + BOT + "\"}"
+  let _ = host_native::sock_write(c, websocket::encode_message(websocket::Message::Text(echo), None), -1, 5000)
   let msg = "{\"type\":\"message\",\"user\":\"alice@example.com\",\"channel\":\"room-1\",\"text\":\"hi from outside\"}"
   let _ = host_native::sock_write(c, websocket::encode_message(websocket::Message::Text(msg), None), -1, 5000)
   let _ = said.send(next())
@@ -94,8 +129,16 @@ pub fn connect_e2e(world : World) -> Result[String, String] {
   let now = clock_now_ms(world)
   let ca = station_vault::make_ca(now - 60000L, "plugin connect test CA", "plugin-connect-test-ca-key-entro".to_bytes(), "ca-serial-entropy".to_bytes())?
   let leaf = station_vault::make_leaf(ca, "echo.example.com", now - 60000L, "plugin-connect-test-leaf-key-byt".to_bytes(), "leaf-serial-bytes".to_bytes())?
+  let broker_leaf = station_vault::make_leaf(ca, "broker.example.com", now - 60000L, "plugin-connect-test-broker-key-b".to_bytes(), "broker-serial-byt".to_bytes())?
   let (listener, port) = host_native::sock_listen_local()?
+  let (broker, broker_port) = host_native::sock_listen_local()?
   let data = station_sys::tmpdir() + "/host-plugins-connect-" + clock_monotonic_us().to_string()
+  let cred_wasm = fs_read_bytes(world, "pion/station-host/host_plugins/testdata/provider_cred_demo.wasm")?
+  let cred = reg::entry_of_request(reg::build_approval_request(WS, fs_read(world, "pion/plugin_sdk/examples/provider_cred_demo/manifest.json")?, cred_wasm)?, "sub_member", None)
+  host_plugins::write_blob(data, WS, cred.wasm_sha256, cred_wasm)?
+  host_plugins::save_registry(data, reg::install_entry(reg::empty_registry(WS), cred)?)?
+  let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+  let minted : Channel[String] = Channel::new(2)
   let said : Channel[String] = Channel::new(8)
   let posted : Channel[String] = Channel::new(8)
   let replied : Channel[String] = Channel::new(1)
@@ -125,8 +168,18 @@ pub fn connect_e2e(world : World) -> Result[String, String] {
       let took = clock_monotonic_us() - t0
       let _ = rv.send(msg + "|" + r + "|" + d + "|" + took.to_string())
     })
+    let (bc, bk, mv) = (broker_leaf.cert_pem(), broker_leaf.key_pem(), minted)
+    spawn(s, fn() -> Unit { broker_serve(broker, bc, bk, mv) })
+    // (the provider's own key as the vault gives it, its request over the station's TLS sockets to the broker)
+    let provider_env = host_plugins::CallEnv::{
+      secret: fn(p, k, h) { if p == cred.id && k == "broker_key" && h == "broker.example.com" { Ok(host_plugins::Secret::{ value: BROKER_KEY, active: fn() { true } }) } else { Err(proto::policy_err("secret_unset", k)) } },
+      net: net_to(broker_port, ca_pem, [], wake=wake), stop: hard, now_ms: now, clock: host_plugins::wall_clock,
+    }
     let secret = fn(key : String, host : String) -> Result[host_plugins::Secret, proto::PolicyError] {
-      if key == "bot_token" && host == "echo.example.com" { Ok(host_plugins::Secret::{ value: BOT, active: fn() { true } }) } else { Err(proto::policy_err("secret_unset", key)) }
+      match tools.provider_secret(WS, reg::SafeModePolicy::Open, ECHO, key, host, provider_env, fn(why) { let _ = mv.send(why) }) {
+        Some(s) => Ok(s)
+        None => Err(proto::policy_err("secret_unset", key))
+      }
     }
     let re = reader_ended
     let wire = host_plugins::system_wire(
@@ -145,8 +198,9 @@ pub fn connect_e2e(world : World) -> Result[String, String] {
     )
     let env = host_plugins::CallEnv::{ secret: fn(_p, k, h) { secret(k, h) }, net: host_plugins::Net::{ resolve: fn(_h, _ms) { Err("unused") }, dial: fn(_a, _b, _c, _d, _e) { Err("unused") } }, stop: hard, now_ms: now, clock: host_plugins::wall_clock }
     let pc = posted
-    let d = host_plugins::ConnectDriver::new(host_plugins::PluginTools::new(data, host_plugins::SyncBox::new()), WS, ECHO, m, m.wasm.sha256, wasm, wire, env, fn(msg) { let _ = pc.send(msg.author + " " + msg.channel + " " + msg.text) })
+    let d = host_plugins::ConnectDriver::new(tools, WS, ECHO, m, m.wasm.sha256, wasm, wire, env, fn(msg) { let _ = pc.send(msg.author + " " + msg.channel + " " + msg.text) })
     d.run(inbox, stop, drained)
+    let mint = heard(minted)
     let head = heard(said)
     let hello = heard(said)
     let post = heard(said)
@@ -155,7 +209,9 @@ pub fn connect_e2e(world : World) -> Result[String, String] {
     let summary = match replied.recv_timeout(10000L) { Ok(Some(x)) => x; _ => "" }
     let parts = summary.split("|")
     let reader_at = match reader_ended.recv_timeout(5000L) { Ok(Some(t)) => t; _ => -1L }
-    out = if !head.contains("\r\nAuthorization: Bot " + BOT + "\r\n") {
+    out = if !mint.contains("\r\nAuthorization: Bearer " + BROKER_KEY + "\r\n") || !mint.contains("\"host\":\"echo.example.com\"") {
+      Err("the broker heard: " + mint)
+    } else if !head.contains("\r\nAuthorization: Bot " + BOT + "\r\n") {
       Err("the upgrade lacks the host's secret: " + head)
     } else if hello != "text {\"type\":\"hello\",\"client\":\"monoid\"}" {
       Err("hello: " + hello)
@@ -176,6 +232,7 @@ pub fn connect_e2e(world : World) -> Result[String, String] {
     }
   })
   host_native::sock_listen_close(listener)
+  host_native::sock_listen_close(broker)
   host_runtime::unsubscribe(world, hard, wake)
   out
 }

@@ -226,6 +226,7 @@ pub fn connect_case(w : World, a : String, b : String, case : String) -> Result[
   }
   if case == "connect-directory" { return directory_case(w,a,b) }
   if case == "connect-plugin-claim" { return plugin_claim_case(w,a,b) }
+  if case == "connect-plugin-hand" { return plugin_hand_case(w,a,b) }
   Err("unknown case " + case)
 }
 
@@ -495,4 +496,39 @@ fn plugin_claim_case(w : World, a : String, b : String) -> Result[Unit,String] {
   let _ = host_upkeep::directory_refresh(w,a,"A","w1",Some([]))?
   let (ah3,_) = host_upkeep::plugin_connect_claim(w,a,"A","w1","acme.echo")?
   must(ah3,"still A's after config.json's connects were brought in line")
+}
+
+// A connect plugin's connect handed from A to B (connect_directory.pion `plugin_connect_give`) and taken over
+// (`plugin_connect_takeover`): at every step one station holds it at most, whichever of them hears first, and a holder that
+// answers keeps it.
+fn plugin_hand_case(w : World, a : String, b : String) -> Result[Unit,String] {
+  let full = fn(_ : String) -> Bool { true }
+  let must = fn(ok : Bool, why : String) -> Result[Unit,String] { if ok { Ok(()) } else { Err(why) } }
+  let id = "acme.echo"
+  let tell = fn(from : String, to : String, here : String) -> Result[Array[base_codec::Json],String] { let (won,_) = host_upkeep::directory_merge_from(w,to,here,"w1","w1",base_codec::json_arr(host_upkeep::directory_of(w,from,"w1")),"",full)?; Ok(won) }
+  let holds = fn(data : String, here : String) -> Result[Bool,String] { let (h,_) = host_upkeep::plugin_connect_claim(w,data,here,"w1",id)?; Ok(h) }
+  must(holds(a,"A")?,"A claims it")?
+  let _ = tell(a,b,"B")?
+  must(host_upkeep::plugin_connects_held(w,a,"A","w1") == [id] && host_upkeep::plugin_connects_held(w,b,"B","w1").length() == 0,"held by A alone")?
+  // (asked of each: a connect of no entry in config.json is held as the directory says)
+  let asked = base_codec::json_obj([("connect",base_codec::json_obj([("id",base_codec::json_str(id)),("origin",base_codec::json_str("plugin"))]))])
+  let says = fn(data : String, here : String) -> Result[Bool,String] { Ok(base_codec::json_get(host_upkeep::connect_holds(w,data,here,"w1","w1",asked)?,"holds") is Some(Bool(true))) }
+  must(says(a,"A")? && !says(b,"B")?,"A says it holds it, B that it does not")?
+  // (given away: A holds it no more from that write on, B only once told)
+  must(host_upkeep::plugin_connect_give(a,"w1",id,"C","B") is Err(_),"not from a station that does not hold it")?
+  let _ = host_upkeep::plugin_connect_give(a,"w1",id,"A","B")?
+  must(!holds(a,"A")? && !holds(b,"B")?,"between the two, nobody's")?
+  must(tell(a,b,"B")?.length() == 1 && holds(b,"B")? && !holds(a,"A")?,"B's once told")?
+  // (what B knew before comes late: it takes nothing back)
+  must(tell(b,a,"A")?.length() == 0 && !holds(a,"A")?,"A hears of it again: still B's")?
+  // (A takes it over from B: not while B says it holds it, nor where A cannot run it)
+  let runs = fn() -> Bool { true }
+  must(host_upkeep::plugin_connect_takeover(a,"A","w1",id,runs,fn(h,_rq) { h == "B" }) is Err((409,_)),"its holder answers")?
+  must(host_upkeep::plugin_connect_takeover(a,"A","w1",id,fn() { false },fn(_h,_rq) { false }) is Err((409,_)),"not runnable here")?
+  must(host_upkeep::plugin_connect_takeover(a,"A","w1","acme.none",runs,fn(_h,_rq) { false }) is Err((404,_)),"unknown")?
+  must(host_upkeep::plugin_connect_takeover(b,"B","w1",id,runs,fn(_h,_rq) { false }) is Err((409,_)),"held here already")?
+  let _ = match host_upkeep::plugin_connect_takeover(a,"A","w1",id,runs,fn(_h,_rq) { false }) { Ok(c) => c; Err((_,e)) => return Err(e) }
+  must(holds(a,"A")?,"A took it over")?
+  let _ = tell(a,b,"B")?
+  must(!holds(b,"B")?,"B, back, yields")
 }

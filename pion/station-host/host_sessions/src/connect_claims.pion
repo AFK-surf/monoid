@@ -176,6 +176,10 @@ fn MoveHandle::merge_claims(self : MoveHandle, w : World, data : String, plane :
   let settled = match self.get("dirLocal") { Arr(xs) => { let out : Array[String] = []; for x in xs { match x { Str(id) => out.push(id); _ => () } }; Some(out) }; _ => None }
   let (won,yields) = host_upkeep::directory_merge_from(w,data,here,home,ws,raw,pusher,fn(s : String) -> Bool { full.contains(s) },settled=settled)?
   if won.length() > 0 { self.dir_changed(); host_plugins::connects_changed() }
+  // (a connect plugin's another station handed here: this station's to tell, the others take its claim from it alone)
+  let given : Array[base_codec::Json] = []
+  for c in won { if pusher == "" && field(c,"holder") == here && field(prop(c,"known"),"origin") == PLUGIN_ORIGIN { given.push(c) } }
+  if given.length() > 0 { tell_claims(plane,here,given) }
   let yielded = yield_connects(w,data,box,here,home,yields)
   if yields.length() > 0 {
     // (let go: no longer config.json's, so not taken for one a person deleted)
@@ -339,7 +343,12 @@ fn MoveHandle::takeover(self : MoveHandle, w : World, s : Scope, data : String, 
     if !stations_in(plane,ws).contains(holder) { return false }
     match ask_within(plane,ws,holder,request,PROBE_MS) { Some(a) => said_true(a,"holds"); None => false }
   }
-  match host_upkeep::connect_takeover(w,data,here,home,ws,input,by,holds) {
+  // (a connect plugin's: no credentials, its module is here already)
+  let plugin = if field(input,"origin") == PLUGIN_ORIGIN { field(input,"id") } else { "" }
+  let taken = if plugin == "" { host_upkeep::connect_takeover(w,data,here,home,ws,input,by,holds) } else {
+    match host_upkeep::plugin_connect_takeover(data,here,ws,plugin,fn() -> Bool { host_plugins::connect_runs(w,data,ws,plugin) },holds) { Ok(c) => Ok((c,host_upkeep::plugin_route_id(ws,plugin))); Err(e) => Err(e) }
+  }
+  match taken {
     Err(e) => { let (status,why) = e; move_error(status,why) }
     Ok(done) => {
       let (claim,local) = done
@@ -347,8 +356,10 @@ fn MoveHandle::takeover(self : MoveHandle, w : World, s : Scope, data : String, 
       tell_claims(plane,here,[claim])
       let known = prop(claim,"known")
       for p in stations_in(plane,ws) { if p != here { tell_of(plane)(p,base_codec::json_obj([("method",base_codec::json_str("connect.moved")),("workspace",base_codec::json_str(ws)),("connect",known),("station",base_codec::json_str(here))])) } }
-      let _ = remote_connect_forget(data,local)
-      if box.send(Request::ConnectsChanged) { wake() }
+      if plugin == "" {
+        let _ = remote_connect_forget(data,local)
+        if box.send(Request::ConnectsChanged) { wake() }
+      }
       // (the threads its chats on the stations that answer take part in, asked of all at once)
       let peers : Array[String] = []
       for p in full_stations_in(plane,ws) { if p != here { peers.push(p) } }
@@ -388,7 +399,9 @@ fn MoveHandle::takeover(self : MoveHandle, w : World, s : Scope, data : String, 
           _ => break
         }
       }
-      move_reply(200,base_codec::json_obj([("id",base_codec::json_str(local)),("epoch",prop(claim,"epoch")),("routed",base_codec::json_int(routed))]))
+      // (started only once its threads are routed: none of its chats elsewhere is begun again here)
+      if plugin != "" { host_plugins::connects_changed() }
+      move_reply(200,base_codec::json_obj([("id",base_codec::json_str(if plugin != "" { plugin + "@" + PLUGIN_ORIGIN } else { local })),("epoch",prop(claim,"epoch")),("routed",base_codec::json_int(routed))]))
     }
   }
 }
@@ -430,6 +443,9 @@ fn MoveHandle::drain(self : MoveHandle, w : World, data : String, plane : host_m
       if box.send(Request::ConnectsChanged) { wake() }
     }
   }
+  let (went,stayed) = self.move_plugin_connects(w,data,plane,box,ws,to)
+  for id in went { moved.push(base_codec::json_str(id)) }
+  for x in stayed { failed.push(base_codec::json_obj([("id",base_codec::json_str(x.0)),("error",base_codec::json_str(x.1))])) }
   self.release_turn()
   move_reply(200,base_codec::json_obj([("moved",base_codec::json_arr(moved)),("failed",base_codec::json_arr(failed))]))
 }

@@ -26,3 +26,13 @@
   from `plugin_connects.pion` once the connect directory was fenced, never config.json's `connects`, held by the
   station whose claim the directory keeps; one let go is drained before another starts, and all before a hand-over's
   turns are settled.
+- The one external user who is a member is one a member claimed as themselves through a plugin granted to
+  (`identityMode: "claimed"`, station_store `plugin_identity.pion`): judged anew at every message and every thing given a
+  session, by the one `external_plugin_session` the vault asks too, and external whenever any of it is missing. Their
+  messages are in a thread of their own, never the channel's external one, or an outsider's words would reach an agent
+  with a member's tools. A claim is made and let go by that member alone, as the mesh names them; a process started with
+  a member's tools ends as its claim goes.
+- A connect plugin's connect goes to another station drained first, its threads told, then its claim written here in the
+  other's name, and only then is the other told (`hand_plugin_connect`): never two holders, never a message taken twice.
+  Only an options or text card's own words go out with it (`plugin_card_out`, an allow list), never whom it is for nor who
+  answered.

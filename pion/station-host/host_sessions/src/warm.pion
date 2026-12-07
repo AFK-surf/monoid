@@ -661,7 +661,7 @@ fn resolve_left_runner_from[T](owner : TurnOwner, runners : String, id : String,
 // CLI's model and thinking level are set in its running process (agy.ts `retune`): not its own.
 // The station's variables for its agents (config.json `agentEnv`, `agent_env`) are part of it: a process started with
 // others is not taken up here or after a hand-over (hub.ts `everyChanged`).
-fn warm_signature(kind : station_drivers::RuntimeKind, row : Map[String,base_codec::Json], claude_artifacts~ : Bool = true, agy_proxied~ : Bool = false, agent_env~ : Array[(String,String)] = [], git~ : String = "") -> String {
+fn warm_signature(kind : station_drivers::RuntimeKind, row : Map[String,base_codec::Json], claude_artifacts~ : Bool = true, agy_proxied~ : Bool = false, agent_env~ : Array[(String,String)] = [], git~ : String = "", no_local~ : Bool = false) -> String {
   let fields : Array[base_codec::Json] = []
   let own = if kind is Agy { ["profile","runtime","speed","fast","cwd","token"] } else { ["profile","runtime","model","effort","speed","fast","cwd","token"] }
   for k in own { fields.push(sql_db::row_val(row,k)) }
@@ -671,6 +671,9 @@ fn warm_signature(kind : station_drivers::RuntimeKind, row : Map[String,base_cod
   // (the member's Git commit identity it was given: one set or changed since is a process anew, hub.ts
   // `refreshMemberGitIdentity`)
   if git != "" { fields.push(base_codec::json_str(git)) }
+  // (one started with no shell or file tool, or with them: an external user's chat never takes up the other's process,
+  // plugin_external.pion)
+  if no_local { fields.push(base_codec::json_str("no-local-tools")) }
   base_codec::json_stringify(base_codec::json_arr(fields))
 }
 
@@ -686,7 +689,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
     }
     None => ""
   }
-  let signature = warm_signature(spec.runtime,row,claude_artifacts=claude_artifacts,agy_proxied=agy_proxied,agent_env=agent_env_of(disk_json(w,owner.data + "/config.json").unwrap_or(base_codec::json_null())),git=git)
+  let signature = warm_signature(spec.runtime,row,claude_artifacts=claude_artifacts,agy_proxied=agy_proxied,agent_env=agent_env_of(disk_json(w,owner.data + "/config.json").unwrap_or(base_codec::json_null())),git=git,no_local=spec.args.contains("--allowedTools"))
   let previous = owner.warm.get(key)
   match previous {
     Some(old) => {

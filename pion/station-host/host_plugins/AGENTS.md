@@ -114,7 +114,16 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   is read on a thread of its own that holds nothing but its handle and writes only its pongs. A driver waits on its
   inbox until its earliest deadline, never on a timer looking for work, and redials only as the host starts it again
   after a backoff. What a plugin posts is named by the host (`connect_author`, `connect_thread`), never by the plugin.
-  A connect has no session behind it, so no lease or person's item backs its secret: a socket naming one
-  (`secretRef`) is refused (`connect_secret`) and dialed again at the longest backoff; only a socket with no secret
-  runs. A timer is at least `MIN_TIMER_MS` and fires once a call; one external user posts at most
+  A connect has no session behind it, so no lease or person's item backs its secret: it is a `credentials` provider's of
+  the workspace, else the vault item its owner opened to the workspace (host_sessions `connect_secret`), and with neither
+  the socket is refused and dialed again at the longest backoff. One granted otherwise since is started anew, never
+  left running on the grants it had. A timer is at least `MIN_TIMER_MS` and fires once a call; one external user posts at most
   `MAX_EMITS_PER_USER` a minute, all of a connect's users `MAX_EMITS_PER_CONNECT`.
+- A provider plugin (`providers.pion`) is asked or run only as granted (`provider`). A `credentials` provider is told who
+  asks (`plugin`) beside the key and host, or any plugin declaring the same key would be given the secret; its own
+  requests' secrets never come from a provider; what it gives is never logged, kept or told an agent, nor are its
+  errors' words. A `signal` provider runs on every full station (signals are a station's own) as a connect with no
+  socket; a plugin with a connect signals from that.
+- Whether a plugin may take external users for members (`settle_identities`) is reckoned after every change the signals'
+  gate is, and kept in memory for station_store `plugin_identity.pion`: never read from a manifest alone, never from disk
+  by a judgment itself, and nothing until reckoned.

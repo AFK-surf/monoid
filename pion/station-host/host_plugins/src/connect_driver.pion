@@ -44,6 +44,9 @@ pub let MAX_EMITS_PER_CONNECT : Int = 120
 // Users whose recent messages are kept count at most this many (the oldest let go).
 let EMIT_USERS_MOST : Int = 1024
 let INBOX_MOST : Int = 256
+// The secrets given that are watched for count at most this many, the oldest let go (a provider may give a new one at
+// every dial).
+let GIVEN_MOST : Int = 256
 
 /// A message an external user wrote, as the host names it.
 pub struct ConnectMessage {
@@ -139,7 +142,8 @@ pub fn ConnectInbox::close(self : ConnectInbox) -> Unit {
   self.wake.close()
 }
 
-fn ConnectInbox::take(self : ConnectInbox) -> Array[InboxItem] {
+/// What waits in the inbox, taken out.
+pub fn ConnectInbox::waiting(self : ConnectInbox) -> Array[InboxItem] {
   let q = self.items.lock()
   let out = q.copy()
   q.clear()
@@ -179,13 +183,16 @@ pub struct ConnectDriver {
   // (when each external user's recent messages were posted, by author, and all of them together)
   recent : Map[String, Array[Int64]]
   all_recent : Array[Int64]
+  // (a signal provider, providers.pion: it holds no socket, so it lives by its timers)
+  signals : Bool
   /// What the driver says for the log (a connect that cannot dial, a user over their rate).
   pub mut said : (String) -> Unit
 }
 
 /// A driver for plugin `id` of workspace `ws` (`m` its effective manifest, `wasm` its module hashing to `sha`).
 pub fn ConnectDriver::new(tools : PluginTools, ws : String, id : String, m : proto::Manifest, sha : String, wasm : Bytes, wire : Wire, env : CallEnv, emit : (ConnectMessage) -> Unit) -> ConnectDriver {
-  ConnectDriver::{ tools, ws, id, m, sha, wasm, wire, env, emit, given: [], conns: [], timers: [], seq: 0L, started: false, restart_at: -1L, backoff: BACKOFF_FIRST_MS, traps: 0, quarantined: false, frame: "", emitted: 0, recent: Map::new(), all_recent: [], said: fn(_s) { () } }
+  let signals = signals_alone(m)
+  ConnectDriver::{ signals, tools, ws, id, m, sha, wasm, wire, env, emit, given: [], conns: [], timers: [], seq: 0L, started: false, restart_at: -1L, backoff: BACKOFF_FIRST_MS, traps: 0, quarantined: false, frame: "", emitted: 0, recent: Map::new(), all_recent: [], said: fn(_s) { () } }
 }
 
 fn ConnectDriver::now(self : ConnectDriver) -> Int64 {
@@ -218,6 +225,7 @@ fn ConnectDriver::op(self : ConnectDriver, op : Int, req : proto::Json, budget :
     return Err("the plugin is quarantined here")
   }
   self.emitted = 0
+  self.trim_given()
   let fx = ConnectFx::{ perform: fn(e) { self.perform(e) }, conns: fn() { self.conns.copy() } }
   let run = Run::{ tools: self.tools, ws: self.ws, id: self.id, m: self.m, cls: proto::OpClass::Connect, op, env: CallEnv::{ ..self.env, now_ms: self.now() }, given: self.given, deadline: self.now() + budget, signalled: 0, fx: Some(fx) }
   match self.tools.kept(self.ws, self.id, self.sha, run.go(self.wasm, req)) {
@@ -235,6 +243,27 @@ fn ConnectDriver::op(self : ConnectDriver, op : Int, req : proto::Json, budget :
         proto::InvokeResult::Err(code, msg) => Err(code + ": " + msg)
         proto::InvokeResult::Pending(_, _) => Err("the plugin did not answer")
       }
+    }
+  }
+}
+
+fn ConnectDriver::trim_given(self : ConnectDriver) -> Unit {
+  let all = self.given.copy()
+  self.given.clear()
+  for i, v in all {
+    let mut again = false
+    for k in (i + 1)..<all.length() {
+      again = again || all[k] == v
+    }
+    if !again {
+      self.given.push(v)
+    }
+  }
+  if self.given.length() > GIVEN_MOST {
+    let last = self.given.copy()
+    self.given.clear()
+    for i in (last.length() - GIVEN_MOST)..<last.length() {
+      self.given.push(last[i])
     }
   }
 }
@@ -295,7 +324,8 @@ fn ConnectDriver::perform(self : ConnectDriver, e : proto::Effect) -> proto::Asy
       failed(id, "timer_limit", "a connect keeps at most " + MAX_TIMERS.to_string() + " timers")
     } else {
       self.seq = self.seq + 1L
-      self.timers.push(ConnTimer::{ id, due: self.now() + (if delay < MIN_TIMER_MS { MIN_TIMER_MS } else { delay }), seq: self.seq })
+      let least_ms = if self.signals { SIGNAL_TIMER_MS } else { MIN_TIMER_MS }
+      self.timers.push(ConnTimer::{ id, due: self.now() + (if delay < least_ms { least_ms } else { delay }), seq: self.seq })
       proto::AsyncResult::Ack(id)
     }
     proto::Effect::EmitConnectMessage(id, uid, thread, text) =>
@@ -383,12 +413,23 @@ pub fn ConnectDriver::start(self : ConnectDriver) -> Result[Unit, String] {
   self.started = true
   self.restart_at = -1L
   let out = self.op(proto::OP_CONNECT_START, proto::obj([]), CONNECT_OP_MS)
-  if self.conns.length() == 0 {
+  if self.signals {
+    self.signalled(out)
+  } else if self.conns.length() == 0 {
     self.down()
   }
   match out {
     Ok(_) => Ok(())
     Err(e) => Err(e)
+  }
+}
+
+// What a signal provider's op came to: one that failed with no timer left is started again after the backoff, one that
+// worked is as it asked (no timer set: nothing more until it is started again).
+fn ConnectDriver::signalled(self : ConnectDriver, out : Result[proto::Json, String]) -> Unit {
+  match out {
+    Ok(_) => self.backoff = BACKOFF_FIRST_MS
+    Err(_) => if self.timers.length() == 0 { self.down() }
   }
 }
 
@@ -454,7 +495,10 @@ pub fn ConnectDriver::fire_due(self : ConnectDriver, stop : host_runtime::Cancel
         self.timers.push(x)
       }
     }
-    let _ = self.op(proto::OP_CONNECT_TIMER, proto::obj([("timer", proto::ji(t.id))]), CONNECT_OP_MS)
+    let out = self.op(proto::OP_CONNECT_TIMER, proto::obj([("timer", proto::ji(t.id))]), CONNECT_OP_MS)
+    if self.signals {
+      self.signalled(out)
+    }
   }
   if self.restart_at >= 0L && self.now() >= self.restart_at {
     let _ = self.start()
@@ -544,7 +588,7 @@ pub fn ConnectDriver::run(self : ConnectDriver, inbox : ConnectInbox, stop : hos
     if host_runtime::cancelled(stop) {
       break
     }
-    for it in inbox.take() {
+    for it in inbox.waiting() {
       // (nothing more taken once stopped: a post left is answered as not taken as the inbox closes)
       if host_runtime::cancelled(stop) {
         match it {
@@ -568,31 +612,52 @@ pub fn ConnectDriver::run(self : ConnectDriver, inbox : ConnectInbox, stop : hos
   let _ = drained.send(self.id)
 }
 
-/// The plugins of workspace `ws` with a connect that may run here now, each with its module's hash (one reckoning, no
-/// module read).
-pub fn PluginTools::connect_plugins(self : PluginTools, ws : String, policy : reg::SafeModePolicy) -> Array[(String, String)] {
-  let out : Array[(String, String)] = []
+/// The plugins of workspace `ws` with a connect, or that signal alone (providers.pion; `true`), that may run here now,
+/// each with what it runs as (its module, manifest and grants: one granted otherwise since is started anew), from one
+/// reckoning, no module read.
+pub fn PluginTools::connect_plugins(self : PluginTools, ws : String, policy : reg::SafeModePolicy) -> Array[(String, String, Bool)] {
+  let out : Array[(String, String, Bool)] = []
   let rk = match reckon(self.data, ws, policy, tally=Some(self.tally)) {
     Ok(rk) => rk
     Err(_) => return out
   }
   for e in rk.registry.entries {
     match effective_of(e) {
-      Some(m) if m.contributes.connect.is_some() && rk.usable(e.id) is Ok(_) => out.push((e.id, e.wasm_sha256))
+      Some(m) if driven(m) && rk.usable(e.id) is Ok(_) => out.push((e.id, reg::sha256_text(e.wasm_sha256 + "\n" + e.manifest_json + "\n" + e.granted_caps), signals_alone(m)))
       _ => ()
     }
   }
   out
 }
 
-/// Connect plugin `id` of `ws` as it may run here: its effective manifest, its module's hash and the module, read
-/// and checked (`load_entry`).
+fn driven(m : proto::Manifest) -> Bool {
+  m.contributes.connect.is_some() || signals_alone(m)
+}
+
+/// Plugin `id` of `ws` as its driver runs it here: its effective manifest, its module's hash and the module, read and
+/// checked (`load_entry`).
 pub fn PluginTools::connect_module(self : PluginTools, ws : String, policy : reg::SafeModePolicy, id : String) -> Result[(proto::Manifest, String, Bytes), String] {
   let rk = reckon(self.data, ws, policy, tally=Some(self.tally))?
   let (e, wasm) = load_entry(self.data, rk, id)?
   match effective_of(e) {
-    Some(m) if m.contributes.connect.is_some() => Ok((m, e.wasm_sha256, wasm))
+    Some(m) if driven(m) => Ok((m, e.wasm_sha256, wasm))
     _ => Err(id + " has no connect granted here")
+  }
+}
+
+/// Whether plugin `id`'s connect could run on this station now, its module here too.
+pub fn connect_runs(w : World, data : String, ws : String, id : String) -> Bool {
+  let store = store_of(w, data)
+  if !is_full_here(store, ws) {
+    return false
+  }
+  match load_plugin(data, ws, id, policy_of(store, ws, now_secs())) {
+    Ok((e, _)) =>
+    match effective_of(e) {
+      Some(m) => m.contributes.connect.is_some()
+      None => false
+    }
+    Err(_) => false
   }
 }
 
@@ -618,10 +683,4 @@ pub fn full_workspaces(w : World, data : String) -> Array[(String, reg::SafeMode
     out.push((m.workspace, policy_of(store, m.workspace, now_secs())))
   }
   out
-}
-
-/// A connect's secret on this station: a connect runs with no session behind it, so no lease or person's item stands
-/// for one, and a socket asking for one is refused (`secret_unavailable`) and dialed again after its backoff.
-pub fn connect_secret(_key : String, _host : String) -> Result[Secret, proto::PolicyError] {
-  Err(proto::policy_err("secret_unavailable", "no vault item backs a connect's secret on this station"))
 }
