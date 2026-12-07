@@ -44,9 +44,12 @@ bool wellFormed(const std::string& s) {
       }
       continue;
     }
-    size_t want = c < 0x80 ? 1 : c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : 2;
-    if (i + want > s.size() - tail.size()) return false;
-    for (size_t k = 1; k < want; k++)
+    // RFC 3629's well-formed sequences alone
+    size_t want = c < 0x80 ? 1 : c >= 0xc2 && c <= 0xdf ? 2 : c >= 0xe0 && c <= 0xef ? 3 : c >= 0xf0 && c <= 0xf4 ? 4 : 0;
+    if (!want || i + want > s.size() - tail.size()) return false;
+    unsigned char lo = c == 0xe0 ? 0xa0 : c == 0xf0 ? 0x90 : 0x80, hi = c == 0xed ? 0x9f : c == 0xf4 ? 0x8f : 0xbf;
+    if (want > 1 && ((unsigned char)s[i + 1] < lo || (unsigned char)s[i + 1] > hi)) return false;
+    for (size_t k = 2; k < want; k++)
       if (((unsigned char)s[i + k] & 0xc0) != 0x80) return false;
     i += want;
   }
@@ -68,6 +71,20 @@ int main() {
   assert(fatalJson("内存不足") == "{\"fatal\":\"内存不足\"}");
   assert(fatalJson("a\xe5\x86z") == "{\"fatal\":\"a\xef\xbf\xbdz\"}");
   assert(fatalJson("\xff") == "{\"fatal\":\"\xef\xbf\xbd\"}");
+  // bytes no sequence starts with, overlong forms, surrogates and what is past U+10FFFF: each U+FFFD, never passed on
+  const char* broken[] = {"\xff\x80\x80", "\xf5\x80\x80\x80", "\xf8\x88\x80\x80\x80", "\x80", "\xbf", "\xc0\xaf",
+                          "\xc1\xbf", "\xe0\x80\xaf", "\xed\xa0\x80", "\xed\xbf\xbf", "\xf0\x80\x80\xaf",
+                          "\xf4\x90\x80\x80", "\xe2\x82", "\xf0\x9f\x99"};
+  for (const char* b : broken) {
+    std::string got = fatalJson(b);
+    assert(wellFormed(got));
+    assert(got.find("\xef\xbf\xbd") != std::string::npos);
+  }
+  // the highest and lowest of each length kept whole
+  assert(fatalJson("\xc2\x80\xdf\xbf\xe0\xa0\x80\xed\x9f\xbf\xee\x80\x80\xf0\x90\x80\x80\xf4\x8f\xbf\xbf") ==
+         "{\"fatal\":\"\xc2\x80\xdf\xbf\xe0\xa0\x80\xed\x9f\xbf\xee\x80\x80\xf0\x90\x80\x80\xf4\x8f\xbf\xbf\"}");
+  // a broken lead takes only itself when what follows starts a sequence of its own
+  assert(fatalJson("\xe2\xe4\xb8\xad") == "{\"fatal\":\"\xef\xbf\xbd\xe4\xb8\xad\"}");
 
   // cut to fit, at every size from the least to more than needed: always well formed, never past cap
   const char* hard = "out of memory: \"quoted\" \\ 内存 \x01 tail 🙂 end";

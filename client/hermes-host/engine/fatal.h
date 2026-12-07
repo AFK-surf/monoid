@@ -42,10 +42,17 @@ inline size_t sf_fatal_json(char* out, size_t cap, const char* reason) noexcept 
         } else if (c < 0x80) {
           esc[0] = char(c), n = 1;
         } else {
-          // a whole UTF-8 sequence, or U+FFFD for a broken one (the JSON stays valid UTF-8)
-          size_t want = c >= 0xf0 && c < 0xf5 ? 4 : c >= 0xe0 ? 3 : c >= 0xc2 && c < 0xe0 ? 2 : 0;
+          // a whole well-formed UTF-8 sequence (RFC 3629: no overlong form, no surrogate, nothing past U+10FFFF), or
+          // U+FFFD for the longest broken start of one (the JSON stays valid UTF-8)
+          size_t want = c >= 0xc2 && c <= 0xdf ? 2 : c >= 0xe0 && c <= 0xef ? 3 : c >= 0xf0 && c <= 0xf4 ? 4 : 0;
+          unsigned char lo = c == 0xe0 ? 0xa0 : c == 0xf0 ? 0x90 : 0x80;
+          unsigned char hi = c == 0xed ? 0x9f : c == 0xf4 ? 0x8f : 0xbf;
           size_t got = 1;
-          while (want && got < want && (p[got] & 0xc0) == 0x80) got++;
+          while (want && got < want) {
+            unsigned char b = p[got];
+            if (got == 1 ? (b < lo || b > hi) : (b & 0xc0) != 0x80) break;
+            got++;
+          }
           if (want && got == want) {
             std::memcpy(esc, p, want);
             n = take = want;

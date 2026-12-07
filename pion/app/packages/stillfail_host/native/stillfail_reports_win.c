@@ -2152,8 +2152,12 @@ static int32_t sf_win_pending_crash_mask(void) {
       int is_wd = strcmp(rec.kind, "watchdog_hang") == 0;
       char *detail = is_wd ? sf_detail_hang : sf_detail_crash;
       char *detail_at = is_wd ? sf_detail_hang_at : sf_detail_crash_at;
+      // (the latest kept: formatted apart, it replaces the one kept only once there is one to say)
+      char formatted[SF_WIN_DETAIL_MAX + 1];
+      size_t flen = sf_win_format_trace_detail(&rec, formatted, sizeof formatted);
       AcquireSRWLockExclusive(&sf_detail_lock);
-      if (sf_win_rec_later(&rec, detail_at) && sf_win_format_trace_detail(&rec, detail, SF_WIN_DETAIL_MAX + 1) > 0) {
+      if (flen > 0 && sf_win_rec_later(&rec, detail_at)) {
+        memcpy(detail, formatted, flen + 1);
         snprintf(detail_at, 25, "%s", rec.at);
       }
       ReleaseSRWLockExclusive(&sf_detail_lock);
@@ -2482,6 +2486,11 @@ static void sf_win_install_monitoring(void) {
   // Preload dbghelp.dll on the main thread before starting the watchdog thread so a startup DllMain hang cannot
   // deadlock the watchdog on the loader lock.
   sf_win_wd_preload();
+  // (and the system's random numbers a crash's record is named by, loaded now rather than inside a crash's handler)
+  {
+    uint8_t warm[16];
+    (void)BCryptGenRandom(NULL, warm, (ULONG)sizeof warm, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+  }
   sf_prev_exception_filter = SetUnhandledExceptionFilter(sf_win_unhandled_exception_filter);
   // What ends a process with no structured exception, in this program's C runtime (the core's engine raises its own
   // as exceptions this filter takes: client/hermes-host/engine/engine.cpp).

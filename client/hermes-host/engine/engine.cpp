@@ -450,9 +450,15 @@ class Engine {
   /// the app's handlers never see them, and abort's __fastfail skips every filter) raised as a Windows exception the
   /// app's unhandled-exception filter takes (pion/app/packages/stillfail_host/native/stillfail_reports_win.c, which
   /// names these codes), so a crash report is written before the process ends.
-  static constexpr DWORD kAbortCode = 0xE05F0001;      // SIGABRT
-  static constexpr DWORD kTerminateCode = 0xE05F0004;  // std::terminate
+  static constexpr DWORD kAbortCode = 0xE05F0001;         // SIGABRT
+  static constexpr DWORD kPurecallCode = 0xE05F0002;      // a pure virtual function called
+  static constexpr DWORD kInvalidParamCode = 0xE05F0003;  // what the C runtime refuses
+  static constexpr DWORD kTerminateCode = 0xE05F0004;     // std::terminate
   static void raiseAbort(int) { RaiseException(kAbortCode, EXCEPTION_NONCONTINUABLE, 0, nullptr); }
+  static void raisePurecall() { RaiseException(kPurecallCode, EXCEPTION_NONCONTINUABLE, 0, nullptr); }
+  static void raiseInvalidParam(const wchar_t*, const wchar_t*, const wchar_t*, unsigned, uintptr_t) {
+    RaiseException(kInvalidParamCode, EXCEPTION_NONCONTINUABLE, 0, nullptr);
+  }
   static void raiseTerminate() { RaiseException(kTerminateCode, EXCEPTION_NONCONTINUABLE, 0, nullptr); }
   static void catchAborts() noexcept {
     static std::once_flag once;
@@ -460,10 +466,14 @@ class Engine {
       std::call_once(once, [] {
         _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
         signal(SIGABRT, raiseAbort);
+        _set_purecall_handler(raisePurecall);
+        _set_invalid_parameter_handler(raiseInvalidParam);
       });
     }, [](const char*) {});
-    // (MSVC's terminate handler is the thread's)
+    // (MSVC's terminate handler is the thread's, and so is the room kept for the filter once its stack overflows)
     std::set_terminate(raiseTerminate);
+    ULONG stackGuarantee = 32768;
+    SetThreadStackGuarantee(&stackGuarantee);
   }
 #endif
 
@@ -527,7 +537,10 @@ class Engine {
       } catch (const std::bad_alloc& e) {
         fatalNoThrow(e.what());
       } catch (const std::exception& e) {
-        fatal(std::string("the core did not start: ") + e.what());
+        // (on the stack: nothing allocated inside a catch)
+        char why[256];
+        snprintf(why, sizeof why, "the core did not start: %s", e.what());
+        fatal(why);
       } catch (...) {
         fatalNoThrow("the core did not start: unknown exception");
       }
@@ -687,14 +700,18 @@ extern "C" SF_ENGINE_API int sf_engine_screen_input(sf_engine* e, uint64_t call,
 
 #ifdef __ANDROID__
 extern "C" SF_ENGINE_API void sf_engine_profile(int seconds, const char* path) {
-  auto* root = jsi::castInterface<facebook::hermes::IHermesRootAPI>(facebook::hermes::makeHermesRootAPI());
-  if (!root) return;
-  root->enableSamplingProfiler();
-  std::thread([root, seconds, out = std::string(path)] {
-    std::this_thread::sleep_for(std::chrono::seconds(seconds));
-    root->dumpSampledTraceToFile(out);
-    root->disableSamplingProfiler();
-  }).detach();
+  sf_guard([&] {
+    auto* root = jsi::castInterface<facebook::hermes::IHermesRootAPI>(facebook::hermes::makeHermesRootAPI());
+    if (!root) return;
+    root->enableSamplingProfiler();
+    std::thread([root, seconds, out = std::string(path)] {
+      sf_guard([&] {
+        std::this_thread::sleep_for(std::chrono::seconds(seconds));
+        root->dumpSampledTraceToFile(out);
+      }, [](const char*) {});
+      sf_guard([&] { root->disableSamplingProfiler(); }, [](const char*) {});
+    }).detach();
+  }, [](const char*) {});
 }
 
 extern "C" SF_ENGINE_API char* sf_engine_shell_stats(size_t* len) {

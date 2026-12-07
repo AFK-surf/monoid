@@ -256,6 +256,7 @@ static WCHAR *desktop_app_data(void) {
 // <data>\secure\<the key's UTF-8 in hex>, `.user` after a `user` one's
 // (NULL when it cannot be allocated)
 static WCHAR *secure_path(const char *key, int user) {
+  if (!W.secure_dir) return NULL;
   size_t n = wcslen(W.secure_dir), k = strlen(key);
   WCHAR *p = malloc((n + 7 + 2 * k) * sizeof(WCHAR));
   if (!p) return NULL;
@@ -1165,17 +1166,18 @@ void mb_core_start(const char *data_dir, const char *cloud_origin, int beta, mb_
   W.on_message = on_message;
   W.ctx = ctx;
   WCHAR *dir = wide(data_dir);
-  free(W.secure_dir);
-  W.secure_dir = dir ? malloc((wcslen(dir) + 10) * sizeof(WCHAR)) : NULL;
-  if (!W.secure_dir) {
+  // (the one before kept until this one is had)
+  WCHAR *secure = dir ? malloc((wcslen(dir) + 10) * sizeof(WCHAR)) : NULL;
+  if (!secure) {
     free(dir);
     say_fatal(OOM);
     return;
   }
   SHCreateDirectoryExW(NULL, dir, NULL);
-  size_t n = wcslen(dir) + 10;
-  swprintf(W.secure_dir, n, L"%ls\\secure", dir);
+  swprintf(secure, wcslen(dir) + 10, L"%ls\\secure", dir);
   free(dir);
+  free(W.secure_dir);
+  W.secure_dir = secure;
   if (getenv("MBUI_SECURE_TEST")) secure_test();
   WCHAR *path = script_path();
   size_t len = 0;
