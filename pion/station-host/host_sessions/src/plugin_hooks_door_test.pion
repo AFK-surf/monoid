@@ -217,6 +217,17 @@ test "plugin hooks: a job's end is told once from where every local job's end is
     None => panic("found")
   }
   hk_ck(hook_found(dir, stored[1], "ws1") is None, "a service that exited is started again: not told")
+  // (the same service stopped after: told)
+  match jobs_store_dispatch_op("jobEnded", store.db, jobs, Map::new(), [base_codec::json_str("svc-1"), base_codec::json_str("stopped"), base_codec::json_null()], hooks=Some(feed)) {
+    Some(Ok(_)) => ()
+    _ => panic("jobEnded svc stopped")
+  }
+  let svc_end = hk_take(feed, keys)
+  hk_ck(svc_end.length() == 1 && svc_end[0].job_state == "stopped", "its stop put")
+  match hook_found(dir, svc_end[0], "ws1") {
+    Some((e, _, _)) => hk_ck(e.job == "svc-1" && e.session == "CHAT/hk", "its stop told")
+    None => panic("a service stopped is over")
+  }
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
