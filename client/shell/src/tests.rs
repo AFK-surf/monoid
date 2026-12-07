@@ -358,6 +358,28 @@ fn a_dscp_out_of_range_fails_the_bind() {
     }
 }
 
+/// `backupKeepAliveMs` and `backupIdleMs` bind an endpoint together and are refused apart or malformed, never taken for off.
+#[test]
+fn backup_timing_is_both_or_neither() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let bind = |id: u64, keep_alive: Value, idle: Value| {
+        let options = json!({ "relayUrls": [], "alpns": [], "backupKeepAliveMs": keep_alive, "backupIdleMs": idle });
+        shell.call(id, "iroh.bind".into(), serde_json::to_vec(&options).unwrap().as_slice(), Some(vec![3; 32]));
+        answer(id)
+    };
+    for (id, keep_alive, idle) in [(97_001, json!(5000), Value::Null), (97_002, Value::Null, json!(15000)), (97_003, json!(0), json!(15000)), (97_004, json!("5000"), json!(15000))] {
+        let (_, error, _) = bind(id, keep_alive, idle);
+        assert!(error.contains("backupKeepAliveMs"), "{id}: {error}");
+    }
+    for (id, keep_alive, idle) in [(97_005, json!(5000), json!(15000)), (97_006, Value::Null, Value::Null)] {
+        let (bound, error, _) = bind(id, keep_alive, idle);
+        assert_eq!(error, "");
+        shell.call(id + 10, "iroh.close".into(), serde_json::to_vec(&json!({ "id": serde_json::from_str::<Value>(&bound).unwrap()["id"] })).unwrap().as_slice(), None);
+        assert_eq!(answer(id + 10).1, "");
+    }
+}
+
 #[test]
 fn keeps_files_and_records_as_client_ffi_does() {
     let dir = TempDir::new();
