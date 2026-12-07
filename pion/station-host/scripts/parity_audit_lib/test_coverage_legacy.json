@@ -458,7 +458,7 @@
   },
   {
     "ts_file": "station/test/legacy-login-store.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_sessions/src/legacy_parity_entries_test.pion",
@@ -475,16 +475,17 @@
       {
         "file": "pion/station-host/host_sessions/src/legacy_store_coordinators_parity_test.pion",
         "test": "parity(legacy-login-store): active-branch vm_steps 80 vs 800, v12 pre-card 100-entry upgrade, and completed non-recheck"
+      },
+      {
+        "file": "pion/station-host/host_sessions/src/readers_legacy_parity_test.pion",
+        "test": "parity(legacy-login-store): production close_login_cards pre- vs post-preparation vm_steps across 80 vs 800 rows"
       }
     ],
     "bugs_fixed": [
       "host_sessions/src/read_index_builder.pion: verified LegacyLogin handover convergence on ReadIndexBuilder",
       "pion/station-main/packages/station_store/src/schema_v12.pion & schema.pion: extended v12->v13 upgrade to support optional zstd archive restoration."
     ],
-    "missing_assertions": [
-      "Pre- vs post-preparation visit counts measured through the same production login-card query across 80 vs 800 rows"
-    ],
-    "notes": "Bounded login_cards_maintenance, EXPLAIN QUERY PLAN, and close_login_cards workspace isolation with external writer verified on real SQLite; Node buildLegacyEntryLookups worker and v12 pre-card upgrade remain partial."
+    "notes": "Production close_login_cards uses login_card_meta/login_card_keys active-branch UNION ALL for <=40-char IDs and falls back to entries scan for 41-64 char IDs; pre- vs post-prep vm_steps across 80 vs 800 rows, 40/41/64-char bidirectional checks, v12 upgrade, external writers, and handover are covered."
   },
   {
     "ts_file": "station/test/legacy-login-tokens.test.ts",

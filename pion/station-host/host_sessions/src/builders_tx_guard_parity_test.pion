@@ -390,14 +390,14 @@ test "parity(builders-tx-guard): static SQLite transaction guard rejects raw tx 
   debug_assert(scanned_files >= 20, "expected >= 20 scanned builder/reader business files, got " + scanned_files.to_string())
 
   // Real in-closure injection on builders_stateful/src/{archive_last,page_letters}.pion:
-  // inject COMMIT, BEGIN IMMEDIATE, and "ROLL" + "BACK" directly inside real `db.tx_err(...)` closures.
+  // inject COMMIT, BEGIN IMMEDIATE, and "ROLL" + "BACK" directly inside real `db.tx_err(fn(tx_db : sql_db::Db) -> Result[...])` closures (lines 108/115).
   for sf in ["archive_last.pion", "page_letters.pion"] {
     let full = root + "/pion/station/packages/builders_stateful/src/" + sf
     let raw = match station_sys::read_file_strict(full) {
       Ok(b) => b.to_string()
       Err(_) => panic("read_file_strict failed for " + full)
     }
-    let anchor = "-> Result["
+    let anchor = "fn(tx_db : sql_db::Db) -> Result["
     let idx = raw.index_of(anchor)
     debug_assert(idx >= 0, "expected tx_err closure anchor in " + sf)
     let tail = raw.slice(idx, raw.length())
