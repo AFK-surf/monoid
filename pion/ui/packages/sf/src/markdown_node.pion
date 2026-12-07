@@ -1915,45 +1915,12 @@ pub fn command_tabs_node(
     .ground(.By(fn() { if theme().dark { alpha(0x000000FFL, 0.24) } else { theme().p.card } }), loc=l)
     .edge(.By(fn() { (1.0, theme().p.line) }), loc=l)
     |> ignore
-    // Header bar: uniform card surface (no separate tint), platform tabs on left, Copy pill on right.
-    card.box(fn(hdr) {
-      hdr
-      .row(.Is(true), loc=l)
-      .padding(.Is((corner_inset, corner_inset, corner_inset, corner_inset)), loc=l)
-      .gap(.Is(4.0), loc=l)
-      .lines_up(.Is(Some(.Middle)), loc=l)
-      |> ignore
-      hdr.show(fn() { tabs().length() > 1 }, fn(bar) {
-        bar.row(.Is(true), loc=l).gap(.Is(2.0), loc=l).lines_up(.Is(Some(.Middle)), loc=l) |> ignore
-        bar.each(fn() { collections::arr_mapi(tabs(), fn(i, item) { (i, item.0, item.1) }) }, fn(x) { x.1 }, fn(slot, x) {
-          let idx = fn() { x.get().0 }
-          let id = fn() { x.get().1 }
-          let lbl = fn() { x.get().2 }
-          let on = fn() { chosen() == idx() }
-          action_box_node(slot, lbl, selected=on, fn(_) {
-            pick(signals::untracked(id))
-            clear_copied()
-          }, fn(pill) {
-            pill
-            .row(.Is(true), loc=l)
-            .height(.Is(Some(key_h)), loc=l)
-            .padding(.Is((10.0, 0.0, 10.0, 0.0)), loc=l)
-            .lines_up(.Is(Some(.Middle)), loc=l)
-            .radius(.Is(small_corner), loc=l)
-            .ground(.By(fn() { if on() { theme().p.secondary_bg } else { 0L } }), loc=l)
-            |> ignore
-            hover_ground_node(pill, on=fn() { !on() })
-            words_node(pill, lbl, fn() { ui::text_style(size=.Caption, weight=if on() { .Medium } else { .Normal }, color=if on() { .Fg } else { .Muted }, wrap=false) }, loc=l) |> ignore
-          }, loc=l)
-          |> ignore
-        }, loc=l)
-      }, loc=l)
-      hdr.box(fn(sp) { sp.grow(.Is(1.0), loc=l) |> ignore }, loc=l) |> ignore
-      action_box_node(hdr, fn() { md_copy_words(copied.get()) }, fn(_) {
+    let copy_button = fn(v : view::View) {
+      action_box_node(v, fn() { md_copy_words(copied.get()) }, fn(_) {
         ui::clipboard_set(signals::untracked(current_cmd))
         (copied_off.v)()
         copied.set(true)
-        copied_off.v = hdr.at_moment(hdr.logic_at() + copied_ms, fn() { copied.set(false) }, loc=l)
+        copied_off.v = v.at_moment(v.logic_at() + copied_ms, fn() { copied.set(false) }, loc=l)
       }, fn(k) {
         k
         .row(.Is(true), loc=l)
@@ -1976,19 +1943,60 @@ pub fn command_tabs_node(
         |> ignore
       }, loc=l)
       |> ignore
+    }
+    let wide = !(look_node(parent) is .Narrow)
+    // Header bar: uniform card surface (no separate tint), platform tabs on left; Copy pill on right on wide screens.
+    card.show(fn() { tabs().length() > 1 || wide }, fn(hdr_wrap) {
+      hdr_wrap.box(fn(hdr) {
+        hdr
+        .row(.Is(true), loc=l)
+        .padding(.Is((corner_inset, corner_inset, corner_inset, corner_inset)), loc=l)
+        .gap(.Is(4.0), loc=l)
+        .lines_up(.Is(Some(.Middle)), loc=l)
+        |> ignore
+        hdr.show(fn() { tabs().length() > 1 }, fn(bar) {
+          bar.row(.Is(true), loc=l).wraps(.Is(Some(2.0)), loc=l).gap(.Is(2.0), loc=l).lines_up(.Is(Some(.Middle)), loc=l) |> ignore
+          bar.each(fn() { collections::arr_mapi(tabs(), fn(i, item) { (i, item.0, item.1) }) }, fn(x) { x.1 }, fn(slot, x) {
+            let idx = fn() { x.get().0 }
+            let id = fn() { x.get().1 }
+            let lbl = fn() { x.get().2 }
+            let on = fn() { chosen() == idx() }
+            action_box_node(slot, lbl, selected=on, fn(_) {
+              pick(signals::untracked(id))
+              clear_copied()
+            }, fn(pill) {
+              pill
+              .row(.Is(true), loc=l)
+              .height(.Is(Some(key_h)), loc=l)
+              .padding(.Is((10.0, 0.0, 10.0, 0.0)), loc=l)
+              .lines_up(.Is(Some(.Middle)), loc=l)
+              .radius(.Is(small_corner), loc=l)
+              .ground(.By(fn() { if on() { theme().p.secondary_bg } else { 0L } }), loc=l)
+              |> ignore
+              hover_ground_node(pill, on=fn() { !on() })
+              words_node(pill, lbl, fn() { ui::text_style(size=.Caption, weight=if on() { .Medium } else { .Normal }, color=if on() { .Fg } else { .Muted }, wrap=false) }, loc=l) |> ignore
+            }, loc=l)
+            |> ignore
+          }, loc=l)
+        }, loc=l)
+        hdr.show(fn() { wide }, fn(rhs) {
+          rhs.row(.Is(true), loc=l).grow(.Is(1.0), loc=l).lies_along(.Is(view::Lies::End), loc=l).lines_up(.Is(Some(.Middle)), loc=l) |> ignore
+          copy_button(rhs)
+        }, loc=l)
+      }, loc=l)
+      |> ignore
+      flush_rule(hdr_wrap)
     }, loc=l)
-    |> ignore
-    flush_rule(card)
     // Monospace command body with subtle prompt prefix and full wrapped text.
     card.box(fn(body) {
       body
       .row(.Is(true), loc=l)
-      .padding(.Is((14.0, 12.0, 14.0, 14.0)), loc=l)
+      .padding(.Is(if wide { (14.0, 12.0, 14.0, 14.0) } else { (14.0, 12.0, 14.0, 6.0) }), loc=l)
       .gap(.Is(8.0), loc=l)
       .lines_up(.Is(Some(.Start)), loc=l)
       |> ignore
       let cmd_line = if over { code_line_wide } else { 19.0 }
-      body.box(fn(pr) {
+      body.show(fn() { current_prompt() != "" }, fn(pr) {
         pr
         .shrink(.Is(0.0), loc=l)
         .words_runs(.By(fn() { [text::span(current_prompt(), mono=true)] }), loc=l)
@@ -2006,7 +2014,6 @@ pub fn command_tabs_node(
         .ink(.By(fn() { theme().p.subtle }), loc=l)
         |> ignore
       }, loc=l)
-      |> ignore
       body.box(fn(cw) {
         cw
         .grow(.Is(1.0), loc=l)
@@ -2031,6 +2038,16 @@ pub fn command_tabs_node(
       |> ignore
     }, loc=l)
     |> ignore
+    // On narrow screens, place the Copy action cleanly at the bottom-right of the body so the 4-tab header stays one row.
+    card.show(fn() { !wide }, fn(act) {
+      act
+      .row(.Is(true), loc=l)
+      .padding(.Is((corner_inset, 0.0, corner_inset, corner_inset)), loc=l)
+      .lies_along(.Is(view::Lies::End), loc=l)
+      .lines_up(.Is(Some(.Middle)), loc=l)
+      |> ignore
+      copy_button(act)
+    }, loc=l)
     // Conditional footer note strip tucked cleanly at the card foot.
     card.show(fn() { tab_note() != "" }, fn(foot) {
       flush_rule(foot)

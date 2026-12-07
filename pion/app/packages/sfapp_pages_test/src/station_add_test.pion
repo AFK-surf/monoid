@@ -196,6 +196,15 @@ test "添加 station: named, 生成命令 makes the command (workspace.enroll) a
     if !(sa_drawn(t, "docker run -d --restart unless-stopped -v stillfail:/home/stillfail -e STILLFAIL_ORIGIN=https://still.fail ghcr.io/afk-surf/stillfail-station 4f7c2a9e1b")) {
       panic("assertion failed at station_add_test.mbt:175: \{at}: Docker command missing")
     }
+    t.tap_text("Token")
+    t.frame()
+    if !(sa_drawn(t, "made-up")) {
+      panic("assertion failed at station_add_test.mbt:175b: \{at}: Token missing")
+    }
+    let faults_tok = t.audit()
+    if !(faults_tok.is_empty()) {
+      panic("assertion failed at station_add_test.mbt:175c: \{at}: Token tab audit faults: " + faults_tok.join(" | "))
+    }
     let copy_h = t.get(.Button, label="复制").rect.3
     let min_h = if platform == 2 { 34.0 } else { 30.0 }
     if !(copy_h >= min_h) {
@@ -337,12 +346,14 @@ test "添加 station: Windows defaults to the Windows tab with Git note and swit
   let unix_cmd = "curl -fsSL https://still.fail/install.sh | sh -s -- tok-win-1"
   let win_cmd = "& ([scriptblock]::Create((irm https://still.fail/install.ps1))) tok-win-1"
   let docker_cmd = "docker run -d ghcr.io/afk-surf/stillfail-station tok-win-1"
+  let raw_token = "tok-win-1"
   let t = sa_open(calls, platform=3, wide=true, answer=fn(n, _) {
     if n == "workspace.enroll" {
       Some(Ok(codec::Json::Object(collections::ordered_map_from_array([
         ("install", codec::Json::String(unix_cmd)),
         ("installWindows", codec::Json::String(win_cmd)),
         ("installDocker", codec::Json::String(docker_cmd)),
+        ("token", codec::Json::String(raw_token)),
       ]))))
     } else {
       Option::None
@@ -376,6 +387,15 @@ test "添加 station: Windows defaults to the Windows tab with Git note and swit
   t.tap(docker_btn.rect.0 + docker_btn.rect.2 / 2.0, docker_btn.rect.1 + docker_btn.rect.3 / 2.0)
   t.frame()
   if !(t.clipboard() == docker_cmd) { panic("assert_eq failed: clipboard got \{t.clipboard()}, expected \{docker_cmd}") }
+  // Switching to Token hides the shell prompt, resets Copy feedback, and copies the exact raw token.
+  t.tap_text("Token")
+  t.frame()
+  if !(sa_drawn(t, raw_token)) { panic("assertion failed: raw token not shown after tap") }
+  if sa_drawn(t, "$") || sa_drawn(t, "PS>") { panic("assertion failed: shell prompt should hide on Token tab") }
+  let tok_btn = t.get(.Button, label="复制")
+  t.tap(tok_btn.rect.0 + tok_btn.rect.2 / 2.0, tok_btn.rect.1 + tok_btn.rect.3 / 2.0)
+  t.frame()
+  if !(t.clipboard() == raw_token) { panic("assert_eq failed: clipboard got \{t.clipboard()}, expected \{raw_token}") }
   let faults = t.audit()
   if !(faults.is_empty()) { panic("assertion failed: Windows terminal card audit faults: " + faults.join(" | ")) }
 }
