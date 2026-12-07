@@ -7539,7 +7539,7 @@ export class Lock {
       let refused: Refused | null = null;
       for (const id of stations)
         self.#inner.runner.fork(Effect.flatMap(Effect.result(self.#station(id, "POST", "/lock", { entries })), (r) =>
-          Effect.flatMap(r._tag === "Success" ? (letGo(entries, r.success) ? Effect.succeed(true) : taken(id, get(r.success, "head"))) : Effect.succeed(false), (took) => Effect.sync(() => {
+          Effect.flatMap(r._tag === "Success" ? (letGo(entries, r.success) ? Effect.succeed(true) : taken(id, get(r.success, "head"))) : self.#letGoBefore(id, entries, r.failure), (took) => Effect.sync(() => {
             if (took) return void Deferred.doneUnsafe(done, Effect.succeed(true));
             refused ??= self.#refusedBy(id, r, genesis);
             if (--left === 0) Deferred.doneUnsafe(done, Effect.succeed(false));
@@ -7562,6 +7562,13 @@ export class Lock {
   /// before (404), the network. Which lock it keeps is as it last said this run (`part.heads`, its GET /lock): its 409
   /// carries its head, but a station's refusal reaches the core as its code, words and status alone
   /// (station/requests.ts `httpError`). What becomes of the entry then is `#lost`'s.
+  /// A `disable` a station refused (409) and that keeps no lock when asked after: it took the `disable` first another
+  /// way (the cloud's push) and let this lock go, which is what was asked (`letGo`), never a refusal.
+  #letGoBefore(id: string, entries: readonly Entry[], failure: CoreError): Effect.Effect<boolean> {
+    if (failure.status !== 409 || entries[entries.length - 1]?.kind !== "disable") return Effect.succeed(false);
+    return Effect.map(Effect.result(this.#station(id, "GET", "/lock?after=999999999")), (r) => r._tag === "Success" && get(r.success, "head") === null);
+  }
+
   #refusedBy(id: string, r: Result.Result<unknown, CoreError>, genesis: string): Refused | null {
     if (r._tag !== "Failure" || r.failure.status !== 409) return null;
     const theirs = part(this.#inner, this.ws).heads.get(id);
