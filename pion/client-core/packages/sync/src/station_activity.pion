@@ -144,6 +144,18 @@ pub fn request_is_transfer(method_name : String, headers : Array[(String, String
   request_keeps_active(method_name, headers)
 }
 
+/// Whether a reply's head says it is an event stream (`mesh-wire.ts` `request`'s `replyType === EVENT_STREAM`): a
+/// request held as a transfer is let go of as such a head comes, its stream following as long as it is open.
+pub fn reply_is_event_stream(headers : Array[(String, String)]) -> Bool {
+  for h in headers {
+    if ascii_lower(h.0) == "content-type" {
+      let parts = ascii_lower(h.1).split(";")
+      return parts.length() > 0 && parts[0].trim() == "text/event-stream"
+    }
+  }
+  false
+}
+
 /// A stream both ways with `addr` open, or a transfer in flight (`#holdSocket`): what it gives back lets it go, once.
 pub fn StationActivity::hold_socket(self : StationActivity, addr : String) -> () -> Unit {
   self.sockets.set(addr, self.sockets.get(addr).unwrap_or(0) + 1)

@@ -195,9 +195,9 @@ sim("hidden with a download and an upload in flight past the grace: kept active,
   const up = w.runner.child();
   const at = StationAddr.parse(w.addr);
   const length = 524288;
-  const reply = await w.run(Effect.provideService(w.wire.request(at, { method: "GET", path: `/admin/api/part?length=${length}`, headers: [[BULK, "1"]] }, new Uint8Array()), Scope.Scope, down.scope));
+  const reply = await w.run(Effect.provideService(w.wire.request(at, { method: "GET", path: `/admin/api/part?length=${length}&type=application/octet-stream`, headers: [[BULK, "1"]] }, new Uint8Array()), Scope.Scope, down.scope));
   const first = await w.run(reply.body.take);
-  await w.run(Effect.provideService(w.wire.request(at, { method: "POST", path: "/uploads/parts?id=u&name=f&size=3&offset=0", headers: [] }, new Uint8Array([1, 2, 3])), Scope.Scope, up.scope));
+  await w.run(Effect.provideService(w.wire.request(at, { method: "POST", path: "/uploads/parts?id=u&name=f&size=3&offset=0&type=application/json", headers: [] }, new Uint8Array([1, 2, 3])), Scope.Scope, up.scope));
 
   w.attend.focus(1, focus({ visible: false }));
   w.told();
@@ -225,7 +225,7 @@ sim("hidden with a preview's stream in flight (a plain GET, no bulk mark): kept 
   const preview = w.runner.child();
   const length = 524288;
   // (as `requests.ts` `previewStream` asks it: the method and headers the page gave, no wire marks)
-  const reply = await w.run(Effect.provideService(w.wire.request(StationAddr.parse(w.addr), { method: "GET", path: `/admin/api/part?length=${length}`, headers: [["accept", "*/*"]] }, new Uint8Array()), Scope.Scope, preview.scope));
+  const reply = await w.run(Effect.provideService(w.wire.request(StationAddr.parse(w.addr), { method: "GET", path: `/admin/api/part?length=${length}&type=application/octet-stream`, headers: [["accept", "*/*"]] }, new Uint8Array()), Scope.Scope, preview.scope));
   const first = await w.run(reply.body.take);
   w.attend.focus(1, focus({ visible: false }));
   w.told();
@@ -240,6 +240,25 @@ sim("hidden with a preview's stream in flight (a plain GET, no bulk mark): kept 
   assert.equal(w.wire.isActive(w.addr, w.time.now()), false, "read to its end: let go of");
   await w.time.pass(HOT_SETTLE_MS + IDLE_TICK_MS + TICK_MS);
   assert.equal(hotPaths(w), IDLE_HOT_RELAYS, "idle once settled");
+});
+
+sim("hidden with a preview answered as an event stream to accept */*: held no longer than its opening", async (w) => {
+  w.attend.focus(1, focus({ visible: true, chat: chatOf(w), workspace: "w" }));
+  w.topics.push({ topic: "chat", station: w.addr });
+  w.told();
+  await w.run(w.mesh.link(w.addr, grants));
+  await w.time.pass(HOT_SETTLE_MS + 2 * TICK_MS);
+  const preview = w.runner.child();
+  // (a preview page's own server-sent events: asked with `accept: */*`, answered `content-type: text/event-stream`)
+  const reply = await w.run(Effect.provideService(w.wire.request(StationAddr.parse(w.addr), { method: "GET", path: "/admin/api/events/hold", headers: [["accept", "*/*"]] }, new Uint8Array()), Scope.Scope, preview.scope));
+  assert.equal(reply.headers.find(([k]) => k === "content-type")?.[1], "text/event-stream");
+  w.attend.focus(1, focus({ visible: false }));
+  w.told();
+  await w.time.pass(IDLE_GRACE_MS + TICK_MS);
+  assert.equal(w.wire.isActive(w.addr, w.time.now()), false, "open still, but an event stream: let go of as its head came");
+  await w.time.pass(HOT_SETTLE_MS + IDLE_TICK_MS + TICK_MS);
+  assert.equal(hotPaths(w), IDLE_HOT_RELAYS, "the stream still open, idle all the same");
+  w.runner.close(preview);
 });
 
 sim("two windows: one hidden, the other in view, keeps the station active", async (w) => {

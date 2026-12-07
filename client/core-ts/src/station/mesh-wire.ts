@@ -120,7 +120,7 @@ export type MeshWireEnv = {
 /// Whether a request keeps its station active until its reply is read (`MeshWire.isActive`): one that keeps it active
 /// at all (asked in the foreground, or a write), while it is in flight (a download, an upload's part, a preview's
 /// stream), but an event stream (`accept: text/event-stream`), which runs as long as the station is linked: only its
-/// opening counts, as any request's.
+/// opening counts, as any request's; one answered as an event stream is let go of as its head comes (`request`).
 export function transfer(head: RequestHead): boolean {
   const noHedge = head.headers.some(([k]) => k.toLowerCase() === NO_HEDGE);
   const write = !["GET", "HEAD"].includes(head.method.toUpperCase()) && !onlyReads(head);
@@ -155,16 +155,23 @@ export class MeshWire implements StationWire {
   }
 
   #holdSocket(addr: string, mesh: Mesh): Effect.Effect<void, never, import("effect").Scope.Scope> {
+    return Effect.asVoid(this.#hold(addr, mesh));
+  }
+
+  /// Held as `#liveSockets` counts it until the scope closes, or before by what it gives back (once, however often).
+  #hold(addr: string, mesh: Mesh): Effect.Effect<() => void, never, import("effect").Scope.Scope> {
     return Effect.suspend(() => {
       this.#liveSockets.set(addr, (this.#liveSockets.get(addr) ?? 0) + 1);
       mesh.refreshIdle?.(addr);
-      return Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          const left = (this.#liveSockets.get(addr) ?? 0) - 1;
-          if (left > 0) this.#liveSockets.set(addr, left);
-          else this.#liveSockets.delete(addr);
-        }),
-      );
+      let held = true;
+      const letGo = () => {
+        if (!held) return;
+        held = false;
+        const left = (this.#liveSockets.get(addr) ?? 0) - 1;
+        if (left > 0) this.#liveSockets.set(addr, left);
+        else this.#liveSockets.delete(addr);
+      };
+      return Effect.as(Effect.addFinalizer(() => Effect.sync(letGo)), letGo);
     });
   }
 
@@ -201,7 +208,7 @@ export class MeshWire implements StationWire {
       const write = !["GET", "HEAD"].includes(head.method.toUpperCase()) && !onlyReads(head);
       if (!noHedge || write) self.#noteActive(key, mesh);
       // (a transfer outlasting the grace, its window hidden meanwhile, keeps its station active until its reply is read)
-      if (transfer(head)) yield* self.#holdSocket(key, mesh);
+      const letGo = transfer(head) ? yield* self.#hold(key, mesh) : null;
       // (why the Hub handed it here, said on the dial's span: `stillfail.hub_fallback_code`)
       const fallback = head.headers.find(([k]) => k.toLowerCase() === HUB_FALLBACK_CODE)?.[1];
       const said = fallback !== undefined ? { hub_fallback_code: fallback } : undefined;
@@ -343,6 +350,9 @@ export class MeshWire implements StationWire {
       // streamed line-by-line, which comes as the station reads each of it. Use the actual response type for batches so
       // an old station falling back to whole JSON still times normally, while keeping Accept: text/event-stream's rule.
       const replyType = (reply.headers.find(([k]) => k.toLowerCase() === "content-type")?.[1] ?? "").split(";", 1)[0]!.trim().toLowerCase();
+      // (an event stream answered to an asker that took anything, a preview page's: open as long as it is followed, so it
+      // keeps its station active no longer than its opening did)
+      if (replyType === EVENT_STREAM) letGo?.();
       const streams =
         head.headers.some(([k, v]) => k.toLowerCase() === "accept" && v.includes("text/event-stream")) ||
         replyType === BATCH_LINES ||
