@@ -155,6 +155,17 @@ fn ClientCore::adb_stop_manual_elsewhere(self : ClientCore) -> Unit {
   }
 }
 
+/// This device's try to join a lock face to face given up in every other account's core (`pair.begin`: one try for the
+/// device), so a code typed after reaches the one begun now.
+fn ClientCore::adb_pair_cancel_elsewhere(self : ClientCore) -> Unit {
+  for c in self.adb_all_cores() {
+    if !physical_equal(c, self) {
+      c.pair_cancel()
+      c.adb.touched = true
+    }
+  }
+}
+
 /// Every account's grants from before they were signed, each account's signed in turn (`#confirm`), the first refusal
 /// what is answered.
 fn ClientCore::adb_confirm_each_k(self : ClientCore, cores : Array[ClientCore], i : Int, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
@@ -276,11 +287,15 @@ fn ClientCore::adb_value(self : ClientCore) -> base_codec::Json {
 // ── what `core_runtime` tells of the slots ──
 
 /// Told the device's adb as `other` (the primary's) holds it, as this account's slot is made: one map of what was
-/// taken back for every account's core.
+/// taken back, and one of the accounts signed out, for every account's core.
 pub fn ClientCore::adb_share_device(self : ClientCore, other : ClientCore) -> Unit {
   if physical_equal(self.adb.revoked, other.adb.revoked) {
     return
   }
+  for sub in self.adb.left_subs.keys() {
+    other.adb.left_subs.set(sub, true)
+  }
+  self.adb.left_subs = other.adb.left_subs
   for id in self.adb.revoked.keys() {
     let until = self.adb.revoked.get(id).unwrap_or(0L)
     if until > other.adb.revoked.get(id).unwrap_or(0L) {
@@ -295,6 +310,11 @@ pub fn ClientCore::adb_share_device(self : ClientCore, other : ClientCore) -> Un
 pub fn ClientCore::adb_leave_device(self : ClientCore) -> Unit {
   self.adb_end_offers()
   self.adb.left = true
+  for w in [self.adb.grants_write, self.adb.on_write, self.adb.revoked_write] {
+    w.dirty = false
+    w.pending = None
+  }
+  self.adb.grants_reload = false
 }
 
 /// Account `sub`'s slot let go of while this core's runs on (signed out; this core made the primary where it was the
@@ -302,10 +322,14 @@ pub fn ClientCore::adb_leave_device(self : ClientCore) -> Unit {
 /// core that writes it, of the accounts left (`#keep` writes the valid entries alone). What another account kept,
 /// never running here, stays as it was read.
 pub fn ClientCore::adb_account_left(self : ClientCore, sub : String) -> Unit {
-  for st in self.adb.others.keys() {
-    match self.adb.others.get(st) {
-      Some(raw) => if adb_str(raw, "sub") == Some(sub) { self.adb.others.remove(st) }
-      None => ()
+  // (every account's core left forgets it, and a read of what is kept still on its way lets it go as it lands)
+  self.adb.left_subs.set(sub, true)
+  for c in self.adb_all_cores() {
+    for st in c.adb.others.keys() {
+      match c.adb.others.get(st) {
+        Some(raw) => if adb_str(raw, "sub") == Some(sub) { c.adb.others.remove(st) }
+        None => ()
+      }
     }
   }
   match self.adb_writer() {

@@ -152,8 +152,7 @@ test "slot peers: a file kept of a workspace both accounts are in is started and
 test "slot peers: a code typed for this device's try to join a lock goes to the core trying" {
   let (a, b) = sp_two()
   let p = base_codec::json_obj([("code", base_codec::json_str("123456"))])
-  for name in ["adb.personalCode", "adb.personalCancel"] {
-    sp_must(a.holds_call_view(name, p) == Some(false) && b.holds_call_view(name, p) == Some(false), name + ": none trying, none holds it")
-  }
+  sp_must(a.holds_call_view("adb.personalCode", p) == Some(false) && b.holds_call_view("adb.personalCode", p) == Some(false), "none trying, none holds it")
+  sp_must(a.holds_call_view("adb.personalCancel", p).is_none(), "given up in every core: the device's call")
   sp_must(a.holds_call_view("adb.personalConfirm", base_codec::json_obj([])).is_none(), "the grants confirmed: the primary's, every account's")
 }

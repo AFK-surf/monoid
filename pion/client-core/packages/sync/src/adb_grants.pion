@@ -117,6 +117,9 @@ struct AdbState {
   mut load_seq : Int
   /// This core's slot let go of while other accounts' run on: it writes nothing of the device's any more.
   mut left : Bool
+  /// The accounts signed out here this run (`adb_account_left`): a row of theirs read late is let go of, never taken
+  /// back up; every account's core holds the same map. One signed in again leaves it.
+  mut left_subs : Map[String, Bool]
 }
 
 fn AdbState::new() -> AdbState {
@@ -156,6 +159,7 @@ fn AdbState::new() -> AdbState {
     touched: false,
     load_seq: 0,
     left: false,
+    left_subs: Map::new(),
   }
 }
 

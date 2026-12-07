@@ -63,8 +63,8 @@ struct SlotSet {
   failed : Map[String, Bool]
   /// The slots let go of whose routes a withdrawal on its way still holds (`retire_slot`), closed as the session stops.
   leaving : Array[RuntimeSession]
-  /// The device calls said last (`client.device`, `client.reports`, `client.focus`, `client.attend`,
-  /// `notify.permission`, by name and window), told again to a slot opened after them (`replay_device_calls`).
+  /// The device calls said last (`TOLD_CALLS`, by name and window), told again to a slot opened after them
+  /// (`replay_device_calls`).
   told : Map[String, (String, base_codec::Json)]
   held : Map[Int64, HeldSub]
   waiting : Array[WaitingSub]
@@ -83,6 +83,9 @@ struct SlotSet {
   mut beta : Bool
   mut verified : Option[vault_core::VerifiedKept]
   mut keys_shown : Option[Array[(String, base_codec::Json)]]
+  /// The files a station sends this phone being fetched now, by name (`adb.ts` `#fetch`): one place they are staged
+  /// on the device, whichever account's slot lends to the station.
+  adb_fetching : Map[String, Bool]
 }
 
 let CALLS_KEPT : Int = 256
@@ -108,6 +111,7 @@ fn SlotSet::new() -> SlotSet {
     beta: false,
     verified: None,
     keys_shown: None,
+    adb_fetching: Map::new(),
   }
 }
 
@@ -523,7 +527,7 @@ fn replay_device_calls(slot : RuntimeSession) -> Unit {
       _ => ()
     }
   }
-  for name in ["client.device", "client.reports", "client.attend", "client.focus", "notify.permission"] {
+  for name in TOLD_CALLS {
     for key in dev.slots.told.keys() {
       match dev.slots.told.get(key) {
         Some((n, params)) => if n == name {

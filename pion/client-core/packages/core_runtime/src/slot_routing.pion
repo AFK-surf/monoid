@@ -178,12 +178,12 @@ fn route_call(dev : RuntimeSession, name : String, params : base_codec::Json) ->
 }
 
 /// The calls of the device that every slot's core is told (its preferences, attention, keys, notices of a wake, what
-/// it notifies, the files kept stopped, its adb's switch, ports and the lending the switch made stopped:
-/// `cc_adb_slots.pion`), answered by the primary's.
+/// it notifies, the files kept stopped, its adb's switch, ports and the lending the switch made stopped, its one try to
+/// join a lock face to face given up: `cc_adb_slots.pion`), answered by the primary's.
 fn is_device_call(name : String) -> Bool {
   name == "client.focus" || name == "client.attend" || name == "prefs.set" || name == "client.device" ||
   name == "client.reports" || name == "keys.set" || name == "notify.set" || name == "notify.permission" ||
-  name == "fill.stopAll" || name == "adb.on" || name == "adb.ports" || name == "adb.stop"
+  name == "fill.stopAll" || name == "adb.on" || name == "adb.ports" || name == "adb.stop" || name == "adb.personalCancel"
 }
 
 /// One message from the app, handed to the slot that answers it.
@@ -377,10 +377,14 @@ fn tell_other_slots(dev : RuntimeSession, name : String, params : base_codec::Js
   }
 }
 
-/// The device calls said again to a slot opened after them (`replay_device_calls`), the last of each by name and window.
+/// The device calls said again to a slot opened after them (`replay_device_calls`), the last of each by name and window,
+/// in this order: what the device is first (`adb.on` lends only on a phone that said it is one).
+let TOLD_CALLS : Array[String] = [
+  "client.device", "client.reports", "client.attend", "client.focus", "notify.permission", "adb.on", "adb.ports",
+]
+
 fn is_told_call(name : String) -> Bool {
-  name == "client.device" || name == "client.reports" || name == "client.focus" || name == "client.attend" ||
-  name == "notify.permission" || name == "adb.on" || name == "adb.ports"
+  TOLD_CALLS.contains(name)
 }
 
 /// The id a device call is told to the other slots' cores under: what they answer to it is never said.

@@ -95,6 +95,7 @@ fn ClientCore::call_adb(self : ClientCore, id : Int64, name : String, params : b
         }
         self.adb.on = on
         self.adb.switched = true
+        self.adb.on_missing = false
         self.adb_keep_on()
         self.adb_sync()
         ok()
@@ -159,6 +160,9 @@ fn ClientCore::call_adb(self : ClientCore, id : Int64, name : String, params : b
     "adb.personalOpen" | "adb.personalJoin" | "adb.personalRemove" | "adb.personalNotMine" | "adb.personalNotMineUndo" => {
       if !self.adb_mounted(adb_text(params, "sub")) {
         return err(self.adb_no_account())
+      }
+      if name == "adb.personalJoin" {
+        self.adb_pair_cancel_elsewhere()
       }
       self.adb_personal_call_k(name, params, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
         self.adb.touched = true

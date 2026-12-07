@@ -61,7 +61,7 @@ test "multi-account B8c: the switch, the ports and a lending stopped are told to
   // (the company's slot holds it as told: its own `adbShare`, read of it, says so)
   deliver_subscribe(cs, 9302L, protocol::Topic::{ name: "adbShare", params: [] }, false, None, None)
   sl_must(base_codec::json_stringify(emitted_view(9302L)).contains("\"on\":true"), "the company's slot told: " + base_codec::json_stringify(emitted_view(9302L)))
-  for name in ["adb.on", "adb.ports", "adb.stop"] {
+  for name in ["adb.on", "adb.ports", "adb.stop", "adb.personalCancel"] {
     sl_must(is_device_call(name), name + " is the device's")
   }
   sl_must(is_told_call("adb.on") && is_told_call("adb.ports") && !is_told_call("adb.stop"), "the switch and the ports said again to a slot opened after")
@@ -199,4 +199,54 @@ test "multi-account B8c: the slot made the primary as the first signs out writes
   settle_storage(h)
   let (on_after, on_last) = ab_writes(h, "adb-on")
   sl_must(on_after == on_before + 1 && on_last == "true", "the switch written by it, once")
+}
+
+test "multi-account B8c R2: a slot opened after the switch and the ports were said is told them, after what the device is, and lends with them" {
+  let h = Harness::new()
+  let p = sl_account("personal")
+  let c = sl_account("company")
+  let sess = sl_session(h, p, [p, c])
+  wire_adb_kept(sess.core, h.sh)
+  wire_adb_lending(sess)
+  let _ = h.rt.run_ready()
+  reply_storage(h, "adb-grants", None)
+  reply_storage(h, "adb-on", Some("false".to_bytes()))
+  settle_storage(h)
+  send(h, sess, "{\"id\":341,\"call\":\"client.device\",\"params\":{\"app\":\"android\",\"build\":\"1\"}}")
+  send(h, sess, "{\"id\":342,\"call\":\"adb.on\",\"params\":{\"on\":true}}")
+  send(h, sess, "{\"id\":343,\"call\":\"adb.ports\",\"params\":{\"connect\":41234,\"pair\":41235,\"device\":\"Pixel\",\"android\":\"16\",\"package\":\"app\"}}")
+  settle_storage(h)
+  sl_must(TOLD_CALLS[0] == "client.device" && TOLD_CALLS.contains("adb.on") && TOLD_CALLS.contains("adb.ports"), "said again, what the device is first")
+  // the company's slot opens after them
+  let cs = sl_open(h, sess, c.sub)
+  settle_storage(h)
+  deliver_subscribe(cs, 9341L, protocol::Topic::{ name: "adbShare", params: [] }, false, None, None)
+  sl_must(base_codec::json_stringify(emitted_view(9341L)).contains("\"on\":true"), "the switch told it: " + base_codec::json_stringify(emitted_view(9341L)))
+  // (its own pairing finds the ports told it)
+  dispatch_to_core(cs, protocol::CoreRequest::Call(344L, "adb.pair", base_codec::json_obj([("code", base_codec::json_str("123456"))]), None))
+  let _ = h.rt.run_ready()
+  let pair = adb_pair_host_request(h, "adb.pair")
+  sl_must(base_codec::json_get(pair.args, "port") is Some(base_codec::Json::Num(n, _)) && n == 41235.0, "the ports told it: " + base_codec::json_stringify(pair.args))
+}
+
+test "multi-account B8c R2: an account whose slot never opened signs out: what this phone's adb kept of it let go of" {
+  let h = Harness::new()
+  let p = sl_account("personal")
+  let c = sl_account("company")
+  let sess = sl_session(h, p, [p, c])
+  wire_adb_kept(sess.core, h.sh)
+  let _ = h.rt.run_ready()
+  let company = SL_WC + "/" + SL_STC
+  let kept = "{\"" + company + "\":{\"sub\":\"u-company\",\"grants\":[" + base_codec::json_stringify(ab_grant("g-company", company, 1)) + "]}}"
+  reply_storage(h, "adb-grants", Some(kept.to_bytes()))
+  reply_storage(h, "adb-on", Some("false".to_bytes()))
+  settle_storage(h)
+  sl_must(slot_of(sess, c.sub).is_none(), "the company's slot not open")
+  let (before, _) = ab_writes(h, "adb-grants")
+  send(h, sess, "{\"id\":351,\"call\":\"auth.signOut\",\"params\":{\"account\":\"" + c.sub + "\"}}")
+  h.reply(so_logout(h), 204, "")
+  let _ = h.rt.run_ready()
+  settle_storage(h)
+  let (after, last) = ab_writes(h, "adb-grants")
+  sl_must(after > before && !last.contains("u-company") && !last.contains("g-company"), "written again without it: " + last)
 }

@@ -408,11 +408,11 @@ fn ClientCore::downloads_of_all(self : ClientCore) -> (Array[views::DownloadRow]
 
 /// Whether a call naming a download, a file being kept, a notice or a new device's prompt by its id
 /// (`download.retry|take|read|done|cancel`, `fill.start|stop`, `notice.claim`, `lockPrompt.deny|hide` by its
-/// `device`), or this device's try to join a lock (`adb.personalCode|personalCancel`), names one this core holds: the
+/// `device`), or this device's try to join a lock (`adb.personalCode`), names one this core holds: the
 /// account's slot that holds it answers it.
 fn ClientCore::holds_call_id(self : ClientCore, name : String, params : base_codec::Json) -> Option[Bool] {
-  // (a code typed for, or the end of, this device's try to join a lock face to face: the core trying, `pair.code`)
-  if name == "adb.personalCode" || name == "adb.personalCancel" {
+  // (a code typed for this device's try to join a lock face to face: the core trying, `pair.code`)
+  if name == "adb.personalCode" {
     return Some(match self.pair.trying {
       Some(y) => self.pair_current(y)
       None => false
