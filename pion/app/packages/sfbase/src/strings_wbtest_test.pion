@@ -15,15 +15,15 @@ test "a count's words: one, and more than one" {
 ///|
 test "every key the app says has its words in all 5 languages (scripts/strings); a count's one (`.one`) a language's own, beside its key in zh" {
   let tables = [
-    ("zh-TW", lazy_words_table(zh_tw_cache, zh_tw_packed)),
-    ("en", en),
-    ("ja", lazy_words_table(ja_cache, ja_packed)),
-    ("ko", lazy_words_table(ko_cache, ko_packed)),
+    ("zh-TW", lazy_words_table(zh_tw_cache, words_keys, zh_tw_packed)),
+    ("en", en_words()),
+    ("ja", lazy_words_table(ja_cache, words_keys, ja_packed)),
+    ("ko", lazy_words_table(ko_cache, words_keys, ko_packed)),
   ]
   let lacking = []
   for entry in tables {
     let (lang, tab) = entry
-    { let it = collections::ordered_map_iter_lazy(zh); while true { match (it.next)() { Some((k, _)) => {
+    { let it = collections::ordered_map_iter_lazy(zh_words()); while true { match (it.next)() { Some((k, _)) => {
       if !collections::ordered_map_contains_mapkey(tab, k) {
         lacking.push("\{lang}:\{k}")
       }
@@ -31,10 +31,10 @@ test "every key the app says has its words in all 5 languages (scripts/strings);
     { let it = collections::ordered_map_iter_lazy(tab); while true { match (it.next)() { Some((k, _)) => {
       let base = if k.ends_with(".one") { Some(utf16::exact_view(k, end=utf16::len(k) - 4)) } else { None }
       let one_of_key = match base {
-        Some(b) => collections::ordered_map_contains_mapkey(tab, b) && collections::ordered_map_contains_mapkey(zh, b)
+        Some(b) => collections::ordered_map_contains_mapkey(tab, b) && collections::ordered_map_contains_mapkey(zh_words(), b)
         None => false
       }
-      if !collections::ordered_map_contains_mapkey(zh, k) && !one_of_key {
+      if !collections::ordered_map_contains_mapkey(zh_words(), k) && !one_of_key {
         lacking.push("\{lang}:extra:\{k}")
       }
     }, None => break } } }

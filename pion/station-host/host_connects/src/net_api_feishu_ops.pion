@@ -571,6 +571,7 @@ fn feishu_run_card_action(cfg : LiveConnectConfig, hdr : base_codec::Json, env :
     attachments: None,
     explicit_runtime: "", explicit_model: "", ack: None,
     files_json: "",
+    quoted: "",
   }
   let delivered = if inbound.send(move ev_item) {
     match reply.recv_timeout(15000L) {

@@ -303,27 +303,42 @@ fn cmft_call(db : sql_db::Db, owner : TurnOwner, key : String, rid : String, too
   None
 }
 
-/// Mounts (or retries failed) persisted `session_mcp_json` from SQLite for `key`. Returns true when no wake hold applies.
-fn cmft_hydrate_from_db(w : World, db : sql_db::Db, owner : TurnOwner, key : String, now_mono : Int64) -> Bool {
-  let row = match db.first("SELECT session_mcp_json, connect_id FROM cloud_channel_sessions WHERE chat_key=?1 AND transport='connect' LIMIT 1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return true }
-  let servers = match base_codec::json_parse(text_column(row, "session_mcp_json")) { Ok(Obj(fs)) if fs.length() > 0 => base_codec::json_obj(fs); _ => return true }
+/// Mounts (or retries failed) persisted `session_mcp_json` from SQLite for `key`. Returns true only when no
+/// wake hold applies; fails closed (`false`) on non-ENOENT config read errors, missing connect `comma_server`,
+/// or invalid persisted `session_mcp_json` so handover-persisted MCP servers are never silently skipped.
+fn cmft_hydrate_from_db(db : sql_db::Db, owner : TurnOwner, key : String, now_mono : Int64) -> Bool {
+  let row = match db.first("SELECT session_mcp_json, connect_id FROM cloud_channel_sessions WHERE chat_key=?1 AND transport='connect' LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    Ok(None) => return true
+    Err(_) => return false
+  }
+  let servers = match base_codec::json_parse(text_column(row, "session_mcp_json")) {
+    Ok(Obj(fs)) if fs.length() > 0 => base_codec::json_obj(fs)
+    Ok(Obj(_)) => return true
+    _ => return false
+  }
+  let connects = match host_connects::read_connects_config_path_strict(owner.data) {
+    Ok(cs) => cs
+    Err(_) => return false
+  }
   let mut server_url = ""
-  for c in host_connects::read_connects_config(w, owner.data) { if c.id == text_column(row, "connect_id") { server_url = c.comma_server } }
-  if server_url == "" { return true }
+  for c in connects { if c.id == text_column(row, "connect_id") { server_url = c.comma_server } }
+  if server_url == "" { return false }
   match cmft_validate_session_mcp(servers, server_url) {
     Ok(specs) if specs.length() > 0 => { owner.cmft.mount(key, specs, now_mono); !owner.cmft.holds(key, now_mono) }
-    _ => true
+    Ok(_) => true
+    Err(_) => false
   }
 }
 
 /// A delivery to a CMFT session whose servers are not mounted here (a station that took it over): mounted from what
 /// Cue said last, its turn held for them (`hydrateRunningSessionMcps`). Whether its turn may start now.
-fn cmft_ready(w : World, db : sql_db::Db, owner : TurnOwner, key : String, now_mono : Int64) -> Bool {
+fn cmft_ready(db : sql_db::Db, owner : TurnOwner, key : String, now_mono : Int64) -> Bool {
   if !key.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX) { return true }
   if owner.cmft.has_settling(key) { return false }
   if owner.cmft.holds(key, now_mono) { return false }
   if owner.cmft.mounted(key) { return true }
-  cmft_hydrate_from_db(w, db, owner, key, now_mono)
+  cmft_hydrate_from_db(db, owner, key, now_mono)
 }
 
 fn CmftState::has_tool(self : CmftState, key : String, name : String) -> Bool {

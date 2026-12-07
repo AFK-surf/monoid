@@ -342,7 +342,7 @@ test "a file card in the chat opens its preview" {
   t.draw()
   t.run_for(ui::move_most_ms)
   t.move_to(195.0, 400.0)
-  // (up the list till its card shows: its name's stem, its extension after it)
+  // (up the list till its card shows: middle-truncated file name keeping its extension)
   let mut tries = 0
   while t.find(".log") is Option::None && tries < 12 {
     t.wheel(195.0, 400.0, -300.0)

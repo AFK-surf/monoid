@@ -4,6 +4,7 @@ import "jscase"
 import "lock"
 import "proc"
 import "sql_db"
+import "station_common"
 import "station_sys"
 import "station_vault"
 
@@ -160,7 +161,7 @@ pub enum Run {
 
 // secret_run: `command` with grant `id` (secrets.ts `run`), here in `cwd`; a grant for commands on another station
 // is claimed here and handed back to be sent there, `under` the session's directory there.
-pub fn VaultDoor::run(self : VaultDoor,w : World,caller : Caller,home : String,id : String,command : String,cwd : String,under : String,station : String,env : String,seconds : Int64,base : Array[(String,String)]) -> Result[Run,String] {
+pub fn VaultDoor::run(self : VaultDoor,w : World,caller : Caller,home : String,id : String,command : String,cwd : String,under : String,station : String,env : String,seconds : Int64,base : Array[(String,String)],stop : Option[host_runtime::CancelToken] = None) -> Result[Run,String] {
   if id == "" || command.trim() == "" || command.contains("\x00") { return Err("grant and command are required") }
   if env != "" && !station_vault::is_valid_env_name(env) { return Err("env must be a variable name") }
   let db = match sql_db::Db::attach(self.actor.path) { Ok(db) => db; Err(_) => return Err("vault storage unavailable") }
@@ -173,7 +174,7 @@ pub fn VaultDoor::run(self : VaultDoor,w : World,caller : Caller,home : String,i
     Err(e) => { db.close(); return Err(grant_error(e)) }
   }
   let claim = if local {
-    claim_plain(db,caller,home,id,mode,clock_now_ms(w)/1000L,plain)
+    self.actor.claim_plain_checked(db,caller,home,id,mode,clock_now_ms(w)/1000L,plain,stop=stop)
   } else {
     self.actor.claim_locked(caller,home,id,mode,clock_now_ms(w)/1000L)
   }

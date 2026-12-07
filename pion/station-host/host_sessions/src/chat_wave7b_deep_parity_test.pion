@@ -44,7 +44,7 @@ fn w7b_move_handle(data : String) -> MoveHandle {
     unanswered: Mutex::new(Map::new()),
     sizes: host_upkeep::MoveSizes::open(data),
     sizes_wake: host_mesh::RosterLatch::new(),
-    held_plan: Mutex::new(Map::new()),
+    held_plan: host_upkeep::HeldMovePlans::new(),
   }
 }
 

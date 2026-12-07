@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_runtime"
 import "sql_db"
 
 pub struct BrowserUse {
@@ -10,32 +11,32 @@ pub struct BrowserUse {
 
 // A successful member decision can install the requested state only in the
 // original chat, using the same checked claim as the shell's other modes.
-pub fn VaultDoor::approved_browser_use(self : VaultDoor, w : World, ws : String, request : String, session : String) -> Result[Option[BrowserUse],String] {
-  self.browser_use(w,ws,request,session,false)
+pub fn VaultDoor::approved_browser_use(self : VaultDoor, w : World, ws : String, request : String, session : String, stop : Option[host_runtime::CancelToken] = None) -> Result[Option[BrowserUse],String] {
+  self.browser_use(w,ws,request,session,false,stop=stop)
 }
 
-pub fn VaultDoor::restore_browser_use(self : VaultDoor, w : World, ws : String, request : String, session : String) -> Result[Option[BrowserUse],String] {
-  self.browser_use(w,ws,request,session,true)
+pub fn VaultDoor::restore_browser_use(self : VaultDoor, w : World, ws : String, request : String, session : String, stop : Option[host_runtime::CancelToken] = None) -> Result[Option[BrowserUse],String] {
+  self.browser_use(w,ws,request,session,true,stop=stop)
 }
 
-fn VaultDoor::browser_use(self : VaultDoor, w : World, ws : String, request : String, session : String, resume : Bool) -> Result[Option[BrowserUse],String] {
+fn VaultDoor::browser_use(self : VaultDoor, w : World, ws : String, request : String, session : String, resume : Bool, stop : Option[host_runtime::CancelToken] = None) -> Result[Option[BrowserUse],String] {
   let home = station_cloud_home(w,self.data).unwrap_or("")
   let now = clock_now_ms(w)/1000L
-  let found = self.browser_use_with(ws,request,session,resume,home,now,fn(workspace : String) -> Bool { plain_library(w,self.data,workspace) })?
+  let found = self.browser_use_with(ws,request,session,resume,home,now,fn(workspace : String) -> Bool { plain_library(w,self.data,workspace) },stop=stop)?
   match found {
     Some(buse) => if !self.active(w,buse.caller,buse.home,buse.use,grant_ws=buse.grant_ws) { Err("the browser grant ended") } else { Ok(Some(buse)) }
     None => Ok(None)
   }
 }
 
-fn VaultDoor::browser_use_with(self : VaultDoor, ws : String, request : String, session : String, resume : Bool, home : String, now : Int64, plain_allowed : (String) -> Bool) -> Result[Option[BrowserUse],String] {
+fn VaultDoor::browser_use_with(self : VaultDoor, ws : String, request : String, session : String, resume : Bool, home : String, now : Int64, plain_allowed : (String) -> Bool, stop : Option[host_runtime::CancelToken] = None) -> Result[Option[BrowserUse],String] {
   let db = match sql_db::Db::attach(self.actor.path) { Ok(db) => db; Err(_) => return Err("vault storage unavailable") }
-  let res = self.browser_use_on(db,ws,request,session,resume,home,now,plain_allowed)
+  let res = self.browser_use_on(db,ws,request,session,resume,home,now,plain_allowed,stop=stop)
   db.close()
   res
 }
 
-fn VaultDoor::browser_use_on(self : VaultDoor, db : sql_db::Db, ws : String, request : String, session : String, resume : Bool, home : String, now : Int64, plain_allowed : (String) -> Bool) -> Result[Option[BrowserUse],String] {
+fn VaultDoor::browser_use_on(self : VaultDoor, db : sql_db::Db, ws : String, request : String, session : String, resume : Bool, home : String, now : Int64, plain_allowed : (String) -> Bool, stop : Option[host_runtime::CancelToken] = None) -> Result[Option[BrowserUse],String] {
   let found = if resume && ws != "" {
     // Resuming a kept browser context that already recorded its historical grant workspace `ws`:
     // match that exact `r.ws = ws` even if the session's current workspace later changed, while
@@ -71,7 +72,7 @@ fn VaultDoor::browser_use_on(self : VaultDoor, db : sql_db::Db, ws : String, req
   let session_ws = row_text(row,"session_ws")
   let caller = Caller::{token:row_text(row,"token"),workspace:if session_ws != "" { session_ws } else { workspace }}
   let grant = if field(decision,"vault") == "plain" {
-    claim_plain(db,caller,home,request,"browser",now,fn() -> Bool { plain_allowed(workspace) },browser_resume=resume,grant_ws=workspace)
+    self.actor.claim_plain_checked(db,caller,home,request,"browser",now,fn() -> Bool { plain_allowed(workspace) },browser_resume=resume,grant_ws=workspace,stop=stop)
   } else if resume {
     match self.actor.claim_locked(caller,home,request,"browser",now,browser_resume=true) {
       Ok(grant) => Ok(grant)

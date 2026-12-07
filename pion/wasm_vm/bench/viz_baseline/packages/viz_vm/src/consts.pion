@@ -1,0 +1,61 @@
+import "mbt_compat"
+
+///| Constants `viz_wasm_vm.pion` reads, copied from `pion/app/packages/sfbase/src/00_init_order.pion`.
+pub let viz_wasm_default_gas : Int = 1_000_000
+
+pub let viz_wasm_max_pages : Int = 64
+
+let viz_wasm_page_size : Int = 65536
+
+let viz_wasm_max_call_depth : Int = 256
+
+let HOST_SET_TREE : Int = 1
+
+let HOST_SET_STATE : Int = 2
+
+let HOST_STATE_GET_I32 : Int = 3
+
+let HOST_STATE_SET_I32 : Int = 4
+
+let HOST_STATE_GET_F64 : Int = 5
+
+let HOST_STATE_SET_F64 : Int = 6
+
+let HOST_STATE_GET_STR : Int = 7
+
+let HOST_STATE_SET_STR : Int = 8
+
+let HOST_FOLLOW_UP : Int = 9
+
+let HOST_INPUT_LEN : Int = 10
+
+let HOST_INPUT_COPY : Int = 11
+
+let HOST_NOOP : Int = 12
+
+///| Host-state helpers `viz_wasm_vm.pion` calls, copied from sfbase
+///| (`viz_mbui_node.pion`, `viz_chart_node.pion`); unused by the benchmark plugin.
+fn viz_parse_num(s : String, fallback : Double) -> Double {
+  match (match mbt_compat::mbt_json_parse(s.trim()) { Ok(__mbt_ok_20) => Some(__mbt_ok_20), Err(_) => None }) {
+    Some(mbt_compat::MbtJson::Number(n, _)) => n
+    _ => fallback
+  }
+}
+
+fn viz_fmt_num(v : Double, unit : String) -> String {
+  let abs_v = v.abs()
+  let num_str = if (v - mbt_compat::double_round(v)).abs() < 0.005 {
+    mbt_compat::double_round(v).to_int().to_string()
+  } else if abs_v >= 100.0 {
+    mbt_compat::double_to_string((mbt_compat::double_round((v * 10.0)) / 10.0))
+  } else {
+    mbt_compat::double_to_string((mbt_compat::double_round((v * 100.0)) / 100.0))
+  }
+  if unit == "" {
+    num_str
+  } else if unit == "%" || unit == "ms" || unit == "s" || unit == "x" || unit == "B" || unit == "KB" || unit == "MB" || unit == "GB" {
+    num_str + unit
+  } else {
+    num_str + " " + unit
+  }
+}

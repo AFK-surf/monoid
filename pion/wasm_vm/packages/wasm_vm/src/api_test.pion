@@ -1,0 +1,135 @@
+///| Host API behaviour: import allow-list, fuel accounting, traps and re-entry,
+///| memory caps, `release_memory` / `reset`, and fuel-free compilation.
+
+fn bench_module(cfg : WasmConfig) -> WasmModule {
+  match compile(load_fixture("bench/bench.wasm"), cfg) {
+    Ok(m) => m
+    Err(e) => panic(e)
+  }
+}
+
+fn must_inst(m : WasmModule, cfg : WasmConfig) -> WasmInstance {
+  match instantiate(m, HostLinker::new(), cfg) {
+    Ok(i) => i
+    Err(e) => panic(e)
+  }
+}
+
+fn call1(i : WasmInstance, name : String, args : Array[Int64]) -> Int64 {
+  match i.call(name, args) {
+    Ok(r) => r[0]
+    Err(e) => panic(e.to_string())
+  }
+}
+
+test "api: imports outside the allow-list refuse instantiation" {
+  let cfg = WasmConfig::default()
+  let m = match compile(load_fixture("tests/e2e/plugin.wasm"), cfg) {
+    Ok(m) => m
+    Err(e) => panic(e)
+  }
+  match instantiate(m, HostLinker::new(), cfg) {
+    Ok(_) => panic("instantiated without its imports")
+    Err(e) => if !e.contains("unknown import") { panic(e) }
+  }
+  // Right name, wrong type: refused too.
+  let l = HostLinker::new()
+  l.define_func("host", "log", [T_I32], [], fn(_i : WasmInstance, _a : Array[Int64]) -> Result[Array[Int64], WasmTrap] { Ok([]) })
+  match instantiate(m, l, cfg) {
+    Ok(_) => panic("instantiated with a mistyped import")
+    Err(e) => if !e.contains("incompatible import type") { panic(e) }
+  }
+}
+
+test "api: fuel is charged, exhausts, and can be refilled" {
+  let cfg = WasmConfig::default()
+  let i = must_inst(bench_module(cfg), cfg)
+  i.set_fuel(1000000000L)
+  if call1(i, "bench_fib", [20L]) != 6765L {
+    panic("fib(20)")
+  }
+  let used = 1000000000L - i.fuel_remaining()
+  if used < 10000L {
+    panic("fib(20) charged only \{used} fuel")
+  }
+  i.set_fuel(1000L)
+  match i.call("bench_fib", [25L]) {
+    Ok(_) => panic("ran fib(25) on 1000 fuel")
+    Err(e) => if e.code != TRAP_OUT_OF_FUEL { panic(e.to_string()) }
+  }
+  if i.last_trap() != TRAP_OUT_OF_FUEL {
+    panic("last_trap")
+  }
+  i.set_fuel(1000000000L)
+  if call1(i, "bench_fib", [20L]) != 6765L {
+    panic("fib after refuel")
+  }
+}
+
+test "api: fuel-free compilation runs the same results" {
+  let cfg = WasmConfig::{ ..WasmConfig::default(), fuel: false }
+  let i = must_inst(bench_module(cfg), cfg)
+  if call1(i, "bench_fib", [20L]) != 6765L || call1(i, "bench_sieve", [1000L]) != 168L {
+    panic("fuel-free results")
+  }
+}
+
+test "api: release_memory then reset gives a fresh, working instance" {
+  let cfg = WasmConfig::default()
+  let i = must_inst(bench_module(cfg), cfg)
+  let p = call1(i, "pion_plugin_alloc", [64L])
+  if p == 0L || i.memory_size() == 0L {
+    panic("alloc")
+  }
+  match i.write_mem(p, "hello".to_bytes()) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  match i.release_memory() {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  match i.call("ping", []) {
+    Ok(_) => panic("called a released instance")
+    Err(_) => ()
+  }
+  match i.reset() {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  if call1(i, "ping", []) != 42L {
+    panic("ping after reset")
+  }
+  // Fresh memory: what was written before is gone.
+  match i.read_mem(p, 5) {
+    Ok(b) => if b.to_string() == "hello" { panic("memory survived reset") }
+    Err(e) => panic(e)
+  }
+}
+
+test "api: memory cap turns growth into a trap, never a host crash" {
+  let cfg = WasmConfig::{ ..WasmConfig::default(), max_pages: 24L }
+  let i = must_inst(bench_module(cfg), cfg)
+  // 8 MiB cannot fit in 24 pages: the plugin allocator traps (memory.grow = -1).
+  match i.call("pion_plugin_alloc", [8388608L]) {
+    Ok(r) => panic("allocated 8 MiB under a 1.5 MiB cap: \{r[0]}")
+    Err(_) => ()
+  }
+  // The instance stays usable for small requests.
+  if call1(i, "ping", []) != 42L {
+    panic("ping after OOM trap")
+  }
+}
+
+test "api: guest pointers out of linear memory are refused" {
+  let cfg = WasmConfig::default()
+  let i = must_inst(bench_module(cfg), cfg)
+  match i.read_mem(i.memory_size() - 2L, 4) {
+    Ok(_) => panic("read past the end")
+    Err(_) => ()
+  }
+  match i.write_mem(0xffffffffL, "x".to_bytes()) {
+    Ok(_) => panic("wrote past the end")
+    Err(_) => ()
+  }
+}

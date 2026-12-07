@@ -121,6 +121,7 @@ test "parity(sessions-handover): double handover within one turn preserves turn 
     tiers: TierWaits::new(),
     told: None,
     connect_bots: Map::new(),
+    projects_told: Map::new(),
     site_instructions: "",
     rooms: RoomUses::new(),
     inbox_changed: false,

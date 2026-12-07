@@ -153,7 +153,7 @@ fn side_band_at(a : SideAt, held : Bool) -> BandAt {
 ///|
 /// Effective neutral surface tone of the translucent peeking liquid-glass drawer (`liquid_drawer_glass` 80% tint over
 /// `p.bg`, matching dark glass surface lift). Used for grouped sticky headings, their narrow clip-to-edge cap, and
-/// avatar separator rings while the drawer is glass so none of them paint opaque warm-beige `p.bg` (`#F5F3EF`).
+/// avatar separator rings while the drawer is glass so none of them paint opaque warm-paper `p.bg` (`#F6F4F0`).
 fn drawer_glass_ground() -> Int64 {
   let tint = if sf::theme().dark { 0x2A2A2CFFL } else { 0xFDFCFDFFL }
   ui::blend(sf::theme().p.bg, tint, 0.80)

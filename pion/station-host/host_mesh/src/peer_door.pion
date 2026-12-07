@@ -172,6 +172,18 @@ fn read_line(w : World, r : host_runtime::Reactor[Int], fd : Int) -> String {
   sb.to_string()
 }
 
+fn gateway_error_reply(said : String) -> String {
+  let status = if said.starts_with("timeout ") { "504 Gateway Timeout" } else { "502 Bad Gateway" }
+  let why = if said.starts_with("timeout ") {
+    said.slice(8, said.length())
+  } else if said.starts_with("no ") {
+    said.slice(3, said.length())
+  } else {
+    "the other station could not be reached"
+  }
+  plain(status, why)
+}
+
 // One request through the gateway: its answer's head with a redirect to the service kept under its /peer path
 // (a request with a body or an upgrade is carried as it is from the start: its answer may come before its end).
 fn relay(w : World, fd : Int, initial : Bytes, token : host_runtime::CancelToken, port : Int, line : String, request : String, bodiless : Bool, under : String, target_port : Int) -> Unit {
@@ -183,8 +195,7 @@ fn relay(w : World, fd : Int, initial : Bytes, token : host_runtime::CancelToken
   let _ = write_all(w, gw, line)
   let said = read_line(w, r, gw)
   if said != "ok" {
-    let why = if said.starts_with("no ") { said.slice(3, said.length()) } else { "the other station could not be reached" }
-    let _ = write_all(w, fd, plain("502 Bad Gateway", why))
+    let _ = write_all(w, fd, gateway_error_reply(said))
     r.close(w)
     tcp_close(w, gw)
     return
@@ -257,9 +268,10 @@ enum GateCall { GateListen; GateAccept; GateRead(GateConn) }
 struct Gate {
   mut listener : Int64
   calls : Map[Int64, GateCall]
+  mut shell_tap : Option[(String, String, Option[Bytes]) -> Unit]
 }
 
-fn Gate::new() -> Gate { Gate::{ listener: -1L, calls: Map::new() } }
+fn Gate::new() -> Gate { Gate::{ listener: -1L, calls: Map::new(), shell_tap: None } }
 
 fn Plane::gate_issue(self : Plane, call : GateCall, op : String, fields : Array[(String, base_codec::Json)], bytes : Option[Bytes]) -> Unit {
   let id = self.issue(mesh_door::ShellEnvelope::{ op: op, args: base_codec::json_obj(fields), bytes: bytes })
@@ -312,7 +324,7 @@ fn Plane::gate_completed(self : Plane, d : host_shim::ShellDone, now : Int64, se
       let id = station_common::json_str_field(row, "id").unwrap_or("")
       if id == "" || id == self.client.key.id { refuse("no other station of this workspace is called " + named); return true }
       let ws = match shared_workspace(self.client.store, None, id, secs) { Some(w) => w; None => { refuse("that station is not another station of this workspace"); return true } }
-      self.tunnel(ws, id, port, 0, c.tcp, None, now, secs, greet=true)
+      self.tunnel(ws, id, port, 0, c.tcp, None, now, secs, greet=true, name=named)
     }
   }
   true

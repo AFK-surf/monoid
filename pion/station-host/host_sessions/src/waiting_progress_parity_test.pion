@@ -1,0 +1,108 @@
+// Top-level production parity tests for `station/test/waiting-progress.test.ts`:
+// Exercises `post.pion::post_state_at` -> `waiting_timers.pion::arm_mid_turn_wait` /
+// `slide_mid_turn_wait` / `cancel_mid_turn_wait` / `poll_mid_turn_waits` on real SQLite.
+
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_store"
+
+test "parity(waiting-progress): mid-turn waiting timer steers open turn after chat_state(waiting), slides on tool calls, and cancels on all_done" {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db).is_ok(), "init_schema")
+  let key = "chat:wp-1"
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,ws) VALUES(?1,'ember',?1,'claude','cc','/w','tok',1,1,1,'ws1')", [base_codec::json_str(key)]).is_ok(), "session")
+  debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','C1','100.1',?1,1)", [base_codec::json_str(key)]).is_ok(), "thread")
+  debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,?1,'ember',1)", [base_codec::json_str(key)]).is_ok(), "ts")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('turn-wp',?1,1,'input',1000)", [base_codec::json_str(key)]).is_ok(), "turn")
+
+  let owner = wt_test_owner("/tmp/wp-test-" + clock_monotonic_us().to_string())
+  let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
+  let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
+  owner.active.set(key, Running::{
+    progress_post: false, pending: None, tried: [], profile: "cc", prompt: "", steerable: true,
+    input: steer, unread: false, held: Map::new(), next_held: 0,
+    stop: host_runtime::CancelToken::new(), turn: "turn-wp", thread_id: 1L, trigger_ts: "",
+  })
+
+  // 1. Call top-level `post_state_at` with wall-clock now_ms=1700000000000 and monotonic now_mono_ms=10000ms.
+  let wait_args = base_codec::json_obj([
+    ("kind", base_codec::json_str("waiting")),
+    ("seconds", base_codec::json_int(60)),
+    ("for", base_codec::json_str("run build")),
+  ])
+  let _ = post_state_at(db, owner, key, wait_args, false, 1700000000000L, now_mono_ms=10000L)
+  // Verify actor wakeup delay includes the monotonic mid-turn wait.
+  debug_assert(waiting_delay_ms(owner, 10000L) == 60000L, "waiting_delay_ms must include mid-turn wait")
+  // At t=69000ms (59s elapsed): NOT steered yet.
+  debug_assert(poll_mid_turn_waits(db, owner, 69000L) == 0, "must not fire before declared 60s wait")
+  debug_assert(!(steer.try_recv() is Ok(Some(_))), "no steer before deadline")
+  // At t=71000ms (61s elapsed): steers waitOver into the open turn and clears turns.declared!
+  debug_assert(poll_mid_turn_waits(db, owner, 71000L) == 1, "must steer once wait elapses")
+  match steer.try_recv() {
+    Ok(Some(msg)) => debug_assert(msg.contains("waiting on work you started (60 seconds)"), "steer mentions 60s: " + msg)
+    _ => panic("expected waitOver steer")
+  }
+  let decl_after = match db.first("SELECT declared FROM turns WHERE id='turn-wp'", []) { Ok(Some(r)) => text_column(r, "declared"); _ => "err" }
+  debug_assert(decl_after == "", "clears declared after steering so agent re-declares, got " + decl_after)
+
+  // 2. Re-declare waiting(30s) at mono=80000ms, then slide at mono=100000ms (active tool call).
+  let wait2 = base_codec::json_obj([
+    ("kind", base_codec::json_str("waiting")),
+    ("seconds", base_codec::json_int(30)),
+    ("for", base_codec::json_str("retry build")),
+  ])
+  let _ = post_state_at(db, owner, key, wait2, false, 1700000080000L, now_mono_ms=80000L)
+  debug_assert(slide_mid_turn_wait(owner, key, 100000L), "slide_mid_turn_wait returns true")
+  // Original 110000ms deadline no longer fires because tool call slid deadline to 130000ms.
+  debug_assert(poll_mid_turn_waits(db, owner, 115000L) == 0, "slid timer does not fire at original deadline")
+  debug_assert(poll_mid_turn_waits(db, owner, 131000L) == 1, "slid timer fires at 130s")
+  match steer.try_recv() {
+    Ok(Some(msg)) => debug_assert(msg.contains("waiting on work you started (30 seconds)"), "steer mentions 30s")
+    _ => panic("expected second waitOver steer")
+  }
+
+  // 3. Re-declare waiting(30s) then declare all_done -> cancels mid-turn wait cleanly.
+  let _ = post_state_at(db, owner, key, wait2, false, 1700000140000L, now_mono_ms=140000L)
+  let done_args = base_codec::json_obj([
+    ("kind", base_codec::json_str("all_done")),
+    ("done", base_codec::json_str("build passed")),
+  ])
+  let _ = post_state_at(db, owner, key, done_args, false, 1700000145000L, now_mono_ms=145000L)
+  debug_assert(poll_mid_turn_waits(db, owner, 300000L) == 0, "all_done cancels mid-turn wait")
+  debug_assert(!(steer.try_recv() is Ok(Some(_))), "no further steer after all_done")
+
+  // 4. Active watch job regression (`waiting-progress.test.ts:93-97`): watch=true with running watch job
+  // re-arms without steering while the watch job runs, then wakes ONCE after the watch job stops.
+  debug_assert(
+    db.run(
+      "INSERT INTO jobs(id,token,session_key,state,watch,name,command,cwd,started_at,log) VALUES('wj1','wj1',?1,'running',1,'ci-watch','','',10,'')",
+      [base_codec::json_str(key)],
+    ).is_ok(),
+    "seed running watch job",
+  )
+  let watch_wait = base_codec::json_obj([
+    ("kind", base_codec::json_str("waiting")),
+    ("watch", base_codec::json_bool(true)),
+    ("seconds", base_codec::json_int(30)),
+    ("for", base_codec::json_str("watch ci")),
+  ])
+  let _ = post_state_at(db, owner, key, watch_wait, false, 1700000200000L, now_mono_ms=1000L)
+  // Stage A: at 31000ms while watch job is still running -> re-arms to 61000ms, zero steer, declared stays 'waiting'.
+  debug_assert(poll_mid_turn_waits(db, owner, 31000L) == 0, "active watch job must not be woken early by mid-turn wait")
+  debug_assert(!(steer.try_recv() is Ok(Some(_))), "no early steer while watch job is running")
+  let watch_decl = match db.first("SELECT declared FROM turns WHERE id='turn-wp'", []) { Ok(Some(r)) => text_column(r, "declared"); _ => "" }
+  debug_assert(watch_decl == "waiting", "turns.declared must stay 'waiting' while watch job runs, got " + watch_decl)
+  // Stage B: watch job stops -> at re-armed deadline (67000ms), steers ONCE, clears declared, and removes entry.
+  debug_assert(db.run("UPDATE jobs SET state='stopped' WHERE id='wj1'", []).is_ok(), "stop watch job")
+  debug_assert(poll_mid_turn_waits(db, owner, 67000L) == 1, "must wake once after watch job stops")
+  match steer.try_recv() {
+    Ok(Some(msg)) => debug_assert(msg.contains("waiting on work you started (30 seconds)"), "watch-ended steer mentions 30s: " + msg)
+    _ => panic("expected single steer after watch job stopped")
+  }
+  let decl_after_watch = match db.first("SELECT declared FROM turns WHERE id='turn-wp'", []) { Ok(Some(r)) => text_column(r, "declared"); _ => "err" }
+  debug_assert(decl_after_watch == "", "declared must be cleared after watch-ended steer, got " + decl_after_watch)
+  debug_assert(poll_mid_turn_waits(db, owner, 120000L) == 0, "no second steer after entry removed")
+
+  db.close()
+}

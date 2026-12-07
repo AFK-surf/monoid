@@ -583,10 +583,17 @@ jobs:
             (
               set -o pipefail
               rebox_db="$RUNNER_TEMP/vault-rebox-contract.db"
+              f6_dir="$RUNNER_TEMP/vault-feature6-contract"
               rm -f "$rebox_db" "$rebox_db-wal" "$rebox_db-shm"
+              rm -rf "$f6_dir"
               bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_vault/tests -- "$rebox_db" rebox 2>&1 | sed -u 's/^/[vault] /'
               rc_vr=$?
+              if [ "$rc_vr" -eq 0 ]; then
+                bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_vault/tests -- "$f6_dir" feature6 2>&1 | sed -u 's/^/[vault-f6] /'
+                rc_vr=$?
+              fi
               rm -f "$rebox_db" "$rebox_db-wal" "$rebox_db-shm"
+              rm -rf "$f6_dir"
               exit "$rc_vr"
             ) & p_vr=$!
             rc=0

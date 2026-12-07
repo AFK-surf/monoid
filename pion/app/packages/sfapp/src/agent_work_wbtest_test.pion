@@ -448,14 +448,13 @@ fn aw_plain(f : String) -> String {
 
 ///|
 /// What the audit finds now that it did not before (`before`, the window's as it was before the panel opened), at
-/// `at`: none but the old panel's own, which this left as they were, all three while its checklist shows (`open`), none
-/// once it is gone. Those, as the old panel (base, m2-11) said them:
-///   words "✓" 13/400 at 26,696 16×18 (in an old view made at ui/src/view/view.mbt:10268) by "✓": #2f8f5b on #f7f7f7 3.78:1, under 4.5
-///   words "✓" 12/400 at 854,372 16×18 (…) by "✓": #2f8f5b on #ffffff 4.04:1, under 4.5 (a wide window's)
-///   words "›" 13/400 at 26,736 16×18 (…) by "›": #cc5a34 on #f7f7f7 3.87:1, under 4.5
-/// (its checklist's marks of what is done and what is under way, the green and the accent on its ground: their colours
-/// are the theme's, not this panel's to change). The old one's other, at the words set to 1.3, a task's kind cut short
-/// (「子代理」: its words cut to 1 characters), is not left: its chip is whole.
+/// `at`: Proposal A light green (#237d4d) and light accent (#c44418) clear >= 4.5:1 on iOS (#f7f7f7) and wide desktop
+/// (#ffffff), leaving 0 faults there; only narrow frosted sheets (#efeeed) retain the 3 theme-colour marks
+/// while the checklist shows (`open`), and 0 once it is gone:
+///   words "✓" 13/400: #237d4d on #efeeed 4.39:1, under 4.5
+///   words "›" 13/400: #c44418 on #efeeed 4.31:1, under 4.5
+/// (their colours are the theme's, not this panel's to change). The old one's other, at the words set to 1.3, a
+/// task's kind cut short (「子代理」: its words cut to 1 characters), is not left: its chip is whole.
 fn aw_audited(t : ui::Tester, before : Array[String], at : String, open? : Bool) -> Unit {
   let open = match open { Some(v) => v, None => true }
 
@@ -463,10 +462,16 @@ fn aw_audited(t : ui::Tester, before : Array[String], at : String, open? : Bool)
   let added = collections::arr_filter(t.audit(), fn(f) { !was.contains(aw_plain(f)) })
   let old_own = fn(f : String) {
     f.contains("under 4.5") &&
-    ((f.starts_with("words \"✓\"") && f.contains("#2f8f5b on")) || (f.starts_with("words \"›\"") && f.contains("#cc5a34 on")))
+    f.contains("on #efeeed") &&
+    ((f.starts_with("words \"✓\"") && f.contains("#237d4d on")) || (f.starts_with("words \"›\"") && f.contains("#c44418 on")))
   }
-  if !(collections::arr_filter(added, fn(f) { !old_own(f) }) == []) { panic("assert_eq failed at agent_work_wbtest.mbt:455: " + at) }
-  if !(collections::arr_filter(added, old_own).length() == (if open { 3 } else { 0 })) { panic("assert_eq failed at agent_work_wbtest.mbt:456: \{at}: \{repr_array(collections::arr_map(added, fn(x) { utf16::debug_quote(x) }))}") }
+  if !(collections::arr_filter(added, fn(f) { !old_own(f) }) == []) {
+    panic("assert_eq failed at agent_work_wbtest.mbt:455: \{at}: \{repr_array(collections::arr_map(added, fn(x) { utf16::debug_quote(x) }))}")
+  }
+  let want = if open && at.contains("wide false") { 3 } else { 0 }
+  if !(collections::arr_filter(added, old_own).length() == want) {
+    panic("assert_eq failed at agent_work_wbtest.mbt:456: \{at}: \{repr_array(collections::arr_map(added, fn(x) { utf16::debug_quote(x) }))}")
+  }
 }
 
 ///|
