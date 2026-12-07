@@ -49,6 +49,7 @@
 #include "listen_api.h"
 #include "electron_sealed.h"
 #include "apple_collate.h"
+#include "engine/fatal.h"
 #include "engine/ready_queue.h"
 
 namespace jsi = facebook::jsi;
@@ -207,7 +208,7 @@ struct Core {
   std::condition_variable wake;
   ReadyQueue<Task> queue;
   bool stopping = false;
-  bool dead = false;
+  std::atomic<bool> dead{false};  // set from any thread (fatalNoThrow)
   std::atomic<mb_core_message_fn> on_message{nullptr};  // set after ctx: a core started for a push is taken while it runs
   bool alone = false;  // started for a push (mb_core_start_alone), no app's yet; under alone_mutex
   void *ctx = nullptr;
@@ -229,13 +230,35 @@ void say(const char *json, size_t len, const uint8_t *bytes, size_t blen) {
   if (mb_core_message_fn on_message = C.on_message.load(std::memory_order_acquire)) on_message(json, len, bytes, blen, C.ctx);
 }
 
-void fatal(const std::string &reason) {
-  if (C.dead) return;
-  C.dead = true;
-  fprintf(stderr, "[core] fatal: %s\n", reason.c_str());
-  std::string json = "{\"fatal\":" + quote(reason.empty() ? "the core failed" : reason) + "}";
-  say(json.data(), json.size(), nullptr, 0);
+/// `{"fatal": …}` (cut to 256 bytes) with nothing allocated, straight to the app (a fatal is no push's or microphone's
+/// answer).
+void say_fatal_fixed(const char *reason) noexcept {
+  if (!reason || !*reason) reason = "the core failed";
+  char buf[256];
+  size_t n = sf_fatal_json(buf, sizeof buf, reason);
+  fprintf(stderr, "[core] fatal: %s\n", reason);
+  if (mb_core_message_fn on_message = C.on_message.load(std::memory_order_acquire)) on_message(buf, n, nullptr, 0, C.ctx);
 }
+
+/// The core ended (any thread, under any shortage): said from a fixed buffer, once (as engine.cpp's fatalNoThrow).
+void fatalNoThrow(const char *reason) noexcept {
+  if (C.dead.exchange(true)) return;
+  say_fatal_fixed(reason);
+}
+
+/// The core ended with `reason`, said in full; where that cannot be allocated, as fatalNoThrow says it.
+void fatal(const char *reason) noexcept {
+  if (C.dead.exchange(true)) return;
+  if (!reason || !*reason) reason = "the core failed";
+  bool said = sf_guard([&] {
+    fprintf(stderr, "[core] fatal: %s\n", reason);
+    std::string json = "{\"fatal\":" + quote(reason) + "}";
+    say(json.data(), json.size(), nullptr, 0);
+  }, [](const char *) {});
+  if (!said) say_fatal_fixed(reason);
+}
+
+void fatal(const std::string &reason) noexcept { fatal(reason.c_str()); }
 
 /// A task for the core's thread, in order with the others; from any thread. Dropped once the core is stopping.
 void post(Task task) {
@@ -284,12 +307,17 @@ void completed(uint64_t id, std::string json, std::string error, std::string byt
   });
 }
 
-void on_complete(void *ctx, uint64_t id, const uint8_t *json, size_t jl, const uint8_t *error, size_t el, const uint8_t *bytes, size_t bl, uint8_t has) {
+/// (on the shell's threads, from Rust: nothing thrown may leave it; an answer that cannot be kept ends the core)
+void on_complete(void *ctx, uint64_t id, const uint8_t *json, size_t jl, const uint8_t *error, size_t el, const uint8_t *bytes, size_t bl, uint8_t has) noexcept {
   auto *gate = static_cast<Gate *>(ctx);
-  std::lock_guard<std::mutex> lock(gate->mutex);
-  if (!gate->open) return;
-  completed(id, std::string(reinterpret_cast<const char *>(json), jl), std::string(reinterpret_cast<const char *>(error), el),
-            has ? std::string(reinterpret_cast<const char *>(bytes), bl) : std::string(), has != 0);
+  sf_guard([&] {
+    std::lock_guard<std::mutex> lock(gate->mutex);
+    if (!gate->open) return;
+    sf_guard([&] {
+      completed(id, std::string(reinterpret_cast<const char *>(json), jl), std::string(reinterpret_cast<const char *>(error), el),
+                has ? std::string(reinterpret_cast<const char *>(bytes), bl) : std::string(), has != 0);
+    }, [](const char *what) { fatalNoThrow(what); });
+  }, [](const char *) {});
 }
 
 /// What the shell says to the app itself (a remote screen's picture and sound: client/shell `istream.tap`), from its
@@ -1144,16 +1172,17 @@ static void run(void) {
     if (C.shell && !script) fatal(std::string("no core script (MB_CORE_BUNDLE, or core.hbc in the app): ") + (path ? path.UTF8String : "-"));
     if (!C.dead) {
       auto config = ::hermes::vm::RuntimeConfig::Builder().withMicrotaskQueue(true).withEnableBlockScoping(true).withIntl(true).build();
-      rt = facebook::hermes::makeHermesRuntime(config);
-      // (on macOS always registered so MemoryWatch can sample on demand with zero idle overhead;
-      // on iOS only when MBUI_PROBE_JS is set)
-#if !TARGET_OS_IPHONE
-      rt->registerForProfiling();
-#else
-      if (probe_js_seconds() > 0) rt->registerForProfiling();
-#endif
       double t1 = clock_ms(CLOCK_MONOTONIC), t2 = t1;
       try {
+        rt = facebook::hermes::makeHermesRuntime(config);
+        // (on macOS always registered so MemoryWatch can sample on demand with zero idle overhead;
+        // on iOS only when MBUI_PROBE_JS is set)
+#if !TARGET_OS_IPHONE
+        rt->registerForProfiling();
+#else
+        if (probe_js_seconds() > 0) rt->registerForProfiling();
+#endif
+        t1 = clock_ms(CLOCK_MONOTONIC);
         install(*rt);
         rt->evaluateJavaScript(std::make_shared<Bytes>(std_of(script)), path.lastPathComponent.UTF8String ?: "core.hbc");
         t2 = clock_ms(CLOCK_MONOTONIC);
@@ -1166,8 +1195,12 @@ static void run(void) {
                           jsi::String::createFromAscii(*rt, boot));
         C.client = sf.getPropertyAsFunction(*rt, "connect").callWithThis(*rt, sf).asNumber();
         rt->drainMicrotasks();
+      } catch (const std::bad_alloc &e) {
+        fatalNoThrow(e.what());
       } catch (const std::exception &e) {
         fatal(std::string("the core did not start: ") + e.what());
+      } catch (...) {
+        fatalNoThrow("the core did not start: unknown exception");
       }
       fprintf(stderr, "[core] Hermes: shell %.1f ms, script %.1f ms (%lu bytes), start %.1f ms\n", t1 - t0, t2 - t1, (unsigned long)script.length,
               clock_ms(CLOCK_MONOTONIC) - t2);
@@ -1201,8 +1234,12 @@ static void run(void) {
         if (task) task(*rt);
         else rt->global().getPropertyAsFunction(*rt, "__stillfail_timer").call(*rt, jsi::Value(double(timer)));
         rt->drainMicrotasks();
+      } catch (const std::bad_alloc &e) {
+        fatalNoThrow(e.what());
       } catch (const std::exception &e) {
         fatal(e.what());
+      } catch (...) {
+        fatalNoThrow("unknown exception");
       }
     }
     if (perf) perf_tally(perf_task, clock_ms(CLOCK_MONOTONIC) - perf_t0);
@@ -1598,7 +1635,7 @@ static std::mutex alone_mutex;
 static void core_stop_now(void);
 static void core_start_now(const char *data_dir, const char *cloud_origin, int beta, mb_core_message_fn on_message, void *ctx);
 
-void mb_core_start(const char *data_dir, const char *cloud_origin, int beta, mb_core_message_fn on_message, void *ctx) {
+static void core_start(const char *data_dir, const char *cloud_origin, int beta, mb_core_message_fn on_message, void *ctx) {
   std::lock_guard<std::mutex> alone_lock(alone_mutex);
   if (C.running && C.alone && on_message) {
     // One started for a push: the app's from now on, unless it failed (it says so to no one), when one starts anew.
@@ -1646,15 +1683,33 @@ static void core_start_now(const char *data_dir, const char *cloud_origin, int b
   pthread_create(&C.thread, &attr, [](void *) -> void * {
     pthread_setname_np("still.fail core");
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
-    run();
+    // (an exception out of a thread's function is std::terminate: what the loop let out ends the core, said)
+    sf_guard([] { run(); }, [](const char *what) { fatalNoThrow(what); });
     return nullptr;
   }, nullptr);
   pthread_attr_destroy(&attr);
 }
 
+// The C entries the app calls: no exception leaves them into the app's C (std::terminate there).
+void mb_core_start(const char *data_dir, const char *cloud_origin, int beta, mb_core_message_fn on_message, void *ctx) {
+  sf_guard([&] { core_start(data_dir, cloud_origin, beta, on_message, ctx); }, [on_message, ctx](const char *what) {
+    // (no core to end: the app told it did not start, as a core that failed at once)
+    char buf[256];
+    size_t n = sf_fatal_json(buf, sizeof buf, what);
+    fprintf(stderr, "[core] did not start: %s\n", what);
+    if (on_message) on_message(buf, n, nullptr, 0, ctx);
+  });
+}
+
 static void screen_mic_from_app(const char *json, size_t len);
+static void core_send(const char *json, size_t len, const uint8_t *bytes, size_t blen);
 
 void mb_core_send(const char *json, size_t len, const uint8_t *bytes, size_t blen) {
+  // (a message that cannot be kept ends the core: the app starts another)
+  sf_guard([&] { core_send(json, len, bytes, blen); }, [](const char *what) { fatalNoThrow(what); });
+}
+
+static void core_send(const char *json, size_t len, const uint8_t *bytes, size_t blen) {
   screen_mic_from_app(json, len);
   std::string j(json, len);
   bool has = bytes != nullptr;

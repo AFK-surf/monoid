@@ -224,6 +224,9 @@ jobs:
             # host_tell reports' borrowed UTF-8 slices: Windows' pure logic, and Android's JNI over a made-up JavaVM (the image's JDK jni.h)
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c -o "$RUNNER_TEMP/stillfail_reports_win_test"
             "$RUNNER_TEMP/stillfail_reports_win_test"
+            # the cores' fixed-buffer fatal and the guard on their C entries (client/hermes-host/engine/fatal.h)
+            c++ -std=c++17 -Wall -Wextra -Werror -fsanitize=address,undefined client/hermes-host/engine/tests/fatal.cpp -o "$RUNNER_TEMP/engine_fatal_test"
+            "$RUNNER_TEMP/engine_fatal_test"
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
               pion/app/packages/stillfail_host/native/stillfail_reports_android_test.c -lpthread -o "$RUNNER_TEMP/stillfail_reports_android_test"
             "$RUNNER_TEMP/stillfail_reports_android_test"

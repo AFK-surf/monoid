@@ -736,7 +736,8 @@ exit_test() {
 }
 
 # Inputs and due timers on both native core loops, in Hermes (engine/tests/fairness.*), plus deterministic ordering,
-# cancellation and equal-clock cases on the queue itself. Neither test depends on how long a task takes to run.
+# cancellation and equal-clock cases on the queue itself, and the fatal said with nothing allocated (engine/fatal.h).
+# Neither test depends on how long a task takes to run.
 fairness_test() {
   local target=aarch64-apple-darwin fw
   apple_native $target || return 1
@@ -744,6 +745,8 @@ fairness_test() {
   hermes_script "$ROOT/engine/tests/fairness.js" "$OUT/fairness-test.hbc" || return 1
   clang++ -std=c++20 -O2 "$ROOT/engine/tests/ready_queue.cpp" -o "$OUT/ready-queue-test" || return 1
   "$OUT/ready-queue-test" || return 1
+  clang++ -std=c++20 -O2 "$ROOT/engine/tests/fatal.cpp" -o "$OUT/fatal-test" || return 1
+  "$OUT/fatal-test" || return 1
   clang++ -std=c++20 -O2 -fexceptions -frtti -I"$OUT/hermes/include" -I"$ROOT/engine" \
     "$ROOT/engine/engine.cpp" "$ROOT/engine/tests/fairness.cpp" -F"$fw" -framework hermes -Wl,-rpath,"$fw" \
     -o "$OUT/fairness-engine" || return 1
