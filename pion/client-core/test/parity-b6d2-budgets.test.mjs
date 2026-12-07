@@ -2734,9 +2734,9 @@ test("a working agent's text card stays on the chat row without its whole decisi
     const [open, plain] = [working, needs].map(chat => listItems(list).find(x => x.id === chat.id));
     assert.deepEqual([open.stateText, open.stateAbout, open.tone], ["待处理 · Name the project", undefined, "wait"], "the working agent's text card wins the row summary");
     assert.deepEqual([open.decision, open.card], [undefined, undefined]);
-    // (its agent asks, but its row names nothing to answer (no `need`, as a station gives it): nothing the viewer could
-    // find to clear, so at work, never a mark only the sidebar shows: decisions.ts attention, views.test.ts likewise)
-    assert.deepEqual([plain.stateText, plain.stateAbout, plain.tone], ["需要你处理：Choose a folder", undefined, "busy"]);
+    // (its agent asks, but its row names nothing to answer (no `need`, as a station gives it): not running and nothing
+    // the viewer could find to clear, so neither wait nor busy: decisions.ts attention, views.test.ts likewise)
+    assert.deepEqual([plain.stateText, plain.stateAbout, plain.tone], ["需要你处理：Choose a folder", undefined, undefined]);
     const whole = (await call("core.wire", { msg: { id: 322, subscribe: { topic: "chatRow", station, session: working.session } } })).ok.value;
     assert.equal(whole.decision?.card?.type, "text");
   } finally { sql.close(); }

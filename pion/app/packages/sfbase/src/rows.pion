@@ -727,16 +727,13 @@ pub fn row_lead(item : ChatItem) -> String {
 }
 
 ///|
-/// What a chat's row says of it: the core's `tone` when it says one, else from its state.
+/// What a chat's row says of it: the core's `tone` alone (`decisions.ts attention`).
+/// Never re-derive a mark from `state` or `unread`: the core intentionally omits `tone` for
+/// another member's unread or failure and for an orphan `block` (e.g. an external-connect thread).
 pub fn row_tone(item : ChatItem) -> String {
   match item.tone {
     "alert" | "busy" | "done" | "wait" => item.tone
-    _ =>
-    match item.state {
-      "block" | "failed" => "alert"
-      "run" => "busy"
-      _ => if item.unread { "done" } else { "" }
-    }
+    _ => ""
   }
 }
 

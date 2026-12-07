@@ -744,9 +744,9 @@ test("a_text_card_is_on_its_row_whatever_its_agent_does", async () => {
   assert.deepEqual([k1.stateText, k1.stateAbout, k1.tone], ["待处理 · Stripe 的测试 key 是多少？", undefined, "wait"]);
   assert.deepEqual([(await wholeOf(t, v)).k1.decision.card.type, k1.decision, k1.card], ["text", undefined, undefined]);
   const k2 = of("k2");
-  // (its agent asks, but its row names nothing to answer (no `need`): nothing the viewer could find to clear, so at
-  // work, never a mark only the sidebar shows: decisions.ts attention)
-  assert.deepEqual([k2.stateText, k2.stateAbout, k2.tone], ["需要你处理：要 key", undefined, "busy"]);
+  // (its agent asks, but its row names nothing to answer (no `need`): not running and nothing the viewer could find to
+  // clear, so neither wait nor busy: decisions.ts attention)
+  assert.deepEqual([k2.stateText, k2.stateAbout, k2.tone], ["需要你处理：要 key", undefined, undefined]);
 });
 
 test("what_is_worth_a_look_about_a_session_is_its_account_its_quota_running_out_and_the_disk_filling_up", () => {
