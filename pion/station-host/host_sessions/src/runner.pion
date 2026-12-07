@@ -155,6 +155,10 @@ fn ActiveCredential::renewal(self : ActiveCredential, got : Option[String]) -> O
 // of stdout were taken in, whole lines alone, as each chunk of them is done; `parts` holds what came of a line not
 // whole yet, kept from turn to turn on one process (a line after a turn's result, which none writes, goes with it).
 fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], parts : pieces::Pieces, consumed : (Int64) -> Unit, fail_kind : Array[TurnFailKind] = []) -> Result[Unit,String] {
+  stream_turn_with(Some(w), prompt, input, credential, launched_id, write, read, parts, consumed, fail_kind=fail_kind)
+}
+
+fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], parts : pieces::Pieces, consumed : (Int64) -> Unit, fail_kind : Array[TurnFailKind] = []) -> Result[Unit,String] {
   if prompt != "" {
     write(prompt)?
     if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
@@ -197,7 +201,11 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
           if kind == "control_request" && field(prop(frame,"request"),"subtype") == "oauth_token_refresh" {
             let id = field(frame,"request_id")
             let response = if credential.token.is_some() || !credential.known {
-              credential.renewal(match setup_token(w,input.profile_home) { Ok(value) => value; Err(_) => None })
+              let refreshed = match w {
+                Some(world) => match setup_token(world,input.profile_home) { Ok(value) => value; Err(_) => None }
+                None => None
+              }
+              credential.renewal(refreshed)
             } else { None }
             refused = response.is_none()
             let result = RenewedToken::{access_token:match response { Some(t) => base_codec::json_str(t); None => base_codec::json_null() },reason:if refused { Some("refresh_failed") } else { None }}
@@ -215,7 +223,8 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
           }
           match js_json::parse(raw) {
             Ok(parsed) => {
-              for ev in live.feed(parsed,fn() -> Double { clock_now_ms(w).to_double() }) {
+              let now_fn = fn() -> Double { match w { Some(world) => clock_now_ms(world).to_double(); None => (clock_monotonic_us() / 1000L).to_double() } }
+              for ev in live.feed(parsed, now_fn) {
                 let raw_event = js_json::stringify(ev)
                 let event = match credential.token { Some(t) if t!="" => raw_event.replace(t,"[redacted]"); _ => raw_event }
                 let key_json = base_codec::json_stringify(base_codec::json_str(input.key))

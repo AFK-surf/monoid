@@ -392,13 +392,19 @@
         {
           "file": "pion/station/packages/parse_pi/src/pi_test.pion",
           "test": "parse_pi: a crash's output read again: the turn running and its steps"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/runtime_drivers_live_parity_test.pion",
+          "test": "parity(pi): live subprocess pi_exchange handles open, streaming turn, steer, extension_ui_request cancel, and error redaction"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/pi.test.ts:91-351 (PiDriver subprocess launch and account-pool integration)"
+      "bugs_fixed": [
+        "host_sessions/src/pi.pion & agent_io.pion: extracted private pi_exchange(AgentIo) with prompt validation before spawn and non-starving stderr/stdout child_io polling."
       ],
-      "notes": "parse_pi/src/pi_test.pion covers all 10 Pi wire/framing/error/retry/compaction/handover/crash-recovery cases; driver spawn integration remains partial."
+      "missing_assertions": [
+        "station/test/pi.test.ts:91-150,187-269: spawned argv/env verification, per-delta live assertions, abort, inbox steer delivery, resume, and handover"
+      ],
+      "notes": "parse_pi/src/pi_test.pion 10-case wire suite, pi_prepare_launch, and live subprocess pi_exchange (get_state, RuntimeId, extension_ui_request auto-cancel, streaming turn, secret-redacted stderr disconnect) covered; full launch argv/env, steer, abort, resume, and handover remains partial."
     },
     {
       "ts_file": "station/test/pion-cmft-sqlite.test.ts",
