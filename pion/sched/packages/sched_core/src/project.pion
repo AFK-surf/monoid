@@ -235,6 +235,26 @@ pub fn project_target(row : form::Json) -> form::Json {
   form::Json::Obj(fields)
 }
 
+///| Strings in bytewise order, each once.
+fn sorted_once(xs : Array[String]) -> Array[String] {
+  let sorted : Array[String] = []
+  let mut i = 0
+  while i < xs.length() {
+    sorted.push(xs[i])
+    i = i + 1
+  }
+  stable_sort(sorted, fn(a : String, b : String) -> Int { str_cmp(a, b) })
+  let out : Array[String] = []
+  let mut j = 0
+  while j < sorted.length() {
+    if j == 0 || sorted[j] != sorted[j - 1] {
+      out.push(sorted[j])
+    }
+    j = j + 1
+  }
+  out
+}
+
 ///| One `accountSummary` bucket of a station as an account of that station alone.
 pub fn project_summary_account(station : String, index : Int, b : form::Json) -> form::Json {
   let id = "summary:" + station + ":" + index.to_string()
@@ -255,6 +275,11 @@ pub fn project_summary_account(station : String, index : Int, b : form::Json) ->
   match jget(b, "models") {
     Some(form::Json::Arr(xs)) => fields.push(("models", form::Json::Arr(xs)))
     _ => ()
+  }
+  // (the models a bucket with no `models` list runs none of: in order and once each, left out where it names none)
+  let disabled = sorted_once(jstrs(b, "disabledModels"))
+  if disabled.length() > 0 {
+    fields.push(("disabledModels", str_list_json(disabled)))
   }
   match jget(b, "labels") {
     Some(form::Json::Obj(e)) => fields.push(("labels", form::Json::Obj(e)))

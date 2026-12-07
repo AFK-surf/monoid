@@ -287,12 +287,13 @@ fn Plane::hub_peer_welcome(self : Plane, secs : Int64) -> Unit {
   for ws in self.hub.announced {
     self.serial -= 1L
     let after = self.hub.heads.get(ws).unwrap_or(0L)
-    self.hub_send_text(station_mesh::hub_state_sync("s" + self.serial.to_string(), ws, after, ["ways", "marks", "describe", "scope", "relays"], after == 0L))
+    self.hub_send_text(station_mesh::hub_state_sync("s" + self.serial.to_string(), ws, after, ["ways", "marks", "describe", "scope", "relays", HUB_SCHED_KIND], after == 0L))
     let desc = self.hub_described(ws)
     self.hub.describes.set(ws + "\ndescribe\n" + self.client.key.id, desc)
     self.hub_state_put(ws, "describe", self.client.key.id, desc)
     self.hub_publish_ways(ws)
     self.hub_publish_marks(ws, secs)
+    self.hub_sched_welcome(ws, secs)
     self.hub_notify_dir(ws)
   }
 }
@@ -400,6 +401,9 @@ fn Plane::hub_take_state(self : Plane, ws : String, item : base_codec::Json, now
     let _ = self.handle_peer_ways_rpc(ws, req, now, secs)
   } else if kind == "marks" && key == from {
     self.hub_take_mark(key, value, ws)
+  } else if kind == HUB_SCHED_KIND && key == from {
+    // (a station speaks of the policy it keeps only under its own key: the hub lets no other write it)
+    self.hub_take_sched(ws, from, value, now)
   }
 }
 

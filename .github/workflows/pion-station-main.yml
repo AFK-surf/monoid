@@ -12,6 +12,7 @@ on:
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
       - "pion/rules/packages/**"
+      - "pion/sched/packages/sched_core/**"
       - "pion/base/packages/base_codec/**"
       - "pion/plugin_registry/packages/plugin_registry/**"
       - "pion/plugin_sdk/packages/plugin_proto/**"
@@ -481,13 +482,14 @@ jobs:
       matrix:
         include:
           - shard: faults-0
-            pass: 11
+            pass: 17
             files: >-
               pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts pion/station-host/tests/e2e/xshare-workspaces.test.ts
               pion/station-host/tests/e2e/comma-worker.test.ts pion/station-host/tests/e2e/managed-mcp.test.ts
               pion/station-host/tests/e2e/copies-named-data.test.ts pion/station-host/tests/e2e/cmft-auto-tiers.test.ts
               pion/station-host/tests/e2e/ways-told.test.ts pion/station-host/tests/e2e/hub-streams.test.ts
               pion/station-host/tests/e2e/cmft-dispatch.test.ts pion/station-host/tests/e2e/vault-plain.test.ts
+              pion/station-host/tests/e2e/scheduling-policy-stations.test.ts
           - shard: faults-1
             pass: 16
             files: >-

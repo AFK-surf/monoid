@@ -181,6 +181,7 @@ fn Plane::hub_finish_put(
   let _ = h.puts.remove(id)
   if ok {
     match h.state.get(p.key) { Some(was) if was >= seq => (); _ => h.state.set(p.key, seq) }
+    self.hub_sched_put_done(p.key)
     match p.confirm {
       Some((map_key, signed, field)) => {
         let new_v = match hub_dir_version(signed, field) { Some((_, v)) => v; None => 0L }
@@ -215,6 +216,7 @@ fn Plane::hub_finish_put(
     Some(n) if code == "cas_mismatch" => h.state.set(p.key, n)
     _ => { let _ = h.state.remove(p.key) }
   }
+  self.hub_sched_put_failed(p.key, code)
   if p.ex_id != 0L {
     match h.dir_exchanges.get(p.ex_id) {
       Some(ex) => {

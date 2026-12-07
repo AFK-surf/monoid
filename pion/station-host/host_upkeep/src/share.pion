@@ -622,15 +622,11 @@ fn Sharing::note_host_reachability_seq(self : Sharing, host : String, down : Boo
   if !down {
     self.slots.host_reach_seq = self.slots.host_reach_seq + 1L
     self.slots.host_last_reached.set(host, self.slots.host_reach_seq)
-    let view = self.slots_view.lock()
-    let _ = view.remove("unreachable:" + host)
-    self.slots_view.unlock()
+    self.view_set("unreachable:" + host, None)
     return
   }
   if started_seq < self.slots.host_last_reached.get(host).unwrap_or(0L) { return }
-  let view = self.slots_view.lock()
-  view.set("unreachable:" + host, "1")
-  self.slots_view.unlock()
+  self.view_set("unreachable:" + host, Some("1"))
 }
 
 fn Sharing::auto_told_answered(self : Sharing, peer : String, result : Result[host_mesh::PeerAnswer, String]) -> Unit {
