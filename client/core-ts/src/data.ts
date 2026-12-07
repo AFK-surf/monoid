@@ -610,6 +610,8 @@ export class Data {
   onNote: () => void = () => {};
   /// Told of an account signed out, with its last `/v1/me`, before its database goes.
   onSignedOut: (sub: string, me: unknown) => void = () => {};
+  /// What is held of workspace `ws` of account `sub` went (the workspace gone, or the account left it).
+  onWorkspaceDropped: (sub: string, ws: string) => void = () => {};
   /// A database is within its room again after it was past it with nothing left to let go (`transcriptOverBudget`):
   /// told whether a station is kept in it, so the transcripts left as they were are read again (station/sync.ts).
   onRoomAgain: (kept: (station: string) => boolean) => void = () => {};
@@ -1957,7 +1959,11 @@ export class Data {
 
   /// What is held of a workspace goes (it is gone, or the account left it).
   dropWorkspace(id: string): void {
-    for (const db of this.#dbs.values()) if (db.workspace(id) !== undefined) db.dropWorkspace(id);
+    for (const db of this.#dbs.values()) {
+      if (db.workspace(id) === undefined) continue;
+      db.dropWorkspace(id);
+      this.onWorkspaceDropped(db.sub, id);
+    }
   }
 
   /// Every account's `me`, by account (in signed-in order).
@@ -1973,7 +1979,12 @@ export class Data {
   retain(keep: (station: string) => boolean, workspaces: Set<string> | null): void {
     for (const [sub, db] of this.#dbs) {
       if (db.readOnly) continue;
-      for (const id of db.workspaceIds()) if ((workspaces !== null && !workspaces.has(id)) || (this.#owner(id) !== null && this.#owner(id) !== sub)) db.dropWorkspace(id);
+      for (const id of db.workspaceIds()) {
+        if ((workspaces !== null && !workspaces.has(id)) || (this.#owner(id) !== null && this.#owner(id) !== sub)) {
+          db.dropWorkspace(id);
+          this.onWorkspaceDropped(sub, id);
+        }
+      }
       for (const station of db.stations()) {
         const owner = this.#owner(workspaceOf(station));
         if (!keep(station) || (owner !== null && owner !== sub)) db.forgetStation(station);
