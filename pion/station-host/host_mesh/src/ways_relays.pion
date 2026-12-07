@@ -117,6 +117,110 @@ fn Plane::dial_addr(self : Plane, ws : String, id : String, secs : Int64) -> sta
   station_mesh::station_addr(self.ways_roster(secs), self.effective_ways(secs), id, workspace=Some(ws))
 }
 
+let MAX_PEER_IPS : Int = 8
+
+fn valid_peer_port(port_str : String) -> Bool {
+  let n = port_str.length()
+  if n == 0 || n > 5 || port_str.code_unit_at(0) == 48 { return false }
+  let mut p = 0
+  for i in 0..<n {
+    let c = port_str.code_unit_at(i)
+    if c < 48 || c > 57 { return false }
+    p = p * 10 + (c - 48)
+  }
+  p >= 1 && p <= 65535
+}
+
+fn valid_peer_ipv4(host : String) -> Bool {
+  if host == "0.0.0.0" { return false }
+  let mut parts = 0
+  let mut cur = 0
+  let mut digits = 0
+  let mut lead_zero = false
+  for i in 0..<host.length() {
+    let c = host.code_unit_at(i)
+    if c == 46 {
+      if digits == 0 || (lead_zero && digits > 1) || cur > 255 { return false }
+      parts += 1
+      cur = 0
+      digits = 0
+      lead_zero = false
+    } else if c >= 48 && c <= 57 {
+      if digits == 0 && c == 48 { lead_zero = true }
+      cur = cur * 10 + (c - 48)
+      digits += 1
+      if digits > 3 || cur > 255 { return false }
+    } else {
+      return false
+    }
+  }
+  if digits == 0 || (lead_zero && digits > 1) || cur > 255 { return false }
+  parts == 3
+}
+
+fn valid_peer_ipv6(host : String) -> Bool {
+  if host.length() == 0 || host.contains("%") { return false }
+  match parse_ipv6_groups(host) {
+    None => false
+    Some(g) => {
+      let mut all_zero = true
+      for i in 0..<8 { if g[i] != 0 { all_zero = false } }
+      if all_zero { return false }
+      let v4_unspec = g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0 && g[5] == 65535 && g[6] == 0 && g[7] == 0
+      !v4_unspec
+    }
+  }
+}
+
+/// Strict literal socket-address validator matching `station/src/mesh/relays.ts` `validSocketAddr`.
+fn valid_peer_socket_addr(raw : String) -> Bool {
+  if raw.length() == 0 || raw.length() > 64 { return false }
+  if raw.starts_with("[") {
+    let close = raw.index_of("]:")
+    if close <= 1 { return false }
+    let host = raw.slice(1, close)
+    let port_str = raw.slice(close + 2, raw.length())
+    return valid_peer_ipv6(host) && valid_peer_port(port_str)
+  }
+  let colon = raw.index_of(":")
+  if colon <= 0 { return false }
+  let rest = raw.slice(colon + 1, raw.length())
+  if rest.contains(":") { return false }
+  valid_peer_ipv4(raw.slice(0, colon)) && valid_peer_port(rest)
+}
+
+/// Filter, deduplicate, and cap direct peer socket address hints at `MAX_PEER_IPS` (8).
+fn filter_peer_ips(raw_ips : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for s in raw_ips {
+    if out.length() >= MAX_PEER_IPS { break }
+    if valid_peer_socket_addr(s) && !station_common::str_array_contains(out, s) {
+      out.push(s)
+    }
+  }
+  out
+}
+
+/// Collect validated, deduplicated direct IP hints for `id` (scoped to `ws` when this station is a member of `ws`, else across all shared workspaces, matching `station/src/mesh/relays.ts:78`).
+fn collect_peer_ips(store : station_cloud::CloudStore, ws : Option[String], id : String, secs : Int64) -> Array[String] {
+  let scoped = match ws {
+    Some(w) if store.membership(w, secs.to_double()).is_some() => Some(w)
+    _ => None
+  }
+  let raw : Array[String] = []
+  for m in store.memberships(secs.to_double()) {
+    match scoped { Some(w) if m.workspace != w => continue; _ => () }
+    for p in m.peers {
+      if station_common::json_str_field(p, "id") != Some(id) { continue }
+      match base_codec::json_get(p, "ips") {
+        Some(Arr(values)) => { for v in values { match v { Str(s) => raw.push(s); _ => () } } }
+        _ => ()
+      }
+    }
+  }
+  filter_peer_ips(raw)
+}
+
 fn among(urls : Array[String], url : String) -> Bool {
   let want = station_mesh::same_url(url)
   for u in urls { if station_mesh::same_url(u) == want { return true } }

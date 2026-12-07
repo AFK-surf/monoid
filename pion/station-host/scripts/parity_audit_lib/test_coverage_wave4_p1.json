@@ -234,7 +234,7 @@
     },
     {
       "ts_file": "station/test/person-carry.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_mesh/src/peer_person_sync_test.pion",
@@ -243,17 +243,19 @@
         {
           "file": "pion/station-host/host_mesh/src/lock_parity_test.pion",
           "test": "P1-6: personal chain quota enforces 8 chains per person and person-resets grants +1 room"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/peer_person_sync_test.pion",
+          "test": "parity(person-carry): restart persistence preserves chains and workspaces heard in and catches up across stations"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/person-carry.test.ts:46-375 (full multi-station restart persistence and live-mesh person-chain carry catch-up)"
-      ],
-      "notes": "Core person-lock sync and 8-chain cap are verified in host_mesh; full multi-station restart carry E2E remains partial."
+      "missing_assertions": [],
+      "notes": "Person-lock sync, 8-chain quota, workspace scoping, restart persistence, and two-station catch-up routed through real Plane::request_head are all covered in host_mesh."
     },
     {
       "ts_file": "station/test/person-forks.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_mesh/src/lock_matrix_parity_test.pion",
@@ -262,13 +264,15 @@
         {
           "file": "pion/station-host/host_mesh/src/lock_parity_test.pion",
           "test": "P1-1: moved pin rejects brought log beaten by longer local person-chain fork before any disk write"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/peer_person_sync_test.pion",
+          "test": "parity(person-forks): two stations exchanging diverging personal-lock forks converge to removal branch and persist across restart"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/person-forks.test.ts:51-210 (two-station live exchange of diverging personal-lock forks over mesh)"
-      ],
-      "notes": "Fork choice and longer local person-chain defense verified in host_mesh; multi-station live fork exchange remains partial."
+      "missing_assertions": [],
+      "notes": "Fork choice, longer local person-chain defense, and two-station diverging personal-lock fork convergence + restart persistence routed through real Plane::request_head are all covered in host_mesh."
     },
     {
       "ts_file": "station/test/person-lock.test.ts",
@@ -305,7 +309,7 @@
     },
     {
       "ts_file": "station/test/person-presence-sync.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_mesh/src/peer_person_sync_test.pion",
@@ -314,13 +318,27 @@
         {
           "file": "pion/station-host/host_mesh/src/peer_person_sync_test.pion",
           "test": "a peer that does not answer is asked again after a backoff that doubles"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/peer_person_sync_test.pion",
+          "test": "parity(person-presence-sync): Plane presence open batches person_lock.get on stillfail and suppresses on comma"
+        },
+        {
+          "file": "pion/station-main/packages/station_cloud/src/person_sync_test.pion",
+          "test": "person_sync: wakeup -> person_lock.get, delta & full apply, reconnect catch-up, and lone surrogate WTF-8 preservation"
+        },
+        {
+          "file": "pion/station-main/packages/station_cloud/src/person_sync_test.pion",
+          "test": "person_sync: leaving wsA while staying in unlocked wsB still refreshes kept root; vault ranking uses non_removal_at and deterministic genesis tie-break"
+        },
+        {
+          "file": "pion/station-main/packages/station_cloud/src/person_sync_test.pion",
+          "test": "person_sync: Comma ignores inbound wakeups and replies; multi-ask reconnect packs batched frame"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/person-presence-sync.test.ts:116-914 (Comma provider open catch-up, inbound person_lock wakeup suppression, and leaving workspace A while staying in unlocked workspace B refresh matrix)"
-      ],
-      "notes": "Peer person-lock sync and backoff retry verified in host_mesh; cloud presence wakeup and multi-workspace leave orchestration remain partial."
+      "missing_assertions": [],
+      "notes": "Peer person-lock sync, backoff retry, real Plane::completed WS-open batching on stillfail vs suppression on comma, inbound person_lock wakeup gating, and multi-workspace leave refresh are all covered."
     },
     {
       "ts_file": "station/test/phone-outcome-outbox.test.ts",

@@ -557,15 +557,19 @@
         {
           "file": "pion/station-host/host_mesh/src/mesh_announcements_parity_test.pion",
           "test": "parity(mesh-announcements): >8 underlay address bounding and AnnouncementCache short-circuit under BEGIN IMMEDIATE"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/mesh_announcements_parity_test.pion",
+          "test": "parity(mesh-announcements): late persisted hydration cannot overwrite newer live announcement or repopulate removed scope"
         }
       ],
       "bugs_fixed": [
         "host_mesh/src/{mesh_records,mesh_store,mesh_dir,mesh_dir_sync}.pion: added bounded_descriptor (>8 underlay address ranking keeping <=8 untouched and rejecting Custom), wired AnnouncementCache hydrate and retain_scopes into MeshDir::apply_rosters and cache short-circuit into MeshDir::publish/take_announcements under SQLite BEGIN IMMEDIATE with handover revision detection, and guarded MeshDir::configured applied marking on live scope membership"
       ],
       "missing_assertions": [
-        "lines 217-247: async off-thread hydration racing with a concurrent live announcement or concurrent scope removal while disk read/verify is suspended"
+        "live MeshDir::apply_rosters async suspended disk-read hydration race (station/test/mesh-announcements.test.ts:217,237)"
       ],
-      "notes": "Signed announcement verification, peer & multi-hop transit sync, partial-roster selective sync, cross-language fixture, in-flight meshConfigure vs scope removal, inherited stale-scope reconciliation, old-front one-shot without retry, peer/own backoff schedules (5s..10m INFO vs 1s..60s WARN), hub-only exchange, >8 underlay address bounding, and production MeshDir AnnouncementCache wiring (apply_rosters retain_scopes/hydrate + publish/take short-circuit under SQLite BEGIN IMMEDIATE) verified; async off-thread hydration racing with concurrent live announcements/scope removal remains partial."
+      "notes": "AnnouncementCache disk persistence, hydration race preserving concurrent update over stale disk read, and MeshDir roster announcements are covered; live MeshDir::apply_rosters async suspended disk-read hydration race (:217, :237) remains partial."
     },
     {
       "ts_file": "station/test/mesh-dscp.test.ts",
@@ -582,13 +586,17 @@
         {
           "file": "pion/station-host/host_mesh/src/bind_options_test.pion",
           "test": "parity(mesh-dscp): live ws.open rejects bad DSCP, marks TCP fd with DSCP 43, times out stalled TLS handshake, and cancels cleanly"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/bind_options_test.pion",
+          "test": "parity(mesh-dscp): live ws:// over DSCP=43 marked TCP fd echoes text and binary frames"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "lines 50-101, 119-186, 200-235: live ws:// + wss:// text/binary frame echo, custom-CA TLS verification over marked TCP fd, and mid-dial cancel closing a late-resolving TCP fd"
+        "live custom-CA wss:// handshake over DSCP-marked TCP fd and mid-dial cancellation closing late TCP fd (station/test/mesh-dscp.test.ts)"
       ],
-      "notes": "STILLFAIL_MESH_DSCP parsing, validation (1..63), bind refusal, live ws.open out-of-range DSCP rejection, DSCP=43 TCP fd marking, and stalled TLS handshake timeout covered in bind_options_test.pion; live WS/WSS echo, custom-CA TLS verification, and mid-dial cancel late-fd close remain partial."
+      "notes": "Live ws.open DSCP validation, TCP fd IP_TOS=43 marking, live ws:// text+binary echo over DSCP=43 marked fd, stalled TLS handshake timeout, and cancel are covered; custom-CA wss:// over marked TCP fd and mid-dial late-FD close remain partial."
     },
     {
       "ts_file": "station/test/mesh-enrollment.test.ts",
