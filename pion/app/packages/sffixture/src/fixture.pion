@@ -1560,6 +1560,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     // lock (chat-rig-web: a web page; chat-rig-outside: a device its trusted devices have not approved yet)
     // the workspace's rigs (its stations that only run tasks) as a request's card for one goes by: on an app whose device is on its person's own
     // lock (chat-rig-web: a web page; chat-rig-outside: a device its trusted devices have not approved yet)
+    "workspace" | "plugins" if plugin_mode(f.mode) && fixture_plugin_topic(f.mode, name) is Some(_) => fixture_plugin_topic(f.mode, name)
     "rigs" if f.mode.starts_with("chat-rig") =>
     Some(codec::Json::Object(collections::ordered_map_from_array([("locked", codec::Json::False), ("app", (if (f.mode != "chat-rig-web") { codec::Json::True } else { codec::Json::False })), ("personal", if f.mode == "chat-rig-outside" { codec::Json::String("outside") } else { codec::Json::String("member") }), ("rigs", codec::Json::Array([]))])))
     "passwords" => {
@@ -2600,6 +2601,10 @@ pub fn fixture(mode : String) -> sfbase::Source {
       // a sign-in's card answered from Bitwarden (chat-signin-bitwarden…: chat_fixture.mbt fixture_signin_bitwarden)
       if name == "password.signinFill" && f.mode.starts_with("chat-signin-bitwarden") {
         done(fixture_signin_bitwarden(f.mode, params))
+        return
+      }
+      // chat-plugin's ask read and answered (plugin_fixture.pion)
+      if name.starts_with("plugin.") && fix_plugin_call(f, name, params, done) {
         return
       }
       // a chat of Willow's gone on with on Maple (chat_fixture.mbt fix_handoff_call)

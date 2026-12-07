@@ -19,16 +19,19 @@ import "station_tools"
 //
 // `plugin_install` is the station's own tool beside them, listed and called the same way: an agent asks to install
 // a plugin it built (or to have an installed one approved again) and the workspace's owner answers the card
-// (host_plugins `asks.pion`). The package is read and checked on the pool, never the sessions actor. It is off
-// unless the station is started with `STILLFAIL_PLUGIN_INSTALL_TOOL=1`: until the apps draw its card, an agent
-// offered it would wait on a card nobody can answer. Off, it is neither listed nor
-// called (an unknown tool); on, it is listed only where this is a full station of the chat's workspace.
+// (host_plugins `asks.pion`). The package is read and checked on the pool, never the sessions actor. It is on: the
+// apps draw its card (pion/app settings `plugin_ask_node.pion`). `STILLFAIL_PLUGIN_INSTALL_TOOL=0` (or `false`) turns
+// it off where a station must not offer it: then it is neither listed nor called (an unknown tool); on, it is listed
+// only where this is a full station of the chat's workspace.
 
 let PLUGIN_INSTALL : String = "plugin_install"
 
-/// Whether the environment's word turns `plugin_install` on.
+/// Whether `plugin_install` is on as the environment says it: on unless it says `0` or `false`.
 fn plugin_install_on(said : Option[String]) -> Bool {
-  said == Some("1")
+  match said {
+    Some("0") | Some("false") => false
+    _ => true
+  }
 }
 
 fn plugin_install_enabled(w : World) -> Bool {

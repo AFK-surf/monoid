@@ -47,13 +47,14 @@ fn decision_asks(m : sfbase::Message) -> Asks {
     Option::Some(at2) if (match at2.signin { Some(_) => true, _ => false }) => card_asks(m)
     Option::Some(at3) if (match at3.rig { Some(_) => true, _ => false }) => card_asks(m)
     Option::Some(at4) if (match at4.password { Some(_) => true, _ => false }) => card_asks(m)
+    Option::Some(at6) if (match at6.plugin { Some(_) => true, _ => false }) => card_asks(m)
     Option::Some(at5) if at5.kind == "text" && at5.vault == "" => Asks::Text
     _ => .Options
   }
 }
 
 ///|
-/// Under a post whose card is in place of its words (a vault item's, a phone's, a sign-in's, a rig's, a password's):
+/// Under a post whose card is in place of its words (a vault item's, a phone's, a sign-in's, a rig's, a password's, a plugin ask's):
 /// 忽略 alone while it is asked (`asked`: the core's, gone once answered or let go), else nothing.
 fn card_asks(m : sfbase::Message) -> Asks {
   if m.asked && !decision_settled(m) { .Alone } else { Asks::Nothing }

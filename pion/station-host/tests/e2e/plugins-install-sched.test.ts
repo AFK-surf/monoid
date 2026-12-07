@@ -10,8 +10,11 @@
 // module sent again) and it reaches B; an ask is answered once (410 after), a member decides nothing (403), a reject
 // closes its card and removes what it staged, and B serves the installed module by its hash. Each decision closes the
 // card by the owner's email, comes as the card's edit (`plugin.outcome`) and is told the asking agent; a withdrawal
-// tells no one. The tool is off unless
-// the station is started with STILLFAIL_PLUGIN_INSTALL_TOOL=1 (A is, B is not: there it is neither listed nor called).
+// tells no one. The tool is on by default (A is started with no switch); STILLFAIL_PLUGIN_INSTALL_TOOL=0 turns it off
+// (B: there it is neither listed nor called). Last, the whole loop as an app answers a card: an agent on A asks for
+// the real `kv_counter` build, a device reads the ask, its manifest and its module a piece at a time and checks both
+// hashes, installs it by the ask (`{registry, ask, expectedEpoch}`, the grants the manifest asks for), the card is
+// closed with its outcome queued, the agent is told, and its tools answer through `/mcp` on A and, once synced, on B.
 // Under scripts/native.ts run (mesh runner), as plugins-hub-sync.test.ts.
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
@@ -33,14 +36,24 @@ const repo = (p: string) => new URL(`../../../../${p}`, import.meta.url);
 const wasm = readFileSync(repo("pion/sched/packages/sched_plugin/testdata/sched_vn_affinity.wasm"));
 const manifest = readFileSync(repo("pion/plugin_sdk/examples/sched_vn_affinity/manifest.json"), "utf8");
 
-/// The registry at `epoch` with the plugin, as a device outside safe mode makes it (`plugin_registry::canonical_json`).
-const registryText = (epoch: number) => JSON.stringify({
+const KV_ID = "monoid.example.kv-counter";
+const kvWasm = readFileSync(repo("pion/station-host/host_plugins/testdata/kv_counter.wasm"));
+const kvManifest = readFileSync(repo("pion/plugin_sdk/examples/kv_counter/manifest.json"), "utf8");
+
+/// An entry as a device outside safe mode makes it, granting what `granted` says.
+const entryOf = (id: string, m: string, w: Buffer, tier: string, granted: unknown[], epoch: number) => ({
+  id, version: "0.1.0", enabled: true, manifest_json: m, manifest_sha256: sha(m), wasm_sha256: sha(w), wasm_size: w.length,
+  tier, granted_caps: JSON.stringify(granted), installed_by: "u-owner", installed_epoch: epoch, approval_sig: null,
+});
+const schedEntry = (epoch: number) => entryOf(ID, manifest, wasm, "Tier1PureWorkspace", [{ key: "sched.hooks", params: ["filter", "score"] }], epoch);
+/// What `plugin_registry::full_grants` makes of kv_counter's manifest: its tools, then its store.
+const kvGrants = [...["kv_get", "kv_put", "kv_del", "kv_bump"].map((t) => ({ key: "tool", params: [t] })), { key: "kv", params: ["workspace", "64"] }];
+
+/// The registry at `epoch` with the plugin (installed at `schedAt`) and `more`, as a device outside safe mode makes it
+/// (`plugin_registry::canonical_json`: its entries by id).
+const registryText = (epoch: number, more: ReturnType<typeof entryOf>[] = [], schedAt = epoch) => JSON.stringify({
   schema: 1, workspace: WS, epoch,
-  entries: [{
-    id: ID, version: "0.1.0", enabled: true, manifest_json: manifest, manifest_sha256: sha(manifest), wasm_sha256: sha(wasm), wasm_size: wasm.length,
-    tier: "Tier1PureWorkspace", granted_caps: JSON.stringify([{ key: "sched.hooks", params: ["filter", "score"] }]),
-    installed_by: "u-owner", installed_epoch: epoch, approval_sig: null,
-  }],
+  entries: [...more, schedEntry(schedAt)].sort((x, y) => (x.id < y.id ? -1 : 1)),
   head_sig: null,
 });
 
@@ -66,7 +79,7 @@ test("vertical slice 1: an owner's install on A reaches B and B's scheduler runs
     writeFileSync(join(s.data, "mesh", "cloud.json"), hub.cloud(s.id));
   }
   const env = (n: string) => ({ PATH: binOf(`${n}-reply`), FAKE_OUT: fresh("out"), FAKE_STATION: n, STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" });
-  const [sa, sb] = [await launch(a.data, a.app, { ...env("a"), STILLFAIL_PLUGIN_INSTALL_TOOL: "1" }), await launch(b.data, b.app, env("b"))];
+  const [sa, sb] = [await launch(a.data, a.app, env("a")), await launch(b.data, b.app, { ...env("b"), STILLFAIL_PLUGIN_INSTALL_TOOL: "0" })];
   const detail = () => `hub asks=${JSON.stringify(hub.viaHub)}\nA ${sa.err()}\nB ${sb.err()}`;
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
   const device = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
@@ -164,7 +177,7 @@ test("vertical slice 1: an owner's install on A reaches B and B's scheduler runs
       };
       return { rows, mcp, session: made.json.key as string };
     };
-    // B was started without the switch: the tool is not told to its chats and is no tool they can call
+    // B was started with the switch off: the tool is not told to its chats and is no tool they can call
     const onB2 = await agentOf(b, ownerB);
     assert.ok(!(await onB2.mcp("tools/list", {})).result.tools.some((t: any) => t.name === "plugin_install"));
     const off = await onB2.mcp("tools/call", { name: "plugin_install", arguments: { manifest, wasmBase64: wasm.toString("base64"), reason: "off" } });
@@ -269,6 +282,52 @@ test("vertical slice 1: an owner's install on A reaches B and B's scheduler runs
     assert.deepEqual(staged(), []);
     assert.equal((await ownerA("POST", `/plugins/asks/${second}/reject`)).status, 410);
     assert.equal((await ownerA("GET", "/plugins")).json.epoch, 2, "a reject spends no epoch");
+
+    // ---- the whole loop as the app answers a card: kv_counter asked for, read, checked, installed, called ----
+    const kv = await agentOf(a, ownerA);
+    const kvBuilt = join(fresh("built"), "kv_counter.wasm");
+    writeFileSync(kvBuilt, kvWasm);
+    const kvTool = (t: string) => `p_${sha(KV_ID).slice(0, 8)}_${t}`;
+    const kvTools = async (on: typeof kv) => ((await on.mcp("tools/list", {})).result.tools as any[]).map((t) => t.name).filter((n: string) => n.startsWith(kvTool("")));
+    assert.deepEqual(await kvTools(kv), [], "no tool of it before it is approved");
+    const kvAsked = await kv.mcp("tools/call", { name: "plugin_install", arguments: { manifest: kvManifest, wasmPath: kvBuilt, reason: "count the builds of this chat" } });
+    assert.ok(kvAsked.result !== undefined && kvAsked.result.isError !== true, JSON.stringify(kvAsked));
+    const kvAsk = JSON.parse(kvAsked.result.content[0].text).request as string;
+    assert.equal(rows<{ card: string }>("SELECT card FROM entries WHERE kind = 'message' AND card LIKE '%' || ? || '%'", kvAsk).length, 1, "its card in the asking chat");
+    // the device reads the ask's row, its manifest and its module, and checks both against the row before it signs
+    const kvRow = (await ownerA("GET", "/plugins/asks")).json.asks.find((x: any) => x.id === kvAsk);
+    assert.deepEqual([kvRow.kind, kvRow.pluginId, kvRow.wasmSize, kvRow.expectedEpoch, kvRow.status], ["install", KV_ID, kvWasm.length, 2, "pending"], JSON.stringify(kvRow));
+    const kvRead = (await ownerA("GET", `/plugins/asks/${kvAsk}/manifest`)).text;
+    const kvModule = await pull(ownerA, `ask=${kvAsk}`);
+    assert.equal(sha(kvRead), kvRow.manifestSha256);
+    assert.equal(sha(kvModule), kvRow.wasmSha256);
+    // the grants it may have, as the app works them out of the manifest it read, approved with nothing sent but the ask
+    const kvRegistry = registryText(3, [entryOf(KV_ID, kvRead, kvModule, "Tier2Networked", kvGrants, 3)], 2);
+    const kvInstalled = await ownerA("POST", "/plugins/install", { registry: kvRegistry, ask: kvAsk, expectedEpoch: kvRow.expectedEpoch });
+    assert.equal(kvInstalled.status, 200, kvInstalled.text);
+    assert.equal(kvInstalled.json.epoch, 3);
+    assert.equal(kvInstalled.json.askClosed, true);
+    assert.deepEqual(rows("SELECT status, decided_by FROM plugin_asks WHERE id = ?", kvAsk), [{ status: "approved", decided_by: "u-owner@example.com" }]);
+    // the card closed by the owner, its outcome queued and written as its edit; the agent woken by a station message kept for it
+    assert.deepEqual(rows("SELECT c.viewer FROM closed_cards c JOIN plugin_asks p ON p.card_thread = c.thread AND p.card_n = c.n WHERE p.id = ?", kvAsk), [{ viewer: "u-owner@example.com" }]);
+    await given("the kv card's outcome", () => outcome(kvAsk).length === 1, detail, 10_000);
+    assert.deepEqual(outcome(kvAsk), [{ status: "approved", by: "u-owner@example.com" }]);
+    assert.deepEqual(rows("SELECT field, close_card, outcome FROM card_outbox_done WHERE agent = ? AND field = 'plugin'", kv.session), [{ field: "plugin", close_card: 1, outcome: JSON.stringify({ status: "approved", by: "u-owner@example.com" }) }], "queued in card_outbox, closing the card, and taken");
+    assert.ok(toldOf(kv.session).some((t) => t.includes(kvAsk) && t.includes("was approved by u-owner@example.com")), JSON.stringify(toldOf(kv.session)));
+    // its tools at once, through the agents' door
+    assert.deepEqual((await kvTools(kv)).sort(), ["kv_bump", "kv_del", "kv_get", "kv_put"].map(kvTool));
+    const bump = async (on: typeof kv) => {
+      const r = await on.mcp("tools/call", { name: kvTool("kv_bump"), arguments: { key: "builds" } });
+      assert.ok(r.result !== undefined && r.result.isError !== true, JSON.stringify(r));
+      return JSON.parse(r.result.content[0].text);
+    };
+    assert.deepEqual(await bump(kv), { count: "1" });
+    assert.deepEqual(await bump(kv), { count: "2" });
+    // and on B once the registry reached it
+    await given("kv_counter on B", () => { try { return readFileSync(join(b.data, "workspaces", WS, "plugins", "registry.json"), "utf8") === kvRegistry; } catch { return false; } }, detail, 40_000);
+    const kvB = await agentOf(b, ownerB);
+    assert.deepEqual((await kvTools(kvB)).sort(), ["kv_bump", "kv_del", "kv_get", "kv_put"].map(kvTool));
+    assert.ok(typeof (await bump(kvB)).count === "string");
   } finally {
     await sa.stop();
     await sb.stop();
