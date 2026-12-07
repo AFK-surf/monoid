@@ -222,7 +222,13 @@ fn tab_full_node(n : view::View, src : sfbase::Source, f : sfbase::TabFull) -> U
   n.focus_let_go()
   // (a page of the open web: its own one bar the window's top row, with 移到侧边, 在新窗口打开 and ×, never a second
   // over it: web_tab.pion)
-  if web_tab(tab) is Some(_) {
+  if web_tab(tab) is Some((_, _, owner)) {
+    // (no longer its chat's account's, or out of its panel: put away)
+    n.reacts(fn() { web_tab_owner(r) == owner && side_now(src, r).0.contains(tab) }, fn(still) {
+      if !still {
+        back()
+      }
+    })
     n.box(fn(page) {
       page.grow(.Is(1.0), loc="src/sfdesk/tab_full_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tab_full_node.pion@stillfail") |> ignore
       web_tab_page_node(page, src, r, tab, sfpages::WebPageIn::Wide, back, back)
@@ -420,6 +426,13 @@ fn tab_window_back(src : sfbase::Source, f : sfbase::TabFull) -> Unit {
 /// under that as the panel draws it. `on_close`: what closes the window.
 pub fn tab_window_node(n : view::View, src : sfbase::Source, f : sfbase::TabFull, top~ : () -> Double, on_close~ : () -> Unit) -> Unit {
   let key = tab_hold_key(f.chat, f.tab)
+  // (a page of the open web's: the window is its page's, closed as its account leaves whatever its chat's workspace
+  // says of its owner meanwhile: sfbase's web_sessions_owner_left)
+  let wid = ui::current_window_id()
+  match web_tab(f.tab) {
+    Some((id, _, _)) if wid > 0 => sfbase::web_tab_window_is(n, id, wid, tabs_key(f.chat))
+    _ => ()
+  }
   n.grow(.Is(1.0), loc="src/sfdesk/tab_full_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tab_full_node.pion@stillfail") |> ignore
   n.pick(at_once=true, fn() { !held_beside.contains(key) && !held_full.contains(key) }, fn(m, free) {
     if free {

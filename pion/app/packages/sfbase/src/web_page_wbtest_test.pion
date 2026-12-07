@@ -162,17 +162,16 @@ test "web tab: its key is its id and the address it was opened at, read back; an
 }
 
 ///|
-test "web tab: a tab's page is its id's at its address for its account alone, never another page's of the same id" {
+test "web tab: a tab's page is one opened in this run, at its address for its account alone, while its sign-in holds" {
   web_pages_reset()
-  wp_check(web_tab_at("web-9", "https://example.com/a", "acct-a") is Some(a) && a.owner == "acct-a" && a.url == "https://example.com/a", "first seen")
-  wp_check(web_tab_at("web-9", "https://example.com/a", "acct-b") is Option::None, "another account's never")
-  wp_check(web_tab_at("web-9", "https://example.com/b", "acct-a") is Option::None, "another address's never")
-  wp_check(web_tab_at("web-8", "javascript:alert(1)", "acct-a") is Option::None, "a script never")
-  wp_check(web_tab_at("web-7", "https://app.still.fail/w/ws1", "acct-a") is Option::None, "the clouds' own sites never")
-  wp_check(web_tab_at("web-6", "https://example.com/a", "") is Option::None, "an account not known never")
-  // (a page opened since never takes a kept tab's id, this run's own or one from before)
-  let first = web_page_new_at("https://example.org", "acct-a").id
-  wp_check(first.starts_with("web-") && first != "web-9" && first.ends_with("-1"), "this run's own: " + first)
+  wp_check(web_tab_at("web-9", "https://example.com/a", "acct-a") is Option::None, "one not opened in this run never")
+  let at = web_page_new_at("HTTPS://example.com/a", "acct-a")
+  web_tab_adopt(at)
+  wp_check(web_tab_at(at.id, "https://example.com/a", "acct-a") is Some(a) && a.owner == "acct-a", "opened in this run")
+  wp_check(web_tab_at(at.id, "https://example.com/a", "acct-b") is Option::None, "another account's never")
+  wp_check(web_tab_at(at.id, "https://example.com/b", "acct-a") is Option::None, "another address's never")
+  web_sessions_owner_left("acct-a")
+  wp_check(web_tab_at(at.id, "https://example.com/a", "acct-a") is Option::None, "its sign-in ended: never")
   web_pages_reset()
 }
 

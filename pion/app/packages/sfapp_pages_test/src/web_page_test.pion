@@ -1437,3 +1437,51 @@ test "web page: pages beside a chat are this run's alone: never asked of the cor
   }
   wpt_check(sfbase::web_side_tabs(theirs_key) == theirs, "another account's as it was")
 }
+
+///|
+test "web page: a page opened off a chat in a window of its own never takes a link tapped in the chat in view: that opens beside it, quoted into it (60 fps)" {
+  let t = wpt_side_desk(60.0)
+  sfbase::open_page(sfbase::Page::Setting(.Appearance))
+  wpt_settle(t)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  wpt_took()
+  t.click(.Button, label=sf::t("web-pages.screen.window"))
+  wpt_settle(t)
+  wpt_check(t.windows_beside().length() == 1, "the page in a window of its own")
+  sfbase::open_chat(wpt_chat)
+  wpt_settle(t)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let _ = wpt_tab_took()
+  wpt_check(t.windows_beside().length() == 1 && wpt_opened(t) == 2, "beside the chat, a page of its own")
+  wpt_check(t.query(.Button, label=sf::t("web-pages.webPage.quote")) is Some(_), "引用到对话 beside it")
+}
+
+///|
+test "web page: its workspace's owner told gone before its account leaves: its tab's window and its tab over the whole window closed all the same, nothing loaded again as it signs in again (60 fps)" {
+  for place in ["window", "full"] {
+    let t = wpt_side_desk(60.0)
+    sfbase::open_link(wpt_url)
+    wpt_settle(t)
+    let tab = wpt_tab_took()
+    if place == "window" {
+      t.click(.Button, label=sf::t("web-pages.screen.window"))
+    } else {
+      t.click(.Button, label=sf::t("web-main.preview.fullWindow"))
+    }
+    wpt_settle(t)
+    wpt_check(t.windows_beside().length() == 1 || sfbase::tab_full_is("ws1/st1", "s-c1", tab), place + ": there")
+    let opened = wpt_opened(t)
+    sfbase::workspace_owner_set("ws1", "")
+    wpt_settle(t)
+    sfbase::accounts_subs_sync([])
+    sfbase::web_sessions_owner_left("acct-a")
+    wpt_settle(t)
+    wpt_check(t.windows_beside().is_empty(), place + ": its window closed")
+    wpt_check(sfbase::tab_full.get() is Option::None, place + ": over the whole window no more")
+    wpt_owned(t)
+    wpt_settle(t)
+    wpt_check(wpt_opened(t) == opened && sfbase::web_sessions_held() == 0, place + ": nothing loaded again")
+  }
+}

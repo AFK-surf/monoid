@@ -33,21 +33,28 @@ fn web_tab_owner(r : sfbase::ChatRef) -> String {
 }
 
 ///|
-/// Whether the panel opened for a page of the open web (side_width's: wider for it, as wide while it stays open, never
-/// moving as its tabs change), followed: each shell's own (desk_shell_kept).
+/// Whether each chat's panel opened for a page of the open web (side_width's: wider for it, as wide while it stays open,
+/// never moving as its tabs change), by the chat's key, followed: each shell's own (desk_shell_kept).
 // kept across runs: put back by side_slide_reset
-let side_front_web : signals::Ref[signals::Signal[Bool]] = signals::ref_new(signals::signal(false))
+let side_front_web : signals::Ref[sf::LiveMap[String, Bool]] = signals::ref_new(sf::LiveMap::new())
 
 ///|
-/// The panel opens for a page of the open web (`web`) or for another tab.
-fn side_front_web_set(web : Bool) -> Unit {
-  side_front_web.v.set(web)
+/// Chat `r`'s panel opens for a page of the open web (`web`) or for another tab.
+fn side_front_web_set(r : sfbase::ChatRef, web : Bool) -> Unit {
+  if web {
+    side_front_web.v.set(tabs_key(r), true)
+  } else {
+    side_front_web.v.remove(tabs_key(r))
+  }
 }
 
 ///|
-/// Whether the panel opened for a page of the open web, followed.
+/// Whether the panel of the chat in view opened for a page of the open web, followed.
 fn side_front_web_now() -> Bool {
-  side_front_web.v.get()
+  match sfbase::app.nav.top() {
+    .Chat(r) | .History(r, _, _) => side_front_web.v.get(tabs_key(r)).unwrap_or(false)
+    _ => false
+  }
 }
 
 ///|
@@ -60,7 +67,7 @@ fn side_front_web_now() -> Bool {
 pub fn web_page_beside(src : sfbase::Source, r : sfbase::ChatRef, url : String, owner : String, epoch : Int) -> Bool {
   guard owner != "" && owner == web_tab_owner(r) else { return false }
   // (this chat's tab of it in a window of its own: that window to the front, never another chat's)
-  match sfbase::web_tab_window_at(url, owner, sfpages::chat_key(r)) {
+  match sfbase::web_tab_window_at(url, owner, tabs_key(r)) {
     Some(wid) => if ui::window_front_here(wid) { return true }
     Option::None => ()
   }
@@ -111,7 +118,7 @@ fn web_tab_keys(src : sfbase::Source, r : sfbase::ChatRef, tab : String, way : s
 fn web_tab_page_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, tab : String, way : sfpages::WebPageIn, back : () -> Unit, on_back : () -> Unit) -> Unit {
   guard web_tab(tab) is Some((id, url, owner)) else { return }
   // (its account's alone: the chat's workspace's owner now, else none opens)
-  sfpages::web_tab_node(q, id, url, fn() { if web_tab_owner(r) == owner { owner } else { "" } }, sfpages::chat_key(r), way, web_tab_keys(src, r, tab, way, back), on_back, fn() { 0.0 })
+  sfpages::web_tab_node(q, id, url, fn() { if web_tab_owner(r) == owner { owner } else { "" } }, way, web_tab_keys(src, r, tab, way, back), on_back, fn() { 0.0 })
 }
 
 ///|
@@ -182,6 +189,8 @@ fn web_side_change(src : sfbase::Source, r : sfbase::ChatRef, action : String, t
     }
     // (none of its pages of the open web open: the core's change as it was)
     _ if web.is_empty() => side_ask(src, r, action, tab)
+    // (the one kept no longer there, as a menu shown before it closed asks: nothing)
+    ("closeOthers", Some(keep)) | ("closeRight", Some(keep)) if !before.contains(keep) => ()
     ("closeOthers", Some(keep)) =>
     if is_web(keep) {
       web_side_set(r, [keep], keep)
@@ -199,7 +208,8 @@ fn web_side_change(src : sfbase::Source, r : sfbase::ChatRef, action : String, t
       match collections::arr_search(web, keep) {
         Some(i) => {
           let next = collections::array_slice_clamp(web, 0, i + 1)
-          web_side_set(r, next, if next.contains(front) { front } else { keep })
+          // (the core's in front, or one of its own kept: as it was)
+          web_side_set(r, next, if front == "" || next.contains(front) { front } else { keep })
         }
         Option::None => ()
       }

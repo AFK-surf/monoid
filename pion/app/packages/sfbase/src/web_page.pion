@@ -742,6 +742,20 @@ pub fn web_sessions_owner_left(who : String) -> Unit {
     }
     s.view.close()
   }
+  // (its side tabs' windows of their own, whatever their chat's workspace says of its owner now: closed)
+  for id in web_tab_windows.keys() {
+    if web_owners.get(id) == Some(who) {
+      match web_tab_windows.get(id) {
+        Some((wid, _)) => ui::window_close_here(wid)
+        Option::None => ()
+      }
+    }
+  }
+  // (one of them over the whole window: put away)
+  match tab_full.untracked() {
+    Some(f) if (match web_tab_parse(f.tab) { Some((_, _, o)) => o == who; None => false }) => tab_full_close()
+    _ => ()
+  }
   // (what is kept of its pages let go of before, by the LRU or else, forgotten too)
   let mine : Array[String] = []
   for id in web_owners.keys() {
@@ -849,6 +863,11 @@ pub fn open_web_page(url : String, owner : String, epoch? : Int) -> Bool {
     Some(e) => e
     None => web_owner_epoch(owner)
   }
+  // (beside the chat in view, where the frame has the room: its side panel's tab of its own, or its window of its own,
+  // Shell's web_beside; never a page of the stack's elsewhere)
+  if (shell.v.web_beside)(url, owner, epoch) {
+    return true
+  }
   // (a page of the stack's in a window of its own: that window to the front)
   match web_page_held_at(url, owner=owner) {
     Some(a) =>
@@ -857,10 +876,6 @@ pub fn open_web_page(url : String, owner : String, epoch? : Int) -> Bool {
       Option::None => ()
     }
     Option::None => ()
-  }
-  // (beside the chat in view, where the frame has the room: its side panel's tab of its own, Shell's web_beside)
-  if (shell.v.web_beside)(url, owner, epoch) {
-    return true
   }
   let at = match web_page_held_at(url, owner=owner) {
     Some(a) => a
@@ -1050,8 +1065,8 @@ let web_chats : collections::OrderedMap[String, ChatRef] = collections::ordered_
 pub let web_held_most : Int = 12
 
 ///|
-/// The side tab of page `at` (chat-tabs.ts isWeb): its id, the address it was opened at (its scheme in lower case) and
-/// the account it was opened for.
+/// The side tab of page `at`: its id, the address it was opened at (its scheme in lower case) and the account it was
+/// opened for (held in memory alone: web_side_put).
 pub fn web_tab_key(at : WebPageAt) -> String {
   "web:" + codec::Json::Array([codec::Json::String(at.id), codec::Json::String(web_scheme_lowered(at.url)), codec::Json::String(at.owner)]).stringify()
 }
@@ -1097,29 +1112,19 @@ pub fn web_at_holds(at : WebPageAt) -> Bool {
 ///|
 /// Page `at` taken as a side tab's (opened beside a chat: Shell's web_beside), as it was tapped.
 pub fn web_tab_adopt(at : WebPageAt) -> Unit {
-  web_tab_ats.set(at.id, at)
+  web_tab_ats.set(at.id, WebPageAt::{ ..at, url: web_scheme_lowered(at.url) })
   web_owners.set(at.id, at.owner)
   web_tabs_holding.set(at.id, true)
 }
 
 ///|
-/// Side tab `id`'s page, at `url`, of account `owner` (its chat's workspace's): as it was first opened in this run, else
-/// now, of that account's sign-in now; None for an address the app's browser does not open, an account not known, or an
-/// id another page has.
+/// Side tab `id`'s page, at `url`, of account `owner` (its chat's workspace's), as it was opened in this run; None for one
+/// not opened so, another address's or account's, or one of a sign-in that ended.
 pub fn web_tab_at(id : String, url : String, owner : String) -> Option[WebPageAt] {
+  // (every tab's page was opened in this run (web_tab_adopt): one not known, or of a sign-in that ended, is none)
   match web_tab_ats.get(id) {
-    Some(a) => if a.url == url && a.owner == owner { Some(a) } else { Option::None }
-    Option::None => {
-      guard owner != "" && web_link(url) is WebLink::Inside(_) else { return Option::None }
-      // (one a page of the stack has: not this tab's)
-      if web_sessions.get(id) is Some(s) && (s.at.url != url || s.at.owner != owner) {
-        return Option::None
-      }
-      let at = WebPageAt::{ id: id, url: url, owner: owner, epoch: web_owner_epoch(owner) }
-      web_tab_ats.set(id, at)
-      web_owners.set(id, owner)
-      Some(at)
-    }
+    Some(a) if a.url == web_scheme_lowered(url) && a.owner == owner && web_signed_in(a) => Some(a)
+    _ => Option::None
   }
 }
 
@@ -1468,49 +1473,64 @@ pub fn web_tab_window_at(url : String, owner : String, chat : String) -> Option[
 
 ///|
 /// Each chat's side tabs of the open web (web_tab_key's), in their order, and the one of them in front over its other
-/// tabs ("" none: the core's), by web_side_key: a signal each, followed by that chat's alone.
+/// tabs ("" none: the core's), by web_side_key: a signal each, followed by that chat's alone; held only while it has
+/// some (web_side_ver told as one comes or goes).
 // kept across runs: put back by web_pages_reset
 let web_side_held : collections::OrderedMap[String, (signals::Signal[Array[String]], signals::Signal[String])] = collections::ordered_map_new()
 
 ///|
-fn web_side_of(key : String) -> (signals::Signal[Array[String]], signals::Signal[String]) {
+/// How many times a chat came to have side tabs of the open web or had none left: what one with none follows.
+// kept across runs: put back by web_pages_reset
+let web_side_ver : signals::Signal[Int] = signals::signal(0)
+
+///|
+/// Side tabs of the open web held by `key` (web_side_key's), in their order, followed; none for "".
+pub fn web_side_tabs(key : String) -> Array[String] {
+  guard key != "" else { return [] }
   match web_side_held.get(key) {
-    Some(s) => s
+    Some((t, _)) => t.get()
     Option::None => {
-      let s = (signals::signal([], same=fn(a, b) { a == b }), signals::signal("", same=fn(a, b) { a == b }))
-      web_side_held.set(key, s)
-      s
+      web_side_ver.get() |> ignore
+      []
     }
   }
 }
 
 ///|
-/// Side tabs of the open web held by `key` (web_side_key's), in their order, followed; none for "".
-pub fn web_side_tabs(key : String) -> Array[String] {
-  if key == "" {
-    return []
-  }
-  web_side_of(key).0.get()
-}
-
-///|
 /// The side tab of the open web held by `key` in front ("" none), followed.
 pub fn web_side_front(key : String) -> String {
-  if key == "" {
-    return ""
+  guard key != "" else { return "" }
+  match web_side_held.get(key) {
+    Some((_, f)) => f.get()
+    Option::None => {
+      web_side_ver.get() |> ignore
+      ""
+    }
   }
-  web_side_of(key).1.get()
 }
 
 ///|
-/// The side tabs of the open web held by `key` put as `tabs`, in front `front` ("" none); "" holds none.
+/// The side tabs of the open web held by `key` put as `tabs`, in front `front` ("" none); none let go of; "" holds none.
 pub fn web_side_put(key : String, tabs : Array[String], front : String) -> Unit {
   guard key != "" else { return }
-  let (t, f) = web_side_of(key)
-  signals::start_batch()
-  t.set(tabs)
-  f.set(if tabs.contains(front) { front } else { "" })
-  signals::end_batch()
+  let front = if tabs.contains(front) { front } else { "" }
+  match web_side_held.get(key) {
+    Some((t, f)) => {
+      signals::start_batch()
+      t.set(tabs)
+      f.set(front)
+      if tabs.is_empty() {
+        web_side_held.remove(key)
+        web_side_ver.set(web_side_ver.untracked() + 1)
+      }
+      signals::end_batch()
+    }
+    Option::None =>
+    if !tabs.is_empty() {
+      web_side_held.set(key, (signals::signal(tabs, same=fn(a, b) { a == b }), signals::signal(front, same=fn(a, b) { a == b })))
+      web_side_ver.set(web_side_ver.untracked() + 1)
+    }
+  }
 }
 
 ///|

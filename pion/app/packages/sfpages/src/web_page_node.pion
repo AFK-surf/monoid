@@ -130,10 +130,10 @@ pub fn web_page_node(v : view::View, at : sfbase::WebPageAt, way : WebPageIn, ba
 
 ///|
 /// The page of side tab `id` at `url`, of account `owner` (its chat's workspace's, followed: none opens till it is
-/// known, another's never) and of chat `chat` (its key), in `v` as `way` has it (`Side` in the panel; `Wide` over the whole window; `Lone` in a
+/// known, another's never), in `v` as `way` has it (`Side` in the panel; `Wide` over the whole window; `Lone` in a
 /// window of its own, `on_back` closing it once its page was let go of), `keys` what its place offers: the same page
 /// whichever of them draws it (sfbase's web_session_for_tab), why it shows none where it cannot.
-pub fn web_tab_node(v : view::View, id : String, url : String, owner : () -> String, chat : String, way : WebPageIn, keys : WebKeys, on_back : () -> Unit, top : () -> Double) -> Unit {
+pub fn web_tab_node(v : view::View, id : String, url : String, owner : () -> String, way : WebPageIn, keys : WebKeys, on_back : () -> Unit, top : () -> Double) -> Unit {
   v
   .grow(.Is(1.0))
   .min_height(.Is(Some(0.0)))
@@ -147,10 +147,6 @@ pub fn web_tab_node(v : view::View, id : String, url : String, owner : () -> Str
     match at {
       Some(a) => {
         if way == WebPageIn::Lone {
-          let wid = ui::current_window_id()
-          if wid > 0 {
-            sfbase::web_tab_window_is(o, id, wid, chat)
-          }
           o.reacts(fn() { sfbase::web_session_of(a) is Option::None }, fn(gone) {
             if gone {
               on_back()
