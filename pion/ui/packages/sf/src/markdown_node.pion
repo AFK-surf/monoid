@@ -1912,7 +1912,7 @@ pub fn command_tabs_node(
     card
     .radius(.Is(row_corner), loc=l)
     .clips(.Is(true), loc=l)
-    .ground(.By(fn() { if theme().dark { theme().p.list } else { theme().p.card } }), loc=l)
+    .ground(.By(fn() { if theme().dark { alpha(0x000000FFL, 0.24) } else { theme().p.card } }), loc=l)
     .edge(.By(fn() { (1.0, theme().p.line) }), loc=l)
     |> ignore
     // Header bar: uniform card surface (no separate tint), platform tabs on left, Copy pill on right.
@@ -1940,7 +1940,7 @@ pub fn command_tabs_node(
             .padding(.Is((10.0, 0.0, 10.0, 0.0)), loc=l)
             .lines_up(.Is(Some(.Middle)), loc=l)
             .radius(.Is(small_corner), loc=l)
-            .ground(.By(fn() { if on() { theme().p.selected } else { 0L } }), loc=l)
+            .ground(.By(fn() { if on() { theme().p.secondary_bg } else { 0L } }), loc=l)
             |> ignore
             hover_ground_node(pill, on=fn() { !on() })
             words_node(pill, lbl, fn() { ui::text_style(size=.Caption, weight=if on() { .Medium } else { .Normal }, color=if on() { .Fg } else { .Muted }, wrap=false) }, loc=l) |> ignore
@@ -1962,7 +1962,7 @@ pub fn command_tabs_node(
         .gap(.Is(4.0), loc=l)
         .lines_up(.Is(Some(.Middle)), loc=l)
         .radius(.Is(small_corner), loc=l)
-        .ground(.By(fn() { if copied.get() { theme().p.green_bg } else { theme().p.neutral_bg } }), loc=l)
+        .ground(.By(fn() { if copied.get() { theme().p.green_bg } else { 0L } }), loc=l)
         |> ignore
         hover_ground_node(k, on=fn() { !copied.get() })
         icon_node(k, "copy", 12.0, .By(fn() { if copied.get() { theme().p.green_ink } else { theme().p.muted } }), name_now=fn() { if copied.get() { "check" } else { "copy" } }, loc=l) |> ignore
