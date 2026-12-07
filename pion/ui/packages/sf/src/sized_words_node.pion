@@ -20,7 +20,7 @@ pub fn sized_words_node(parent : view::View, words : () -> String, size : () -> 
 
   parent.box(made_for=loc, fn(w) {
     w
-    .words(.By(words), loc="src/controls/sized_words_node.mbt:24:5-25:22@ui")
+    .words(.By(words), loc="src/controls/sized_words_node.pion@ui")
     .words_look(.By(fn() {
       view::WordsLook::{
         size: size(),
@@ -32,11 +32,11 @@ pub fn sized_words_node(parent : view::View, words : () -> String, size : () -> 
         balance: false,
         max_lines: 0, diagonal_fractions: false, tabular: Option::None
       }
-    }), loc="src/controls/sized_words_node.mbt:24:5-37:8@ui")
-    .ink(.By(ink), loc="src/controls/sized_words_node.mbt:24:5-38:18@ui")
+    }), loc="src/controls/sized_words_node.pion@ui")
+    .ink(.By(ink), loc="src/controls/sized_words_node.pion@ui")
     |> ignore
     if cut {
-      w.cuts(.Is(true), loc="src/controls/sized_words_node.mbt:41:7-41:23@ui").min_width(.Is(Some(0.0)), loc="src/controls/sized_words_node.mbt:41:7-41:48@ui").allow_ellipsis(.Is(true), loc="src/controls/sized_words_node.mbt:41:7-41:73@ui") |> ignore
+      w.cuts(.Is(true), loc="src/controls/sized_words_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/sized_words_node.pion@ui").allow_ellipsis(.Is(true), loc="src/controls/sized_words_node.pion@ui") |> ignore
     }
-  }, loc="src/controls/sized_words_node.mbt:23:3-43:5@ui")
+  }, loc="src/controls/sized_words_node.pion@ui")
 }

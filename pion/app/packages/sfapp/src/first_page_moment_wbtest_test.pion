@@ -289,7 +289,7 @@ test "A1: bottom bar is hidden and non-interactive while first_page_waits, then 
   let (tap_x, tap_y) = (bx + bw / 2.0, by + bh / 2.0)
   let bar_drawn_at = fn(t : ui::Tester) {
     let s = t.sources_at(tap_x, tap_y)
-    s.contains("bar_node.mbt") || s.contains("bar.mbt")
+    s.contains("bar_node.pion") || s.contains("bar.pion")
   }
   if !(bar_drawn_at(ref_t)) { panic("assertion failed at first_page_moment_wbtest.mbt:305: reference bottom bar drawn at tap point: \{ref_t.sources_at(tap_x, tap_y)}") }
 

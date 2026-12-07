@@ -606,7 +606,7 @@ fn chat_read_node_settle(due : signals::Ref[() -> Unit], live : () -> Bool, owed
   (due.v)()
   due.v = fn() { }
   match scroll.glides_till() {
-    Some(end) if end > v_.cause_at() => due.v = v_.at_moment(end, settle, loc="src/sfpages/chat_read_node.mbt:240:52-240:76@stillfail")
+    Some(end) if end > v_.cause_at() => due.v = v_.at_moment(end, settle, loc="src/sfpages/chat_read_node.pion@stillfail")
     _ => {
       owed.v = false
       placing.v = true

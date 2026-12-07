@@ -34,14 +34,14 @@ fn selection_intent_body(v : view::View, src : sfbase::Source, here : MessageNod
     // popover's corner is round past the key's, less the panel's padding it already stands in)
     sf::style_node(head, fn() {
       intent_head.then(ui::style(pl=sf::room_of(sf::text_in), pt=sf::room_of(intent_key_in), pr=sf::room_of(intent_key_in)))
-    }, loc="src/sfpages/selection_intent_node.mbt:47:5-49:7@stillfail")
+    }, loc="src/sfpages/selection_intent_node.pion@stillfail")
     head.box(fn(t) {
-      sf::style_node(t, fn() { intent_pin_title_wrap }, in_row=true, loc="src/sfpages/selection_intent_node.mbt:51:7-51:69@stillfail")
-      sf::words_node(t, fn() { sf::t("web-main.chat.inferIntent.title") }, fn() { intent_title_words }, loc="src/sfpages/selection_intent_node.mbt:52:7-52:104@stillfail") |> ignore
-    }, loc="src/sfpages/selection_intent_node.mbt:50:5-53:7@stillfail")
+      sf::style_node(t, fn() { intent_pin_title_wrap }, in_row=true, loc="src/sfpages/selection_intent_node.pion@stillfail")
+      sf::words_node(t, fn() { sf::t("web-main.chat.inferIntent.title") }, fn() { intent_title_words }, loc="src/sfpages/selection_intent_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/selection_intent_node.pion@stillfail")
     |> ignore
     selection_intent_keys(head, src, origin, close)
-  }, loc="src/sfpages/selection_intent_node.mbt:44:3-56:5@stillfail")
+  }, loc="src/sfpages/selection_intent_node.pion@stillfail")
   |> ignore
   v.pick(fn() {
     if s.loading.get() {
@@ -52,26 +52,26 @@ fn selection_intent_body(v : view::View, src : sfbase::Source, here : MessageNod
       IntentViewKind::Ready
     }
   }, fn(area, kind) {
-    sf::style_node(area, fn() { column }, loc="src/sfpages/selection_intent_node.mbt:69:7-69:44@stillfail")
+    sf::style_node(area, fn() { column }, loc="src/sfpages/selection_intent_node.pion@stillfail")
     match kind {
       .Loading =>
       area.box(fn(row) {
-        sf::style_node(row, fn() { intent_loading_row }, loc="src/sfpages/selection_intent_node.mbt:73:13-73:61@stillfail")
-        sf::spinner_node(row, size=14.0, loc="src/sfpages/selection_intent_node.mbt:74:13-74:45@stillfail") |> ignore
-        sf::words_node(row, fn() { sf::t("web-main.chat.inferIntent.loading") }, fn() { intent_meta_words }, loc="src/sfpages/selection_intent_node.mbt:75:13-75:113@stillfail")
+        sf::style_node(row, fn() { intent_loading_row }, loc="src/sfpages/selection_intent_node.pion@stillfail")
+        sf::spinner_node(row, size=14.0, loc="src/sfpages/selection_intent_node.pion@stillfail") |> ignore
+        sf::words_node(row, fn() { sf::t("web-main.chat.inferIntent.loading") }, fn() { intent_meta_words }, loc="src/sfpages/selection_intent_node.pion@stillfail")
         |> ignore
-      }, loc="src/sfpages/selection_intent_node.mbt:72:11-77:13@stillfail")
+      }, loc="src/sfpages/selection_intent_node.pion@stillfail")
       |> ignore
       IntentViewKind::Failed =>
       area.box(fn(said) {
-        sf::style_node(said, fn() { intent_failed_column }, loc="src/sfpages/selection_intent_node.mbt:81:13-81:64@stillfail")
+        sf::style_node(said, fn() { intent_failed_column }, loc="src/sfpages/selection_intent_node.pion@stillfail")
         sf::words_node(said, fn() {
           sf::t(if intent_outdated() {
             "web-main.chat.inferIntent.outdated"
           } else {
             "web-main.chat.inferIntent.failed"
           })
-        }, fn() { intent_failed_title }, loc="src/sfpages/selection_intent_node.mbt:82:13-94:14@stillfail")
+        }, fn() { intent_failed_title }, loc="src/sfpages/selection_intent_node.pion@stillfail")
         |> ignore
         sf::words_node(said, fn() {
           if intent_outdated() {
@@ -79,13 +79,13 @@ fn selection_intent_body(v : view::View, src : sfbase::Source, here : MessageNod
           } else {
             s.error.get()
           }
-        }, fn() { intent_meta_words }, loc="src/sfpages/selection_intent_node.mbt:96:13-106:14@stillfail")
+        }, fn() { intent_meta_words }, loc="src/sfpages/selection_intent_node.pion@stillfail")
         |> ignore
-      }, loc="src/sfpages/selection_intent_node.mbt:80:11-108:13@stillfail")
+      }, loc="src/sfpages/selection_intent_node.pion@stillfail")
       |> ignore
       IntentViewKind::Ready => intent_reply_node(area, src, here, fn() { origin }, fn() { s.reply.get() })
     }
-  }, loc="src/sfpages/selection_intent_node.mbt:58:3-113:4@stillfail")
+  }, loc="src/sfpages/selection_intent_node.pion@stillfail")
 }
 
 ///|
@@ -108,71 +108,71 @@ fn selection_intent_keys(head : view::View, src : sfbase::Source, origin : sfbas
       if reply != "" {
         sfbase::copy_out(reply, said=sf::t("common.copied"))
       }
-    }, size=intent_pin_btn, icon_size=intent_pin_icon, disabled=none, loc="src/sfpages/selection_intent_node.mbt:131:5-144:6@stillfail")
+    }, size=intent_pin_btn, icon_size=intent_pin_icon, disabled=none, loc="src/sfpages/selection_intent_node.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/selection_intent_node.mbt:130:3-146:5@stillfail")
+  }, loc="src/sfpages/selection_intent_node.pion@stillfail")
   head.show(along_row=true, fn() { !failed() }, fn(k) {
     sf::icon_button_node(k, "pin", fn() { sf::t("web-main.chat.inferIntent.pin") }, fn() {
       if sfbase::selection_intent_pin(origin) {
         sfbase::toast_later(sf::t("web-main.chat.inferIntent.pinned"))
         close()
       }
-    }, size=intent_pin_btn, icon_size=intent_pin_icon, disabled=none, loc="src/sfpages/selection_intent_node.mbt:148:5-161:6@stillfail")
+    }, size=intent_pin_btn, icon_size=intent_pin_icon, disabled=none, loc="src/sfpages/selection_intent_node.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/selection_intent_node.mbt:147:3-163:5@stillfail")
+  }, loc="src/sfpages/selection_intent_node.pion@stillfail")
   head.show(along_row=true, fn() { failed() && !intent_outdated() }, fn(k) {
-    sf::icon_button_node(k, "refresh", fn() { sf::t("web-main.chat.inferIntent.retry") }, fn() { sfbase::selection_intent_retry(src) }, size=intent_pin_btn, icon_size=intent_pin_icon, loc="src/sfpages/selection_intent_node.mbt:165:5-172:6@stillfail")
+    sf::icon_button_node(k, "refresh", fn() { sf::t("web-main.chat.inferIntent.retry") }, fn() { sfbase::selection_intent_retry(src) }, size=intent_pin_btn, icon_size=intent_pin_icon, loc="src/sfpages/selection_intent_node.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/selection_intent_node.mbt:164:3-174:5@stillfail")
+  }, loc="src/sfpages/selection_intent_node.pion@stillfail")
 }
 
 ///|
 /// Floating stack of pinned selection-intent reply cards in chat `draft`.
 fn pinned_intents_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, draft : String) -> Unit {
   v.show(fn() { sfbase::selection_intent_feature.get() && sfbase::pinned_intents_for(draft).length() > 0 }, at_once=true, fn(layer) {
-    layer.over(.Is(true), loc="src/sfpages/selection_intent_node.mbt:184:7-184:27@stillfail") |> ignore
-    sf::style_node(layer, fn() { intent_pins_layer }, loc="src/sfpages/selection_intent_node.mbt:185:7-185:56@stillfail")
+    layer.over(.Is(true), loc="src/sfpages/selection_intent_node.pion@stillfail") |> ignore
+    sf::style_node(layer, fn() { intent_pins_layer }, loc="src/sfpages/selection_intent_node.pion@stillfail")
     layer.pick(fn() { sfbase::pinned_intents_for(draft) }, fn(stack, list) {
-      sf::style_node(stack, fn() { intent_pins_stack }, loc="src/sfpages/selection_intent_node.mbt:187:9-187:58@stillfail")
+      sf::style_node(stack, fn() { intent_pins_stack }, loc="src/sfpages/selection_intent_node.pion@stillfail")
       for p in list {
         pinned_intent_card(stack, src, here, p)
       }
-    }, loc="src/sfpages/selection_intent_node.mbt:186:7-191:9@stillfail")
-  }, loc="src/sfpages/selection_intent_node.mbt:180:3-193:4@stillfail")
+    }, loc="src/sfpages/selection_intent_node.pion@stillfail")
+  }, loc="src/sfpages/selection_intent_node.pion@stillfail")
 }
 
 ///|
 fn pinned_intent_card(parent : view::View, src : sfbase::Source, here : MessageNodeHere, p : sfbase::PinnedIntent) -> Unit {
   let id = p.id
   parent.box(fn(card) {
-    sf::style_node(card, fn() { intent_pin_card }, loc="src/sfpages/selection_intent_node.mbt:200:5-200:51@stillfail")
+    sf::style_node(card, fn() { intent_pin_card }, loc="src/sfpages/selection_intent_node.pion@stillfail")
     intent_card_surface(card)
     // (its head's last key in its top right corner, concentric with the card's: as far in from the top and the right
     // as the card's corner is round past the key's)
     let corner_in = sf::card_corner - intent_pin_btn / 2.0
-    card.padding(.Is((intent_pin_side_in, corner_in, corner_in, intent_pin_side_in)), loc="src/sfpages/selection_intent_node.mbt:205:5-205:85@stillfail") |> ignore
+    card.padding(.Is((intent_pin_side_in, corner_in, corner_in, intent_pin_side_in)), loc="src/sfpages/selection_intent_node.pion@stillfail") |> ignore
     card.box(fn(head) {
-      sf::style_node(head, fn() { intent_pin_head }, loc="src/sfpages/selection_intent_node.mbt:207:7-207:53@stillfail")
-      sf::icon_node(head, "pin", intent_pin_icon, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/selection_intent_node.mbt:208:7-208:90@stillfail") |> ignore
+      sf::style_node(head, fn() { intent_pin_head }, loc="src/sfpages/selection_intent_node.pion@stillfail")
+      sf::icon_node(head, "pin", intent_pin_icon, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/selection_intent_node.pion@stillfail") |> ignore
       head.box(fn(t) {
-        sf::style_node(t, fn() { intent_pin_title_wrap }, in_row=true, loc="src/sfpages/selection_intent_node.mbt:210:9-210:71@stillfail")
+        sf::style_node(t, fn() { intent_pin_title_wrap }, in_row=true, loc="src/sfpages/selection_intent_node.pion@stillfail")
         if p.collapsed {
           intent_reply_node(t, src, here, fn() { p.origin }, fn() { p.reply }, preview=true)
         }
-      }, loc="src/sfpages/selection_intent_node.mbt:209:7-214:9@stillfail")
+      }, loc="src/sfpages/selection_intent_node.pion@stillfail")
       |> ignore
-      sf::icon_button_node(head, if p.collapsed { "chevron-down" } else { "chevron-up" }, fn() { sf::t(if p.collapsed { "web-main.chat.inferIntent.expand" } else { "web-main.chat.inferIntent.collapse" }) }, fn() { sfbase::selection_intent_toggle_collapse(id) }, size=intent_pin_btn, icon_size=intent_pin_icon, loc="src/sfpages/selection_intent_node.mbt:216:7-223:8@stillfail")
+      sf::icon_button_node(head, if p.collapsed { "chevron-down" } else { "chevron-up" }, fn() { sf::t(if p.collapsed { "web-main.chat.inferIntent.expand" } else { "web-main.chat.inferIntent.collapse" }) }, fn() { sfbase::selection_intent_toggle_collapse(id) }, size=intent_pin_btn, icon_size=intent_pin_icon, loc="src/sfpages/selection_intent_node.pion@stillfail")
       |> ignore
-      sf::icon_button_node(head, "copy", fn() { sf::t("common.copy") }, fn() { sfbase::copy_out(p.reply, said=sf::t("common.copied")) }, size=intent_pin_btn, icon_size=intent_pin_icon, loc="src/sfpages/selection_intent_node.mbt:225:7-232:8@stillfail")
+      sf::icon_button_node(head, "copy", fn() { sf::t("common.copy") }, fn() { sfbase::copy_out(p.reply, said=sf::t("common.copied")) }, size=intent_pin_btn, icon_size=intent_pin_icon, loc="src/sfpages/selection_intent_node.pion@stillfail")
       |> ignore
-      sf::icon_button_node(head, "close", fn() { sf::t("web-main.chat.inferIntent.unpin") }, fn() { sfbase::selection_intent_unpin(id) }, size=intent_pin_btn, icon_size=intent_pin_icon, loc="src/sfpages/selection_intent_node.mbt:234:7-241:8@stillfail")
+      sf::icon_button_node(head, "close", fn() { sf::t("web-main.chat.inferIntent.unpin") }, fn() { sfbase::selection_intent_unpin(id) }, size=intent_pin_btn, icon_size=intent_pin_icon, loc="src/sfpages/selection_intent_node.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/selection_intent_node.mbt:206:5-243:7@stillfail")
+    }, loc="src/sfpages/selection_intent_node.pion@stillfail")
     |> ignore
     if !p.collapsed {
       intent_reply_node(card, src, here, fn() { p.origin }, fn() { p.reply })
     }
-  }, loc="src/sfpages/selection_intent_node.mbt:199:3-248:5@stillfail")
+  }, loc="src/sfpages/selection_intent_node.pion@stillfail")
   |> ignore
 }
 
@@ -327,15 +327,15 @@ fn intent_note_piece(row : view::View, anchor : (Int, Array[Int], Int)) -> Optio
 fn intent_notes_node(p : view::View, src : sfbase::Source, here : MessageNodeHere, origin : () -> sfbase::Message, draft : String, row : () -> String, slice : () -> Int, top : () -> Double) -> Unit {
   let notes = fn() { collections::arr_filter(sfbase::intent_notes_on(draft, row()), fn(n) { n.anchor.0 == slice() }) }
   p.show(fn() { !notes().is_empty() }, at_once=true, fn(o) {
-    o.over_at(.By(fn() { (Option::None, Some(top()), Some(intent_note_edge), Option::None) }), loc="src/sfpages/selection_intent_node.mbt:412:5-412:78@stillfail") |> ignore
-    sf::style_node(o, fn() { intent_notes_column }, loc="src/sfpages/selection_intent_node.mbt:413:5-413:52@stillfail")
+    o.over_at(.By(fn() { (Option::None, Some(top()), Some(intent_note_edge), Option::None) }), loc="src/sfpages/selection_intent_node.pion@stillfail") |> ignore
+    sf::style_node(o, fn() { intent_notes_column }, loc="src/sfpages/selection_intent_node.pion@stillfail")
     guard p.lent(intent_note_margin) is Some((margin, clear)) else { return }
     o.each(notes, fn(n) { n.id }, fn(cell, n) {
       let anchor = n.untracked().anchor
       cell.in_margin(margin, gap=ui::Space::S2.px(), clear=clear, fn() { intent_note_piece(p, anchor) }) |> ignore
       intent_note_card(cell, src, here, origin, fn() { n.get() })
-    }, loc="src/sfpages/selection_intent_node.mbt:415:5-419:7@stillfail")
-  }, loc="src/sfpages/selection_intent_node.mbt:411:3-420:5@stillfail")
+    }, loc="src/sfpages/selection_intent_node.pion@stillfail")
+  }, loc="src/sfpages/selection_intent_node.pion@stillfail")
 }
 
 ///|
@@ -358,29 +358,29 @@ fn intent_note_card(parent : view::View, src : sfbase::Source, here : MessageNod
       }
     })
     |> ignore
-    sf::style_node(card, fn() { intent_note_card_style }, loc="src/sfpages/selection_intent_node.mbt:443:5-443:58@stillfail")
+    sf::style_node(card, fn() { intent_note_card_style }, loc="src/sfpages/selection_intent_node.pion@stillfail")
     intent_card_surface(card)
     let corner_in = sf::card_corner - intent_pin_btn / 2.0
-    card.padding(.Is((intent_pin_side_in, corner_in, corner_in, intent_pin_side_in)), loc="src/sfpages/selection_intent_node.mbt:446:5-446:85@stillfail") |> ignore
+    card.padding(.Is((intent_pin_side_in, corner_in, corner_in, intent_pin_side_in)), loc="src/sfpages/selection_intent_node.pion@stillfail") |> ignore
     card.box(fn(head) {
-      sf::style_node(head, fn() { intent_pin_head }, loc="src/sfpages/selection_intent_node.mbt:448:7-448:53@stillfail")
-      sf::icon_node(head, "poke", intent_pin_icon, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/selection_intent_node.mbt:449:7-449:91@stillfail") |> ignore
+      sf::style_node(head, fn() { intent_pin_head }, loc="src/sfpages/selection_intent_node.pion@stillfail")
+      sf::icon_node(head, "poke", intent_pin_icon, .By(fn() { sf::theme().p.accent_text }), loc="src/sfpages/selection_intent_node.pion@stillfail") |> ignore
       head.box(fn(t) {
-        sf::style_node(t, fn() { intent_pin_title_wrap }, in_row=true, loc="src/sfpages/selection_intent_node.mbt:451:9-451:71@stillfail")
-        sf::words_node(t, fn() { sf::t("web-main.chat.inferIntent.title") }, fn() { intent_title_words }, loc="src/sfpages/selection_intent_node.mbt:452:9-452:106@stillfail") |> ignore
-      }, loc="src/sfpages/selection_intent_node.mbt:450:7-453:9@stillfail")
+        sf::style_node(t, fn() { intent_pin_title_wrap }, in_row=true, loc="src/sfpages/selection_intent_node.pion@stillfail")
+        sf::words_node(t, fn() { sf::t("web-main.chat.inferIntent.title") }, fn() { intent_title_words }, loc="src/sfpages/selection_intent_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/selection_intent_node.pion@stillfail")
       |> ignore
       head.show(along_row=true, fn() { n().reply != "" }, fn(k) {
-        sf::icon_button_node(k, "copy", fn() { sf::t("common.copy") }, fn() { sfbase::copy_out(signals::untracked(n).reply, said=sf::t("common.copied")) }, size=intent_pin_btn, icon_size=intent_pin_icon, loc="src/sfpages/selection_intent_node.mbt:456:9-463:10@stillfail")
+        sf::icon_button_node(k, "copy", fn() { sf::t("common.copy") }, fn() { sfbase::copy_out(signals::untracked(n).reply, said=sf::t("common.copied")) }, size=intent_pin_btn, icon_size=intent_pin_icon, loc="src/sfpages/selection_intent_node.pion@stillfail")
         |> ignore
-      }, loc="src/sfpages/selection_intent_node.mbt:455:7-465:9@stillfail")
+      }, loc="src/sfpages/selection_intent_node.pion@stillfail")
       head.show(along_row=true, fn() { n().error != "" && !n().error.starts_with("no route ") }, fn(k) {
-        sf::icon_button_node(k, "refresh", fn() { sf::t("web-main.chat.inferIntent.retry") }, fn() { sfbase::intent_note_retry(src, signals::untracked(n).id) }, size=intent_pin_btn, icon_size=intent_pin_icon, loc="src/sfpages/selection_intent_node.mbt:467:9-474:10@stillfail")
+        sf::icon_button_node(k, "refresh", fn() { sf::t("web-main.chat.inferIntent.retry") }, fn() { sfbase::intent_note_retry(src, signals::untracked(n).id) }, size=intent_pin_btn, icon_size=intent_pin_icon, loc="src/sfpages/selection_intent_node.pion@stillfail")
         |> ignore
-      }, loc="src/sfpages/selection_intent_node.mbt:466:7-476:9@stillfail")
-      sf::icon_button_node(head, "close", fn() { sf::t("common.close") }, fn() { sfbase::intent_note_remove(signals::untracked(n).id) }, size=intent_pin_btn, icon_size=intent_pin_icon, loc="src/sfpages/selection_intent_node.mbt:477:7-484:8@stillfail")
+      }, loc="src/sfpages/selection_intent_node.pion@stillfail")
+      sf::icon_button_node(head, "close", fn() { sf::t("common.close") }, fn() { sfbase::intent_note_remove(signals::untracked(n).id) }, size=intent_pin_btn, icon_size=intent_pin_icon, loc="src/sfpages/selection_intent_node.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/selection_intent_node.mbt:447:5-486:7@stillfail")
+    }, loc="src/sfpages/selection_intent_node.pion@stillfail")
     |> ignore
     card.pick(fn() {
       let now = n()
@@ -392,27 +392,27 @@ fn intent_note_card(parent : view::View, src : sfbase::Source, here : MessageNod
         IntentViewKind::Ready
       }
     }, fn(area, kind) {
-      sf::style_node(area, fn() { intent_note_body }, loc="src/sfpages/selection_intent_node.mbt:500:9-500:56@stillfail")
+      sf::style_node(area, fn() { intent_note_body }, loc="src/sfpages/selection_intent_node.pion@stillfail")
       match kind {
         .Loading =>
         area.box(fn(row) {
-          sf::style_node(row, fn() { intent_loading_row }, loc="src/sfpages/selection_intent_node.mbt:504:15-504:63@stillfail")
-          sf::spinner_node(row, size=14.0, loc="src/sfpages/selection_intent_node.mbt:505:15-505:47@stillfail") |> ignore
-          sf::words_node(row, fn() { sf::t("web-main.chat.inferIntent.loading") }, fn() { intent_meta_words }, loc="src/sfpages/selection_intent_node.mbt:506:15-506:115@stillfail")
+          sf::style_node(row, fn() { intent_loading_row }, loc="src/sfpages/selection_intent_node.pion@stillfail")
+          sf::spinner_node(row, size=14.0, loc="src/sfpages/selection_intent_node.pion@stillfail") |> ignore
+          sf::words_node(row, fn() { sf::t("web-main.chat.inferIntent.loading") }, fn() { intent_meta_words }, loc="src/sfpages/selection_intent_node.pion@stillfail")
           |> ignore
-        }, loc="src/sfpages/selection_intent_node.mbt:503:13-508:15@stillfail")
+        }, loc="src/sfpages/selection_intent_node.pion@stillfail")
         |> ignore
         IntentViewKind::Failed => {
           let outdated = fn() { n().error.starts_with("no route ") }
-          sf::words_node(area, fn() { sf::t(if outdated() { "web-main.chat.inferIntent.outdated" } else { "web-main.chat.inferIntent.failed" }) }, fn() { intent_failed_title }, loc="src/sfpages/selection_intent_node.mbt:512:13-516:14@stillfail")
+          sf::words_node(area, fn() { sf::t(if outdated() { "web-main.chat.inferIntent.outdated" } else { "web-main.chat.inferIntent.failed" }) }, fn() { intent_failed_title }, loc="src/sfpages/selection_intent_node.pion@stillfail")
           |> ignore
-          sf::words_node(area, fn() { if outdated() { sf::t("web-main.chat.inferIntent.outdatedHint") } else { n().error } }, fn() { intent_meta_words }, loc="src/sfpages/selection_intent_node.mbt:518:13-522:14@stillfail")
+          sf::words_node(area, fn() { if outdated() { sf::t("web-main.chat.inferIntent.outdatedHint") } else { n().error } }, fn() { intent_meta_words }, loc="src/sfpages/selection_intent_node.pion@stillfail")
           |> ignore
         }
         IntentViewKind::Ready => intent_reply_node(area, src, here, origin, fn() { n().reply })
       }
-    }, loc="src/sfpages/selection_intent_node.mbt:488:5-528:6@stillfail")
-  }, loc="src/sfpages/selection_intent_node.mbt:427:3-529:5@stillfail")
+    }, loc="src/sfpages/selection_intent_node.pion@stillfail")
+  }, loc="src/sfpages/selection_intent_node.pion@stillfail")
   |> ignore
 }
 

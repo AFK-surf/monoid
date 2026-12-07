@@ -220,10 +220,10 @@ fn nt_audit(t : ui::Tester, time : Int, copy : Int, act : Int, dot : Int) -> Arr
     f.contains("stillfail/src/sfpages/" + file) &&
     f.contains("to be pressed in, under 36")
   }
-  let kinds : Array[(String, (String) -> Bool, Int)] = [("time", fn(f) { room(f, ["1 分钟前"], "message_head_node.mbt") }, time), ("copy", fn(f) { room(f, ["复制"], "message_notice_node.mbt") }, copy), ("act", fn(f) { room(f, ["安装", "上报", "取消", "重试", "继续", "重新分配账号", "重新登录", "设置代理", "用 npm 修复", "更新", "软件设置"], "message_notice_node.mbt") }, act), ("dot", // (the dot is the library's notice_end_action_node's, asked for by the notice's page)
+  let kinds : Array[(String, (String) -> Bool, Int)] = [("time", fn(f) { room(f, ["1 分钟前"], "message_head_node.pion") }, time), ("copy", fn(f) { room(f, ["复制"], "message_notice_node.pion") }, copy), ("act", fn(f) { room(f, ["安装", "上报", "取消", "重试", "继续", "重新分配账号", "重新登录", "设置代理", "用 npm 修复", "更新", "软件设置"], "message_notice_node.pion") }, act), ("dot", // (the dot is the library's notice_end_action_node's, asked for by the notice's page)
     fn(f) {
       f.starts_with("words \"·\"") &&
-      f.contains("ui/src/controls/chat_notice_pill_node.mbt") &&
+      f.contains("ui/src/controls/chat_notice_pill_node.pion") &&
       f.contains(":1, under 4.5")
     }, dot)]
   let all = t.audit()

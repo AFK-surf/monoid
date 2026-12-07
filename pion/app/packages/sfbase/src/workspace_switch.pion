@@ -315,7 +315,7 @@ pub fn workspace_switch_node(v : view::View, src : Source, opens : (Source, Stri
         if done {
           switch_pick(v)
         } else {
-          cap.v = v.at_moment(at + switch_wait_ms, fn() { switch_pick(v) }, loc="src/sfbase/workspace_switch.mbt:308:23-308:80@stillfail")
+          cap.v = v.at_moment(at + switch_wait_ms, fn() { switch_pick(v) }, loc="src/sfbase/workspace_switch.pion@stillfail")
           if more {
             switch_held_more.v.set(switch_held_more.v.untracked() + 1)
           }
@@ -336,7 +336,7 @@ pub fn workspace_switch_node(v : view::View, src : Source, opens : (Source, Stri
           let_go(h.0, h.1)
         }
         switch_hand_at.v.set(-1.0)
-      }, loc="src/sfbase/workspace_switch.mbt:323:18-330:9@stillfail")
+      }, loc="src/sfbase/workspace_switch.pion@stillfail")
     }
   })
 }

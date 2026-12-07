@@ -535,7 +535,7 @@ pub fn view_of_chat(src : Source, r : ChatRef) -> (Option[ChatView], Array[Entry
       // the old subscription ends; a reader still in use obtains a new input on its next read.
       match was {
         Some(before) => ChatInput::{ source: before.source, read: before.read, topic: before.topic, live: live }
-        None => halt::saying("a chat input was left before it was read", loc="src/sfbase/chat_list.mbt:623:17-623:73@stillfail")
+        None => halt::saying("a chat input was left before it was read", loc="src/sfbase/chat_list.pion@stillfail")
       }
     } else {
       let (read, topic) = chat_read.read(src, chat_params(r))

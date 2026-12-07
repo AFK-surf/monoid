@@ -83,7 +83,7 @@ pub fn open_xshare(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Do
     sf::button_node(v, fn() { sf::t("common.done") }, fn() {
       xshare_done(src, r, thread)
       close()
-    }, tone=.Primary, disabled=fn() { !xsharing.read.get() }, loc="src/sfpages/xshare.mbt:84:7-93:8@stillfail")
+    }, tone=.Primary, disabled=fn() { !xsharing.read.get() }, loc="src/sfpages/xshare.pion@stillfail")
     |> ignore
   })
 }
@@ -115,18 +115,18 @@ fn xshare_done(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Double
 fn xshare_body(v : view::View, share : () -> Option[codec::Json]) -> Unit {
   v.reacts(share, xsharing_read)
   v.box(fn(list) {
-    sf::style_node(list, fn() { xshare_list }, loc="src/sfpages/xshare.mbt:131:5-131:47@stillfail")
+    sf::style_node(list, fn() { xshare_list }, loc="src/sfpages/xshare.pion@stillfail")
     list.each(fn() { settings::items(share(), "places") }, fn(p) { settings::text(Some(p), "workspace") }, fn(row, p) {
       let ws = settings::text(Some(p.untracked()), "workspace")
       let place = fn(k : String) { settings::text(Some(p.get()), k) }
-      sf::check_row_node(row, fn() { place("name") }, fn() { xsharing_ticks(ws) }, fn(now) { xsharing_tick(ws, now) }, lead=fn(l) { sf::workspace_badge_node(l, fn() { place("name") }, fn() { place("emoji") }, fn() { place("icon") }, xshare_mark, loc="src/sfpages/xshare.mbt:140:22-140:135@stillfail") }, loc="src/sfpages/xshare.mbt:135:7-141:8@stillfail")
-    }, loc="src/sfpages/xshare.mbt:132:5-142:7@stillfail")
-  }, loc="src/sfpages/xshare.mbt:130:3-143:5@stillfail")
+      sf::check_row_node(row, fn() { place("name") }, fn() { xsharing_ticks(ws) }, fn(now) { xsharing_tick(ws, now) }, lead=fn(l) { sf::workspace_badge_node(l, fn() { place("name") }, fn() { place("emoji") }, fn() { place("icon") }, xshare_mark, loc="src/sfpages/xshare.pion@stillfail") }, loc="src/sfpages/xshare.pion@stillfail")
+    }, loc="src/sfpages/xshare.pion@stillfail")
+  }, loc="src/sfpages/xshare.pion@stillfail")
   |> ignore
   v.box(fn(w) {
-    sf::style_node(w, fn() { xshare_write }, loc="src/sfpages/xshare.mbt:146:5-146:45@stillfail")
-    sf::panel_switch_row_node(w, fn() { sf::t("web-pages.chat.xshare.write") }, fn() { xsharing.write.get() }, fn(on) { xsharing.write.set(on) }, note=fn() { sf::t("web-pages.chat.xshare.writeNote") }, disabled=fn() { xsharing.ticked.get().is_empty() }, loc="src/sfpages/xshare.mbt:147:5-154:6@stillfail")
-  }, loc="src/sfpages/xshare.mbt:145:3-155:5@stillfail")
+    sf::style_node(w, fn() { xshare_write }, loc="src/sfpages/xshare.pion@stillfail")
+    sf::panel_switch_row_node(w, fn() { sf::t("web-pages.chat.xshare.write") }, fn() { xsharing.write.get() }, fn(on) { xsharing.write.set(on) }, note=fn() { sf::t("web-pages.chat.xshare.writeNote") }, disabled=fn() { xsharing.ticked.get().is_empty() }, loc="src/sfpages/xshare.pion@stillfail")
+  }, loc="src/sfpages/xshare.pion@stillfail")
   |> ignore
 }
 

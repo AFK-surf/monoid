@@ -618,7 +618,7 @@ fn rail_more() -> Double {
 /// overlays_node), while the system's bars show the rail's places.
 fn rail_native_marks_node(v : view::View) -> Unit {
   v.show(at_once=true, sf::native_on, fn(layer) {
-    layer.over(.Is(true), loc="src/sfdesk/rail_native.mbt:619:5-619:25@stillfail") |> ignore
+    layer.over(.Is(true), loc="src/sfdesk/rail_native.pion@stillfail") |> ignore
     layer.box(fn(m) {
       // (at the bell where the system says it is; else where the column has it: moved there as the system says where
       // an item was chosen, @sfbase.nav_tapped_place)
@@ -627,13 +627,13 @@ fn rail_native_marks_node(v : view::View) -> Unit {
         native_mark_in(m.window())
       }
       m
-      .shrink(.Is(0.0), loc="src/sfdesk/rail_native.mbt:627:7-628:23@stillfail")
-      .width(.Is(Some(native_mark_w)), loc="src/sfdesk/rail_native.mbt:627:7-629:38@stillfail")
-      .height(.By(fn() { Some(at().2) }), loc="src/sfdesk/rail_native.mbt:627:7-630:41@stillfail")
+      .shrink(.Is(0.0), loc="src/sfdesk/rail_native.pion@stillfail")
+      .width(.Is(Some(native_mark_w)), loc="src/sfdesk/rail_native.pion@stillfail")
+      .height(.By(fn() { Some(at().2) }), loc="src/sfdesk/rail_native.pion@stillfail")
       .offset(.By(fn() {
         let (x, y, _) = at()
         (x, y)
-      }), loc="src/sfdesk/rail_native.mbt:627:7-634:10@stillfail")
+      }), loc="src/sfdesk/rail_native.pion@stillfail")
       |> ignore
       native_mark_node.v = Some(m)
       m.owns(fn() {
@@ -643,9 +643,9 @@ fn rail_native_marks_node(v : view::View) -> Unit {
         }
       })
       |> ignore
-    }, loc="src/sfdesk/rail_native.mbt:620:5-644:7@stillfail")
+    }, loc="src/sfdesk/rail_native.pion@stillfail")
     |> ignore
-  }, loc="src/sfdesk/rail_native.mbt:618:3-646:5@stillfail")
+  }, loc="src/sfdesk/rail_native.pion@stillfail")
 }
 
 ///|

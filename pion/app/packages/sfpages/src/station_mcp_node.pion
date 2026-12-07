@@ -226,7 +226,7 @@ pub fn mcp_servers_page_node(v : view::View, core : settings::Core, here : () ->
         if n != "" { n } else { addr }
       }
       mcp_station_card_node(slot, core, addr, title, mcp_list, manager, online)
-    }, loc="src/sfpages/station_mcp_node.mbt:226:7-236:9@stillfail")
+    }, loc="src/sfpages/station_mcp_node.pion@stillfail")
   })
 }
 
@@ -235,12 +235,12 @@ fn mcp_station_card_node(slot : view::View, core : settings::Core, address : Str
   let saving = fn() { settings::is_doing(core, ["mcpServers.save"], [("station", address)]) }
   let can_edit = fn() { manager() && online() }
   st_section_node(slot, title, count=fn() { mcp_list().length() }, ends=(can_edit, fn(e) {
-    sf::button_node(e, fn() { sf::t("web-pages.stations.mcpAdd") }, fn() { open_mcp_server_dialog(core, address, Option::None) }, icon="plus", tone=.Ghost, disabled=saving, loc="src/sfpages/station_mcp_node.mbt:260:9-267:10@stillfail")
+    sf::button_node(e, fn() { sf::t("web-pages.stations.mcpAdd") }, fn() { open_mcp_server_dialog(core, address, Option::None) }, icon="plus", tone=.Ghost, disabled=saving, loc="src/sfpages/station_mcp_node.pion@stillfail")
     |> ignore
   }), fn(sec) {
     sec.pick(fn() { mcp_list().length() == 0 }, fn(p, empty) {
       if empty {
-        sf::section_none_node(p, fn() { sf::t("web-pages.stations.mcpEmpty") }, loc="src/sfpages/station_mcp_node.mbt:274:11-274:82@stillfail")
+        sf::section_none_node(p, fn() { sf::t("web-pages.stations.mcpEmpty") }, loc="src/sfpages/station_mcp_node.pion@stillfail")
       } else {
         sf::group_node(p, fn(g) {
           g.each(mcp_list, fn(s) { settings::text(Some(s), "name") }, fn(row, s) {
@@ -303,25 +303,25 @@ fn mcp_station_card_node(slot : view::View, core : settings::Core, address : Str
             row.pick(can_edit, fn(rp, editable) {
               let body = fn(r : sf::RowScope) {
                 r.lead(icon_line=true, fn(l) {
-                  sf::icon_node(l, mcp_transport_icon(signals::untracked(fn() { settings::text(sv(), "transport") })), 18.0, .By(fn() { mcp_tile_icon_color(settings::text(sv(), "status")) }), name_now=fn() { mcp_transport_icon(settings::text(sv(), "transport")) }, loc="src/sfpages/station_mcp_node.mbt:384:21-390:22@stillfail")
+                  sf::icon_node(l, mcp_transport_icon(signals::untracked(fn() { settings::text(sv(), "transport") })), 18.0, .By(fn() { mcp_tile_icon_color(settings::text(sv(), "status")) }), name_now=fn() { mcp_transport_icon(settings::text(sv(), "transport")) }, loc="src/sfpages/station_mcp_node.pion@stillfail")
                   |> ignore
                 })
                 r.title(tone=.RowStrong, cut=true, after=fn(a) {
                   a.show(fn() { settings::flag(sv(), "shared") }, fn(sh) {
-                    sf::badge_node(sh, fn() { sf::t("web-pages.stations.mcpSharedBadge") }, tone=.Blue, loc="src/sfpages/station_mcp_node.mbt:398:25-398:107@stillfail") |> ignore
-                  }, loc="src/sfpages/station_mcp_node.mbt:397:23-399:25@stillfail")
+                    sf::badge_node(sh, fn() { sf::t("web-pages.stations.mcpSharedBadge") }, tone=.Blue, loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
+                  }, loc="src/sfpages/station_mcp_node.pion@stillfail")
                 })
                 r.note(fn() { settings::join([mcp_transport_label(settings::text(sv(), "transport")), mcp_target_text(sv())], " · ") }, cut=true)
                 r.note(fn() { settings::text(sv(), "error") }, tone=.NoteBad)
                 r.tail(fn(t) {
                   t.box(fn(st) {
-                    sf::style_node(st, fn() { st_mcp_status_wrap }, loc="src/sfpages/station_mcp_node.mbt:409:23-409:70@stillfail")
-                    sf::state_dot_node(st, fn() { mcp_dot_state(sv()) }, loc="src/sfpages/station_mcp_node.mbt:410:23-410:75@stillfail")
+                    sf::style_node(st, fn() { st_mcp_status_wrap }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+                    sf::state_dot_node(st, fn() { mcp_dot_state(sv()) }, loc="src/sfpages/station_mcp_node.pion@stillfail")
                     st.pick(fn() { settings::text(sv(), "status") == "failed" }, fn(sp, is_err) {
-                      sf::words_node(sp, fn() { mcp_status_text(sv()) }, fn() { if is_err { st_mcp_status_err } else { st_mcp_status } }, loc="src/sfpages/station_mcp_node.mbt:412:25-416:26@stillfail")
+                      sf::words_node(sp, fn() { mcp_status_text(sv()) }, fn() { if is_err { st_mcp_status_err } else { st_mcp_status } }, loc="src/sfpages/station_mcp_node.pion@stillfail")
                       |> ignore
-                    }, loc="src/sfpages/station_mcp_node.mbt:411:23-418:25@stillfail")
-                  }, loc="src/sfpages/station_mcp_node.mbt:408:21-419:23@stillfail")
+                    }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+                  }, loc="src/sfpages/station_mcp_node.pion@stillfail")
                   |> ignore
                 })
                 if editable {
@@ -329,15 +329,15 @@ fn mcp_station_card_node(slot : view::View, core : settings::Core, address : Str
                 }
               }
               if editable {
-                sf::row_box_node(rp, fn() { settings::text(sv(), "name") }, press=open_edit, body, loc="src/sfpages/station_mcp_node.mbt:427:19-427:91@stillfail")
+                sf::row_box_node(rp, fn() { settings::text(sv(), "name") }, press=open_edit, body, loc="src/sfpages/station_mcp_node.pion@stillfail")
               } else {
-                sf::row_box_node(rp, fn() { settings::text(sv(), "name") }, body, loc="src/sfpages/station_mcp_node.mbt:429:19-429:74@stillfail")
+                sf::row_box_node(rp, fn() { settings::text(sv(), "name") }, body, loc="src/sfpages/station_mcp_node.pion@stillfail")
               }
-            }, loc="src/sfpages/station_mcp_node.mbt:381:15-431:17@stillfail")
-          }, loc="src/sfpages/station_mcp_node.mbt:277:13-432:15@stillfail")
-        }, loc="src/sfpages/station_mcp_node.mbt:276:11-433:13@stillfail")
+            }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+          }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+        }, loc="src/sfpages/station_mcp_node.pion@stillfail")
       }
-    }, loc="src/sfpages/station_mcp_node.mbt:272:7-435:9@stillfail")
+    }, loc="src/sfpages/station_mcp_node.pion@stillfail")
   })
 }
 
@@ -383,11 +383,11 @@ fn open_mcp_server_dialog(core : settings::Core, address : String, editing : Opt
     sf::field_node(v, fn() { sf::t("web-pages.stations.mcpName") }, fn(f) {
       sf::input_node(f, f_name, placeholder=sf::t("web-pages.stations.mcpNamePh"), label=sf::t("web-pages.stations.mcpName"), disabled=fn() { is_edit })
       |> ignore
-    }, loc="src/sfpages/station_mcp_node.mbt:481:7-490:9@stillfail")
+    }, loc="src/sfpages/station_mcp_node.pion@stillfail")
     sf::field_node(v, fn() { sf::t("web-pages.stations.mcpType") }, fn(f) {
       let types = ["stdio", "http", "sse"]
       f.box(fn(line) {
-        line.row(.Is(true), loc="src/sfpages/station_mcp_node.mbt:494:11-494:29@stillfail") |> ignore
+        line.row(.Is(true), loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
         line.box(fn(slot) {
           sf::segmented_node(slot, fn() {
             [sf::t("web-pages.stations.mcpTypeStdio"), sf::t("web-pages.stations.mcpTypeHttp"), sf::t("web-pages.stations.mcpTypeSse")]
@@ -400,47 +400,47 @@ fn open_mcp_server_dialog(core : settings::Core, address : String, editing : Opt
           }, fn(i) {
             transport.set(collections::arr_get(types, i).unwrap_or("stdio"))
             err_msg.set("")
-          }, said=sf::t("web-pages.stations.mcpType"), loc="src/sfpages/station_mcp_node.mbt:496:13-517:14@stillfail")
-        }, loc="src/sfpages/station_mcp_node.mbt:495:11-518:13@stillfail")
+          }, said=sf::t("web-pages.stations.mcpType"), loc="src/sfpages/station_mcp_node.pion@stillfail")
+        }, loc="src/sfpages/station_mcp_node.pion@stillfail")
         |> ignore
-      }, loc="src/sfpages/station_mcp_node.mbt:493:9-520:11@stillfail")
+      }, loc="src/sfpages/station_mcp_node.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/station_mcp_node.mbt:491:7-522:9@stillfail")
+    }, loc="src/sfpages/station_mcp_node.pion@stillfail")
     v.pick(fn() { transport.get() == "stdio" }, fn(p, is_stdio) {
-      sf::style_node(p, fn() { st_mcp_dialog_fields }, loc="src/sfpages/station_mcp_node.mbt:524:9-524:57@stillfail")
+      sf::style_node(p, fn() { st_mcp_dialog_fields }, loc="src/sfpages/station_mcp_node.pion@stillfail")
       if is_stdio {
         sf::field_node(p, fn() { sf::t("web-pages.stations.mcpCommand") }, fn(f) {
           sf::input_node(f, f_cmd, placeholder=sf::t("web-pages.stations.mcpCommandPh"), label=sf::t("web-pages.stations.mcpCommand"))
           |> ignore
-        }, loc="src/sfpages/station_mcp_node.mbt:526:11-534:13@stillfail")
+        }, loc="src/sfpages/station_mcp_node.pion@stillfail")
         sf::field_node(p, fn() { sf::t("web-pages.stations.mcpArgs") }, hint=fn() { sf::t("web-pages.stations.mcpArgsHint") }, fn(f) {
           sf::textarea_node(f, f_args, rows=2, placeholder=sf::t("web-pages.stations.mcpArgsPh"), label=sf::t("web-pages.stations.mcpArgs"))
           |> ignore
-        }, loc="src/sfpages/station_mcp_node.mbt:535:11-549:12@stillfail")
+        }, loc="src/sfpages/station_mcp_node.pion@stillfail")
         sf::field_node(p, fn() { sf::t("web-pages.stations.mcpEnv") }, hint=fn() { sf::t("web-pages.stations.mcpEnvHint") }, fn(f) {
           sf::textarea_node(f, f_env, rows=2, placeholder=sf::t("web-pages.stations.mcpEnvPh"), label=sf::t("web-pages.stations.mcpEnv"))
           |> ignore
-        }, loc="src/sfpages/station_mcp_node.mbt:550:11-564:12@stillfail")
+        }, loc="src/sfpages/station_mcp_node.pion@stillfail")
       } else {
         sf::field_node(p, fn() { sf::t("web-pages.stations.mcpUrl") }, fn(f) {
           sf::input_node(f, f_url, placeholder=sf::t("web-pages.stations.mcpUrlPh"), label=sf::t("web-pages.stations.mcpUrl"))
           |> ignore
-        }, loc="src/sfpages/station_mcp_node.mbt:566:11-574:13@stillfail")
+        }, loc="src/sfpages/station_mcp_node.pion@stillfail")
         sf::field_node(p, fn() { sf::t("web-pages.stations.mcpHeaders") }, hint=fn() { sf::t("web-pages.stations.mcpHeadersHint") }, fn(f) {
           sf::textarea_node(f, f_headers, rows=2, placeholder=sf::t("web-pages.stations.mcpHeadersPh"), label=sf::t("web-pages.stations.mcpHeaders"))
           |> ignore
-        }, loc="src/sfpages/station_mcp_node.mbt:575:11-589:12@stillfail")
+        }, loc="src/sfpages/station_mcp_node.pion@stillfail")
       }
-    }, loc="src/sfpages/station_mcp_node.mbt:523:7-591:9@stillfail")
+    }, loc="src/sfpages/station_mcp_node.pion@stillfail")
     v.box(fn(sw) {
-      sf::style_node(sw, fn() { st_mcp_dialog_switches }, loc="src/sfpages/station_mcp_node.mbt:593:9-593:60@stillfail")
-      sf::switch_row_node(sw, fn() { sf::t("web-pages.stations.mcpEnable") }, fn() { enabled.get() }, fn(next) { enabled.set(next) }, in_words=true, loc="src/sfpages/station_mcp_node.mbt:594:9-600:10@stillfail")
-      sf::switch_row_node(sw, fn() { sf::t("web-pages.stations.mcpShared") }, fn() { shared.get() }, fn(next) { shared.set(next) }, note=fn() { sf::t("web-pages.stations.mcpSharedHint") }, in_words=true, loc="src/sfpages/station_mcp_node.mbt:601:9-608:10@stillfail")
-    }, loc="src/sfpages/station_mcp_node.mbt:592:7-609:9@stillfail")
+      sf::style_node(sw, fn() { st_mcp_dialog_switches }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+      sf::switch_row_node(sw, fn() { sf::t("web-pages.stations.mcpEnable") }, fn() { enabled.get() }, fn(next) { enabled.set(next) }, in_words=true, loc="src/sfpages/station_mcp_node.pion@stillfail")
+      sf::switch_row_node(sw, fn() { sf::t("web-pages.stations.mcpShared") }, fn() { shared.get() }, fn(next) { shared.set(next) }, note=fn() { sf::t("web-pages.stations.mcpSharedHint") }, in_words=true, loc="src/sfpages/station_mcp_node.pion@stillfail")
+    }, loc="src/sfpages/station_mcp_node.pion@stillfail")
     |> ignore
     v.show(fn() { err_msg.get() != "" }, fn(e) {
-      sf::words_node(e, fn() { err_msg.get() }, fn() { st_mcp_err }, loc="src/sfpages/station_mcp_node.mbt:612:9-612:71@stillfail") |> ignore
-    }, loc="src/sfpages/station_mcp_node.mbt:611:7-613:9@stillfail")
+      sf::words_node(e, fn() { err_msg.get() }, fn() { st_mcp_err }, loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
+    }, loc="src/sfpages/station_mcp_node.pion@stillfail")
   }, fn(v, shut) {
     if is_edit {
       let edit_name = settings::text(editing, "name")
@@ -454,7 +454,7 @@ fn open_mcp_server_dialog(core : settings::Core, address : String, editing : Opt
           settings::act(core, sf::t("web-pages.stations.mcpSave"), "mcpServers.save", settings::obj([("station", settings::str(address)), ("servers", codec::Json::Object(servers))]), done=sf::t("web-pages.stations.mcpDeleted"))
           shut()
         }, danger=true, facts=[(sf::t("common.confirmFact.mcp"), edit_name)])
-      }, tone=.Danger, loc="src/sfpages/station_mcp_node.mbt:618:9-646:10@stillfail")
+      }, tone=.Danger, loc="src/sfpages/station_mcp_node.pion@stillfail")
       |> ignore
       v.show(fn() { enabled.get() }, fn(rb) {
         sf::button_node(rb, fn() { sf::t("web-pages.stations.mcpReload") }, fn() {
@@ -463,12 +463,12 @@ fn open_mcp_server_dialog(core : settings::Core, address : String, editing : Opt
           }
           settings::act(core, sf::t("web-pages.stations.mcpReloadWhat"), "mcpServers.reload", settings::obj([("station", settings::str(address)), ("name", settings::str(edit_name))]), done=sf::t("web-pages.stations.mcpReloaded"))
           shut()
-        }, tone=.Ghost, loc="src/sfpages/station_mcp_node.mbt:649:11-666:12@stillfail")
+        }, tone=.Ghost, loc="src/sfpages/station_mcp_node.pion@stillfail")
         |> ignore
-      }, loc="src/sfpages/station_mcp_node.mbt:648:9-668:11@stillfail")
-      v.box(fn(sp) { sf::style_node(sp, fn() { st_mcp_dialog_foot_spacer }, loc="src/sfpages/station_mcp_node.mbt:669:24-669:78@stillfail") }, loc="src/sfpages/station_mcp_node.mbt:669:9-669:81@stillfail") |> ignore
+      }, loc="src/sfpages/station_mcp_node.pion@stillfail")
+      v.box(fn(sp) { sf::style_node(sp, fn() { st_mcp_dialog_foot_spacer }, loc="src/sfpages/station_mcp_node.pion@stillfail") }, loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
     }
-    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/station_mcp_node.mbt:671:7-671:76@stillfail") |> ignore
+    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/station_mcp_node.pion@stillfail") |> ignore
     sf::button_node(v, fn() { sf::t("common.save") }, fn() {
       let name = utf16::trim(f_name.text(), chars=" \t\r\n")
       if name == "" {
@@ -515,7 +515,7 @@ fn open_mcp_server_dialog(core : settings::Core, address : String, editing : Opt
       servers.set(name, codec::Json::Object(entry))
       settings::act(core, sf::t("web-pages.stations.mcpSave"), "mcpServers.save", settings::obj([("station", settings::str(address)), ("servers", codec::Json::Object(servers))]), done=sf::t("web-pages.stations.mcpSaved"))
       shut()
-    }, tone=.Primary, loc="src/sfpages/station_mcp_node.mbt:672:7-729:8@stillfail")
+    }, tone=.Primary, loc="src/sfpages/station_mcp_node.pion@stillfail")
     |> ignore
   })
 }

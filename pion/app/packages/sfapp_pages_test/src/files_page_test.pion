@@ -865,7 +865,7 @@ test "folder error card: wide, narrow, 320px 1.3x, and English render cleanly wi
     let audit = if w < 600.0 {
       t.audit()
     } else {
-      collections::arr_filter(t.audit(), fn(f) { !(f.starts_with("apart:") && f.contains("edge_node.mbt:") && f.contains("pane_view.mbt:")) })
+      collections::arr_filter(t.audit(), fn(f) { !(f.starts_with("apart:") && f.contains("edge_node.mbt:") && f.contains("pane_view.pion")) })
     }
     if !(audit == []) { panic("assert_eq failed at files_page_test.mbt:859: \{tag}: audit \{repr_array(collections::arr_map(audit, fn(x) { utf16::debug_quote(x) }))}") }
     // Pressing Retry calls drive.refresh and enters busy/disabled until the call finishes.

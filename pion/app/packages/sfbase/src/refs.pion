@@ -169,7 +169,7 @@ fn refs_marks_moved(f : RefField, was : String, now : String) -> Unit {
     } else {
       None
     }
-  }), loc="src/sfbase/refs.mbt:155:3-163:6@stillfail")
+  }), loc="src/sfbase/refs.pion@stillfail")
   f.marks_in = now
 }
 
@@ -191,7 +191,7 @@ fn refs_follow(src : Source, key : String, input : ui::Field) -> Unit {
       refs_ask_words(src, key, now)
       refs_ask_styles(src, key, now)
     })
-  }, loc="src/sfbase/refs.mbt:178:3-185:5@stillfail")
+  }, loc="src/sfbase/refs.pion@stillfail")
   |> ignore
 }
 
@@ -303,7 +303,7 @@ fn refs_ask_marks(src : Source, key : String, now : String) -> Unit {
   let f = ref_field(key)
   if !now.contains("@[") {
     if !f.marks.is_empty() {
-      f.marks.replace([], loc="src/sfbase/refs.mbt:297:7-297:26@stillfail")
+      f.marks.replace([], loc="src/sfbase/refs.pion@stillfail")
     }
     f.marks_in = now
     f.marks_of.set(now)
@@ -317,7 +317,7 @@ fn refs_ask_marks(src : Source, key : String, now : String) -> Unit {
       Ok(v) if ref_words(f) == now => {
         f.marks.replace(collections::arr_map(settings::items(Some(v), "marks"), fn(m) {
           (settings::number(Some(m), "start").to_int(), settings::number(Some(m), "end").to_int())
-        }), loc="src/sfbase/refs.mbt:309:9-311:12@stillfail")
+        }), loc="src/sfbase/refs.pion@stillfail")
         f.marks_in = now
         f.marks_of.set(now)
       }

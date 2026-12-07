@@ -150,7 +150,7 @@ fn share_pick_node(v : view::View, pick : SharePick, core? : Option[settings::Co
     sf::choice_row_node(g, fn() { sf::t("web-pages.profiles.share.allStations") }, fn() { pick.mode.get() == All }, press=fn() {
       pick.mode.set(ShareMode::All)
       pick.tick_all(fn(_) { true })
-    }, note=fn() { sf::t("web-pages.profiles.share.futureIn") }, loc="src/sfpages/share_pick.mbt:144:5-153:6@stillfail")
+    }, note=fn() { sf::t("web-pages.profiles.share.futureIn") }, loc="src/sfpages/share_pick.pion@stillfail")
     sf::choice_row_node(g, fn() { sf::t("web-pages.profiles.share.followAuto") }, fn() { pick.mode.get() == Follow }, press=fn() {
       if pick.auto_ok {
         pick.mode.set(ShareMode::Follow)
@@ -164,9 +164,9 @@ fn share_pick_node(v : view::View, pick : SharePick, core? : Option[settings::Co
       } else {
         sf::t("web-pages.profiles.share.followAutoNote", args=[("n", pick.listed().to_string())])
       }
-    }, disabled=fn() { !pick.auto_ok }, loc="src/sfpages/share_pick.mbt:154:5-174:6@stillfail")
-    sf::choice_row_node(g, fn() { sf::t("web-pages.profiles.share.pickedStations") }, fn() { pick.mode.get() == Picked }, press=fn() { pick.mode.set(ShareMode::Picked) }, note=fn() { sf::t("web-pages.profiles.share.futureOut") }, loc="src/sfpages/share_pick.mbt:175:5-181:6@stillfail")
-  }, loc="src/sfpages/share_pick.mbt:143:3-182:5@stillfail")
+    }, disabled=fn() { !pick.auto_ok }, loc="src/sfpages/share_pick.pion@stillfail")
+    sf::choice_row_node(g, fn() { sf::t("web-pages.profiles.share.pickedStations") }, fn() { pick.mode.get() == Picked }, press=fn() { pick.mode.set(ShareMode::Picked) }, note=fn() { sf::t("web-pages.profiles.share.futureOut") }, loc="src/sfpages/share_pick.pion@stillfail")
+  }, loc="src/sfpages/share_pick.pion@stillfail")
   let host_initially_unprotected = pick.own != "" &&
   collections::arr_iter(pick.stations).any(fn(s) {
     let sv = Some(s)
@@ -261,18 +261,18 @@ fn share_pick_node(v : view::View, pick : SharePick, core? : Option[settings::Co
                 })
               }
               sf::link_row_node(r, fn() { xname }, fn() { }, note=note, goes=false, chevron=false, control=fn(ctrl) {
-                sf::row_end_button_node(ctrl, fn() { sf::t("web-pages.security.join") }, do_protect, busy=joining, loc="src/sfpages/share_pick.mbt:284:17-284:115@stillfail")
+                sf::row_end_button_node(ctrl, fn() { sf::t("web-pages.security.join") }, do_protect, busy=joining, loc="src/sfpages/share_pick.pion@stillfail")
                 |> ignore
-              }, loc="src/sfpages/share_pick.mbt:283:15-286:17@stillfail")
+              }, loc="src/sfpages/share_pick.pion@stillfail")
             }
             Option::None => ()
           }
         } else {
-          sf::switch_row_node(r, fn() { xname }, on, turn, note=note, disabled=fn() { self }, loc="src/sfpages/share_pick.mbt:291:11-291:90@stillfail")
+          sf::switch_row_node(r, fn() { xname }, on, turn, note=note, disabled=fn() { self }, loc="src/sfpages/share_pick.pion@stillfail")
         }
-      }, loc="src/sfpages/share_pick.mbt:257:7-293:9@stillfail")
-    }, loc="src/sfpages/share_pick.mbt:199:5-294:7@stillfail")
-  }, loc="src/sfpages/share_pick.mbt:198:3-295:5@stillfail")
+      }, loc="src/sfpages/share_pick.pion@stillfail")
+    }, loc="src/sfpages/share_pick.pion@stillfail")
+  }, loc="src/sfpages/share_pick.pion@stillfail")
 }
 
 ///|
@@ -347,14 +347,14 @@ fn pick_stations(core : settings::Core, address : String, id : String, stations 
   let host_unprotected = fn() { host_initially_unprotected && !protected_ids.get().contains(own) }
   open_dialog_nodes(title, description=description, fn(v, _) {
     v.show(host_unprotected, at_once=true, fn(n) {
-      sf::page_note_node(n, fn() { sf::t("web-pages.profiles.share.hostUnprotectedNote") }, bad=fn() { true }, loc="src/sfpages/share_pick.mbt:379:9-379:113@stillfail")
-    }, loc="src/sfpages/share_pick.mbt:378:7-380:9@stillfail")
+      sf::page_note_node(n, fn() { sf::t("web-pages.profiles.share.hostUnprotectedNote") }, bad=fn() { true }, loc="src/sfpages/share_pick.pion@stillfail")
+    }, loc="src/sfpages/share_pick.pion@stillfail")
     if initial && claude {
-      sf::page_note_node(v, fn() { sf::t("web-pages.profiles.share.confirmClaudeWarning") }, bad=fn() { true }, loc="src/sfpages/share_pick.mbt:382:9-382:114@stillfail")
+      sf::page_note_node(v, fn() { sf::t("web-pages.profiles.share.confirmClaudeWarning") }, bad=fn() { true }, loc="src/sfpages/share_pick.pion@stillfail")
     }
     share_pick_node(v, pick, core=Some(core), ws=ws, protected_ids=Some(protected_ids))
   }, fn(v, shut) {
-    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/share_pick.mbt:387:7-387:76@stillfail") |> ignore
+    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/share_pick.pion@stillfail") |> ignore
     if stop && !initial {
       sf::button_node(v, fn() { sf::t("web-pages.profiles.batch.stop") }, fn() {
         shut()
@@ -364,7 +364,7 @@ fn pick_stations(core : settings::Core, address : String, id : String, stations 
           }
           settings::act(core, sf::t("web-pages.profiles.batch.stop"), "profile.share", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("on", codec::Json::False)]), done=sf::t("web-pages.profiles.share.unshared"))
         }, danger=true)
-      }, tone=.GhostDanger, loc="src/sfpages/share_pick.mbt:389:9-414:10@stillfail")
+      }, tone=.GhostDanger, loc="src/sfpages/share_pick.pion@stillfail")
       |> ignore
     }
     sf::button_node(v, fn() {
@@ -388,7 +388,7 @@ fn pick_stations(core : settings::Core, address : String, id : String, stations 
       } else {
         settings::act(core, sf::t("web-pages.profiles.share.stations"), "profile.share", params)
       }
-    }, tone=.Primary, disabled=fn() { initial && !pick.any() }, loc="src/sfpages/share_pick.mbt:417:7-450:8@stillfail")
+    }, tone=.Primary, disabled=fn() { initial && !pick.any() }, loc="src/sfpages/share_pick.pion@stillfail")
     |> ignore
   })
 }
@@ -546,27 +546,27 @@ pub fn pick_stations_many(core : settings::Core, rows : Array[codec::Json], stat
   let description = sf::t("web-pages.profiles.batch.applies", args=[("n", rows.length().to_string())])
   open_dialog_nodes(title, description=description, fn(v, _) {
     if claude {
-      sf::page_note_node(v, fn() { sf::t("web-pages.profiles.share.confirmClaudeWarning") }, bad=fn() { true }, loc="src/sfpages/share_pick.mbt:620:9-620:114@stillfail")
+      sf::page_note_node(v, fn() { sf::t("web-pages.profiles.share.confirmClaudeWarning") }, bad=fn() { true }, loc="src/sfpages/share_pick.pion@stillfail")
     }
     if skipped > 0 {
       sf::page_note_node(v, fn() {
         sf::t("web-pages.profiles.manage.skipShare", args=[("ok", rows.length().to_string()), ("skip", skipped.to_string())])
-      }, loc="src/sfpages/share_pick.mbt:623:9-625:11@stillfail")
+      }, loc="src/sfpages/share_pick.pion@stillfail")
     }
     if neutral_mixed {
-      sf::page_note_node(v, fn() { sf::t("web-pages.profiles.sharing.mixedOverride") }, loc="src/sfpages/share_pick.mbt:628:9-628:90@stillfail")
+      sf::page_note_node(v, fn() { sf::t("web-pages.profiles.sharing.mixedOverride") }, loc="src/sfpages/share_pick.pion@stillfail")
     } else if unshared.length() > 0 {
-      sf::page_note_node(v, fn() { sf::t("web-pages.profiles.batch.sharesToo") }, loc="src/sfpages/share_pick.mbt:630:9-630:84@stillfail")
+      sf::page_note_node(v, fn() { sf::t("web-pages.profiles.batch.sharesToo") }, loc="src/sfpages/share_pick.pion@stillfail")
     }
     if own == "" {
-      sf::page_note_node(v, fn() { sf::t("web-pages.profiles.batch.ownKept") }, loc="src/sfpages/share_pick.mbt:633:9-633:82@stillfail")
+      sf::page_note_node(v, fn() { sf::t("web-pages.profiles.batch.ownKept") }, loc="src/sfpages/share_pick.pion@stillfail")
     }
     if !auto_ok {
-      sf::page_note_node(v, fn() { sf::t("web-pages.profiles.batch.autoOld") }, loc="src/sfpages/share_pick.mbt:636:9-636:82@stillfail")
+      sf::page_note_node(v, fn() { sf::t("web-pages.profiles.batch.autoOld") }, loc="src/sfpages/share_pick.pion@stillfail")
     }
     share_pick_node(v, pick)
   }, fn(v, shut) {
-    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/share_pick.mbt:641:7-641:76@stillfail") |> ignore
+    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/share_pick.pion@stillfail") |> ignore
     sf::button_node(v, fn() {
       if claude {
         sf::t("web-pages.profiles.share.confirmUnderstood")
@@ -596,7 +596,7 @@ pub fn pick_stations_many(core : settings::Core, rows : Array[codec::Json], stat
         batch_said(core, calls.length(), failed, sf::t("web-pages.profiles.batch.done", args=[("n", calls.length().to_string())]))
         done(collections::arr_map(failed, fn(f) { f.0 }))
       })
-    }, tone=.Primary, disabled=fn() { !pick.any() }, loc="src/sfpages/share_pick.mbt:642:7-677:8@stillfail")
+    }, tone=.Primary, disabled=fn() { !pick.any() }, loc="src/sfpages/share_pick.pion@stillfail")
     |> ignore
   })
 }
@@ -649,10 +649,10 @@ pub fn move_profiles_many(core : settings::Core, rows : Array[codec::Json], stat
     if skipped_static > 0 {
       sf::page_note_node(v, fn() {
         sf::t("web-pages.profiles.manage.moveSkip", args=[("n", skipped_static.to_string())])
-      }, loc="src/sfpages/share_pick.mbt:748:9-750:11@stillfail")
+      }, loc="src/sfpages/share_pick.pion@stillfail")
     }
     v.box(fn(block) {
-      sf::style_node(block, fn() { sf::panel_card_last_node(block) }, loc="src/sfpages/share_pick.mbt:753:9-753:72@stillfail")
+      sf::style_node(block, fn() { sf::panel_card_last_node(block) }, loc="src/sfpages/share_pick.pion@stillfail")
       sf::group_node(block, fn(g) {
         g.each(fn() { collections::arr_mapi(stations, fn(i, x) { (i, x) }) }, fn(x) { x.0 }, fn(row, x) {
           let xv = Some(x.untracked().1)
@@ -714,10 +714,10 @@ pub fn move_profiles_many(core : settings::Core, rows : Array[codec::Json], stat
             } else {
               ""
             }
-          }, chevron=false, goes=can_pick, lead=.LeadLine(fn(l) { sf::state_dot_node(l, fn() { if online { "online" } else { "offline" } }, loc="src/sfpages/share_pick.mbt:843:37-843:110@stillfail") }), loc="src/sfpages/share_pick.mbt:769:13-844:14@stillfail")
-        }, loc="src/sfpages/share_pick.mbt:755:11-845:13@stillfail")
-      }, loc="src/sfpages/share_pick.mbt:754:9-846:11@stillfail")
-    }, loc="src/sfpages/share_pick.mbt:752:7-847:9@stillfail")
+          }, chevron=false, goes=can_pick, lead=.LeadLine(fn(l) { sf::state_dot_node(l, fn() { if online { "online" } else { "offline" } }, loc="src/sfpages/share_pick.pion@stillfail") }), loc="src/sfpages/share_pick.pion@stillfail")
+        }, loc="src/sfpages/share_pick.pion@stillfail")
+      }, loc="src/sfpages/share_pick.pion@stillfail")
+    }, loc="src/sfpages/share_pick.pion@stillfail")
     |> ignore
   })
 }

@@ -161,7 +161,7 @@ fn window_hover_ensure(v : view::View) -> Option[view::View] {
     _ =>
     match window_hover_root.v {
       Some((root, loc)) if root.alive() && physical_equal(root.tree, v.tree) => {
-        let l = root.box(made_for=loc, fn(l) { l.over(view::Live::Is(true), loc="src/controls/transient_overlay.mbt:174:50-174:66@ui").stacked(view::Live::Is(0), loc="src/controls/transient_overlay.mbt:174:50-174:81@ui") |> ignore }, loc="src/controls/transient_overlay.mbt:174:19-174:94@ui")
+        let l = root.box(made_for=loc, fn(l) { l.over(view::Live::Is(true), loc="src/controls/transient_overlay.pion@ui").stacked(view::Live::Is(0), loc="src/controls/transient_overlay.pion@ui") |> ignore }, loc="src/controls/transient_overlay.pion@ui")
         window_hover_at.v = Some(l)
         Some(l)
       }

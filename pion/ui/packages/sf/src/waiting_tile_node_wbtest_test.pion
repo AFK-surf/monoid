@@ -54,10 +54,10 @@ test "waiting tile: the ring while it goes up, ↻ once it failed (pressed, trie
   failed.set(false)
   t.draw()
   if tile_veiled(t) { panic("assertion failed at waiting_tile_node_wbtest.mbt:64: at rest: veiled") }
-  if !(tile_middle(t).contains("ui/src/controls/tool_node.mbt")) { panic("assertion failed at waiting_tile_node_wbtest.mbt:65: video at rest: \{tile_middle(t)}") }
+  if !(tile_middle(t).contains("ui/src/controls/tool_node.pion")) { panic("assertion failed at waiting_tile_node_wbtest.mbt:65: video at rest: \{tile_middle(t)}") }
   video.set(false)
   t.draw()
-  if tile_middle(t).contains("ui/src/controls/tool_node.mbt") { panic("assertion failed at waiting_tile_node_wbtest.mbt:68: an image's: \{tile_middle(t)}") }
+  if tile_middle(t).contains("ui/src/controls/tool_node.pion") { panic("assertion failed at waiting_tile_node_wbtest.mbt:68: an image's: \{tile_middle(t)}") }
 }
 
 ///|

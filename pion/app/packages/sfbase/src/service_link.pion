@@ -62,7 +62,7 @@ pub fn page_link_drop(src : Source, l : PageLink) -> Unit {
   { let it = (l.sockets).iter2(); while true { match (it.next)() { Some((_, id)) => {
     (src.cancel)(id)
   }, None => break } } }
-  l.sockets.clear(loc="src/sfbase/service_link.mbt:88:3-88:20@stillfail")
+  l.sockets.clear(loc="src/sfbase/service_link.pion@stillfail")
   l.bodies.clear()
   let stops = []
   { let it = collections::ordered_map_iter_lazy(l.fetches); while true { match (it.next)() { Some((_, f)) => {
@@ -222,7 +222,7 @@ pub fn link_open(src : Source, p : ServicePage, site : ui::NativeView, sid : Str
       if l.sockets.get(sid) != Some(id.v) {
         return
       }
-      l.sockets.remove(sid, loc="src/sfbase/service_link.mbt:260:7-260:28@stillfail")
+      l.sockets.remove(sid, loc="src/sfbase/service_link.pion@stillfail")
       let (code, reason) = match r {
         Ok(closed) =>
         match settings::field(Some(closed), "code") {
@@ -248,7 +248,7 @@ pub fn link_send(src : Source, l : PageLink, sid : String, message : collections
       match l.sockets.get(sid) {
         Option::Some(id) => {
           (src.cancel)(id)
-          l.sockets.remove(sid, loc="src/sfbase/service_link.mbt:286:13-286:34@stillfail")
+          l.sockets.remove(sid, loc="src/sfbase/service_link.pion@stillfail")
         }
         Option::None => ()
       }

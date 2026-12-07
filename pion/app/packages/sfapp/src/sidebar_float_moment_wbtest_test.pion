@@ -105,14 +105,14 @@ fn sidebar_drawn_in(file_part : String) -> Array[view::Drawn] {
 test "大屏: peeking liquid-glass sidebar drops tinted scrim, fades list edges, tracks open<->floating clip without drawn_off drift, and clears rail badge rings" {
   let t = wide_tester([], mode="chat", window_corner=16.0, window_inset=true)
   let side_scrims = fn() {
-    collections::arr_filter(sidebar_drawn_in("sfdesk/side_node.mbt"), fn(d) { d.glass is Some(_) && d.h < 200.0 })
+    collections::arr_filter(sidebar_drawn_in("sfdesk/side_node.pion"), fn(d) { d.glass is Some(_) && d.h < 200.0 })
   }
   let drawer_glass = fn() {
-    collections::arr_filter(sidebar_drawn_in("sfdesk/frame.mbt"), fn(d) { d.glass is Some(_) && d.h > 400.0 })
+    collections::arr_filter(sidebar_drawn_in("sfdesk/frame.pion"), fn(d) { d.glass is Some(_) && d.h > 400.0 })
   }
   let side_lists_nodes = fn() {
     let tree = collections::opt_unwrap(ui::view_tree())
-    collections::arr_filter(sidebar_drawn_in("sfdesk/side_node.mbt"), fn(d) {
+    collections::arr_filter(sidebar_drawn_in("sfdesk/side_node.pion"), fn(d) {
       d.h > 400.0 && tree.fades_of(d.id).1 > 0.0
     })
   }
@@ -121,7 +121,7 @@ test "大屏: peeking liquid-glass sidebar drops tinted scrim, fades list edges,
   if !(drawer_glass().length() == 0) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:110: docked open sidebar must not emit liquid drawer glass") }
   if !(side_lists_nodes().length() == 0) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:111: docked open sidebar list must not apply glass edge fade") }
   // Docked open rail hung rings (red dot on 对话 / workspace blue dot) paint opaque ground (alpha == 0xFF).
-  let open_rings = collections::arr_filter(sidebar_drawn_in("sfdesk/rail_node.mbt"), fn(d) {
+  let open_rings = collections::arr_filter(sidebar_drawn_in("sfdesk/rail_node.pion"), fn(d) {
     d.w >= 10.0 && d.w <= 16.0 && d.h >= 10.0 && d.h <= 16.0 && d.ground != 0L
   })
   if !(open_rings.length() >= 1) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:116: docked open rail must have at least one opaque badge ring") }
@@ -158,7 +158,7 @@ test "大屏: peeking liquid-glass sidebar drops tinted scrim, fades list edges,
   if !(faded.length() == 1) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:150: expected exactly 1 faded sidebar lists node") }
   let f = tree.fades_of(faded[0].id)
   if !((f.1 - 10.0).abs() < 0.01) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:152: expected 10pt mouse top fade, got \{repr_tuple([dmath::format_double_shortest(f.0), dmath::format_double_shortest(f.1), dmath::format_double_shortest(f.2), dmath::format_double_shortest(f.3)])}") }
-  let peek_opaque_rings = collections::arr_filter(sidebar_drawn_in("sfdesk/rail_node.mbt"), fn(d) {
+  let peek_opaque_rings = collections::arr_filter(sidebar_drawn_in("sfdesk/rail_node.pion"), fn(d) {
     d.w >= 10.0 && d.w <= 16.0 && d.h >= 10.0 && d.h <= 16.0 && d.ground != 0L
   })
   if !(peek_opaque_rings.length() == 0) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:156: peeking liquid-glass rail badge rings must fade to transparent (0L)") }
@@ -190,7 +190,7 @@ test "大屏: peeking liquid-glass sidebar drops tinted scrim, fades list edges,
     if !(sfdesk::wide.folded.get() && sfdesk::wide.peeking.get()) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:185: expected true") }
     if !(ts.drawn_glass() == []) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:186: solid glass mode must emit zero glass") }
     if !(side_lists_nodes().length() == 0) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:187: solid glass mode must disable glass list fade") }
-    let solid_rings = collections::arr_filter(sidebar_drawn_in("sfdesk/rail_node.mbt"), fn(d) {
+    let solid_rings = collections::arr_filter(sidebar_drawn_in("sfdesk/rail_node.pion"), fn(d) {
       d.w >= 10.0 && d.w <= 16.0 && d.h >= 10.0 && d.h <= 16.0 && d.ground != 0L
     })
     if !(solid_rings.length() >= 1) { panic("assertion failed at sidebar_float_moment_wbtest.mbt:191: solid glass mode must restore opaque rail badge rings") }
@@ -214,7 +214,7 @@ test "大屏: project-grouped peeking glass sidebar uses glass surface ground fo
   })
   if !(beige_sidebar_chrome.length() == 0) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:210: grouped peeking glass sidebar must not paint opaque p.bg (\{bg}) on sticky headers or cap") }
   // While top sticky header is docked, `lists` suppresses its top fade so `cap` seals [top_inset, top_edge] at 100% opacity.
-  let faded_top = collections::arr_filter(sidebar_drawn_in("sfdesk/side_node.mbt"), fn(d) {
+  let faded_top = collections::arr_filter(sidebar_drawn_in("sfdesk/side_node.pion"), fn(d) {
     d.h > 400.0 && tree.fades_of(d.id).1 > 0.0
   })
   if !(faded_top.length() == 0) { panic("assert_eq failed at sidebar_float_moment_wbtest.mbt:219: top fade must drop to 0 while a grouped sticky header is docked") }

@@ -62,7 +62,7 @@ pub fn lock_wait_node(parent : view::View, core : settings::Core, here : setting
       }
       words => words
     }
-  }, fn(col) { pair_steps_node(col, core, fn() { here.workspace }, waits=waits) }, clear=clear, loc="src/sfpages/lock_wait_node.mbt:23:3-65:4@stillfail")
+  }, fn(col) { pair_steps_node(col, core, fn() { here.workspace }, waits=waits) }, clear=clear, loc="src/sfpages/lock_wait_node.pion@stillfail")
 }
 
 ///|
@@ -130,7 +130,7 @@ fn pair_steps_node(col : view::View, core : settings::Core, ws : () -> String, i
     match shown {
       .Typing => {
         lock_note_node(v, fn() { sf::t("web-pages.security.pairEnter") }, in_card=in_card)
-        v.show(fn() { this_code() != "" }, fn(c) { lock_this_code_node(c, this_code, in_card=in_card) }, loc="src/sfpages/lock_wait_node.mbt:135:9-135:98@stillfail")
+        v.show(fn() { this_code() != "" }, fn(c) { lock_this_code_node(c, this_code, in_card=in_card) }, loc="src/sfpages/lock_wait_node.pion@stillfail")
         ui::code_field_node(v, typed, fn(code) {
           (core.call)("lock.pairCode", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(ws())), ("code", codec::Json::String(code))])), fn(r) {
             match r {
@@ -148,7 +148,7 @@ fn pair_steps_node(col : view::View, core : settings::Core, ws : () -> String, i
         }, label=signals::untracked(fn() { sf::t("web-pages.security.pairEnter") }), wrong=fn() { state() == "wrong" }, enabled=fn() { !checking() }, inks=fn() {
           let th = ui::tree_theme()
           ui::CodeInks::{ digits: th.color(.Fg), off: th.color(.Muted), edge: th.color(sf::code_edge), next: th.color(.Fg), wrong: th.color(.Danger) }
-        }, loc="src/sfpages/lock_wait_node.mbt:136:9-160:10@stillfail")
+        }, loc="src/sfpages/lock_wait_node.pion@stillfail")
         |> ignore
         // (the trusted device asking its person there: where to look, as the core says it; till then 正在验证)
         v.show(checking, fn(n) {
@@ -158,7 +158,7 @@ fn pair_steps_node(col : view::View, core : settings::Core, ws : () -> String, i
               words => words
             }
           }, turning=true, in_card=in_card)
-        }, loc="src/sfpages/lock_wait_node.mbt:163:9-175:11@stillfail")
+        }, loc="src/sfpages/lock_wait_node.pion@stillfail")
         v.show(fn() { !checking() }, fn(n) {
           lock_steps_node(n, in_card)
           // (what the core says of it, the device showing the code maybe gone; a core of before says nothing)
@@ -168,36 +168,36 @@ fn pair_steps_node(col : view::View, core : settings::Core, ws : () -> String, i
                 "" => sf::t("web-pages.security.pairWrong", args=[("n", sfbase::count(pair(), "left").to_string())])
                 words => words
               }
-            }, fn() { lock_failed }, loc="src/sfpages/lock_wait_node.mbt:180:13-185:37@stillfail")
-            .words_centered(.Is(!in_card), loc="src/sfpages/lock_wait_node.mbt:180:13-186:42@stillfail")
+            }, fn() { lock_failed }, loc="src/sfpages/lock_wait_node.pion@stillfail")
+            .words_centered(.Is(!in_card), loc="src/sfpages/lock_wait_node.pion@stillfail")
             |> ignore
-          }, loc="src/sfpages/lock_wait_node.mbt:179:11-188:13@stillfail")
+          }, loc="src/sfpages/lock_wait_node.pion@stillfail")
           // (how long the code holds, and a new one asked for at any time: the code gone or not read in time)
-          n.show(fn() { settings::text(pair(), "untilText") != "" }, fn(u) { lock_note_node(u, fn() { settings::text(pair(), "untilText") }, in_card=in_card) }, loc="src/sfpages/lock_wait_node.mbt:190:11-190:134@stillfail")
+          n.show(fn() { settings::text(pair(), "untilText") != "" }, fn(u) { lock_note_node(u, fn() { settings::text(pair(), "untilText") }, in_card=in_card) }, loc="src/sfpages/lock_wait_node.pion@stillfail")
           lock_actions_node(n, in_card, showing, fn(a) {
             sf::button_node(a, fn() { sf::t("web-pages.security.pairAgain") }, fn() {
               typed.set("")
               settings::lock_call(core, ws(), "pair", sf::t("web-pages.security.pairAgain"), [])
-            }, tone=.Ghost, card_words=in_card, loc="src/sfpages/lock_wait_node.mbt:192:13-195:47@stillfail")
+            }, tone=.Ghost, card_words=in_card, loc="src/sfpages/lock_wait_node.pion@stillfail")
             |> ignore
           })
-        }, loc="src/sfpages/lock_wait_node.mbt:176:9-198:11@stillfail")
+        }, loc="src/sfpages/lock_wait_node.pion@stillfail")
         lock_devices_node(v, showing, in_card)
         lock_unverified_node(v, pair, fn() { showing().length() > 0 }, in_card)
       }
       .Finding => {
         lock_note_node(v, fn() { sf::t("web-pages.security.pairFinding") }, turning=true, in_card=in_card)
-        v.show(fn() { this_code() != "" }, fn(c) { lock_this_code_node(c, this_code, in_card=in_card) }, loc="src/sfpages/lock_wait_node.mbt:204:9-204:98@stillfail")
+        v.show(fn() { this_code() != "" }, fn(c) { lock_this_code_node(c, this_code, in_card=in_card) }, loc="src/sfpages/lock_wait_node.pion@stillfail")
         // asked again while it looks: the person opened a trusted device and nothing came up (2026-11-06 the user:
         // 「直接加个没收到重新申请的按钮」)
         v.show(fn() { !asking() }, fn(n) {
           lock_actions_node(n, in_card, dialled, fn(a) {
             sf::button_node(a, fn() { sf::t("web-pages.security.pairRetry") }, fn() {
               settings::lock_call(core, ws(), "pair", sf::t("web-pages.security.pairRetry"), [])
-            }, tone=.Ghost, card_words=in_card, loc="src/sfpages/lock_wait_node.mbt:209:13-211:47@stillfail")
+            }, tone=.Ghost, card_words=in_card, loc="src/sfpages/lock_wait_node.pion@stillfail")
             |> ignore
           })
-        }, loc="src/sfpages/lock_wait_node.mbt:207:9-214:11@stillfail")
+        }, loc="src/sfpages/lock_wait_node.pion@stillfail")
         lock_devices_node(v, dialled, in_card)
         lock_unverified_node(v, pair, fn() { dialled().length() > 0 }, in_card)
       }
@@ -213,13 +213,13 @@ fn pair_steps_node(col : view::View, core : settings::Core, ws : () -> String, i
       // which it asks to join the lock begun anew)
       .Replaced =>
       lock_actions_node(v, in_card, fn() { [] }, fn(a) {
-        sf::button_node(a, fn() { settings::text(me(), "forgetText") }, fn() { settings::lock_call(core, ws(), "forgetOwn", settings::text(me(), "forgetText"), []) }, tone=.Primary, busy=fn() { settings::is_doing(core, ["lock.forgetOwn"], on()) }, card_words=in_card, loc="src/sfpages/lock_wait_node.mbt:226:11-233:12@stillfail")
+        sf::button_node(a, fn() { settings::text(me(), "forgetText") }, fn() { settings::lock_call(core, ws(), "forgetOwn", settings::text(me(), "forgetText"), []) }, tone=.Primary, busy=fn() { settings::is_doing(core, ["lock.forgetOwn"], on()) }, card_words=in_card, loc="src/sfpages/lock_wait_node.pion@stillfail")
         |> ignore
       })
       PairShows::Asked => {
         v.show(fn() { state() == "failed" }, fn(n) {
-          sf::words_node(n, fn() { settings::text(pair(), "error") }, fn() { lock_failed }, loc="src/sfpages/lock_wait_node.mbt:238:11-238:82@stillfail").words_centered(.Is(!in_card), loc="src/sfpages/lock_wait_node.mbt:238:11-238:111@stillfail") |> ignore
-        }, loc="src/sfpages/lock_wait_node.mbt:237:9-239:11@stillfail")
+          sf::words_node(n, fn() { settings::text(pair(), "error") }, fn() { lock_failed }, loc="src/sfpages/lock_wait_node.pion@stillfail").words_centered(.Is(!in_card), loc="src/sfpages/lock_wait_node.pion@stillfail") |> ignore
+        }, loc="src/sfpages/lock_wait_node.pion@stillfail")
         v.show(fn() { state() != "failed" }, fn(n) {
           lock_note_node(n, fn() {
             match state() {
@@ -234,7 +234,7 @@ fn pair_steps_node(col : view::View, core : settings::Core, ws : () -> String, i
               })
             }
           }, in_card=in_card)
-        }, loc="src/sfpages/lock_wait_node.mbt:240:9-256:11@stillfail")
+        }, loc="src/sfpages/lock_wait_node.pion@stillfail")
         // (none found: which they are, its note having said to open one)
         let asked_devices = fn() { if state() == "none" { dialled() } else { [] } }
         // (none of its person's own devices answered: this device made their only trusted one, `lock.restartOwn`, a
@@ -243,19 +243,19 @@ fn pair_steps_node(col : view::View, core : settings::Core, ws : () -> String, i
         lock_actions_node(v, in_card, asked_devices, below=can_restart, fn(a) {
           sf::button_node(a, fn() { sf::t("web-pages.security.request") }, fn() {
             settings::lock_call(core, ws(), "pair", sf::t("web-pages.security.request"), [])
-          }, tone=.Primary, card_words=in_card, loc="src/sfpages/lock_wait_node.mbt:263:11-265:47@stillfail")
+          }, tone=.Primary, card_words=in_card, loc="src/sfpages/lock_wait_node.pion@stillfail")
           |> ignore
           a.show(can_restart, fn(b) {
-            sf::button_node(b, fn() { settings::text(me(), "restartText") }, fn() { settings::lock_call(core, ws(), "restartOwn", settings::text(me(), "restartText"), []) }, tone=.Ghost, busy=fn() { settings::is_doing(core, ["lock.restartOwn"], on()) }, card_words=in_card, loc="src/sfpages/lock_wait_node.mbt:268:13-275:14@stillfail")
+            sf::button_node(b, fn() { settings::text(me(), "restartText") }, fn() { settings::lock_call(core, ws(), "restartOwn", settings::text(me(), "restartText"), []) }, tone=.Ghost, busy=fn() { settings::is_doing(core, ["lock.restartOwn"], on()) }, card_words=in_card, loc="src/sfpages/lock_wait_node.pion@stillfail")
             |> ignore
-          }, loc="src/sfpages/lock_wait_node.mbt:267:11-277:13@stillfail")
+          }, loc="src/sfpages/lock_wait_node.pion@stillfail")
         })
-        v.show(can_restart, fn(n) { lock_note_node(n, fn() { settings::text(me(), "restartNoteText") }, in_card=in_card) }, loc="src/sfpages/lock_wait_node.mbt:279:9-279:107@stillfail")
+        v.show(can_restart, fn(n) { lock_note_node(n, fn() { settings::text(me(), "restartNoteText") }, in_card=in_card) }, loc="src/sfpages/lock_wait_node.pion@stillfail")
         lock_devices_node(v, asked_devices, in_card)
         lock_unverified_node(v, pair, fn() { asked_devices().length() > 0 }, in_card)
       }
     }
-  }, loc="src/sfpages/lock_wait_node.mbt:130:3-284:5@stillfail")
+  }, loc="src/sfpages/lock_wait_node.pion@stillfail")
 }
 
 ///|
@@ -278,7 +278,7 @@ fn pair_wait_text(row : Option[codec::Json]) -> String {
 /// What holds some of the steps (`v`): as the page's column lays them out, 14 apart, each as wide as it is, in the
 /// middle (wait_column's); `in_card`, from where the card's words start.
 fn lock_steps_node(v : view::View, in_card : Bool) -> Unit {
-  sf::style_node(v, fn() { if in_card { lock_steps_carded } else { lock_steps } }, loc="src/sfpages/lock_wait_node.mbt:311:3-311:83@stillfail")
+  sf::style_node(v, fn() { if in_card { lock_steps_carded } else { lock_steps } }, loc="src/sfpages/lock_wait_node.pion@stillfail")
 }
 
 ///|
@@ -297,14 +297,14 @@ fn lock_this_code_node(parent : view::View, code : () -> String, in_card? : Bool
   let in_card = match in_card { Some(v) => v, None => false }
 
   parent.box(fn(box) {
-    sf::style_node(box, fn() { lock_this_code_box }, loc="src/sfpages/lock_wait_node.mbt:328:5-328:53@stillfail")
+    sf::style_node(box, fn() { lock_this_code_box }, loc="src/sfpages/lock_wait_node.pion@stillfail")
     box
     .words_runs(.By(fn() {
       [text::span(sf::t("web-pages.security.thisDeviceCodeLabel"), color=sf::theme().p.muted), text::span(code(), mono=true, bold=true, color=sf::theme().p.text)]
-    }), look=ui::style_words(sf::meta.then(sf::full_words)), loc="src/sfpages/lock_wait_node.mbt:329:5-338:6@stillfail")
-    .words_centered(.Is(!in_card), loc="src/sfpages/lock_wait_node.mbt:329:5-339:34@stillfail")
+    }), look=ui::style_words(sf::meta.then(sf::full_words)), loc="src/sfpages/lock_wait_node.pion@stillfail")
+    .words_centered(.Is(!in_card), loc="src/sfpages/lock_wait_node.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/lock_wait_node.mbt:327:3-341:5@stillfail")
+  }, loc="src/sfpages/lock_wait_node.pion@stillfail")
   |> ignore
 }
 
@@ -320,31 +320,31 @@ fn lock_note_node(parent : view::View, words : () -> String, turning? : Bool, in
   let in_card = match in_card { Some(v) => v, None => false }
 
   parent.box(fn(row) {
-    sf::style_node(row, fn() { if turning { lock_note_turning } else { lock_note } }, loc="src/sfpages/lock_wait_node.mbt:354:5-354:86@stillfail")
+    sf::style_node(row, fn() { if turning { lock_note_turning } else { lock_note } }, loc="src/sfpages/lock_wait_node.pion@stillfail")
     if turning {
       // (the ring on the words' first line, in the middle of it, never on the middle of words of two lines; a line
       // after it starts where the first's words do: the row as wide as its words, in the middle of the steps)
       row.box(fn(g) {
         g
-        .width(.Is(Some(lock_spin)), loc="src/sfpages/lock_wait_node.mbt:359:9-360:36@stillfail")
-        .height(.By(fn() { Some(sf::node_sp(g, ui::tree_theme().text_size(.Meta).1)) }), loc="src/sfpages/lock_wait_node.mbt:359:9-361:87@stillfail")
-        .shrink(.Is(0.0), loc="src/sfpages/lock_wait_node.mbt:359:9-362:25@stillfail")
-        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/lock_wait_node.mbt:359:9-363:36@stillfail")
-        .lies_along(.Is(.Middle), loc="src/sfpages/lock_wait_node.mbt:359:9-364:32@stillfail")
+        .width(.Is(Some(lock_spin)), loc="src/sfpages/lock_wait_node.pion@stillfail")
+        .height(.By(fn() { Some(sf::node_sp(g, ui::tree_theme().text_size(.Meta).1)) }), loc="src/sfpages/lock_wait_node.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfpages/lock_wait_node.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/lock_wait_node.pion@stillfail")
+        .lies_along(.Is(.Middle), loc="src/sfpages/lock_wait_node.pion@stillfail")
         |> ignore
-        sf::spinner_node(g, size=lock_spin, loc="src/sfpages/lock_wait_node.mbt:366:9-366:44@stillfail") |> ignore
-      }, loc="src/sfpages/lock_wait_node.mbt:358:7-367:9@stillfail")
+        sf::spinner_node(g, size=lock_spin, loc="src/sfpages/lock_wait_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/lock_wait_node.pion@stillfail")
       |> ignore
       row.box(fn(w) {
-        w.shrink(.Is(1.0), loc="src/sfpages/lock_wait_node.mbt:370:9-370:26@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/lock_wait_node.mbt:370:9-370:51@stillfail") |> ignore
-        sf::words_node(w, words, fn() { lock_note_words }, loc="src/sfpages/lock_wait_node.mbt:371:9-371:59@stillfail").words_centered(.Is(false), loc="src/sfpages/lock_wait_node.mbt:371:9-371:85@stillfail") |> ignore
-      }, loc="src/sfpages/lock_wait_node.mbt:369:7-372:9@stillfail")
+        w.shrink(.Is(1.0), loc="src/sfpages/lock_wait_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/lock_wait_node.pion@stillfail") |> ignore
+        sf::words_node(w, words, fn() { lock_note_words }, loc="src/sfpages/lock_wait_node.pion@stillfail").words_centered(.Is(false), loc="src/sfpages/lock_wait_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/lock_wait_node.pion@stillfail")
       |> ignore
     } else {
       // (each line in the middle: lock_note_words' center; on a card from where its words start)
-      sf::words_node(row, words, fn() { lock_note_words }, loc="src/sfpages/lock_wait_node.mbt:376:7-376:59@stillfail").words_centered(.Is(!in_card), loc="src/sfpages/lock_wait_node.mbt:376:7-376:88@stillfail") |> ignore
+      sf::words_node(row, words, fn() { lock_note_words }, loc="src/sfpages/lock_wait_node.pion@stillfail").words_centered(.Is(!in_card), loc="src/sfpages/lock_wait_node.pion@stillfail") |> ignore
     }
-  }, loc="src/sfpages/lock_wait_node.mbt:353:3-378:5@stillfail")
+  }, loc="src/sfpages/lock_wait_node.pion@stillfail")
   |> ignore
 }
 
@@ -356,11 +356,11 @@ fn lock_note_node(parent : view::View, words : () -> String, turning? : Bool, in
 /// start.
 fn lock_devices_node(parent : view::View, list : () -> Array[codec::Json], in_card : Bool) -> Unit {
   parent.show(fn() { list().length() > 0 }, fn(room) {
-    sf::style_node(room, fn() { if in_card { lock_devices_carded } else { lock_devices } }, loc="src/sfpages/lock_wait_node.mbt:390:5-390:92@stillfail")
+    sf::style_node(room, fn() { if in_card { lock_devices_carded } else { lock_devices } }, loc="src/sfpages/lock_wait_node.pion@stillfail")
     room.box(fn(card) {
-      sf::style_node(card, fn() { if in_card { lock_devices_rows } else { lock_devices_card } }, loc="src/sfpages/lock_wait_node.mbt:392:7-392:97@stillfail")
+      sf::style_node(card, fn() { if in_card { lock_devices_rows } else { lock_devices_card } }, loc="src/sfpages/lock_wait_node.pion@stillfail")
       // (as wide as its rows, no wider than the steps: a long name goes on in another line)
-      card.max_width(.Is(Some(lock_devices_most)), within=true, loc="src/sfpages/lock_wait_node.mbt:394:7-394:63@stillfail") |> ignore
+      card.max_width(.Is(Some(lock_devices_most)), within=true, loc="src/sfpages/lock_wait_node.pion@stillfail") |> ignore
       card.each(fn() { indexed(list()) }, fn(e) { e.0 }, fn(row, e) {
         let d = fn() { Some(e.get().1) }
         let kind = fn() { lock_device_icon(d()) }
@@ -369,15 +369,15 @@ fn lock_devices_node(parent : view::View, list : () -> Array[codec::Json], in_ca
         // app brand / approver owner shown quietly under the name so the user opens the right app)
         row.pick(fn() { hint() != "" }, fn(k, has_hint) {
           if has_hint {
-            sf::icon_point_row_node(k, signals::untracked(kind), fn() { settings::text(d(), "nameText") }, rest=hint, icon_now=kind, look=sf::PointLook::Listed, loc="src/sfpages/lock_wait_node.mbt:403:13-403:151@stillfail")
+            sf::icon_point_row_node(k, signals::untracked(kind), fn() { settings::text(d(), "nameText") }, rest=hint, icon_now=kind, look=sf::PointLook::Listed, loc="src/sfpages/lock_wait_node.pion@stillfail")
           } else {
-            sf::icon_point_row_node(k, signals::untracked(kind), fn() { settings::text(d(), "nameText") }, icon_now=kind, look=sf::PointLook::Listed, loc="src/sfpages/lock_wait_node.mbt:405:13-405:140@stillfail")
+            sf::icon_point_row_node(k, signals::untracked(kind), fn() { settings::text(d(), "nameText") }, icon_now=kind, look=sf::PointLook::Listed, loc="src/sfpages/lock_wait_node.pion@stillfail")
           }
-        }, loc="src/sfpages/lock_wait_node.mbt:401:9-407:11@stillfail")
-      }, loc="src/sfpages/lock_wait_node.mbt:395:7-408:9@stillfail")
-    }, loc="src/sfpages/lock_wait_node.mbt:391:5-409:7@stillfail")
+        }, loc="src/sfpages/lock_wait_node.pion@stillfail")
+      }, loc="src/sfpages/lock_wait_node.pion@stillfail")
+    }, loc="src/sfpages/lock_wait_node.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/lock_wait_node.mbt:389:3-411:5@stillfail")
+  }, loc="src/sfpages/lock_wait_node.pion@stillfail")
 }
 
 ///|
@@ -398,10 +398,10 @@ fn lock_actions_node(parent : view::View, in_card : Bool, devices : () -> Array[
       } else {
         lock_actions.then(sf::over_foot_reach(sf::button_height()))
       }
-    }, loc="src/sfpages/lock_wait_node.mbt:428:5-436:7@stillfail")
-    row.wraps(.Is(Some(ui::Space::S2_5.px())), reverse=in_card, loc="src/sfpages/lock_wait_node.mbt:437:5-437:63@stillfail") |> ignore
+    }, loc="src/sfpages/lock_wait_node.pion@stillfail")
+    row.wraps(.Is(Some(ui::Space::S2_5.px())), reverse=in_card, loc="src/sfpages/lock_wait_node.pion@stillfail") |> ignore
     make(row)
-  }, loc="src/sfpages/lock_wait_node.mbt:427:3-439:5@stillfail")
+  }, loc="src/sfpages/lock_wait_node.pion@stillfail")
   |> ignore
 }
 
@@ -479,5 +479,5 @@ fn lock_device_icon(d : Option[codec::Json]) -> String {
 fn lock_unverified_node(v : view::View, pair : () -> Option[codec::Json], listed : () -> Bool, in_card : Bool) -> Unit {
   v.show(fn() { listed() && settings::text(pair(), "approversUnverifiedText") != "" }, fn(u) {
     lock_note_node(u, fn() { settings::text(pair(), "approversUnverifiedText") }, in_card=in_card)
-  }, loc="src/sfpages/lock_wait_node.mbt:508:3-510:5@stillfail")
+  }, loc="src/sfpages/lock_wait_node.pion@stillfail")
 }

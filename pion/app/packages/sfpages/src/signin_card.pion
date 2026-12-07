@@ -99,16 +99,16 @@ struct SignInRun {
 
 ///|
 fn signin_reset() -> Unit {
-  signin_runs.clear(loc="src/sfpages/signin_card.mbt:93:3-93:22@stillfail")
-  signin_steps.clear(loc="src/sfpages/signin_card.mbt:94:3-94:23@stillfail")
-  signin_notes.clear(loc="src/sfpages/signin_card.mbt:95:3-95:23@stillfail")
-  signin_bitwarden_to.clear(loc="src/sfpages/signin_card.mbt:96:3-96:30@stillfail")
-  signin_bitwarden_used.clear(loc="src/sfpages/signin_card.mbt:97:3-97:32@stillfail")
+  signin_runs.clear(loc="src/sfpages/signin_card.pion@stillfail")
+  signin_steps.clear(loc="src/sfpages/signin_card.pion@stillfail")
+  signin_notes.clear(loc="src/sfpages/signin_card.pion@stillfail")
+  signin_bitwarden_to.clear(loc="src/sfpages/signin_card.pion@stillfail")
+  signin_bitwarden_used.clear(loc="src/sfpages/signin_card.pion@stillfail")
   signin_bitwarden_as.clear()
   signin_bitwarden_turns.clear()
-  signin_keep.clear(loc="src/sfpages/signin_card.mbt:100:3-100:22@stillfail")
+  signin_keep.clear(loc="src/sfpages/signin_card.pion@stillfail")
   signin_menu.v = ""
-  signin_saving.clear(loc="src/sfpages/signin_card.mbt:102:3-102:24@stillfail")
+  signin_saving.clear(loc="src/sfpages/signin_card.pion@stillfail")
   signin_code.clear()
   hostapi::op_list_cache_reset()
 }
@@ -158,10 +158,10 @@ fn signin_stop(id : String) -> Unit {
   if signin_steps.get(id) == Some("auto") {
     hostapi::autofill_end()
   }
-  signin_runs.remove(id, loc="src/sfpages/signin_card.mbt:152:3-152:25@stillfail")
-  signin_steps.remove(id, loc="src/sfpages/signin_card.mbt:153:3-153:26@stillfail")
-  signin_notes.remove(id, loc="src/sfpages/signin_card.mbt:154:3-154:26@stillfail")
-  signin_bitwarden_to.remove(id, loc="src/sfpages/signin_card.mbt:155:3-155:33@stillfail")
+  signin_runs.remove(id, loc="src/sfpages/signin_card.pion@stillfail")
+  signin_steps.remove(id, loc="src/sfpages/signin_card.pion@stillfail")
+  signin_notes.remove(id, loc="src/sfpages/signin_card.pion@stillfail")
+  signin_bitwarden_to.remove(id, loc="src/sfpages/signin_card.pion@stillfail")
   signin_bitwarden_as.remove(id)
 }
 
@@ -261,15 +261,15 @@ fn signin_bitwarden_let_go(id : String) -> Unit {
   match signin_runs.get(id) {
     Option::Some(r) => {
       r.manual_req_seq = r.manual_req_seq + 1
-      r.manual_loading.set(false, loc="src/sfpages/signin_card.mbt:194:7-194:34@stillfail")
-      r.confirm_item.set(None, loc="src/sfpages/signin_card.mbt:195:7-195:31@stillfail")
-      r.choices.set([], loc="src/sfpages/signin_card.mbt:196:7-196:24@stillfail")
+      r.manual_loading.set(false, loc="src/sfpages/signin_card.pion@stillfail")
+      r.confirm_item.set(None, loc="src/sfpages/signin_card.pion@stillfail")
+      r.choices.set([], loc="src/sfpages/signin_card.pion@stillfail")
       r.expect = ""
     }
     Option::None => ()
   }
   signin_bitwarden_turns.set(id, collections::ordered_map_get_mapkey(signin_bitwarden_turns, id).unwrap_or(0) + 1)
-  signin_bitwarden_used.remove(id, loc="src/sfpages/signin_card.mbt:202:3-202:35@stillfail")
+  signin_bitwarden_used.remove(id, loc="src/sfpages/signin_card.pion@stillfail")
   signin_stop(id)
 }
 
@@ -301,7 +301,7 @@ fn signin_manager() -> Bool {
 /// 用 1Password 登录 pressed: the password manager asked for the site's logins.
 fn signin_start(core : settings::Core, station : String, ask : sfbase::SignInAsk) -> Unit {
   signin_stop(ask.id)
-  signin_bitwarden_used.remove(ask.id, loc="src/sfpages/signin_card.mbt:234:3-234:39@stillfail")
+  signin_bitwarden_used.remove(ask.id, loc="src/sfpages/signin_card.pion@stillfail")
   // (the system's autofill asks one at a time: any ask before this one, and what it gave, let go of first)
   if !hostapi::passwords() && hostapi::autofill() {
     hostapi::autofill_end()
@@ -422,19 +422,19 @@ fn signin_manual_open(core : settings::Core, station : String, ask : sfbase::Sig
   sf::panel_nodes(sf::t("android-misc.signin.pickManual"), fn(pv, close) {
     pv.show(fn() { chosen.get() is Option::None }, fn(list) {
       list.box(fn(col) {
-        col.grow(.Is(1.0), loc="src/sfpages/signin_card.mbt:348:9-348:26@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/signin_card.mbt:348:9-348:52@stillfail").width_share(.Is(1.0), loc="src/sfpages/signin_card.mbt:348:9-348:73@stillfail").gap(.Is(8.0), loc="src/sfpages/signin_card.mbt:348:9-348:86@stillfail") |> ignore
+        col.grow(.Is(1.0), loc="src/sfpages/signin_card.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/signin_card.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/signin_card.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/signin_card.pion@stillfail") |> ignore
         // (the field on the rows' words' line, as a panel's own search stands: panel_field_in_node)
         col.box(fn(sb) {
-          sf::style_node(sb, fn() { sf::panel_field_in_node(sb) }, loc="src/sfpages/signin_card.mbt:351:11-351:67@stillfail")
-          sf::panel_search_input_node(sb, field, fn() { sf::t("common.search") }, edited=fn(words) { query.set(words) }, loc="src/sfpages/signin_card.mbt:352:11-352:121@stillfail")
+          sf::style_node(sb, fn() { sf::panel_field_in_node(sb) }, loc="src/sfpages/signin_card.pion@stillfail")
+          sf::panel_search_input_node(sb, field, fn() { sf::t("common.search") }, edited=fn(words) { query.set(words) }, loc="src/sfpages/signin_card.pion@stillfail")
           |> ignore
-        }, loc="src/sfpages/signin_card.mbt:350:9-354:11@stillfail")
+        }, loc="src/sfpages/signin_card.pion@stillfail")
         |> ignore
         // (found once each time the words change, read by the line saying none and by the list alike)
-        let found = col.memo(fn() { signin_found(hay, query.get()) }, loc="src/sfpages/signin_card.mbt:357:21-357:70@stillfail")
+        let found = col.memo(fn() { signin_found(hay, query.get()) }, loc="src/sfpages/signin_card.pion@stillfail")
         col.show(fn() { found().is_empty() }, fn(e) {
-          sf::words_node(e, fn() { sf::t("common.noMatch") }, fn() { sf::ask_note }, loc="src/sfpages/signin_card.mbt:359:11-359:85@stillfail") |> ignore
-        }, loc="src/sfpages/signin_card.mbt:358:9-360:11@stillfail")
+          sf::words_node(e, fn() { sf::t("common.noMatch") }, fn() { sf::ask_note }, loc="src/sfpages/signin_card.pion@stillfail") |> ignore
+        }, loc="src/sfpages/signin_card.pion@stillfail")
         sf::panel_list_node(col, found, est=signin_pick_row_est, fn(row, k) {
           let l = all[k]
           // (a login of no name says its account in its place, one of neither a dash: never a blank row)
@@ -447,10 +447,10 @@ fn signin_manual_open(core : settings::Core, station : String, ask : sfbase::Sig
             } else {
               close()
             }
-          }, loc="src/sfpages/signin_card.mbt:366:11-371:13@stillfail")
-        }, loc="src/sfpages/signin_card.mbt:361:9-372:11@stillfail")
+          }, loc="src/sfpages/signin_card.pion@stillfail")
+        }, loc="src/sfpages/signin_card.pion@stillfail")
         |> ignore
-      }, loc="src/sfpages/signin_card.mbt:347:7-374:9@stillfail")
+      }, loc="src/sfpages/signin_card.pion@stillfail")
       |> ignore
     })
     pv.show(fn() { chosen.get() is Some(_) }, fn(c) {
@@ -573,7 +573,7 @@ fn signin_bitwarden_manual(core : settings::Core, station : String, session : St
     // (an answer of an ask let go of, or of one before the latest, is taken no more)
     match signin_runs.get(ask.id) {
       Option::Some(cur) if cur.manual_req_seq == seq && signin_bitwarden_current(ask.id, turn) =>
-      cur.manual_loading.set(false, loc="src/sfpages/signin_card.mbt:457:9-457:38@stillfail")
+      cur.manual_loading.set(false, loc="src/sfpages/signin_card.pion@stillfail")
       _ => return
     }
     // (an answer coming after its card ended, or once it asks something else, is taken no more: nothing of it held)
@@ -848,7 +848,7 @@ fn signin_bitwarden(core : settings::Core, station : String, session : String, a
           if item != "" {
             signin_bitwarden_used.put(ask.id, true)
           }
-          signin_steps.remove(ask.id, loc="src/sfpages/signin_card.mbt:718:11-718:38@stillfail")
+          signin_steps.remove(ask.id, loc="src/sfpages/signin_card.pion@stillfail")
           signin_bitwarden_as.remove(ask.id)
         } else if signin_bitwarden_took(core, station, ask.id, v) {
           let run = signin_run(ask.id)
@@ -1020,7 +1020,7 @@ fn signin_send(core : settings::Core, station : String, ask : sfbase::SignInAsk,
   let params : codec::Json = codec::Json::Object(fields)
   (core.call)("signin.fill", params, fn(r) {
     match r {
-      Ok(_) => signin_steps.remove(ask.id, loc="src/sfpages/signin_card.mbt:872:16-872:43@stillfail")
+      Ok(_) => signin_steps.remove(ask.id, loc="src/sfpages/signin_card.pion@stillfail")
       Err(e) => signin_said(ask.id, sf::t("android-misc.signin.failed", args=[("why", settings::error_text(e))]))
     }
   })
@@ -1048,13 +1048,13 @@ fn signin_deny(core : settings::Core, station : String, ask : sfbase::SignInAsk)
     return
   }
   signin_stop(ask.id)
-  signin_bitwarden_used.remove(ask.id, loc="src/sfpages/signin_card.mbt:900:3-900:39@stillfail")
+  signin_bitwarden_used.remove(ask.id, loc="src/sfpages/signin_card.pion@stillfail")
   signin_steps.put(ask.id, "denying")
   (core.call)("signin.deny", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(ask.id))])), fn(r) {
     match r {
       Ok(_) => ()
       Err(e) => {
-        signin_steps.remove(ask.id, loc="src/sfpages/signin_card.mbt:906:9-906:36@stillfail")
+        signin_steps.remove(ask.id, loc="src/sfpages/signin_card.pion@stillfail")
         (core.say)(
           sf::t("android-misc.act.failed", args=[("what", sf::t("android-misc.signin.cancelWhat")), ("error", settings::error_text(e))]),
         )

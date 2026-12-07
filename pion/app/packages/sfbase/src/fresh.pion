@@ -83,7 +83,7 @@ pub fn fresh_transition(wide : Bool) -> motion::Choreography {
 pub fn fresh_choreo_start(wide : Bool, at : Double) -> Unit {
   fresh_choreo.v.stop()
   let ch = fresh_transition(wide)
-  ch.start(at, loc="src/sfbase/fresh.mbt:97:3-97:15@stillfail")
+  ch.start(at, loc="src/sfbase/fresh.pion@stillfail")
   fresh_choreo.v = ch
   fresh_fly_after.set(ch.track_delay("flight"))
   fresh_choreo_gen.set(fresh_choreo_gen.untracked() + 1)
@@ -92,7 +92,7 @@ pub fn fresh_choreo_start(wide : Bool, at : Double) -> Unit {
 ///|
 /// Reverse the active NewChat -> Chat choreography from cause moment `at` (e.g. when `newChat.create` fails).
 pub fn fresh_choreo_reverse(at : Double) -> Unit {
-  fresh_choreo.v.reverse(at, loc="src/sfbase/fresh.mbt:106:3-106:31@stillfail")
+  fresh_choreo.v.reverse(at, loc="src/sfbase/fresh.pion@stillfail")
   fresh_choreo_gen.set(fresh_choreo_gen.untracked() + 1)
 }
 

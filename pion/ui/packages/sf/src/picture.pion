@@ -230,11 +230,11 @@ fn glyph_paths(name : String) -> Option[(Array[String], Array[String])] {
 pub fn rings_node(parent : view::View, shares : () -> Array[(Double, Int64)], side : Double, track : Int64, most~ : Int, loc~ : String = "") -> view::View {
   parent.box(made_for=loc, fn(v) {
     v
-    .width(.Is(Some(side)), loc="src/controls/picture.mbt:240:5-241:27@ui")
-    .height(.Is(Some(side)), loc="src/controls/picture.mbt:240:5-242:28@ui")
-    .picture(.By(fn() { Some(rings_drawn(shares(), side, track, most).1) }), loc="src/controls/picture.mbt:240:5-243:76@ui")
+    .width(.Is(Some(side)), loc="src/controls/picture.pion@ui")
+    .height(.Is(Some(side)), loc="src/controls/picture.pion@ui")
+    .picture(.By(fn() { Some(rings_drawn(shares(), side, track, most).1) }), loc="src/controls/picture.pion@ui")
     |> ignore
-  }, loc="src/controls/picture.mbt:239:3-245:5@ui")
+  }, loc="src/controls/picture.pion@ui")
 }
 
 ///|
