@@ -228,9 +228,9 @@ test "download without total stops at the first short part" {
   }
 }
 
-test "all five request cards have a visible destination" {
+test "all six request cards have a visible destination" {
   for item in [
-    ("vaultAsk", "vaults"), ("passwordAsk", "vaults"), ("rigAsk", "stations"), ("signinAsk", ""), ("phoneAsk", ""),
+    ("vaultAsk", "vaults"), ("passwordAsk", "vaults"), ("rigAsk", "stations"), ("signinAsk", ""), ("phoneAsk", ""), ("pluginAsk", ""),
   ] {
     let app = demo_app()
     let _ = app.topic(0, "chat", json("{\"station\":\"team/maple\",\"thread\":42}"), json(

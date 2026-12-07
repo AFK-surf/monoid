@@ -28,6 +28,7 @@ enum InPlace {
   Vault
   SignIn
   Password
+  Plugin
 }
 
 ///|
@@ -39,6 +40,8 @@ fn in_place_of(m : sfbase::Message) -> InPlace {
     Option::Some(p) if (match p.signin { Some(_) => true, _ => false }) => InPlace::SignIn
     Option::Some(at2) if (match at2.rig { Some(_) => true, _ => false }) => .Rig
     Option::Some(at3) if (match at3.password { Some(_) => true, _ => false }) => .Password
+    // (an agent's ask to install a plugin: its card only while 实验性功能 › 插件 is on, else the post's words as before)
+    Option::Some(at4) if (match at4.plugin { Some(_) => true, _ => false }) && sfbase::plugins_feature.get() => .Plugin
     _ => InPlace::Words
   }
 }
@@ -57,6 +60,7 @@ fn message_card_node(v : view::View, here : MessageNodeHere, core : Option[setti
       InPlace::Vault => vault_ask_node(p, here, core, m)
       InPlace::SignIn => signin_ask_node(p, here, core, m)
       .Password => password_ask_node(p, here, core, m)
+      .Plugin => plugin_ask_node(p, here, core, m)
       InPlace::Words => ()
     }
   }, loc="src/sfpages/message_cards_node.pion@stillfail")
@@ -422,5 +426,37 @@ fn password_ask_node(v : view::View, here : MessageNodeHere, core : Option[setti
     }
   }, fn(p) {
     settings::password_outcome_node(p, fn() { ask().status }, fn() { ask().matched_name }, fn() { ask().provider }, fn() { (ask().scope_, ask().approved_timeout_kind, ask().approved_timeout_seconds) }, fn() { message_inline(here) })
+  })
+}
+
+///|
+/// Post `m`'s ask to install a plugin in place of its words in `v` (settings' plugin_card_node): its card while it
+/// waits, read and answered on the chat's station (its workspace's, as the ask names it), then a line saying how it
+/// ended, pressed for what was asked; ended, the line in the card's place.
+fn plugin_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings::Core], m : () -> sfbase::Message) -> Unit {
+  let ask_of = fn(m : sfbase::Message) -> settings::PluginCard {
+    let a = match m.card {
+      Option::Some(c) => c.plugin
+      Option::None => Option::None
+    }
+    let station = match utf16::find(here.station, "/") {
+      Some(i) => utf16::substr(here.station, start=i + 1, end=utf16::len(here.station))
+      Option::None => here.station
+    }
+    match a {
+      Some(a) => settings::PluginCard::{ request: a.request, ws: if a.ws != "" { a.ws } else { settings::workspace_of(here.station) }, station, kind: a.kind, plugin_id: a.plugin_id, version: a.version, name: a.name, wasm_size: a.wasm_size, status: a.status }
+      Option::None => settings::PluginCard::{ request: "", ws: "", station, kind: "", plugin_id: "", version: "", name: "", wasm_size: 0, status: "" }
+    }
+  }
+  let asking = signals::computed(fn(_) { ask_of(m()) }, same=fn(a, b) { a == b }, loc="src/sfpages/message_cards_node.pion@stillfail")
+  let ask = fn() { asking.get() }
+  let name = fn() { if ask().name != "" { ask().name } else { ask().plugin_id } }
+  ask_in_place_node(v, fn() { ask().status != "" }, m, ask_room_under, fn(r, open_m) {
+    let open_asking = signals::computed(fn(_) { ask_of(open_m()) }, same=fn(a, b) { a == b }, loc="src/sfpages/message_cards_node.pion@stillfail")
+    settings::plugin_card_node(r, core, fn() { open_asking.get() })
+  }, fn(p) {
+    settings::plugin_outcome_node(p, fn() { ask().status }, fn() { ask().kind }, name, fn() { message_inline(here) }, history=card_history_in(here, fn(from) {
+      card_history_node(from, fn(b) { settings::plugin_ask_details_node(b, ask) })
+    }))
   })
 }
