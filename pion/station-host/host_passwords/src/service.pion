@@ -478,8 +478,13 @@ pub fn PasswordsService::grant_with_lock(
   for i in 0..<field_notes.length() {
     lines.push(field_notes[i])
   }
+  let grant_timeout : Option[base_codec::Json] = match (held.timeout_kind, held.timeout_seconds) {
+    (Some(kind), Some(secs)) =>
+      Some(base_codec::json_obj([("kind", base_codec::json_str(kind)), ("seconds", base_codec::json_int64(secs))]))
+    _ => None
+  }
   let notice = lines.join("\n")
-  match commit_pending_decision(db, id, "granted", updated, now_ms=now_ms) {
+  match commit_pending_decision(db, id, "granted", updated, now_ms=now_ms, grant_scope=held.grant_scope, grant_timeout=grant_timeout) {
     Err(e) => { db.close(); self.decision_mu.unlock(); return Some("failed to persist grant: " + e) }
     Ok(false) => { db.close(); self.decision_mu.unlock(); return Some("the request is already decided") }
     Ok(true) => ()

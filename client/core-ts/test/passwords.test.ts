@@ -5058,6 +5058,172 @@ test("password reconciliation: terminal history settles cards, deny/approve reco
   core.close();
 });
 
+test("password card keeps locked answer provider-agnostic, validates scope/timeout on approve, and projects timeouts", async () => {
+  const { cardShown } = await import("../src/decisions.ts");
+  const email = "timed@example.com";
+  const masterPassword = "timed-master-password";
+  const kdf = { kdf: 0 as const, kdfIterations: 5000 };
+  const masterKey = deriveMasterKey(masterPassword, email, kdf);
+  const expectedHash = deriveMasterPasswordHash(masterKey, masterPassword);
+  const rawUserKey = new Uint8Array(64);
+  for (let i = 0; i < 64; i++) rawUserKey[i] = (i * 19 + 5) & 0xff;
+  const userKey = splitSymmetricKey(rawUserKey);
+  const protectedKey = encryptEncString(rawUserKey, stretchMasterKey(masterKey), new Uint8Array(16).fill(0x09));
+  const enc = (s: string) => encryptEncString(utf8(s), userKey, new Uint8Array(16).fill(0x0a));
+  const syncPayload = {
+    profile: { email, key: protectedKey },
+    folders: [],
+    ciphers: [
+      {
+        id: "c-deploy",
+        type: 1,
+        folderId: null,
+        organizationId: null,
+        deletedDate: null,
+        name: enc("Deploy Token"),
+        login: { username: enc("bot"), password: enc("secret-val-123"), uris: [] },
+        fields: [],
+      },
+    ],
+  };
+
+  const secureStore = new Map<string, Uint8Array>();
+  const postedGrants: Record<string, unknown>[] = [];
+  const stationPriv = new Uint8Array(32).fill(0x61);
+  const stationPub = x25519.getPublicKey(stationPriv);
+  const { host, core, push } = await started({ "GET /passwords/requests": { requests: [] } }, 0, undefined, ({ host: h }) => {
+    h.appKeys = true;
+    h.secureGet = (key) => Effect.sync(() => secureStore.get(key) ?? null);
+    h.secureSet = (key, val) => Effect.sync(() => void secureStore.set(key, new Uint8Array(val)));
+    h.secureDelete = (key) => Effect.sync(() => void secureStore.delete(key));
+    h.secureAsk = () => Effect.void;
+  });
+  await Effect.runPromise(Signer.make(host));
+  stationLater(host, (req) => {
+    if (req.url.startsWith("https://bw.test.local/identity/accounts/prelogin")) return Promise.resolve(jsonResponse(200, kdf));
+    if (req.url.startsWith("https://bw.test.local/identity/connect/token")) {
+      const form = fromUtf8(req.body ?? new Uint8Array());
+      if (!form.includes("grant_type=refresh_token") && !form.includes(encodeURIComponent(expectedHash))) {
+        return Promise.resolve(jsonResponse(400, { error_description: "bad creds" }));
+      }
+      return Promise.resolve(jsonResponse(200, { access_token: "a", refresh_token: "r", expires_in: 3600, Key: protectedKey, Kdf: 0, KdfIterations: 5000 }));
+    }
+    if (req.url.startsWith("https://bw.test.local/api/sync")) return Promise.resolve(jsonResponse(200, syncPayload));
+    return undefined;
+  });
+  stationReplies(host, (req) => {
+    if (req.method === "POST" && req.url.endsWith("/passwords/grants")) {
+      postedGrants.push(JSON.parse(fromUtf8(req.body ?? new Uint8Array())));
+      return { ok: true };
+    }
+    return undefined;
+  });
+
+  const ui = core.connect();
+  subscribe(core, ui, 1, { topic: "passwords", workspace: "ws" });
+  await host.settle();
+  assert.equal(
+    (await askCall(host, core, ui, 2, "password.connect", {
+      workspace: "ws",
+      serverUrl: "https://bw.test.local",
+      email,
+      masterPassword,
+      unlockMethod: "pin",
+      pin: "2468",
+    })).ok?.status,
+    "connected",
+  );
+
+  // Lock -> passwordCardAnswer reports locked without provider-specific unlock state
+  await askCall(host, core, ui, 3, "password.lock", { workspace: "ws" });
+  push("password-request", {
+    id: "pw-timed-1",
+    ws: "ws",
+    chat: "CHAT/1",
+    session: "s1",
+    owner: "u1",
+    query: "Deploy Token",
+    reason: "timed test",
+    mode: "env",
+    hosts: [],
+    timeout: { kind: "idle", seconds: 3600 },
+    box: `x25519:${hex(stationPub)}`,
+    at: Math.floor(host.nowMs() / 1000),
+    status: "pending",
+  });
+  await host.settle();
+  const lockedCard = passwordCardAnswer(core.inner, "ws", { request: "pw-timed-1", query: "Deploy Token", mode: "env" });
+  assert.equal(lockedCard.answer, "locked");
+  assert.equal("unlockMethod" in lockedCard, false);
+  assert.equal("pinLockedOut" in lockedCard, false);
+
+  // 5 wrong PINs -> passwords view reports pinLockedOut=true while card stays provider-agnostic
+  for (let i = 0; i < 5; i++) {
+    await askCall(host, core, ui, 10 + i, "password.unlock", { workspace: "ws", pin: "0000" });
+  }
+  const lockedOutCard = passwordCardAnswer(core.inner, "ws", { request: "pw-timed-1", query: "Deploy Token", mode: "env" });
+  assert.equal(lockedOutCard.answer, "locked");
+  assert.equal("unlockMethod" in lockedOutCard, false);
+  assert.equal("pinLockedOut" in lockedOutCard, false);
+
+  // Unlock with master password -> card immediately shows approve
+  assert.equal((await askCall(host, core, ui, 20, "password.unlock", { workspace: "ws", masterPassword })).ok?.unlocked, true);
+  assert.equal(passwordCardAnswer(core.inner, "ws", { request: "pw-timed-1", query: "Deploy Token", mode: "env" }).answer, "approve");
+
+  // Reject invalid scope/timeout combinations
+  const badOnce = await askCall(host, core, ui, 21, "password.approve", {
+    workspace: "ws",
+    request: "pw-timed-1",
+    scope: "once",
+    timeout: { kind: "idle", seconds: 3600 },
+  });
+  assert.equal(badOnce.error?.code, "password_invalid");
+  const badRange = await askCall(host, core, ui, 22, "password.approve", {
+    workspace: "ws",
+    request: "pw-timed-1",
+    scope: "hour",
+    timeout: { kind: "idle", seconds: 7200 },
+  });
+  assert.equal(badRange.error?.code, "password_invalid");
+
+  // Approve with scope="chat" + fixed 7200s -> grant signs scope/timeout/exp and settled card exposes approved duration
+  const okRes = await askCall(host, core, ui, 23, "password.approve", {
+    workspace: "ws",
+    request: "pw-timed-1",
+    scope: "chat",
+    timeout: { kind: "fixed", seconds: 7200 },
+  });
+  assert.equal(okRes.ok?.matchedName, "Deploy Token");
+  const g = postedGrants.at(-1)!;
+  assert.equal(g.scope, "chat");
+  assert.deepEqual(g.timeout, { kind: "fixed", seconds: 7200 });
+  assert.equal(g.exp, (g.at as number) + 7200);
+  const settledCard = passwordCardAnswer(core.inner, "ws", { request: "pw-timed-1", query: "Deploy Token", mode: "env" });
+  assert.equal(settledCard.answer, "decided");
+  assert.equal(settledCard.scope, "chat");
+  assert.equal(settledCard.approvedTimeoutKind, "fixed");
+  assert.equal(settledCard.approvedTimeoutSeconds, 7200);
+
+  // decisions.ts cardShown projects requested timeout and approved scope/timeout
+  const projected = cardShown({
+    type: "password",
+    password: {
+      request: "pw-timed-1",
+      name: "Deploy Token",
+      reason: "timed test",
+      mode: "env",
+      timeout: { kind: "idle", seconds: 3600 },
+      outcome: { status: "granted", scope: "chat", timeout: { kind: "fixed", seconds: 7200 }, matched: { provider: "bitwarden", name: "Deploy Token" } },
+    },
+  });
+  assert.equal(projected?.passwordAsk?.timeoutKind, "idle");
+  assert.equal(projected?.passwordAsk?.timeoutSeconds, 3600);
+  assert.equal(projected?.passwordAsk?.scope, "chat");
+  assert.equal(projected?.passwordAsk?.approvedTimeoutKind, "fixed");
+  assert.equal(projected?.passwordAsk?.approvedTimeoutSeconds, 7200);
+  core.close();
+});
+
 
 
 

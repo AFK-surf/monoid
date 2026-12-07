@@ -2748,8 +2748,18 @@ export interface PasswordAsk {
 	hosts?: string[];
 	howText?: string;
 	command?: string;
+	/** Requested timeout kind: idle | fixed. */
+	timeoutKind?: string;
+	/** Requested timeout duration in seconds. */
+	timeoutSeconds?: number;
 	/** Decided: granted | denied | expired | withdrawn. Absent while waiting. */
 	status?: string;
+	/** Granted: once | hour | chat. */
+	scope?: string;
+	/** Granted timeout kind: idle | fixed. */
+	approvedTimeoutKind?: string;
+	/** Granted timeout duration in seconds. */
+	approvedTimeoutSeconds?: number;
 	/** Password manager provider name (e.g. bitwarden). */
 	provider?: string;
 	/** Matched item name once granted. */

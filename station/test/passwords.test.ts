@@ -1035,3 +1035,71 @@ test("Round 4 #4: multiline username (LF and U+2028) is folded to one line in ap
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("password_use timed grant records scope and timeout in card outcome and allows reuse within timeout", async () => {
+  const dir = mkdtempFs(join(tmpdir(), "sf-pw-timed-outcome-"));
+  const db = new DatabaseSync(":memory:");
+  const ws = "ws_timed";
+  const owner = fakeDevice("u_timed", "owner@example.com", "d_timed");
+  const lock = lockWith([owner], ws);
+  let nowMs = 1_795_947_000_000;
+  const { hub } = fakeHub(ws, owner.email);
+  const proxy = new Proxy(join(dir, "proxy"), () => nowMs);
+  const savedOutcomes: Record<string, unknown>[] = [];
+  const cardOutcomes = {
+    save(item: Record<string, unknown>, save: () => void): string {
+      save();
+      savedOutcomes.push(item);
+      return String(savedOutcomes.length);
+    },
+  };
+  const pw = new Passwords({ db, data: dir, home: () => ws, now: () => nowMs, hub, proxy, cardOutcomes: cardOutcomes as any });
+  try {
+    const asked = JSON.parse(
+      await pw.ask("chat:c-timed", {
+        name: "Deploy Token",
+        reason: "multi-step deploy",
+        mode: "env",
+        timeout: { kind: "idle", seconds: 3600 },
+      }),
+    );
+    const req = pw.pending(ws, owner.email).find((r) => r.id === asked.request)!;
+    assert.deepEqual(req.timeout, { kind: "idle", seconds: 3600 });
+    const at = Math.floor(nowMs / 1000);
+    const secret: PasswordSecret = { kind: "token", name: "Deploy Token", provider: "bitwarden", fields: { value: "tok_timed_123456" } };
+    const grant = owner.signObj(
+      {
+        v: 1 as const,
+        ws,
+        request: req.id,
+        mode: "env" as const,
+        hosts: [] as string[],
+        scope: "chat" as const,
+        timeout: { kind: "fixed" as const, seconds: 7200 },
+        exp: at + 7200,
+        provider: "bitwarden",
+        matchedName: "Deploy Token",
+        secret: seal(req.box, Buffer.from(JSON.stringify(secret), "utf8"), passwordGrantContext(ws, req.id), PASSWORD_SEAL_INFO),
+        at,
+      },
+      PASSWORD_TAG.grant,
+    ) as PasswordGrant;
+    assert.equal(pw.grant(lock, ws, owner.sub, owner.email, grant), null);
+    assert.equal(savedOutcomes.length, 1);
+    const outcome = savedOutcomes[0]!.outcome as Record<string, unknown>;
+    assert.equal(outcome.status, "granted");
+    assert.equal(outcome.scope, "chat");
+    assert.deepEqual(outcome.timeout, { kind: "fixed", seconds: 7200 });
+    // Reusable twice within the fixed timeout window
+    const out1 = await pw.run("chat:c-timed", { grant: req.id, command: "echo ok1", workspace: dir });
+    assert.match(out1, /ok1/);
+    nowMs += 3600 * 1000;
+    const out2 = await pw.run("chat:c-timed", { grant: req.id, command: "echo ok2", workspace: dir });
+    assert.match(out2, /ok2/);
+  } finally {
+    await pw.close();
+    proxy.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

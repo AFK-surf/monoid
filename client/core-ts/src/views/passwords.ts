@@ -66,6 +66,7 @@ import {
 } from "../passwords/bitwarden.ts";
 import { openForExternalSave } from "./vault.ts";
 import {
+  PASSWORD_LASTS,
   PASSWORD_TAG,
   type PasswordDeny,
   type PasswordGrant,
@@ -73,7 +74,9 @@ import {
   type PasswordKind,
   type PasswordMode,
   type PasswordRequest,
+  type PasswordScope,
   type PasswordSecret,
+  type PasswordTimeout,
   passwordGrantContext,
   sealPasswordSecret,
   signPasswordObject,
@@ -162,7 +165,17 @@ type MemState = {
   /// Recent use history per workspace: `ws -> { id -> PasswordHistoryEntry }`.
   history: Map<string, Map<string, PasswordHistoryEntry>>;
   /// Settled request ids in this run (prevents stale station reads from resurrecting them).
-  settled: Map<string, { status: string; provider?: string; matchedName?: string }>;
+  settled: Map<
+    string,
+    {
+      status: string;
+      provider?: string;
+      matchedName?: string;
+      scope?: PasswordScope;
+      approvedTimeoutKind?: "idle" | "fixed";
+      approvedTimeoutSeconds?: number;
+    }
+  >;
   /// What each sign-in card was shown, by `(signinId, station)`: each item's full username, so a confirmation binds the
   /// item and account shown (not a 256-byte prefix) and only those. Kept by card, not by item, so a manual pick's whole
   /// list never pushes another card's out.
@@ -880,10 +893,14 @@ function heardEvent(inner: Inner, address: string, name: string, data: unknown):
     }
   } else {
     map.delete(data.id);
+    const prev = m.settled.get(data.id);
     m.settled.set(data.id, {
       status: String(data.status ?? "ended"),
-      ...(matchedProvider ? { provider: matchedProvider } : {}),
-      ...(matchedName ? { matchedName } : {}),
+      ...(matchedProvider ? { provider: matchedProvider } : prev?.provider ? { provider: prev.provider } : {}),
+      ...(matchedName ? { matchedName } : prev?.matchedName ? { matchedName: prev.matchedName } : {}),
+      ...(prev?.scope ? { scope: prev.scope } : {}),
+      ...(prev?.approvedTimeoutKind ? { approvedTimeoutKind: prev.approvedTimeoutKind } : {}),
+      ...(prev?.approvedTimeoutSeconds !== undefined ? { approvedTimeoutSeconds: prev.approvedTimeoutSeconds } : {}),
     });
   }
   let hmap = m.history.get(ws);
@@ -998,6 +1015,9 @@ export function passwordCardAnswer(
   matches?: PasswordCardMatch[];
   status?: string;
   matchedName?: string;
+  scope?: PasswordScope;
+  approvedTimeoutKind?: "idle" | "fixed";
+  approvedTimeoutSeconds?: number;
 } {
   const m = mem(inner);
   const settled = m.settled.get(ask.request);
@@ -1007,6 +1027,9 @@ export function passwordCardAnswer(
       status: settled.status,
       ...(settled.provider ? { provider: settled.provider } : {}),
       ...(settled.matchedName ? { matchedName: settled.matchedName } : {}),
+      ...(settled.scope ? { scope: settled.scope } : {}),
+      ...(settled.approvedTimeoutKind ? { approvedTimeoutKind: settled.approvedTimeoutKind } : {}),
+      ...(settled.approvedTimeoutSeconds !== undefined ? { approvedTimeoutSeconds: settled.approvedTimeoutSeconds } : {}),
     };
   }
   if (!nativeAvailable(inner)) {
@@ -1132,7 +1155,9 @@ function samePendingRequest(a: PasswordRequest, b: PasswordRequest): boolean {
     a.query === b.query &&
     a.uri === b.uri &&
     a.kind === b.kind &&
-    sameStringList(a.hosts ?? [], b.hosts ?? [])
+    sameStringList(a.hosts ?? [], b.hosts ?? []) &&
+    (a.timeout?.kind ?? "") === (b.timeout?.kind ?? "") &&
+    (a.timeout?.seconds ?? 0) === (b.timeout?.seconds ?? 0)
   );
 }
 
@@ -1765,6 +1790,32 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext, outerEntry?: CallEntr
         }
         const { request: r, station } = entry;
 
+        const rawScope = p.scope === undefined || p.scope === null ? "once" : p.scope;
+        if (rawScope !== "once" && rawScope !== "hour" && rawScope !== "chat") {
+          return yield* fail("password_invalid", "scope: once, hour or chat");
+        }
+        const grantScope: PasswordScope = rawScope;
+        let grantTimeout: PasswordTimeout | undefined;
+        if (p.timeout !== undefined && p.timeout !== null) {
+          if (!isObject(p.timeout)) return yield* fail("password_invalid", "invalid timeout");
+          const tKind = p.timeout.kind;
+          const tSecs = p.timeout.seconds;
+          if (
+            grantScope === "once" ||
+            (tKind !== "idle" && tKind !== "fixed") ||
+            typeof tSecs !== "number" ||
+            !Number.isSafeInteger(tSecs) ||
+            tSecs < 1 ||
+            tSecs > PASSWORD_LASTS[grantScope]
+          ) {
+            return yield* fail("password_invalid", "invalid timeout");
+          }
+          grantTimeout = { kind: tKind, seconds: tSecs };
+        }
+        if (r.timeout && grantScope !== "once" && !grantTimeout) {
+          return yield* fail("password_invalid", "this request needs an approval with its timeout; update the app");
+        }
+
         const reqProvider = p.provider === "typed" || p.provider === "1password" ? p.provider : "bitwarden";
         let providerId: PasswordProviderId = reqProvider;
         let matchedName: string;
@@ -1876,6 +1927,11 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext, outerEntry?: CallEntr
         const eph = new Uint8Array(32);
         inner.host.randomBytes(eph);
         const now = nowS(inner);
+        const exp = grantTimeout
+          ? now + grantTimeout.seconds
+          : grantScope === "once"
+            ? now + GRANT_TTL_SECS
+            : now + PASSWORD_LASTS[grantScope];
         const grant: PasswordGrant = signPasswordObject(
           {
             v: 1 as const,
@@ -1885,8 +1941,9 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext, outerEntry?: CallEntr
             matchedName,
             mode: r.mode,
             hosts: r.hosts,
-            scope: "once" as const,
-            exp: now + GRANT_TTL_SECS,
+            scope: grantScope,
+            exp,
+            ...(grantTimeout ? { timeout: grantTimeout } : {}),
             secret: sealPasswordSecret(r.box, utf8(JSON.stringify(secret)), passwordGrantContext(ws, r.id), eph),
             at: now,
           },
@@ -1902,7 +1959,13 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext, outerEntry?: CallEntr
           return yield* Effect.fail(sent.failure);
         }
         m.requests.get(ws)?.delete(r.id);
-        m.settled.set(r.id, { status: "granted", provider: providerId, matchedName });
+        m.settled.set(r.id, {
+          status: "granted",
+          provider: providerId,
+          matchedName,
+          scope: grantScope,
+          ...(grantTimeout ? { approvedTimeoutKind: grantTimeout.kind, approvedTimeoutSeconds: grantTimeout.seconds } : {}),
+        });
         if (m.unlocked) armLockTimer(inner);
         notifyChanged(inner, ws);
         return { request: r.id, provider: providerId, matchedName, exp: grant.exp };
