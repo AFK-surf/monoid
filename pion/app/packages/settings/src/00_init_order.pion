@@ -893,6 +893,7 @@ let adding : Adding = Adding::{
   existing: signals::signal(false, same=fn(a, b) { a == b }),
   tasks: signals::signal(false, same=fn(a, b) { a == b }),
   made: signals::signal(Option::None),
+  run_tab: signals::signal("", same=fn(a, b) { a == b }),
   error: signals::signal("", same=fn(a, b) { a == b }),
   own_step: signals::signal(false, same=fn(a, b) { a == b }),
   here_error: signals::signal("", same=fn(a, b) { a == b }),
