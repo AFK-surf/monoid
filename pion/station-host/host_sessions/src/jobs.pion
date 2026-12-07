@@ -561,12 +561,18 @@ fn drain_rig_requests(
   on_notice : (String, String, host_http::Pending) -> Unit,
   on_jobs_ends : (Int64, Result[String, String]) -> Unit,
   on_fence : () -> Unit = fn() -> Unit {},
+  on_remote_notice : (String, String) -> Unit = fn(_ : String, _ : String) -> Unit {},
+  on_stop_job : (String) -> Unit = fn(_ : String) -> Unit {},
+  on_pressure : (Option[String]) -> Unit = fn(_ : Option[String]) -> Unit {},
 ) -> Unit {
   while true {
     match requests.receive() {
       Some(Http(JobNotify(auth, text), done)) => on_notice(auth, text, done)
       Some(RemoteJobsEndsDone(req_id, res)) => on_jobs_ends(req_id, res)
       Some(JobFenceReady) => on_fence()
+      Some(RemoteJobNotice(job_id, text)) => on_remote_notice(job_id, text)
+      Some(StopJobNow(job_id)) => on_stop_job(job_id)
+      Some(MemoryPressure(p)) => on_pressure(p)
       Some(Http(_, done)) => { let _ = done.send(reply(503, "the rig cannot handle this request")) }
       None => break
       Some(_) => ()
@@ -584,6 +590,15 @@ fn drain_rig_notices(remote : Remoting, requests : host_runtime::Mailbox[Request
       remote.finish_jobs_ends(req_id, res)
     },
     on_fence=on_fence,
+    on_remote_notice=fn(job_id : String, text : String) -> Unit {
+      let _ = record_remote_job_notice(remote.db, remote.jobs, job_id, text, clock_now_ms(remote.w))
+    },
+    on_stop_job=fn(job_id : String) -> Unit {
+      stop_job_under_pressure(remote.w, remote.db, remote.jobs, remote, job_id)
+    },
+    on_pressure=fn(p : Option[String]) -> Unit {
+      remote.set_memory_pressure(p)
+    },
   )
 }
 

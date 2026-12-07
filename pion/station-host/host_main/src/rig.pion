@@ -330,6 +330,38 @@ fn serve_rig(
             }
           })
           if remoting_ready.recv() == Some(true) {
+            let rig_resources = host_upkeep::ProcessWatchHandle::start(w, owners, data, token)
+            spawn(owners, fn() -> Unit {
+              while true {
+                match rig_resources.next_oom_notice() {
+                  Some((Some(jid), _, text)) if jid != "" => {
+                    if job_notices.send(host_sessions::Request::RemoteJobNotice(jid, text)) { host_sessions::wake() } else { break }
+                  }
+                  Some(_) => ()
+                  None => break
+                }
+              }
+            })
+            spawn(owners, fn() -> Unit {
+              while true {
+                match rig_resources.next_stop_job() {
+                  Some(jid) => {
+                    if job_notices.send(host_sessions::Request::StopJobNow(jid)) { host_sessions::wake() } else { break }
+                  }
+                  None => break
+                }
+              }
+            })
+            spawn(owners, fn() -> Unit {
+              while true {
+                match rig_resources.next_pressure() {
+                  Some(p) => {
+                    if job_notices.send(host_sessions::Request::MemoryPressure(p)) { host_sessions::wake() } else { break }
+                  }
+                  None => break
+                }
+              }
+            })
             let bg = host_sessions::ReadIndexBuilder::start_with_gate(w, owners, data + "/stillfail.db", token, false)
             read_indexes_bg = Some(bg)
             let duplex_queue : host_mesh::DuplexQueue[host_mesh::MemberDuplexOpen] = host_mesh::DuplexQueue::new(64, 32)
@@ -391,6 +423,7 @@ fn serve_rig(
               host_runtime::cancel(token)
             })
             rig_status_roster.close()
+            rig_resources.stop()
           } else {
             failed.store(1)
           }

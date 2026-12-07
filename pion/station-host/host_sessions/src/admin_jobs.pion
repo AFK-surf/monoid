@@ -276,6 +276,54 @@ fn admin_stop_job(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, i
   }
 }
 
+fn stop_job_under_pressure_with(
+  now_ms : Int64,
+  on_warn : (String) -> Unit,
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  remote_stop : Option[(String, (Result[base_codec::Json, String]) -> Unit) -> Unit],
+  id : String,
+) -> Unit {
+  if id == "" { return }
+  if id.starts_with("remote_") {
+    match remote_stop {
+      Some(stop_fn) => {
+        stop_fn(id, fn(res : Result[base_codec::Json, String]) -> Unit {
+          match res {
+            Ok(_) => ()
+            Err(e) => on_warn("memory: failed to stop remote job " + id + ": " + e)
+          }
+        })
+        return
+      }
+      None => on_warn("memory: remote job " + id + " stop fell back (hosts unavailable)")
+    }
+  }
+  match jobs.stop(id, now_ms, true) {
+    Ok(j) => {
+      let exit_i64 = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
+      match station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(now_ms), j.ran_at, Some(j.restarts.to_int64()), Some(j.token)) {
+        Ok(_) => ()
+        Err(e) => on_warn("memory: failed to persist stopped job " + j.id + ": " + e.message)
+      }
+    }
+    Err(e) => on_warn("memory: failed to stop job " + id + ": " + e)
+  }
+}
+
+/// Stops a job under critical memory pressure (full station and rig):
+/// - Remote tasks (`remote_*`) live under `hosts.jobs` (`JobsHost::stop` kills the real process group and updates state);
+/// - Local jobs live in `JobManager::active_by_job` (`jobs.stop(..., true)` kills the process group and updates SQLite).
+fn stop_job_under_pressure(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, remoting : Remoting, id : String) -> Unit {
+  let remote_stop : Option[(String, (Result[base_codec::Json, String]) -> Unit) -> Unit] = match remoting.hosts {
+    Some(hosts) => Some(fn(jid : String, cb : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+      let _ = hosts.jobs.stop(jid, cb)
+    })
+    None => None
+  }
+  stop_job_under_pressure_with(clock_now_ms(w), fn(msg : String) -> Unit { io_eprintln(w, msg) }, db, jobs, remote_stop, id)
+}
+
 // A job started on the station's own door, kept in the store as it starts.
 fn validate_admin_job_start(db : sql_db::Db, owner : TurnOwner, sess : String, cwd : String, port : Option[Int]) -> Option[host_http::Reply] {
   if owner.rooms.held(sess) || owner.rooms.held_path(cwd) {

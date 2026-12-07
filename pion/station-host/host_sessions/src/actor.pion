@@ -1086,6 +1086,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 Ok(_) => ()
                 Err(e) => io_eprintln(w,"memory: remote job OOM notice not written: " + e.message)
               }
+              Some(StopJobNow(job_id)) => stop_job_under_pressure(w, db, jobs, remoting, job_id)
+              Some(MemoryPressure(p)) => remoting.set_memory_pressure(p)
               Some(RunningSessions(ch)) => {
                 let keys : Array[String] = []
                 for k in owner.active.keys() { keys.push(k) }

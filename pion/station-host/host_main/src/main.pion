@@ -548,6 +548,26 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
         }
       }
     })
+    spawn(owners, fn() -> Unit {
+      while true {
+        match resources.next_stop_job() {
+          Some(jid) => {
+            if sessions.send(host_sessions::Request::StopJobNow(jid)) { host_sessions::wake() } else { break }
+          }
+          None => break
+        }
+      }
+    })
+    spawn(owners, fn() -> Unit {
+      while true {
+        match resources.next_pressure() {
+          Some(p) => {
+            if sessions.send(host_sessions::Request::MemoryPressure(p)) { host_sessions::wake() } else { break }
+          }
+          None => break
+        }
+      }
+    })
     let managed_mcp = host_upkeep::ManagedMcp::start(w,owners,data,Some(plane))
     // (the agents' memory kept level with the workspaces' other stations: share/memory.ts, its worker `reader`'s)
     let memory = host_upkeep::MemoryHandle::start(w,owners,data,reader,plane)
