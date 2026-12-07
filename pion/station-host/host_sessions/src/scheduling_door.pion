@@ -59,7 +59,7 @@ fn sched_policy_get(db : sql_db::Db, ask : SettingsAsk, shadow : SchedShadow) ->
   match sched_policy_read(db,ask.viewer.workspace) {
     Ok(p) => {
       let fields = p.fields(before=[("ok",base_codec::json_bool(true))])
-      fields.push(("shadowStats",shadow.stats(ask.viewer.workspace)))
+      fields.push(("shadowStats",shadow.stats(ask.viewer.workspace,p.mark())))
       sched_reply(200,fields)
     }
     Err(e) => said(500,e)

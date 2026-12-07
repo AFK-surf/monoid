@@ -177,10 +177,11 @@ fn SchedShadow::record(self : SchedShadow, ws : String, mark : String, kind : St
   self.books.unlock()
 }
 
-// `{evaluated, diverged, lastDivergences}` of workspace `ws` (none judged: all 0).
-fn SchedShadow::stats(self : SchedShadow, ws : String) -> base_codec::Json {
+// `{evaluated, diverged, lastDivergences}` of workspace `ws` under the policy kept now (`mark`): none judged under it
+// (another, or none in shadow), all 0.
+fn SchedShadow::stats(self : SchedShadow, ws : String, mark : String) -> base_codec::Json {
   let books = self.books.lock()
-  let (evaluated,diverged,last) = match books.get(ws) { Some(b) => (b.evaluated,b.diverged,b.last.copy()); None => (0,0,[]) }
+  let (evaluated,diverged,last) = match books.get(ws) { Some(b) if b.mark == mark => (b.evaluated,b.diverged,b.last.copy()); _ => (0,0,[]) }
   self.books.unlock()
   let items : Array[base_codec::Json] = []
   for t in last { match base_codec::json_parse(t) { Ok(v) => items.push(v); Err(_) => () } }

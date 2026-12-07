@@ -170,19 +170,21 @@ test "shadow: judged beside each placement, nothing placed otherwise, the last d
   for more in ["", "\"require\":{\"gpu\":true}"] {
     sched_must(text(run(more, shadow_policy)) == text(run(more, "")), "nothing placed otherwise: " + more)
   }
-  let stats = book.stats("w1")
+  let stats = book.stats("w1", "1:shadow")
   sched_must(sched_num(prop(stats, "evaluated")) == 2.0 && sched_num(prop(stats, "diverged")) == 1.0, "counted: " + base_codec::json_stringify(stats))
   let last = values(prop(stats, "lastDivergences"))
   sched_must(last.length() == 1 && base_codec::json_stringify(last[0]) == "{\"kind\":\"task\",\"atMs\":1796600000000,\"actualStation\":\"\",\"shadowStation\":\"node-gpu-b\",\"reason\":\"admit_now\"}", "the GPU one would have gone: " + base_codec::json_stringify(stats))
   let _ = run("\"explain\":true", shadow_policy)
-  sched_must(sched_num(prop(book.stats("w1"), "evaluated")) == 2.0, "an explanation is no placement")
-  sched_must(base_codec::json_stringify(book.stats("w2")) == "{\"evaluated\":0,\"diverged\":0,\"lastDivergences\":[]}", "a workspace's own")
+  sched_must(sched_num(prop(book.stats("w1", "1:shadow"), "evaluated")) == 2.0, "an explanation is no placement")
+  sched_must(base_codec::json_stringify(book.stats("w2", "1:shadow")) == "{\"evaluated\":0,\"diverged\":0,\"lastDivergences\":[]}", "a workspace's own")
   for i in 0..<25 { book.record("w1", "1:shadow", "chat", i.to_int64(), "node-a", "node-b", "admit_now") }
-  let kept = values(prop(book.stats("w1"), "lastDivergences"))
-  sched_must(kept.length() == SHADOW_KEPT_MOST && sched_num(prop(kept[0], "atMs")) == 5.0 && sched_num(prop(kept[19], "atMs")) == 24.0 && sched_num(prop(book.stats("w1"), "diverged")) == 26.0, "the last 20, oldest first")
+  let kept = values(prop(book.stats("w1", "1:shadow"), "lastDivergences"))
+  sched_must(kept.length() == SHADOW_KEPT_MOST && sched_num(prop(kept[0], "atMs")) == 5.0 && sched_num(prop(kept[19], "atMs")) == 24.0 && sched_num(prop(book.stats("w1", "1:shadow"), "diverged")) == 26.0, "the last 20, oldest first")
   // (another policy kept: counted from none)
   book.record("w1", "2:other", "chat", 99L, "node-a", "node-a", "admit_now")
-  sched_must(base_codec::json_stringify(book.stats("w1")) == "{\"evaluated\":1,\"diverged\":0,\"lastDivergences\":[]}", "another epoch: " + base_codec::json_stringify(book.stats("w1")))
+  sched_must(base_codec::json_stringify(book.stats("w1", "2:other")) == "{\"evaluated\":1,\"diverged\":0,\"lastDivergences\":[]}", "another epoch: " + base_codec::json_stringify(book.stats("w1", "2:other")))
+  // (read under a policy other than the one judged by, off or in force now: none)
+  sched_must(base_codec::json_stringify(book.stats("w1", "1:shadow")) == "{\"evaluated\":0,\"diverged\":0,\"lastDivergences\":[]}" && base_codec::json_stringify(book.stats("w1", "0:")) == "{\"evaluated\":0,\"diverged\":0,\"lastDivergences\":[]}", "not the policy kept now")
 }
 
 test "shadow: a chat placed in shadow is kept beside where the core makes it, the station asked" {
@@ -203,7 +205,7 @@ test "shadow: a chat placed in shadow is kept beside where the core makes it, th
   let _ = place("node-z", sched_kept("{\"version\":1,\"mode\":\"enforce\",\"pools\":[],\"rules\":[]}"))
   // (one pion/sched refuses (400) is no placement)
   let _ = place("node-z", SchedPolicy::{ epoch: 1L, hash: sched_kept(SCHED_T_SHADOW).hash, text: "{\"version\":1,\"mode\":\"shadow\",\"pools\":[],\"rules\":[{\"id\":\"r\",\"tiers\":[{\"name\":\"t\",\"pool\":\"nowhere\"}]}]}" })
-  let stats = book.stats("w1")
+  let stats = book.stats("w1", sched_kept(SCHED_T_SHADOW).mark())
   let last = values(prop(stats, "lastDivergences"))
   sched_must(sched_num(prop(stats, "evaluated")) == 2.0 && last.length() == 1 && field(last[0], "kind") == "chat" && field(last[0], "actualStation") == "node-z" && field(last[0], "shadowStation") == "node-a", "in shadow alone: " + base_codec::json_stringify(stats))
 }
