@@ -694,11 +694,13 @@ impl Endpoint {
 
     #[napi]
     pub async fn close(&self) {
-        self.mesh.clear().await;
         for (_, task) in self.keepers.lock().unwrap().drain() {
             task.abort();
         }
-        self.inner.close().await;
+        let _ = tokio::join!(
+            self.mesh.clear(),
+            tokio::time::timeout(CLOSE_TIMEOUT, self.inner.close()),
+        );
     }
 }
 
@@ -726,6 +728,9 @@ async fn dial(
         () = given_up => Err(anyhow::anyhow!("given up")),
     }
 }
+
+/// How long an endpoint's graceful close may wait on draining connections before returning.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How long a connection coming in may take over its handshake. Unbounded, it was bounded only by the connection's idle
 /// timeout (CONNECTION_IDLE_MS): a device dials every relay at once and lets go of the endpoints it did not choose

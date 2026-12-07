@@ -64,15 +64,18 @@ pub async fn keep(endpoint: Endpoint, relay: RelayUrl, entries: Entries, token: 
 /// One hold: a keeper on the relay, the station connected to it through the relay, until that connection ends.
 async fn hold(endpoint: &Endpoint, relay: &RelayUrl, entries: Vec<RelayUrl>, token: Option<String>) -> Result<()> {
     let key = SecretKey::generate();
-    let keeper = Endpoint::builder(Minimal)
-        .secret_key(key.clone())
-        .clear_ip_transports()
-        .relay_mode(alone_on(endpoint, relay, entries, &key, token))
-        .alpns(vec![ALPN.to_vec()]);
-    let keeper = keeper
-        .bind()
-        .await
-        .context("keeper")?;
+    let keeper = tokio::time::timeout(
+        SETUP,
+        Endpoint::builder(Minimal)
+            .secret_key(key.clone())
+            .clear_ip_transports()
+            .relay_mode(alone_on(endpoint, relay, entries, &key, token))
+            .alpns(vec![ALPN.to_vec()])
+            .bind(),
+    )
+    .await
+    .map_err(|_| anyhow!("keeper bind timed out after {SETUP:?}"))?
+    .context("keeper")?;
     let held = async {
         tokio::time::timeout(SETUP, keeper.online()).await.map_err(|_| anyhow!("keeper not on the relay after {SETUP:?}"))?;
         let addr = EndpointAddr::new(keeper.id()).with_relay_url(relay.clone());
@@ -121,13 +124,16 @@ impl ProbeResult {
 /// from a network that is down.
 pub async fn probe(endpoint: &Endpoint, relay: &RelayUrl, entries: Vec<RelayUrl>, token: Option<String>) -> ProbeResult {
     let key = SecretKey::generate();
-    let Ok(probe) = Endpoint::builder(Minimal)
-        .secret_key(key.clone())
-        .clear_ip_transports()
-        .relay_mode(alone_on(endpoint, relay, entries, &key, token))
-        .alpns(vec![ALPN.to_vec()])
-        .bind()
-        .await
+    let Ok(Ok(probe)) = tokio::time::timeout(
+        PROBE_TIMEOUT,
+        Endpoint::builder(Minimal)
+            .secret_key(key.clone())
+            .clear_ip_transports()
+            .relay_mode(alone_on(endpoint, relay, entries, &key, token))
+            .alpns(vec![ALPN.to_vec()])
+            .bind(),
+    )
+    .await
     else {
         return ProbeResult::ProbeOffline;
     };

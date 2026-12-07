@@ -23,6 +23,7 @@ use n0_future::{task::{JoinHandle, JoinSet}, time::{Instant, timeout}};
 pub const ALPN: &[u8] = b"mesh/neighbor/1";
 const MAX_LINKS: usize = 32;
 const LINK_TIMEOUT: Duration = Duration::from_secs(5);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug)]
 pub struct Peer {
@@ -537,7 +538,7 @@ async fn actor(
     }
     workers.abort_all();
     while workers.join_next().await.is_some() {}
-    endpoint.close().await;
+    let _ = timeout(CLOSE_TIMEOUT, endpoint.close()).await;
 }
 
 async fn link(
