@@ -11,7 +11,7 @@ import { laterSleep, type Runner } from "../runtime.ts";
 import { utf8 } from "../util.ts";
 import type { Mesh } from "../mesh.ts";
 import { StationAddr } from "./addr.ts";
-import { BULK, BULK_LANE, HUB_FALLBACK_CODE, WAKE, wireHeaders } from "./requests.ts";
+import { BULK, BULK_LANE, HUB_FALLBACK_CODE, P2P_DIAL, WAKE, wireHeaders } from "./requests.ts";
 import { HubTransfer, type HubInbound } from "./hub-stream.ts";
 import type { HubStatus, LinkNet, PeerDiag, RequestHead, ScreenAsk, StationWire, TerminalAsk, WireReply, WireSocket } from "./wire.ts";
 
@@ -165,6 +165,18 @@ export function isClientHubIrohOnly(head: RequestHead): boolean {
   });
 }
 
+/// Whether a request that goes on P2P alone may dial a P2P link to a station the Hub carries: what writes, a bulk
+/// transfer (BULK, BULK_LANE), and what a person or a decision waits on (P2P_DIAL, or WAKE: asked to wake the station,
+/// it may dial it). Any other read goes only on a link already up (`p2p_not_dialed`), so a read no one waits on never
+/// dials one, however it was added.
+export function mayDialP2p(head: RequestHead): boolean {
+  const method = head.method.toUpperCase();
+  return (method !== "GET" && method !== "HEAD") || head.headers.some(([key]) => {
+    const name = key.toLowerCase();
+    return name === P2P_DIAL || name === WAKE || name === BULK || name === BULK_LANE;
+  });
+}
+
 function isEventsRequest(head: RequestHead): boolean {
   return head.method.toUpperCase() === "GET" && hubAdminPath(head.path).split("?", 1)[0] === "/events";
 }
@@ -287,6 +299,11 @@ class SharedHubLink {
 
   connected(): boolean {
     return this.#negotiated && this.#ready === null && this.#socket !== null;
+  }
+
+  /// Under suspicion: a probe went unanswered a whole keepalive wake (`#keepalive`), the next one's grace running.
+  suspect(): boolean {
+    return this.#suspect;
   }
 
   connectorsAvailable(workspace: string): boolean {
@@ -860,6 +877,11 @@ export class HubStationWire implements StationWire {
     return this.#onlineLink(station) !== undefined;
   }
 
+  hubAlive(station: StationAddr): boolean {
+    const link = this.#onlineLink(station);
+    return link !== undefined && !link.suspect();
+  }
+
   /// The workspace's Hub as its own row shows it; null where it has none (or safe mode keeps it off the Hub).
   hubStatus(workspace: string): HubStatus | null {
     const cfg = this.#env.hubFor(workspace);
@@ -1017,7 +1039,11 @@ export class HubStationWire implements StationWire {
       const known = normalized === null ? undefined : self.#links.get(normalized);
       let linkAt = known;
       const sleeping = () => linkAt?.isStationSleeping(station.workspace, station.station) === true;
-      if (direct && !sleeping()) return yield* self.#inner.request(station, head, body, wrote, guard);
+      // (on P2P alone: on a link already up, or dialed where something waits on it)
+      const p2p = Effect.suspend(() => !mayDialP2p(head) && (self.#inner.net?.(station) ?? null) === null
+        ? Effect.fail(new CoreError("p2p_not_dialed", "no P2P link is up to the station and nothing waits on this read"))
+        : self.#inner.request(station, head, body, wrote, guard));
+      if (direct && !sleeping()) return yield* p2p;
       let mustUseHub = sleeping();
       const attempted = yield* Effect.result(Effect.gen(function* () {
         const link = yield* self.#linkFor(station.workspace, cfg);
@@ -1025,7 +1051,7 @@ export class HubStationWire implements StationWire {
         if (!mayHub()) return yield* Effect.fail(new CoreError("auth_stale", t("core-misc.auth.stale")));
         mustUseHub = yield* link.prepare(station.workspace, station.station, wake, mayHub);
         // A route that requires iroh keeps that transport once the station is awake.
-        if (direct) return yield* self.#inner.request(station, head, body, wrote, guard);
+        if (direct) return yield* p2p;
         const pqKey = yield* self.#getPqKey();
         const fetch = self.#env.fetchCredential;
         let credential = self.#env.credential?.(station.workspace);

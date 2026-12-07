@@ -38,6 +38,7 @@ struct FakeTurn {
   key : String
   turn : String
   runtime : String
+  compact : Bool
   profile : String
   prompt : String
   resume : String
@@ -205,6 +206,8 @@ fn HubTestRig::start_in_dir(
   initial_wall_ms~ : Int64 = 1700000000000L,
   initial_mono_ms~ : Int64 = 100000L,
   launcher_handed_over~ : Bool = false,
+  ops~ : host_sessions::MemberOps = host_sessions::MemberOps::none(),
+  real_runners~ : Bool = false,
 ) -> HubTestRig {
   let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(256)
   let admin = match admin_res {
@@ -253,6 +256,18 @@ fn HubTestRig::start_in_dir(
             None => ()
           }
         }
+        Some(host_mesh::PlaneMessage::Rosters(reply)) => {
+          reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
+            ("station", base_codec::json_str("st")),
+            ("home", base_codec::json_str("ws")),
+            ("workspaces", base_codec::json_arr([])),
+          ]), None)))
+        }
+        Some(host_mesh::PlaneMessage::Roster(_, reply)) => {
+          reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
+            ("stations", base_codec::json_arr([])),
+          ]), None)))
+        }
         Some(_) => ()
       }
     }
@@ -276,6 +291,7 @@ fn HubTestRig::start_in_dir(
                 key: launch.key,
                 turn: launch.turn,
                 runtime: launch.runtime,
+                compact: launch.compact,
                 profile: profile_id_from_home(launch.profile_home),
                 prompt: launch.prompt,
                 resume: launch.resume,
@@ -288,8 +304,8 @@ fn HubTestRig::start_in_dir(
               let log = turns_log.lock()
               log.push(ft)
               turns_log.unlock()
-              let _ = turns_ch.send(ft)
               let _ = req.reply.send(Ok(()))
+              let _ = turns_ch.send(ft)
             }
           }
         }
@@ -299,12 +315,12 @@ fn HubTestRig::start_in_dir(
 
   let hooks = host_sessions::ActorHooks::{
     clock: Some(clock),
-    runner_launches: Some(launch_ch),
+    runner_launches: if real_runners { None } else { Some(launch_ch) },
   }
 
   let ho_flag : Option[AtomicInt] = if launcher_handed_over { Some(AtomicInt::new(1)) } else { None }
   spawn(s, fn() -> Unit {
-    let res = host_sessions::run(w, data, "", 1, admin, events, box, ready, stop, plane=Some(plane), hooks=Some(hooks), launcher_handed_over=ho_flag)
+    let res = host_sessions::run(w, data, "", 1, admin, events, box, ready, stop, plane=Some(plane), ops=ops, hooks=Some(hooks), launcher_handed_over=ho_flag)
     let _ = actor_done.send(res)
   })
   let is_ready = match ready.recv_timeout(10000L) {
@@ -362,6 +378,8 @@ fn HubTestRig::start(
   auto_serving~ : Bool = true,
   initial_wall_ms~ : Int64 = 1700000000000L,
   initial_mono_ms~ : Int64 = 100000L,
+  ops~ : host_sessions::MemberOps = host_sessions::MemberOps::none(),
+  real_runners~ : Bool = false,
 ) -> HubTestRig {
   let seq = HUB_RIG_SEQ.fetch_add(1)
   let data = station_sys::tmpdir() + "/sf-hub-rig-" + station_sys::random_hex(6).unwrap_or("0") + "-" + seq.to_string()
@@ -397,6 +415,8 @@ fn HubTestRig::start(
     auto_serving=auto_serving,
     initial_wall_ms=initial_wall_ms,
     initial_mono_ms=initial_mono_ms,
+    ops=ops,
+    real_runners=real_runners,
   )
 }
 
@@ -670,7 +690,7 @@ fn HubTestRig::write_config(self : HubTestRig, cfg_json : String) -> Unit {
   rig_assert(station_sys::write_file_atomic(self.data + "/config.json", cfg_json.to_bytes()), "write rig config.json")
 }
 
-fn HubTestRig::member_req(self : HubTestRig, method : String, path : String, body : String, ws~ : String = "ws") -> (Int, String) {
+fn HubTestRig::member_req(self : HubTestRig, method : String, path : String, body : String, ws~ : String = "ws", role~ : String = "admin") -> (Int, String) {
   let mq_opt = self.member_q.lock()
   let (mq, wake_id) = match mq_opt {
     Some(pair) => pair
@@ -689,7 +709,7 @@ fn HubTestRig::member_req(self : HubTestRig, method : String, path : String, bod
     sub: "u-rig",
     email: "alice@example.com",
     name: "Alice",
-    role: "admin",
+    role: role,
     workspace: ws,
     home: true,
     device: "dev-rig",
@@ -705,8 +725,8 @@ fn HubTestRig::member_req(self : HubTestRig, method : String, path : String, bod
   }
 }
 
-fn HubTestRig::member_post(self : HubTestRig, path : String, body : String, ws~ : String = "ws") -> (Int, String) {
-  self.member_req("POST", path, body, ws=ws)
+fn HubTestRig::member_post(self : HubTestRig, path : String, body : String, ws~ : String = "ws", role~ : String = "admin") -> (Int, String) {
+  self.member_req("POST", path, body, ws=ws, role=role)
 }
 
 fn HubTestRig::member_delete(self : HubTestRig, path : String) -> (Int, String) {

@@ -2201,9 +2201,28 @@ jobs:
           export PATH="$(dirname "$compiler"):$PATH"
           binary="$RUNNER_TEMP/stillfail-station-host-darwin-arm64"
           upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-darwin-arm64"
+          hub_rig_bin="$RUNNER_TEMP/hub-rig-darwin-arm64"
           pionc run pion/station-host/tests/runtime & p_rt=$!
           pionc run pion/station-host/tests/streams & p_st=$!
-          pionc run pion/station-host/tests/hub_rig & p_hr=$!
+          (
+            set -o pipefail
+            rm -f "$hub_rig_bin"
+            rc_hr=0
+            if pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin"; then
+              ( set -o pipefail; "$hub_rig_bin" --shard 0/4 2>&1 | awk '{ print "[hub-rig-0] " $0; fflush() }' ) & p_hr0=$!
+              ( set -o pipefail; "$hub_rig_bin" --shard 1/4 2>&1 | awk '{ print "[hub-rig-1] " $0; fflush() }' ) & p_hr1=$!
+              ( set -o pipefail; "$hub_rig_bin" --shard 2/4 2>&1 | awk '{ print "[hub-rig-2] " $0; fflush() }' ) & p_hr2=$!
+              ( set -o pipefail; "$hub_rig_bin" --shard 3/4 2>&1 | awk '{ print "[hub-rig-3] " $0; fflush() }' ) & p_hr3=$!
+              wait "$p_hr0" || rc_hr=1
+              wait "$p_hr1" || rc_hr=1
+              wait "$p_hr2" || rc_hr=1
+              wait "$p_hr3" || rc_hr=1
+            else
+              rc_hr=1
+            fi
+            rm -f "$hub_rig_bin"
+            exit "$rc_hr"
+          ) & p_hr=$!
           pionc run pion/station-host/host_connects/tests -- --terminal-hub & p_hc=$!
           pionc run pion/station-host/host_mesh/integration -- --presence-tools & p_pt=$!
           # (the release build, which refuses a binary linking anything but Apple's own: otool -L)

@@ -152,7 +152,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     owner.tiers.pool = Some(waits)
     owner.cmft.pool = Some(connect_pool); owner.cmft.counter = Some(counter); owner.cmft.station_stop = stop
     owner.remote_live = Some(fn(cid : String, ws : String, space : String, tts : String, st : String, mts : Option[String], page : Option[String]) -> Unit { submit_remote_group_live(plane,connect_pool,waits,stop,data,cid,ws,space,tts,st,mts,page_url=page,stands=Some(remoting.connect_stands)) })
-    let runs = match vault { Some(door) => Some(VaultRuns::{door:Some(door),plane:plane,box:box,rooms:rooms,away:Mutex::new(Map::new()),sent:Mutex::new(Map::new()),stops:VaultStopBook::new(),stopped:AtomicInt::new(0)}); None => None }
+    let runs = match vault { Some(door) => Some(VaultRuns::{door:door,plane:plane,box:box,rooms:rooms,away:Mutex::new(Map::new()),sent:Mutex::new(Map::new()),stops:VaultStopBook::new(),stopped:AtomicInt::new(0)}); None => None }
     remoting.vault = match runs { Some(r) => Some((r,grants)); None => None }
     remoting.jobs_ends.waits = Some(waits)
     let awake = AwakeHolder::new()
@@ -807,7 +807,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 owner.inbox_changed = match command { Message(_,_) | JobNotify(_,_) => true; _ => false }
                 let r = match command {
                   Connects(method,path,query,lang,body) => { connects_door.route_local(w,db,owner,remoting.events.local_viewer(),method,path,query,body,lang,done,profiles.pending_overviews); continue }
-                  Mcp(auth,body) => match mcp(w,s,stop,db,jobs,schedule,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,moves,done,passwords=passwords,app=app,traces=Some(traces),mcp_trace_done=Some(mcp_trace_done),runs=runs) { Some(r) => r; None => continue }
+                  Mcp(auth,body) => match mcp(w,s,stop,db,jobs,schedule,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,moves,done,passwords=passwords,app=app,traces=Some(traces),mcp_trace_done=Some(mcp_trace_done),runs=runs,on_compact=Some(fn(k : String) -> Unit { let _ = try_compact_to_cap(w,s,engine,db,owner,k) })) { Some(r) => r; None => continue }
                   JobUpkeep => match upkeep_gate.request(waits, box, data, jobs, clock_now_ms(w), done) { Some(r) => r; None => continue }
                   StopJob(id) => admin_stop_job(w,db,jobs,id)
                   StartJobRaw(sess, name, cmd, cwd, port, watch) => admin_start_job(w,db,jobs,owner,sess,name,cmd,cwd,port,watch)
@@ -944,7 +944,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   CloseCard(id,body) => close_card(w,db,id,body,"local",owner=Some(owner),hooks=Some(engine.hooks))
                   SetTitle(id,body) => set_thread_title(db,remoting,id,body)
                   Settings(key,body) => match base_codec::json_parse(body) {
-                    Ok(args) => match configure_settings(w,db,owner,key,args) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => reply(400,e.message) }
+                    Ok(args) => match configure_settings(w,db,owner,key,args) {
+                      Ok(v) => {
+                        let _ = try_compact_to_cap(w,s,engine,db,owner,key)
+                        reply(200,base_codec::json_stringify(v))
+                      }
+                      Err(e) => reply(400,e.message)
+                    }
                     _ => reply(400,"invalid settings")
                   }
                   Message(id,body) => message(w,db,data,id,body,"local",events=Some(remoting.events))
@@ -1023,7 +1029,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(Answer(key,turn,text)) => heard_answer(owner,key,turn,text)
               Some(Notice(key,turn,text)) => { let _ = turn_notice(w,db,key,turn,text,hooks=owner.hooks) }
               Some(Compacted(key,turn)) => {
-                let _ = turn_notice(w,db,key,turn,"会话上下文已压缩",bind_retry=false,hooks=owner.hooks)
+                let _ = db.run("UPDATE sessions SET compactions = COALESCE(compactions, 0) + 1 WHERE key = ?1", [base_codec::json_str(key)])
+                told_session(owner, key)
                 let _ = handle_compacted(db,owner,key,turn)
               }
               Some(StationNotice(key,text)) => remoting.notify(key,text)
@@ -1047,6 +1054,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 for ws in waiting_ws { handle_workspace_back(w, s, engine, db, owner, connects, awaiting_workspace_activity, ws) }
               }
               Some(TierDecided(d)) => { tier_decided(w,db,owner,d); match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
+              Some(TaskPlaced(p)) => remoting.task_placed(p)
               Some(CcDone(done)) => apply_cc_done(w, db, data, Some(remoting.events), done)
               Some(FeishuQuotedDone(ikey, ev, parent_id, q_text, q_files)) => {
                 let mut woke = finish_connect_inbound_with_quoted(w, db, owner, remoting, connects, plane, connect_pool, waits, stop, ev, parent_id, q_text, q_files)
@@ -1086,6 +1094,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   cmft_turn_ended(w,db,owner,key,turn,usage_gen)
                   group_notify_live(owner.group_bridge,db,home_workspace(w,data).unwrap_or(""),key,run.thread_id,"",data=data,remote_live=owner.remote_live)
                   remoting.events.end_live(key)
+                  let _ = try_compact_to_cap(w,s,engine,db,owner,key)
                   match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
                 },on_finished=fn() -> Unit {
                   let usage_gen = counter.changed_seq(key)
@@ -1093,6 +1102,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   cmft_turn_ended(w,db,owner,key,turn,usage_gen)
                   // (followers told the turn is over once the store says so: one that reads it on `clear` finds it ended)
                   remoting.events.end_live(key)
+                  let _ = try_compact_to_cap(w,s,engine,db,owner,key)
                   match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
                 },on_suspended=fn() -> Unit {
                   remoting.events.end_live(key)
@@ -1229,11 +1239,18 @@ fn actor_handle_ended_with(
   cancel_mid_turn_wait(owner, key)
   match owner.warm.get(key) { Some(r) => r.idle_at = now_mono_ms; None => () }
   let run = owner.active[key]
+  let is_compact = match db.first("SELECT kind FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)]) {
+    Ok(Some(r)) => text_column(r, "kind") == "compact"
+    _ => false
+  }
   match w_opt { Some(w) => run.input.release(w); None => () }
   let _ = owner.active.remove(key)
   // (a turn the person stopped ends as stopped: nothing kept to retry, nudged or waited on: session_actions.pion)
   // Check stopping BEFORE automatic failover / 402 grace / FB-66 backoff so a late error on a stopped turn never schedules retries.
   if owner.stopping.get(key) == Some(turn) {
+    if is_compact {
+      let _ = db.run("UPDATE sessions SET context_before=NULL WHERE key=?1 AND context_before IS NOT NULL", [base_codec::json_str(key)])
+    }
     let _ = owner.stopping.remove(key)
     let _ = owner.nudging.remove(key)
     on_stopping(run)
@@ -1241,7 +1258,7 @@ fn actor_handle_ended_with(
   }
   if error.is_none() {
     owner.failover.note_turn_succeeded(run.profile)
-  } else if handle_turn_ended_failover_with(w_opt, s_opt, engine, db, owner, key, run, error.unwrap_or(""), now_ms, now_mono_ms, on_start=on_start, fail_kind=fail_kind) {
+  } else if !is_compact && handle_turn_ended_failover_with(w_opt, s_opt, engine, db, owner, key, run, error.unwrap_or(""), now_ms, now_mono_ms, on_start=on_start, fail_kind=fail_kind) {
     if owner.active.contains(key) {
       owner.active[key].pending = run.pending
       owner.active[key].thread_id = run.thread_id
@@ -1251,10 +1268,12 @@ fn actor_handle_ended_with(
     }
     return true
   }
-  match run.pending { Some(p) if error.is_some() => owner.failed_input.set(key, p.newest); _ => () }
+  if !is_compact {
+    match run.pending { Some(p) if error.is_some() => owner.failed_input.set(key, p.newest); _ => () }
+  }
   if error.is_some() {
     let _ = owner.nudging.remove(key)
-  } else {
+  } else if !is_compact {
     match (w_opt, s_opt) {
       (Some(w), Some(s)) => if nudge_undeclared(w, s, engine, db, owner, key, run) { return true }
       _ => ()

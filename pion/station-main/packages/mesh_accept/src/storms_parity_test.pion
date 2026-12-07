@@ -54,3 +54,44 @@ test "parity(storms): sustained zero-payload floods close on strikes_limit; data
     assert(!st.sample(3L, TrafficSample::{ rx_packets: urx, tx_packets: utx, rx_bytes: ubytes, tx_bytes: 0L }))
   }
 }
+
+test "parity(storms): a minute of looks is summed into one line, none before it or with nothing looked at" {
+  let m = KeepaliveMinute::new(0L)
+  assert(!m.due(KEEPALIVE_MINUTE_MS - 1L))
+  assert(m.take(KEEPALIVE_MINUTE_MS - 1L) is None)
+  assert(m.take(KEEPALIVE_MINUTE_MS) is None)
+  // A new minute began at the take before.
+  m.ended(0L)
+  assert(m.take(KEEPALIVE_MINUTE_MS + 1L) is None)
+  match m.take(2L * KEEPALIVE_MINUTE_MS) {
+    Some(line) => {
+      assert(line.secs == 60L && line.conns == 1L && line.idle == 1L)
+      for i in 0..<KEEPALIVE_KINDS {
+        assert(line.counts[i] == 0L)
+      }
+    }
+    None => panic("a minute with a connection says it")
+  }
+
+  // As station/test/storms.test.ts: one kept up by pings and ACKs, one carrying data, one closed early.
+  let n = KeepaliveMinute::new(1000000L)
+  for s in 1..<61 {
+    // rxPackets, txPackets, rxPings, txPings, rxAckRequests, txAckRequests, rxAcks, txAcks, rxData, txData
+    n.add([2L, 1L, 2L, 0L, 2L, 0L, 0L, 1L, 0L, 0L])
+    n.add([50L, 20L, 50L, 0L, 50L, 0L, 0L, 20L, 30L, 0L])
+    if s == 10 {
+      n.ended(0L)
+    }
+  }
+  assert(n.take(1000000L + 59999L) is None)
+  n.ended(0L)
+  n.ended(1800L)
+  match n.take(1000000L + 60000L) {
+    Some(line) => {
+      assert(line.secs == 60L && line.conns == 3L && line.idle == 2L)
+      assert(line.counts[0] == 60L * 52L && line.counts[1] == 60L * 21L && line.counts[7] == 60L * 21L)
+      assert(line.counts[8] == 60L * 30L && line.counts[9] == 0L)
+    }
+    None => panic("the minute is said")
+  }
+}

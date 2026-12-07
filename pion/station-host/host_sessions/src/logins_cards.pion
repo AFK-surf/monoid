@@ -27,6 +27,34 @@ struct LoginOwed {
   mut due : Int64
 }
 
+// Whether `card` names a login under way here (or on a station in the workspace's roster, `card-sync.ts` `holds`).
+fn known_roster_stations(cloud : base_codec::Json) -> Array[String] {
+  let known : Array[String] = []
+  let add = fn(list : base_codec::Json) { match list { Arr(a) => { for p in a { let id = field(p,"id"); if id != "" && !known.contains(id) { known.push(id) } } }; _ => () } }
+  add(prop(cloud,"peers"))
+  add(prop(cloud,"rigs"))
+  match prop(cloud,"joined") { Arr(js) => { for j in js { add(prop(j,"peers")); add(prop(j,"rigs")) } }; _ => () }
+  known
+}
+
+fn check_login_card_live(logins : Logins, cloud : base_codec::Json, ws : String, args : base_codec::Json) -> Result[Unit, String] {
+  let card = prop(args, "card")
+  if field(card, "type") != "login" { return Ok(()) }
+  let id = field(card, "login").trim()
+  let station = field(card, "station").trim()
+  let me = field(cloud, "station")
+  if station != "" && station != me {
+    let known = known_roster_stations(cloud)
+    if known.length() > 0 && !known.contains(station) {
+      return Err("login " + id + " is not under way on that station (unknown, or ended): start it with login, then post its card")
+    }
+    return Ok(())
+  }
+  // Intentionally stricter than Node's `live(id, station)`: `state_of(id, ws)` also scopes local logins to workspace `ws`.
+  if id != "" && logins.state_of(id, ws) == "live" { return Ok(()) }
+  Err("login " + id + " is not under way on this station (unknown, or ended): start it with login, then post its card")
+}
+
 // What a login here says of itself to another station asking (card-sync.ts `loginState`).
 fn Logins::state_of(self : Logins, id : String, ws : String) -> String {
   match self.manager.get(id) {

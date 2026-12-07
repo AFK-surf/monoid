@@ -30,7 +30,7 @@ import { dbName, SOON_MS } from "../src/data.ts";
 import { PENDING_PREFIX } from "../src/views/local.ts";
 import { setCurrent, t } from "../src/i18n.ts";
 import { encode } from "../src/ops.ts";
-import { EXPORT_MS } from "../src/trace.ts";
+import { EXPORT_MS, Kind, service } from "../src/trace.ts";
 import { takeAll } from "./adb-personal-stub.ts";
 
 /// A draft as written, without the name the core gives it (its own test: draft-id.test.ts).
@@ -4340,6 +4340,35 @@ test("the_spans_a_core_sends_say_which_build_of_its_app_it_is_once_its_ui_has_sa
   const resource = JSON.parse(new TextDecoder().decode(sent[0].body!)).resourceSpans[0].resource.attributes as J[];
   assert.deepEqual(resource.find((a) => a.key === "service.version")?.value, { stringValue: "0.1.2420" });
   core.close();
+});
+
+test("the_spans_of_a_host_that_says_its_own_build_carry_it_from_the_first_and_a_build_its_ui_says_comes_first", async () => {
+  // (the web page's entry, hosts/web.ts `startWeb`: its app says no `client.device`)
+  service.version = "0.1.13599";
+  try {
+    const { host, core } = await started(base(), 1);
+    const versionOf = () => {
+      const sent = exports(host);
+      const resource = JSON.parse(new TextDecoder().decode(sent[sent.length - 1].body!)).resourceSpans[0].resource.attributes as J[];
+      return resource.find((a) => a.key === "service.version")?.value;
+    };
+    const ui = core.connect();
+    call(core, ui, 1, "client.reports", { on: true });
+    await host.settle();
+    await host.time.pass(EXPORT_MS + 100);
+    const first = exports(host).length;
+    assert.ok(first >= 1);
+    assert.deepEqual(versionOf(), { stringValue: "0.1.13599" });
+    call(core, ui, 2, "client.device", { app: "android", build: "0.1.2420" });
+    await host.settle();
+    core.inner.tracer.span("after", Kind.Internal).end();
+    await host.time.pass(EXPORT_MS + 100);
+    assert.ok(exports(host).length > first, `${exports(host).length} > ${first}`);
+    assert.deepEqual(versionOf(), { stringValue: "0.1.2420" });
+    core.close();
+  } finally {
+    service.version = "";
+  }
 });
 
 test("profile_fusion_is_asked_on_demand_and_legacy_tiered_agy_picks_resolve_to_base_models", async () => {

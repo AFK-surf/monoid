@@ -215,33 +215,41 @@ pub fn main(w : World) -> Int {
         fn() -> Int64 { clock_now_ms(w) },
         on_warn=fn(msg : String) -> Unit { io_eprintln(w, msg) },
       )
+      host_upkeep::set_station_error_listener(Some(fn(msg : String, err : Option[String]) -> Unit {
+        reports.report(msg, err)
+      }))
       let dir = data + "/run"
       if !fs_mkdir_p(w, dir) {
         reports.report("cannot create run directory", None)
+        host_upkeep::set_station_error_listener(None)
         reports.shutdown()
         return error(w, "cannot create run directory")
       }
       match validate_run_startup_json(args, data, dir, env.get("STILLFAIL_CONFIG"), args[0]) {
         Ok(_) => ()
         Err(msg) => {
+          host_upkeep::set_station_error_listener(None)
           reports.shutdown()
           return error(w, msg)
         }
       }
       let ver = version(w, args)
       let home = env.get("HOME").unwrap_or("")
-      let code = match run(w, args, data, dir, home) {
+      let reported_err = AtomicInt::new(0)
+      let code = match run(w, args, data, dir, home, reported_err) {
         Ok(c) => c
         Err(e) => {
           record_node_crash(
             data,
             NodeCrash::{ origin: "stationExit", error: e, version: ver, pid: None, at: None },
           )
-          host_upkeep::station_log_error(w, "station", "station run failed", [("error", base_codec::json_str(e))])
-          reports.report("station run failed", Some(e))
+          log_station_run_failed_once(reported_err, fn(msg : String) -> Unit {
+            host_upkeep::station_log_error(w, "station", "station run failed", [("error", base_codec::json_str(msg))])
+          }, e)
           1
         }
       }
+      host_upkeep::set_station_error_listener(None)
       reports.shutdown()
       code
     }
@@ -250,6 +258,12 @@ pub fn main(w : World) -> Int {
       io_eprintln(w, "unknown station command: " + args[1])
       2
     }
+  }
+}
+
+fn log_station_run_failed_once(reported_err : AtomicInt, emit : (String) -> Unit, err : String) -> Unit {
+  if reported_err.fetch_add(1) == 0 {
+    emit(err)
   }
 }
 
@@ -263,7 +277,7 @@ fn version(w : World, args : Array[String]) -> String {
   "0.1." + build
 }
 
-fn run(w : World, args : Array[String], data : String, dir : String, home : String) -> Result[Int, String] {
+fn run(w : World, args : Array[String], data : String, dir : String, home : String, reported_err : AtomicInt) -> Result[Int, String] {
   let launch = opt(args, "--launcher-fds")
   let ctrl_opt = opt(args, "--control-fd")
   // Windows' launcher hands no descriptor down: its channel is a named pipe, and this process listens where it may
@@ -361,7 +375,11 @@ fn run(w : World, args : Array[String], data : String, dir : String, home : Stri
             serve_station(w,data,dir,ver,mcp,api,status,channel,signals,watch,reader,app_dir+"/station",app_dir,mcp_unix=mcp_unix)
           }
           match served {
-            Err(e) => host_upkeep::station_log_error(w, "station", "station run failed", [("error", base_codec::json_str(e))])
+            Err(e) => {
+              log_station_run_failed_once(reported_err, fn(msg : String) -> Unit {
+                host_upkeep::station_log_error(w, "station", "station run failed", [("error", base_codec::json_str(msg))])
+              }, e)
+            }
             Ok(_) => ()
           }
           host_upkeep::station_log_info(w, "station", "stopping", [("exitCode", base_codec::json_int(match served { Ok(_) => channel.sleep_exit.load(); Err(_) => 1 }))])

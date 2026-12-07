@@ -144,7 +144,7 @@ fn mcp_finish_sync_tool_call(
   }
 }
 
-fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], remoting : Remoting, waits : WaitPool, grants : WaitPool, connect_pool : WaitPool, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], done : host_http::Pending, passwords : Option[host_passwords::PasswordsService] = None, app : String = "", traces : Option[host_mesh::Traces] = None, mcp_trace_done : Option[host_http::TraceObserver] = None, runs : Option[VaultRuns] = None) -> Option[host_http::Reply] {
+fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], remoting : Remoting, waits : WaitPool, grants : WaitPool, connect_pool : WaitPool, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], done : host_http::Pending, passwords : Option[host_passwords::PasswordsService] = None, app : String = "", traces : Option[host_mesh::Traces] = None, mcp_trace_done : Option[host_http::TraceObserver] = None, runs : Option[VaultRuns] = None, on_compact : Option[(String) -> Unit] = None) -> Option[host_http::Reply] {
   let token = station_tools::extract_bearer_token(Some(auth))
   let unauthorized = mcp_error(401,"unknown session token")
   if token == "" || token.starts_with("revoked:") { return Some(unauthorized) }
@@ -254,7 +254,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
           (Some(sp), Some(obs)) => done.with_observer(obs, call_name, runtime, sp.wall_ns, sp.started_ns)
           _ => done
         }
-        let out = mcp_dispatch_tool_call(w, workers, stop, db, jobs, schedule, owner, session, token, workspace, isolated, id, call_name, coerced, plane, upkeep, vault, remoting, waits, grants, connect_pool, devices, connects, moves, done, passwords=passwords, app=app, runs=runs)
+        let out = mcp_dispatch_tool_call(w, workers, stop, db, jobs, schedule, owner, session, token, workspace, isolated, id, call_name, coerced, plane, upkeep, vault, remoting, waits, grants, connect_pool, devices, connects, moves, done, passwords=passwords, app=app, runs=runs, on_compact=on_compact)
         return mcp_finish_sync_tool_call(traces, tool_span, call_name, runtime, out)
       }
     }
@@ -263,7 +263,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
   Some(reply(200,RpcResult::{jsonrpc:"2.0",id:id,result:result}.to_json()))
 }
 
-fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner, session : String, token : String, workspace : Option[String], isolated : Bool, id : base_codec::Json, call_name : String, coerced : base_codec::Json, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], remoting : Remoting, waits : WaitPool, grants : WaitPool, connect_pool : WaitPool, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], done : host_http::Pending, passwords : Option[host_passwords::PasswordsService] = None, app : String = "", runs : Option[VaultRuns] = None) -> Option[host_http::Reply] {
+fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner, session : String, token : String, workspace : Option[String], isolated : Bool, id : base_codec::Json, call_name : String, coerced : base_codec::Json, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], remoting : Remoting, waits : WaitPool, grants : WaitPool, connect_pool : WaitPool, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], done : host_http::Pending, passwords : Option[host_passwords::PasswordsService] = None, app : String = "", runs : Option[VaultRuns] = None, on_compact : Option[(String) -> Unit] = None) -> Option[host_http::Reply] {
   let ctx = station_tools::CallContext::{session:session,unbound_reason:if !session_member(w,owner.data,workspace) { Some(station_tools::UNBOUND_REFUSAL) } else { None },host_isolated:isolated}
   let tool_out = match station_tools::check_call_guard(ctx,call_name,false,coerced) {
     Some(why) => text_result(why,true)
@@ -354,7 +354,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
       }
       "secret_list" | "secret_use" | "secret_run" | "secret_save" | "secret_describe" | "secret_delete" | "secret_cancel" | "secret_reask" => {
         if vault.is_none() { return Some(failure(id,-32601,"vault unavailable")) }
-        let result = vault_command(w,waits,grants,owner.box,owner.rooms,call_name,db,owner.data,session,token,workspace,coerced,id,done,connects=connects,runs=runs)
+        let result = vault_command(Some(w),waits,grants,owner.box,owner.rooms,call_name,db,owner.data,session,token,workspace,coerced,id,done,connects=connects,stops=match runs { Some(r) => Some(r.stops); None => None })
         match result { Ok(_) => return None; Err(e) => text_result(e,true) }
       }
       "mcp_servers" => match owner.mcp {
@@ -408,6 +408,8 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
         })
         return None
       }
+      // (no station named: the workspace's scheduler names it, scheduling_task.pion)
+      "station_task" if sched_task_auto(coerced) => { remoting.task_auto(w,owner,waits,session,workspace,coerced,base_codec::json_stringify(id),done); return None }
       "station_task" | "station_file" => {
         let rid=base_codec::json_stringify(id)
         remoting.tool(call_name,session,coerced,fn(r : Result[base_codec::Json,String]) -> Unit {
@@ -429,7 +431,15 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
       "chat_configure" => {
         let result = configure(w,db,owner,remoting,workspace,session,coerced)
         match result {
-          Ok(j) => text_result(base_codec::json_stringify(j),false)
+          Ok(j) => {
+            if prop(j,"updated") is Bool(true) {
+              let target = field(prop(j,"after"),"session")
+              if target != "" {
+                match on_compact { Some(f) => f(target); None => () }
+              }
+            }
+            text_result(base_codec::json_stringify(j),false)
+          }
           Err(e) => text_result(e.message,true)
         }
       }
@@ -439,10 +449,15 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
         if waits.submit(ProjectManage(job)) { return None }
         text_result("the station is busy; ask again shortly",true)
       }
-      "chat_post" => match try_post_connect_async(w,stop,connect_pool,db,owner,session,workspace,id,coerced,done,plane=plane,stands=Some(remoting.connect_stands)) {
-        Some(Some(res)) => res
-        Some(None) => return None
-        None => guarded_post(w,db,owner,session,coerced)
+      "chat_post" => {
+        match check_login_card_live(remoting.logins, remoting.cloud_state(), workspace.unwrap_or(""), coerced) {
+          Err(e) => text_result(e, true)
+          Ok(_) => match try_post_connect_async(w,stop,connect_pool,db,owner,session,workspace,id,coerced,done,plane=plane,stands=Some(remoting.connect_stands)) {
+            Some(Some(res)) => res
+            Some(None) => return None
+            None => guarded_post(w,db,owner,session,coerced)
+          }
+        }
       }
       "chat_state" => post_state(w,db,owner,session,coerced,false)
       "session_send" => match Letter::from_json_value(coerced) {

@@ -178,7 +178,7 @@ fn ClientCore::personal_ask_send(self : ClientCore, ws : String, id : String, tu
     finish(r)
   }
   let held = rd.tags.get(key)
-  let headers : Array[(String, String)] = [("accept", "application/json")]
+  let headers : Array[(String, String)] = [("accept", "application/json"), (P2P_DIAL_HEADER, "1")]
   match held {
     Some((_, Some(tag), _)) => headers.push(("if-none-match", tag))
     _ => ()
