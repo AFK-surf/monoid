@@ -16,7 +16,7 @@ pub fn demo_workbench() -> Workbench {
   let _ = ui.topic("chats", object(ui.chat_scope()), demo_json(
     #|{"stations":[{"station":"team/maple"},{"station":"team/cedar","offline":"Cedar 离线"}],"glyph":{"online":1,"dim":1},"days":[{"daysAgo":0,"label":"今天","items":[{"id":"chat:layout","session":"layout","thread":42,"station":"team/maple","stationName":"Maple","title":"Terminal workbench","stage":"run","project":"Monoid","unread":false},{"id":"chat:review","session":"review","thread":61,"station":"team/maple","stationName":"Maple","title":"Review search indexes","stage":"wait","stateText":"待处理 · 选择提交流程","project":"Core","unread":true},{"id":"chat:watch","session":"watch","thread":62,"station":"team/maple","stationName":"Maple","title":"CI watchdog","stage":"watch","project":"Operations"},{"id":"chat:done","session":"done","thread":63,"station":"team/cedar","stationName":"Cedar","title":"Verify Markdown parity","settled":true,"project":"Monoid"}]}]}
   ))
-  let _ = ui.topic("boardDrafts", demo_json("{\"workspace\":\"team\"}"), demo_json("{\"drafts\":[{\"id\":\"draft-1\",\"title\":\"Write release notes\",\"station\":\"team/maple\",\"stationName\":\"Maple\"}]}"))
+  let _ = ui.topic("boardDrafts", demo_json("{\"scope\":\"team\"}"), demo_json("{\"drafts\":[{\"id\":\"draft-1\",\"title\":\"Write release notes\",\"station\":\"team/maple\",\"stationName\":\"Maple\"}]}"))
   let _ = ui.topic("stations", demo_json("{\"scope\":\"team\"}"), demo_json("[{\"station\":\"team/maple\",\"name\":\"Maple\",\"online\":true}]"))
   let _ = ui.open_chat(ChatTarget::{station: "team/maple", session: "layout", thread: 42L})
   let _ = ui.topic("chat", demo_json("{\"station\":\"team/maple\",\"thread\":42}"), demo_json(

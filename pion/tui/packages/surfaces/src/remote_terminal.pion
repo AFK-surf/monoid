@@ -315,7 +315,7 @@ fn vt_style(s : vt_core::Style) -> cellbuf::Style {
 
 pub fn RemoteTerminal::dirty_rows(self : RemoteTerminal) -> Array[Int] { self.vt.take_dirty_rows() }
 
-fn RemoteTerminal::render_chrome(self : RemoteTerminal, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false) -> cellbuf::Rect {
+fn RemoteTerminal::render_chrome(self : RemoteTerminal, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false, embedded : Bool = false) -> cellbuf::Rect {
   let rect = clipped(buf, area)
   let typing = field(self.state, "typing")
   let message = field(self.state, "message")
@@ -330,10 +330,10 @@ fn RemoteTerminal::render_chrome(self : RemoteTerminal, buf : cellbuf::ScreenBuf
     "t take over   PgUp/PgDn scroll   y copy directory   x end"
   }
   let view = cellbuf::Rect::new(main.x, main.y + 2, main.w, terminal_viewport_rows(rect.h))
-  buf.fill(cellbuf::Rect::new(rect.x, rect.y, rect.w, min(3, rect.h)), surface_style(cellbuf::Style::plain(), light))
-  if main.h > 0 { buf.fill(cellbuf::Rect::new(main.x, main.bottom() - 1, main.w, 1), surface_style(cellbuf::Style::plain(), light)) }
-  panel(buf, main, field(self.state, "cwd"), help, light=light) |> ignore
-  row(buf, rect, 0, title, heading, light=light)
+  buf.fill(cellbuf::Rect::new(rect.x, rect.y, rect.w, min(3, rect.h)), surface_style(cellbuf::Style::plain(), light, embedded=embedded))
+  if main.h > 0 { buf.fill(cellbuf::Rect::new(main.x, main.bottom() - 1, main.w, 1), surface_style(cellbuf::Style::plain(), light, embedded=embedded)) }
+  panel(buf, main, field(self.state, "cwd"), help, light=light, embedded=embedded) |> ignore
+  row(buf, rect, 0, title, heading, light=light, embedded=embedded)
   view
 }
 
@@ -348,8 +348,8 @@ fn RemoteTerminal::render_line(self : RemoteTerminal, buf : cellbuf::ScreenBuf, 
   }
 }
 
-pub fn RemoteTerminal::render(self : RemoteTerminal, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false) -> Unit {
-  let view = self.render_chrome(buf, area, light=light)
+pub fn RemoteTerminal::render(self : RemoteTerminal, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false, embedded : Bool = false) -> Unit {
+  let view = self.render_chrome(buf, area, light=light, embedded=embedded)
   buf.fill(view, cellbuf::Style::plain())
   let (rows, cols) = self.vt.dimensions()
   let history = self.vt.scrollback_len()
@@ -358,9 +358,9 @@ pub fn RemoteTerminal::render(self : RemoteTerminal, buf : cellbuf::ScreenBuf, a
 
 /// Paint only changed VT rows into an already-rendered buffer. Repaint
 /// the full area after a move or resize, or while showing scrollback.
-pub fn RemoteTerminal::render_dirty(self : RemoteTerminal, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, dirty : Array[Int], light : Bool = false) -> Unit {
-  if self.offset != 0 { self.render(buf, area, light=light); return }
-  let view = self.render_chrome(buf, area, light=light)
+pub fn RemoteTerminal::render_dirty(self : RemoteTerminal, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, dirty : Array[Int], light : Bool = false, embedded : Bool = false) -> Unit {
+  if self.offset != 0 { self.render(buf, area, light=light, embedded=embedded); return }
+  let view = self.render_chrome(buf, area, light=light, embedded=embedded)
   let (rows, cols) = self.vt.dimensions()
   let history = self.vt.scrollback_len()
   for y in dirty {

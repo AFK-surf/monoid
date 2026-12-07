@@ -2,7 +2,7 @@
 //! Usage: wasm_vm_wasmi_ref <bench.wasm> [fuel|nofuel] [samples]
 //!        wasm_vm_wasmi_ref e2e <tests/e2e/plugin.wasm>   (prints the parity transcript)
 //! Prints `name<TAB>median_ms<TAB>min_ms<TAB>checksum` per workload; the workloads,
-//! inner repeat counts and checksums match `bench/runner` (pion/wasm_vm and viz_wasm_vm).
+//! inner repeat counts and checksums match `bench/runner` (pion/wasm_vm).
 
 use std::time::Instant;
 use wasmi::core::TrapCode;
