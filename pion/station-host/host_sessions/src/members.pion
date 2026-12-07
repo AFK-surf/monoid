@@ -261,7 +261,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
   }
   let author = if viewer.email != "" { viewer.email } else { viewer.sub }
   match (ask.method,n) {
-    ("POST",2) if parts[1] == "sessions" => open_local(w,db,owner,ask.body,author,Some(viewer.workspace),lang=ask_lang(ask),plane=plane)
+    ("POST",2) if parts[1] == "sessions" => open_local(w,db,owner,ask.body,author,Some(viewer.workspace),lang=ask_lang(ask),plane=plane,creator_sub=viewer.sub,events=Some(events))
     ("GET",4) if key != "" && parts[3] == "transcript" => answer_read(w,db,owner.data,owner.names,ask_lang(ask),"transcriptFile",[("key",base_codec::json_str(key)),("lang",base_codec::json_str(ask_lang(ask)))])
     ("GET",4) if key != "" && parts[3] == "widget-state" => {
       let fs : Array[(String,base_codec::Json)] = [("key",base_codec::json_str(key)),("lang",base_codec::json_str(ask_lang(ask)))]
