@@ -924,6 +924,44 @@ test "sfreplay_p1: settings progressPrefs nested sub check & profiles canBatchSh
   }
 }
 
+test "filtered empty chats list stays empty when another station is unreachable, and grouped non-empty sets any" {
+  let (core, db, _) = open_sf_p1_core("sf-p1-filtered-empty-note")
+  let _ = store::upsert_workspace(
+    db,
+    "ws-1",
+    "{\"id\":\"ws-1\",\"name\":\"Demo WS\",\"role\":\"owner\",\"stations\":[{\"id\":\"st-1\",\"name\":\"Station 1\",\"online\":true},{\"id\":\"st-2\",\"name\":\"Station 2\",\"online\":false}]}",
+    confirmed=Some(1730000000000L),
+  )
+  let _ = db.run(
+    "INSERT INTO list (station, list, confirmed, rev) VALUES (?, 'chats', NULL, ?) ON CONFLICT (station, list) DO UPDATE SET rev = rev + ?",
+    params=[base_codec::json_str("ws-1/st-1"), base_codec::json_int(1), base_codec::json_int(1)],
+  )
+  sf_insert_chat(db, "ws-1/st-1", "chat-read", "{\"id\":\"chat-read\",\"title\":\"Read\",\"project\":\"alpha\",\"tags\":[\"bug\"],\"lastActiveAt\":1730000003000}", Some(31), Some("chat-read"), 1730000003000L, 0)
+  core.note_station_link("ws-1/st-1", ConnectionState::Connected)
+  core.note_station_link("ws-1/st-2", ConnectionState::Disconnected("unreached"))
+
+  let unread_v = sf_sub_val(core, 510L, "chats", [("scope", base_codec::json_str("ws-1")), ("unread", base_codec::json_bool(true))])
+  let unread_note = base_codec::json_get(unread_v, "note").unwrap_or(base_codec::Json::Null)
+  sf_expect_bool(unread_note, "empty", true)
+  sf_expect_bool(unread_note, "reading", false)
+  match base_codec::json_get(unread_note, "failing") {
+    Some(base_codec::Json::Arr(xs)) => sfreplay_p1_must(xs.length() == 0, "filtered empty note must not list failing peers")
+    _ => sfreplay_p1_must(false, "expected failing array")
+  }
+  let trouble_s = base_codec::json_stringify(base_codec::json_get(unread_v, "trouble").unwrap_or(base_codec::Json::Null))
+  sfreplay_p1_must(trouble_s.contains("Station 2"), "trouble must still report Station 2: " + trouble_s)
+
+  // Project-grouped non-empty list with no `more` still counts as having rows (`any == true`).
+  let grouped_v = sf_sub_val(core, 511L, "chats", [("scope", base_codec::json_str("ws-1")), ("groupBy", base_codec::json_str("project"))])
+  let grouped_note = base_codec::json_get(grouped_v, "note").unwrap_or(base_codec::Json::Null)
+  sf_expect_bool(grouped_note, "empty", false)
+  sf_expect_bool(grouped_note, "reading", false)
+  match base_codec::json_get(grouped_note, "failing") {
+    Some(base_codec::Json::Arr(xs)) => sfreplay_p1_must(xs.length() == 0, "grouped non-empty note must have no failing peers")
+    _ => sfreplay_p1_must(false, "expected failing array")
+  }
+}
+
 /// A check kept in `--release` builds too.
 fn sfreplay_p1_must(cond : Bool, msg : String) -> Unit {
   if !cond {
