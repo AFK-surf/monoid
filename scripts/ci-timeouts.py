@@ -35,6 +35,7 @@ DYNAMIC_SLOTS = {
 # Hard ceiling on total runner slots (static jobs + static matrix entries + DYNAMIC_SLOTS bounds) per Pion workflow.
 # Numbers may only fall: optimize or consolidate within 3 minutes instead of splitting more VMs.
 MAX_PION_WORKFLOW_SLOTS = {
+    "pion-plugin-registry.yml": 1,
     "pion-plugin-sdk.yml": 1,
     "pion-tui.yml": 1,
     "pion-wasm-vm.yml": 1,
