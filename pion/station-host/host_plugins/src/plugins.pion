@@ -176,17 +176,12 @@ fn run_sync(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncB
     if !plane.on_mesh() {
       continue
     }
-    let store = store_of(w, data)
     if box.take_rosters() {
+      // (the rosters read after the word was taken, never a look from before it)
+      let store = store_of(w, data)
       let wss : Array[String] = []
       for m in store.full_memberships(now_secs()) {
         wss.push(m.workspace)
-      }
-      if box.first_look() {
-        // (what a sync cut short by a stop left behind: the modules the registries on disk do not name)
-        for ws in wss {
-          prune_to_disk(data, ws)
-        }
       }
       box.mark_dirty(wss)
     }
@@ -206,6 +201,10 @@ fn run_sync(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncB
 fn run_job(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncBox, cache : BlobCache, job : Job) -> Unit {
   let store = store_of(w, data)
   let ws = job.ws
+  if job.prune {
+    // (the first claim of it in this process, with it held: what a sync cut short by a stop left behind)
+    prune_to_disk(data, ws)
+  }
   if !is_full_here(store, ws) {
     // (a workspace this station left: nothing of it is due again)
     box.forget_workspace(ws)

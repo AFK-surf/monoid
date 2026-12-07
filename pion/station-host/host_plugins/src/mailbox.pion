@@ -1,7 +1,8 @@
 // The work the syncing threads share (`SyncBox`), coalesced and bounded: whether the rosters changed (one flag
 // however often), each workspace's best copy offered while it waited (by `(epoch, body_sha256)`, as copies settle),
 // the workspaces to look at with every station, and each `(workspace, station)` exchange that failed and is due
-// again. `WORKERS` threads claim any workspace not in flight (`claim`): one workspace's exchanges stay in order,
+// again, all under one lock. `WORKERS` threads claim any workspace not in flight (`claim`): one workspace's
+// exchanges (and its first prune) stay in order,
 // and a slow workspace holds only the thread that has it. At most `MAX_PENDING_WORKSPACES` workspaces and
 // `MAX_PENDING_BYTES` of offered text wait; an offer past those is let go and the rosters flagged instead, so the
 // next look at every station brings the workspace level anyway.
@@ -29,54 +30,68 @@ pub struct Retry {
   pub due : Int64
 }
 
-/// A workspace claimed: its offered copy, whether to look at every station, and the stations due again.
+/// A workspace claimed: its offered copy, whether to look at every station, the stations due again, and whether to
+/// prune first what a sync cut short left behind (the first claim of it in this process).
 pub struct Job {
   pub ws : String
   pub offer : Option[Pending]
   pub all : Bool
   pub due : Array[String]
+  pub prune : Bool
 }
 
+/// One entry of the state, by key: `o:<ws>` an offer, `d:<ws>` dirty, `f:<ws>` in flight, `p:<ws>` pruned,
+/// `r:<ws>\n<peer>` a retry, `s:<ws>\n<peer>` a failure said, `rosters` the rosters' word not yet taken.
+enum Item {
+  Offer(Pending)
+  Due(Retry)
+  Mark
+}
+
+/// Everything the syncing threads share, one map under one lock.
 pub struct SyncBox {
-  // (every compound step holds `offers`' lock; the other maps are only touched under it)
-  offers : Mutex[Map[String, Pending]]
-  dirty : Mutex[Map[String, Bool]]
-  flight : Mutex[Map[String, Bool]]
-  retries : Mutex[Map[String, Retry]]
-  said : Mutex[Map[String, Bool]]
-  rosters_flag : AtomicInt
+  state : Mutex[Map[String, Item]]
   wake : host_mesh::RosterLatch
   closed : AtomicInt
-  looked : AtomicInt
 }
 
 pub fn SyncBox::new() -> SyncBox {
-  SyncBox::{
-    offers: Mutex::new(Map::new()),
-    dirty: Mutex::new(Map::new()),
-    flight: Mutex::new(Map::new()),
-    retries: Mutex::new(Map::new()),
-    said: Mutex::new(Map::new()),
-    rosters_flag: AtomicInt::new(0),
-    wake: host_mesh::RosterLatch::new(),
-    closed: AtomicInt::new(0),
-    looked: AtomicInt::new(0),
-  }
-}
-
-/// True once, for the first look at the rosters (when what a stopped sync left behind is pruned).
-pub fn SyncBox::first_look(self : SyncBox) -> Bool {
-  self.looked.fetch_add(1) == 0
+  SyncBox::{ state: Mutex::new(Map::new()), wake: host_mesh::RosterLatch::new(), closed: AtomicInt::new(0) }
 }
 
 fn pair_key(ws : String, peer : String) -> String {
   ws + "\n" + peer
 }
 
-fn bytes_of(m : Map[String, Pending]) -> Int {
+/// The keys under `prefix`, the prefix taken off.
+fn under(st : Map[String, Item], prefix : String) -> Array[String] {
+  let out : Array[String] = []
+  for k in st.keys() {
+    if k.starts_with(prefix) {
+      out.push(k.slice(prefix.length(), k.length()))
+    }
+  }
+  out
+}
+
+fn offer_of(st : Map[String, Item], ws : String) -> Option[Pending] {
+  match st.get("o:" + ws) {
+    Some(Item::Offer(p)) => Some(p)
+    _ => None
+  }
+}
+
+fn retry_of(st : Map[String, Item], key : String) -> Option[Retry] {
+  match st.get("r:" + key) {
+    Some(Item::Due(r)) => Some(r)
+    _ => None
+  }
+}
+
+fn bytes_of(st : Map[String, Item]) -> Int {
   let mut n = 0
-  for k in m.keys() {
-    match m.get(k) {
+  for ws in under(st, "o:") {
+    match offer_of(st, ws) {
       Some(p) => n = n + p.text.length()
       None => ()
     }
@@ -85,88 +100,84 @@ fn bytes_of(m : Map[String, Pending]) -> Int {
 }
 
 pub fn SyncBox::rosters(self : SyncBox) -> Unit {
-  self.rosters_flag.store(1)
+  let st = self.state.lock()
+  st.set("rosters", Item::Mark)
+  self.state.unlock()
   self.wake.notify()
 }
 
 /// Whether the rosters changed since last asked (asked by the thread that marks the workspaces `dirty`).
 pub fn SyncBox::take_rosters(self : SyncBox) -> Bool {
-  let _ = self.offers.lock()
-  let was = self.rosters_flag.load() != 0
-  self.rosters_flag.store(0)
-  self.offers.unlock()
+  let st = self.state.lock()
+  let was = st.contains("rosters")
+  let _ = st.remove("rosters")
+  self.state.unlock()
   was
 }
 
 /// Each of `wss` to be looked at with every station of it.
 pub fn SyncBox::mark_dirty(self : SyncBox, wss : Array[String]) -> Unit {
-  let _ = self.offers.lock()
-  let d = self.dirty.lock()
+  let st = self.state.lock()
   for ws in wss {
-    d.set(ws, true)
+    st.set("d:" + ws, Item::Mark)
   }
-  self.dirty.unlock()
-  self.offers.unlock()
+  self.state.unlock()
   self.wake.notify()
 }
 
 /// Keeps the copy offered for workspace `ws` if it beats the one waiting (or none waits); returns whether it was kept.
+/// A copy let go for the limits flags the rosters' look, which brings the workspace level anyway.
 pub fn SyncBox::offer(self : SyncBox, ws : String, p : Pending) -> Bool {
-  let m = self.offers.lock()
-  let bytes = bytes_of(m)
-  let kept = match m.get(ws) {
+  let st = self.state.lock()
+  let bytes = bytes_of(st)
+  let kept = match offer_of(st, ws) {
     Some(old) => {
       let better = p.epoch > old.epoch || (p.epoch == old.epoch && reg::str_lt(old.body_sha256, p.body_sha256))
       if !better {
         false
       } else if bytes - old.text.length() + p.text.length() <= MAX_PENDING_BYTES {
-        m.set(ws, p)
+        st.set("o:" + ws, Item::Offer(p))
         true
       } else {
-        // (a better copy let go for the bytes: the rosters' look brings the workspace level)
-        self.rosters_flag.store(1)
+        st.set("rosters", Item::Mark)
         false
       }
     }
     None =>
-    if m.keys().length() < MAX_PENDING_WORKSPACES && bytes + p.text.length() <= MAX_PENDING_BYTES {
-      m.set(ws, p)
+    if under(st, "o:").length() < MAX_PENDING_WORKSPACES && bytes + p.text.length() <= MAX_PENDING_BYTES {
+      st.set("o:" + ws, Item::Offer(p))
       true
     } else {
-      // (let go; the rosters' look brings the workspace level)
-      self.rosters_flag.store(1)
+      st.set("rosters", Item::Mark)
       false
     }
   }
-  self.offers.unlock()
+  self.state.unlock()
   self.wake.notify()
   kept
 }
 
 /// The workspaces with an offered copy waiting, and its bytes.
 pub fn SyncBox::pending(self : SyncBox) -> (Int, Int) {
-  let m = self.offers.lock()
-  let r = (m.keys().length(), bytes_of(m))
-  self.offers.unlock()
+  let st = self.state.lock()
+  let r = (under(st, "o:").length(), bytes_of(st))
+  self.state.unlock()
   r
 }
 
-/// Claims a workspace with something to do that no other thread has: its offer, whether it is dirty, and the
-/// stations of it due again at `now_ms` (each then not due again before its backoff).
+/// Claims a workspace with something to do that no other thread has: its offer, whether it is dirty, the stations of
+/// it due again at `now_ms` (each then not due again before its backoff), and whether to prune it first.
 pub fn SyncBox::claim(self : SyncBox, now_ms : Int64) -> Option[Job] {
-  let m = self.offers.lock()
-  let d = self.dirty.lock()
-  let f = self.flight.lock()
-  let r = self.retries.lock()
+  let st = self.state.lock()
   let candidates : Array[String] = []
-  for ws in m.keys() {
+  for ws in under(st, "o:") {
     candidates.push(ws)
   }
-  for ws in d.keys() {
+  for ws in under(st, "d:") {
     candidates.push(ws)
   }
-  for k in r.keys() {
-    match r.get(k) {
+  for k in under(st, "r:") {
+    match retry_of(st, k) {
       Some(x) if x.due <= now_ms => {
         let parts = k.split("\n")
         if parts.length() == 2 {
@@ -178,56 +189,49 @@ pub fn SyncBox::claim(self : SyncBox, now_ms : Int64) -> Option[Job] {
   }
   let mut job : Option[Job] = None
   for ws in candidates {
-    if f.contains(ws) {
+    if st.contains("f:" + ws) {
       continue
     }
     let due : Array[String] = []
-    for k in r.keys() {
-      match r.get(k) {
-        Some(x) if x.due <= now_ms && k.starts_with(ws + "\n") => {
-          due.push(k.slice(ws.length() + 1, k.length()))
-          r.set(k, Retry::{ wait: x.wait, due: now_ms + x.wait })
+    for peer in under(st, "r:" + ws + "\n") {
+      match retry_of(st, pair_key(ws, peer)) {
+        Some(x) if x.due <= now_ms => {
+          due.push(peer)
+          st.set("r:" + pair_key(ws, peer), Item::Due(Retry::{ wait: x.wait, due: now_ms + x.wait }))
         }
         _ => ()
       }
     }
-    let offer = m.get(ws)
-    let _ = m.remove(ws)
-    let all = d.contains(ws)
-    let _ = d.remove(ws)
-    f.set(ws, true)
-    job = Some(Job::{ ws, offer, all, due })
+    let offer = offer_of(st, ws)
+    let _ = st.remove("o:" + ws)
+    let all = st.contains("d:" + ws)
+    let _ = st.remove("d:" + ws)
+    let prune = !st.contains("p:" + ws)
+    st.set("p:" + ws, Item::Mark)
+    st.set("f:" + ws, Item::Mark)
+    job = Some(Job::{ ws, offer, all, due, prune })
     break
   }
-  self.retries.unlock()
-  self.flight.unlock()
-  self.dirty.unlock()
-  self.offers.unlock()
+  self.state.unlock()
   job
 }
 
 /// A claimed workspace done: another thread may take it (and is woken for what waits).
 pub fn SyncBox::release(self : SyncBox, ws : String) -> Unit {
-  let _ = self.offers.lock()
-  let f = self.flight.lock()
-  let _ = f.remove(ws)
-  self.flight.unlock()
-  self.offers.unlock()
+  let st = self.state.lock()
+  let _ = st.remove("f:" + ws)
+  self.state.unlock()
   self.wake.notify()
 }
 
 /// An exchange with `peer` worked: no longer due; whether its failure had been said (to say it works again).
 pub fn SyncBox::worked(self : SyncBox, ws : String, peer : String) -> Bool {
   let k = pair_key(ws, peer)
-  let _ = self.offers.lock()
-  let r = self.retries.lock()
-  let _ = r.remove(k)
-  self.retries.unlock()
-  let s = self.said.lock()
-  let was = s.contains(k)
-  let _ = s.remove(k)
-  self.said.unlock()
-  self.offers.unlock()
+  let st = self.state.lock()
+  let _ = st.remove("r:" + k)
+  let was = st.contains("s:" + k)
+  let _ = st.remove("s:" + k)
+  self.state.unlock()
   was
 }
 
@@ -235,80 +239,57 @@ pub fn SyncBox::worked(self : SyncBox, ws : String, peer : String) -> Bool {
 /// from before plugins); whether to say it (only the first time, never when quiet).
 pub fn SyncBox::failed(self : SyncBox, ws : String, peer : String, now_ms : Int64, quiet : Bool) -> Bool {
   let k = pair_key(ws, peer)
-  let _ = self.offers.lock()
-  let r = self.retries.lock()
+  let st = self.state.lock()
   let wait = if quiet {
     RETRY_MOST_MS
   } else {
-    match r.get(k) {
+    match retry_of(st, k) {
       Some(x) => if x.wait * 2L > RETRY_MOST_MS { RETRY_MOST_MS } else { x.wait * 2L }
       None => RETRY_FIRST_MS
     }
   }
   // timer: a failure's retry with backoff
-  r.set(k, Retry::{ wait, due: now_ms + wait })
-  self.retries.unlock()
-  let s = self.said.lock()
-  let say = !quiet && !s.contains(k)
+  st.set("r:" + k, Item::Due(Retry::{ wait, due: now_ms + wait }))
+  let say = !quiet && !st.contains("s:" + k)
   if say {
-    s.set(k, true)
+    st.set("s:" + k, Item::Mark)
   }
-  self.said.unlock()
-  self.offers.unlock()
+  self.state.unlock()
   say
 }
 
 /// Forgets every retry and said failure of workspace `ws` (no longer one of this station's).
 pub fn SyncBox::forget_workspace(self : SyncBox, ws : String) -> Unit {
-  let _ = self.offers.lock()
-  let r = self.retries.lock()
-  let gone : Array[String] = []
-  for k in r.keys() {
-    if k.starts_with(ws + "\n") {
-      gone.push(k)
-    }
+  let st = self.state.lock()
+  for peer in under(st, "r:" + ws + "\n") {
+    let _ = st.remove("r:" + pair_key(ws, peer))
   }
-  for k in gone {
-    let _ = r.remove(k)
+  for peer in under(st, "s:" + ws + "\n") {
+    let _ = st.remove("s:" + pair_key(ws, peer))
   }
-  self.retries.unlock()
-  let sd = self.said.lock()
-  let gone2 : Array[String] = []
-  for k in sd.keys() {
-    if k.starts_with(ws + "\n") {
-      gone2.push(k)
-    }
-  }
-  for k in gone2 {
-    let _ = sd.remove(k)
-  }
-  self.said.unlock()
-  self.offers.unlock()
+  self.state.unlock()
 }
 
-/// How long until something is due (0: now; -1: nothing is), what a workspace in flight has aside.
+/// How long until something is due (0: now; -1: nothing is), what a workspace in flight has aside; the rosters'
+/// word waiting is due now, whichever thread took the wake that told it.
 pub fn SyncBox::next_wait(self : SyncBox, now_ms : Int64) -> Int64 {
-  let m = self.offers.lock()
-  let d = self.dirty.lock()
-  let f = self.flight.lock()
-  let r = self.retries.lock()
-  // (the rosters' word waiting is due now, whoever took the wake that told it)
-  let mut wait = if self.rosters_flag.load() != 0 { 0L } else { -1L }
-  for ws in m.keys() {
-    if !f.contains(ws) {
+  let st = self.state.lock()
+  let mut wait = if st.contains("rosters") { 0L } else { -1L }
+  for ws in under(st, "o:") {
+    if !st.contains("f:" + ws) {
       wait = 0L
     }
   }
-  for ws in d.keys() {
-    if !f.contains(ws) {
+  for ws in under(st, "d:") {
+    if !st.contains("f:" + ws) {
       wait = 0L
     }
   }
-  for k in r.keys() {
-    match r.get(k) {
+  for k in under(st, "r:") {
+    match retry_of(st, k) {
       Some(x) => {
         let parts = k.split("\n")
-        if parts.length() == 2 && !f.contains(parts[0]) {
+        if parts.length() == 2 && !st.contains("f:" + parts[0]) {
           let w = if x.due > now_ms { x.due - now_ms } else { 0L }
           if wait < 0L || w < wait {
             wait = w
@@ -318,10 +299,7 @@ pub fn SyncBox::next_wait(self : SyncBox, now_ms : Int64) -> Int64 {
       None => ()
     }
   }
-  self.retries.unlock()
-  self.flight.unlock()
-  self.dirty.unlock()
-  self.offers.unlock()
+  self.state.unlock()
   wait
 }
 

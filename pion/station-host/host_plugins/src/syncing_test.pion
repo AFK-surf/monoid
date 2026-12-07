@@ -362,3 +362,68 @@ test "mailbox: a workspace left is never due again; a better copy let go for its
   ck(!box.offer("ws_a", Pending::{ peer: "p", text: "z", epoch: 0L, body_sha256: rep("a", 64) }), "an older one")
   ck(!box.take_rosters(), "an older one flags nothing")
 }
+
+test "mailbox: a workspace's first claim prunes, while held, before its offer is taken; a second claim never holds it at once" {
+  let a = temp_data("pa")
+  let b = temp_data("pb")
+  let w = plugin_module("vn", 300000)
+  let ra = install_on(a, vn_manifest(crypto::sha256_hex(w), "0.1.0"), w, 1)
+  // B was stopped mid-sync before: an orphan module on its disk
+  let orphan = plugin_module("orphan", 16)
+  must(write_blob(b, WS, crypto::sha256_hex(orphan), orphan), "orphan")
+  let box = SyncBox::new()
+  let _ = box.offer(WS, Pending::{ peer: "st_a", text: reg::canonical_json(ra), epoch: ra.epoch, body_sha256: reg::body_sha256(ra) })
+  let job = match box.claim(0L) {
+    Some(j) => j
+    None => panic("nothing claimed")
+  }
+  ck(job.prune && job.offer is Some(_), "the first claim prunes")
+  // another offer for the workspace while it is held: no other thread can hold it
+  let _ = box.offer(WS, Pending::{ peer: "st_a", text: reg::canonical_json(ra), epoch: ra.epoch + 1L, body_sha256: reg::body_sha256(ra) })
+  ck(box.claim(0L) is None, "held by one thread alone")
+  // the holder prunes first, then takes the offer: the new module stays
+  if job.prune {
+    prune_to_disk(b, WS)
+  }
+  ck(read_blob(b, WS, crypto::sha256_hex(orphan)) is None, "the orphan pruned")
+  ck(must(commit_from(b, WS, ra, policy_is(locked()), admitted(), BlobCache::new(), ask_disk(a)), "take") is Some(_), "taken")
+  box.release(WS)
+  match box.claim(0L) {
+    Some(j) => ck(!j.prune, "pruned once only")
+    None => panic("the second offer was lost")
+  }
+  ck(load_plugin(b, WS, VN, locked()) is Ok(_), "the new module whole and loadable")
+  remove_tree(a)
+  remove_tree(b)
+}
+
+test "mailbox: the rosters' word is taken once, never lost between a set and a take" {
+  let box = SyncBox::new()
+  for _ in 0..<100 {
+    box.rosters()
+    ck(box.next_wait(0L) == 0L, "due while not taken")
+    ck(box.take_rosters(), "taken")
+    ck(!box.take_rosters() && box.next_wait(0L) == -1L, "taken once")
+  }
+  // a set landing after a take is kept for the next one
+  ck(!box.take_rosters(), "none")
+  box.rosters()
+  box.rosters()
+  ck(box.take_rosters() && !box.take_rosters(), "two words, one look")
+  box.close()
+}
+
+test "syncing: two good heads over one body still bring back a module missing here, no epoch spent" {
+  let a = temp_data("ga")
+  let b = temp_data("gb")
+  let w = plugin_module("vn", 64)
+  let r1 = install_on(a, vn_manifest(crypto::sha256_hex(w), "0.1.0"), w, 1)
+  let _ = must(sync_with(b, WS, policy_is(locked()), admitted(), BlobCache::new(), ask_disk(a)), "b")
+  // A's head re-signed by the other owner (both heads good), and B loses its module
+  must(save_registry(a, must(reg::sign_registry_head(seed(2), sub_of(2), r1), "re-sign")), "save")
+  ck(station_sys::unlink(blob_path(b, WS, crypto::sha256_hex(w))), "lost")
+  ck(must(sync_with(b, WS, policy_is(locked()), admitted(), BlobCache::new(), ask_disk(a)), "repair") is SyncOutcome::Repaired(1), "repaired")
+  ck(must(load_registry(b, WS), "b").epoch == r1.epoch && load_plugin(b, WS, VN, locked()) is Ok(_), "same epoch, loads")
+  remove_tree(a)
+  remove_tree(b)
+}

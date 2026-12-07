@@ -152,10 +152,14 @@ pub fn sync_with(
       None => Ok(SyncOutcome::Level)
     }
   }
-  if !same_body || (other_sig && local_good) {
+  if !same_body {
     let _ = offer_to(data, ws, ask)?
     return Ok(SyncOutcome::Newer)
   }
+  // (the same body: this head offered where it differs and is good here, and the modules missing here brought back)
+  if other_sig && local_good {
+    let _ = offer_to(data, ws, ask)?
+  }
   let n = repair_from(data, ws, head.body_sha256, cache, ask)?
-  Ok(if n > 0 { SyncOutcome::Repaired(n) } else { SyncOutcome::Level })
+  Ok(if n > 0 { SyncOutcome::Repaired(n) } else if other_sig && local_good { SyncOutcome::Newer } else { SyncOutcome::Level })
 }
