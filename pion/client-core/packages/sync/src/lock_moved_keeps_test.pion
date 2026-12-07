@@ -89,5 +89,11 @@ test "moved: a chain moving in a read is held with what its state is made of, re
   let _ = rt.run_ready()
   mv_must(core.moved_held(LW_WS).is_some() && mv_on(core) == "on", "the moved state in force: " + mv_on(core))
   mv_must(on_at_heads.length() > 0 && !on_at_heads.contains("waiting"), "read before the moved chain was held, never `waiting`: " + on_at_heads.join(","))
+  // (held with its state in one write: no move into safe mode or out of trust on the way, nothing to confirm again)
+  match core.lock_writes.last_gen_move.get(LW_WS) {
+    Some((_, _, entered_safe, _, _)) => mv_must(!entered_safe, "the hold moved the authorization without entering safe mode")
+    None => ()
+  }
+  mv_must(!core.membership.has_pending_auth_confirm(LW_WS), "no confirmation of the cloud asked again")
   core.stop()
 }

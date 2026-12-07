@@ -67,3 +67,29 @@ test "personal restart: the root it replaced at the cloud, none seen here before
   let _ = w.rt.run_ready()
   pr_must(w.core.personal_standing() == "member", "the root it replaced is left, never taken as replacing this one: " + w.core.personal_standing())
 }
+
+test "personal restart: a root a station told while it was signed and the one replaced at the cloud are both left" {
+  let w = pr_world("prs-two-roots", lw_seed(247), true)
+  w.h.base_seed = Some(lw_seed(248))
+  w.h.hold_base = true
+  let told = [pl_genesis(lw_seed(249), None)]
+  let at_cloud = [pl_genesis(lw_seed(250), None)]
+  w.s1.routes.set("POST /lock/person", (200, "{}"))
+  w.s2.routes.set("POST /lock/person", (200, "{}"))
+  let _ = lw_call(w.core, 853, "adb.personalRestart", "{\"sub\":\"u-alice\"}")
+  let _ = w.rt.run_ready()
+  // (a station's chain told while it was signed: seen as it lands)
+  w.core.lock_writes.personal.seen = [form_to_codec(told[0])]
+  w.h.release()
+  let _ = w.rt.run_ready()
+  pr_must(w.cloud.asked.length() == 1, "the new genesis posted")
+  w.cloud.reply(409, lw_conflict("lock_exists", at_cloud))
+  w.cloud.reply(200, lw_chain_json(at_cloud))
+  pr_must(w.cloud.asked.length() == 3 && proto_str(ad_json(w.cloud.asked[2].3), "replace") == Some(lw_hash(at_cloud[0])), "posted again in place of the cloud's root")
+  w.cloud.reply(200, base_codec::json_obj([]))
+  w.rt.advance(LOCK_ASKED_MS)
+  let _ = w.rt.run_ready()
+  pr_must(lw_ok(lw_frame(lw_frames(w.core), 853)), "begun anew")
+  let left = w.core.lock_writes.personal.left
+  pr_must(left.contains(lw_hash(told[0])) && left.contains(lw_hash(at_cloud[0])), "both roots it went over left: " + left.join(","))
+}

@@ -273,8 +273,11 @@ fn ClientCore::personal_sign_genesis_k(
       match r {
         Err(err) => k(Err(err))
         Ok(_) => {
-          if st.seen.length() > 0 && st.seen_as_landed.is_none() {
-            st.seen_as_landed = Some(lock_entry_hash(codec_to_form(st.seen[0]), c))
+          if st.seen.length() > 0 {
+            let r = lock_entry_hash(codec_to_form(st.seen[0]), c)
+            if !st.seen_as_landed.contains(r) {
+              st.seen_as_landed.push(r)
+            }
           }
           st.seen = []
           self.pair_told(false, true)
@@ -367,7 +370,9 @@ fn ClientCore::personal_sign_genesis_k(
                   // (the root replaced at the cloud is one the restart leaves, as one seen as it landed: told by a
                   // station after, it is never taken for this lock begun anew elsewhere, `#leave`)
                   CloudLockStep::Done(_) => {
-                    st.seen_as_landed = Some(g)
+                    if !st.seen_as_landed.contains(g) {
+                      st.seen_as_landed.push(g)
+                    }
                     after_cloud()
                   }
                   CloudLockStep::Refused(e2, _, _) => if e2.code == "lock_exists" { reject() } else { k(Err(e2)) }
@@ -662,7 +667,7 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
         None => ()
       }
       let body = form::Json::Obj([("sub", form::Json::Str(sub)), ("device", form::Json::Obj(device))])
-      st.seen_as_landed = None
+      st.seen_as_landed.clear()
       self.personal_begin_here_k(fence, handle, body, over, confirmed, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
         match r {
           // (begun meanwhile by another ask of this device's, by the same key, where none was pinned: that lock is the
@@ -674,11 +679,12 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
           }
           Ok(_) => {
             // (and the lock seen as it landed: a restart leaves every lock it knew of)
-            let landed_over = st.seen_as_landed
-            st.seen_as_landed = None
-            match landed_over {
-              Some(l) => if !leaving.contains(l) { leaving.push(l) }
-              None => ()
+            let landed_over = st.seen_as_landed.copy()
+            st.seen_as_landed.clear()
+            for l in landed_over {
+              if !leaving.contains(l) {
+                leaving.push(l)
+              }
             }
             self.personal_leave_k(fence, leaving, fn(lr : Result[Unit, protocol::CoreError]) -> Unit {
               // (forgotten meanwhile: what was seen since is not let go of)

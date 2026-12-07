@@ -326,6 +326,15 @@ test("the lock turned off, its station having let it go by the cloud's push befo
   assert.equal(s.st.say.off, true, "the station let the lock go and refused it brought again");
 });
 
+test("the lock turned off, refused by its station that keeps the lock still: refused in its words, not taken", async () => {
+  const s = await setUp();
+  await s.told();
+  // (it refuses what is brought, keeping its lock: a refusal of the rules', its head none the less)
+  s.st.say.rules = "not on its head";
+  const a = await s.timed("lock.disable", {});
+  assert.equal(a.error?.code, "lock_refused", JSON.stringify(a));
+});
+
 test("the lock's one station gone for good, taken out of the workspace: device removal, station removal, and disable all commit linearly via cloud CAS", async () => {
   const s = await setUp();
   s.st.say.silent = true;

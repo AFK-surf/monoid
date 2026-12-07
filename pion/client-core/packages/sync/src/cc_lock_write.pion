@@ -725,7 +725,11 @@ fn ClientCore::lock_append_k(
     return
   }
   self.in_lock_turn(fence.ws, fn(done : () -> Unit) -> Unit {
+    // (what this append committed stands for it alone: a fence used again for the next step of a call is not let
+    // through by an entry an earlier step committed)
+    fence.committed = None
     self.lock_signed_k(fence, kind, body_of, wait_for, 0, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      fence.committed = None
       done()
       k(r)
     }, extra_may_send=extra_may_send)
@@ -864,7 +868,11 @@ fn ClientCore::lock_signed_k(
             k(Ok(self.lock_write_answer(ws, base_codec::json_obj([]))))
           } else {
             match lock_same_act_on(now_entries, entry) {
-              Some(on_chain) => self.lock_bring_and_confirm_k(fence, stations_before, on_chain, wait_for, k)
+              Some(on_chain) => {
+                // (said already, committed by another device's entry: this write stands on that one now)
+                fence.committed = Some(on_chain)
+                self.lock_bring_and_confirm_k(fence, stations_before, on_chain, wait_for, k)
+              }
               None => k(Err(err))
             }
           }

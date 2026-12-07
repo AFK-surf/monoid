@@ -1007,6 +1007,9 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
         if whole {
           self.lock_reads_stood(ws, served)
         }
+        // (what `hold` forks at every read of the lock, its head the same too: the person's binding tried again,
+        // `bindPerson`, and their devices kept to it)
+        self.bind_and_keep_person_soon(ws)
         self.own_lock_soon(ws)
         self.moved_by_self_soon(ws)
       }

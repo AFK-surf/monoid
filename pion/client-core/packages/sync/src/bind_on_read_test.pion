@@ -37,10 +37,12 @@ test "bind person: tried again as the lock is read again with the same head, onc
   lw_must(w.cloud.asked.length() == 0, "the second station takes no binding yet: none signed")
   // (it takes it now; the lock read again, its head the same)
   w.s2.routes.set(probe, (200, supports))
-  match w.core.apply_lock_chain(chain, lw_hash(genesis)) { Ok(_) => (); Err(e) => panic(e) }
+  let read : Array[Bool] = []
+  w.core.read_lock_of_k(LW_WS, [LW_ST, LW_ST2], fn(_ : LockReadOut) -> Unit { read.push(true) })
   pt_settle(w.rt)
   w.rt.advance(LOCK_ASKED_MS)
   pt_settle(w.rt)
+  lw_must(read.length() == 1 && w.core.lock_kept_entries().length() == chain.length(), "the lock read again, its head the same")
   lw_must(w.cloud.asked.length() == 1 && w.cloud.asked[0].1 == "POST", "the binding tried again as the lock was read: " + w.cloud.asked.length().to_string())
   let posted = lw_posted_entries(w.cloud.asked[0].3)
   lw_must(posted.length() == 1 && form_str(posted[0], "kind") == Some("person") &&
