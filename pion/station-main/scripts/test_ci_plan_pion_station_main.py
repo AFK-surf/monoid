@@ -65,7 +65,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             self.assertTrue(res_shim[k], k)
 
     def test_host_unit_test_only_skips_heavy_suites(self) -> None:
-        res = planner.plan_paths(["pion/station-host/host_upkeep/src/resources_shell_share_parity_test.pion"])
+        res = planner.plan_paths(["pion/station-host/host_vault/src/vault_test.pion"])
         self.assertTrue(res["host_unit"])
         self.assertFalse(res["c_shims"])
         self.assertFalse(res["main_unit"])
@@ -77,6 +77,17 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertFalse(res["host_token"])
         self.assertFalse(res["host_engines"])
         self.assertEqual(planner.portable_targets_of(res), [])
+
+        for path in (
+            "pion/station-host/host_mesh/src/peer_test.pion",
+            "pion/station-host/host_upkeep/src/resources_shell_share_parity_test.pion",
+            "pion/station-host/host_connects/src/slack_test.pion",
+        ):
+            r_up = planner.plan_paths([path])
+            self.assertTrue(r_up["host_upkeep"], path)
+            self.assertTrue(r_up["host_unit"], path)
+            self.assertFalse(r_up["host_e2e"], path)
+            self.assertFalse(r_up["host_portable_x64"], path)
 
     def test_host_production_source_skips_main_unit_and_harness(self) -> None:
         res = planner.plan_paths(["pion/station-host/host_sessions/src/app.pion"])
@@ -405,7 +416,19 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         sh_block = m.group(1)
         self.assertIn("needs.pion-main-unit.outputs.host_unit == 'true'", sh_block)
         self.assertNotIn("needs.pion-main-unit.outputs.host_engines == 'true'", sh_block)
-        self.assertIn("pionc test --json --exclude host_sessions pion/station-host", sh_block)
+        self.assertIn(
+            "pionc test --json --exclude host_sessions --exclude host_mesh --exclude host_upkeep --exclude host_connects pion/station-host",
+            sh_block,
+        )
+
+        m_upkeep = re.search(r"^  station-host-upkeep:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", wf_text, re.M)
+        self.assertIsNotNone(m_upkeep, "pion-station-main.yml must define station-host-upkeep")
+        upkeep_block = m_upkeep.group(1)
+        self.assertIn("needs.pion-main-unit.outputs.host_upkeep == 'true'", upkeep_block)
+        self.assertIn(
+            "pionc test --json --package host_mesh --package host_upkeep --package host_connects pion/station-host",
+            upkeep_block,
+        )
 
         m_sched = re.search(r"^  station-host-sessions:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", wf_text, re.M)
         self.assertIsNotNone(m_sched, "pion-station-main.yml must define schedule/workflow_dispatch station-host-sessions")
