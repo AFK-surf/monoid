@@ -61,13 +61,14 @@ test "sandboxes are left out unless asked for, and the projection says them for 
   // (no account to start a Colab VM on, or a row that says it is gone: offline; a row's own labels win)
   sched_must(path_str(sb_target(sb_world("8", colab_accounts="0"), "sandbox:edge-east-1:colab-g4"), "wakeState") == "offline", "no account")
   let said = project_world_json(parse(
-    "{\"includeSandboxes\":true,\"stations\":[{\"id\":\"sandbox:h:c\",\"sandboxKind\":\"colab\",\"gpu\":\"L4\",\"accounts\":1,\"wakeState\":\"warm\",\"labels\":{\"gpu\":\"mine\"}},{\"id\":\"sandbox:c2\",\"sandboxKind\":\"colab\",\"online\":false},{\"id\":\"sandbox:v\",\"online\":false,\"wakeState\":\"sleeping\",\"gpu\":true},{\"id\":\"sandbox:u\",\"unanswered\":\"timed out\",\"scheduling\":{\"hasScreen\":true}},{\"id\":\"sandbox:w\",\"online\":false}]}",
+    "{\"includeSandboxes\":true,\"stations\":[{\"id\":\"sandbox:h:c\",\"sandboxKind\":\"colab\",\"gpu\":\"L4\",\"accounts\":1,\"wakeState\":\"warm\",\"labels\":{\"gpu\":\"mine\"}},{\"id\":\"sandbox:c2\",\"sandboxKind\":\"colab\",\"online\":false},{\"id\":\"sandbox:v\",\"online\":false,\"wakeState\":\"sleeping\",\"gpu\":true},{\"id\":\"sandbox:u\",\"unanswered\":\"timed out\",\"scheduling\":{\"hasScreen\":true}},{\"id\":\"sandbox:w\",\"online\":false},{\"id\":\"sandbox:h:off\",\"sandboxKind\":\"colab\",\"accounts\":1,\"wakeState\":\"offline\"}]}",
   ))
   let ts = jarr(said, "targets")
   sched_must(path_str(ts[0], "wakeState") == "warm" && path_str(ts[0], "labels") == "{\"gpu\":\"mine\",\"sandboxKind\":\"colab\"}", form::json_stringify(ts[0]))
   sched_must(path_str(ts[1], "wakeState") == "offline" && path_str(ts[2], "wakeState") == "sleeping" && path_str(ts[2], "gpu") == "true", form::json_stringify(said))
   sched_must(path_str(ts[3], "wakeState") == "offline" && path_str(ts[3], "screen") == "false", "never a screen: " + form::json_stringify(ts[3]))
   sched_must(path_str(ts[4], "wakeState") == "offline", "gone: " + form::json_stringify(ts[4]))
+  sched_must(path_str(ts[5], "wakeState") == "offline", "a Colab said offline: " + form::json_stringify(ts[5]))
 }
 
 test "a chat is never placed on a sandbox" {
@@ -116,10 +117,25 @@ test "a local GPU sandbox taken awake in the first tier" {
   let out = sb_decide(w, "{\"kind\":\"compute_task\",\"require\":{\"gpu\":true,\"os\":\"linux\"}}")
   sched_must(path_str(out, "decision.selected.targetId") == "sandbox:box-1" && path_str(out, "decision.action") == "admit_now", form::json_stringify(out))
   sched_must(path_str(out, "trace.evaluatedTiers.0.outcome") == "matched", "no tier woken")
-  // (a tier keeping to a pool of sandboxes takes one for a task that asks for nothing else)
-  let pooled = "{\"version\":1,\"pools\":[{\"name\":\"boxes\",\"members\":[\"sandbox:box-1\"]}],\"rules\":[{\"id\":\"boxes\",\"tiers\":[{\"name\":\"boxes\",\"pool\":\"boxes\"}]}]}"
-  let boxed = sb_decide(sb_world("8"), "{\"kind\":\"compute_task\"}", policy=pooled)
-  sched_must(path_str(boxed, "decision.selected.targetId") == "sandbox:box-1" && path_str(boxed, "decision.action") == "admit_now", form::json_stringify(boxed))
+  // (a pool takes a sandbox for a task that asks for nothing else only where it names its sandboxes: by members,
+  // labels or an expression of them; one of every target, or of every Linux one, wakes and takes none)
+  let pooled = fn(pool : String) -> form::Json {
+    sb_decide(
+      sb_world("0", mac_free="0"),
+      "{\"kind\":\"compute_task\"}",
+      policy="{\"version\":1,\"pools\":[" + pool + "],\"rules\":[{\"id\":\"p\",\"tiers\":[{\"name\":\"p\",\"pool\":\"p\",\"allowSleeping\":true}]}]}",
+    )
+  }
+  for pool in ["{\"name\":\"p\"}", "{\"name\":\"p\",\"expr\":\"target.os == 'linux'\"}"] {
+    let out = pooled(pool)
+    sched_must(path_str(out, "decision.action") == "queue" && path_str(out, "decision.selected.targetId") == "gpu-a", pool + ": " + form::json_stringify(out))
+    sched_must(sb_code(out, "sandbox:edge-east-1:colab-g4") == "TARGET_KIND", pool + ": not asked for")
+  }
+  sched_must(path_str(pooled("{\"name\":\"p\",\"members\":[\"sandbox:box-1\"]}"), "decision.selected.targetId") == "sandbox:box-1", "by members")
+  let by_label = pooled("{\"name\":\"p\",\"labels\":{\"sandboxKind\":\"colab\"}}")
+  sched_must(path_str(by_label, "decision.selected.targetId") == "sandbox:edge-east-1:colab-g4" && path_str(by_label, "decision.action") == "wakeup", form::json_stringify(by_label))
+  let by_expr = pooled("{\"name\":\"p\",\"expr\":\"target.kind == 'sandbox'\"}")
+  sched_must(path_str(by_expr, "decision.selected.targetId") == "sandbox:box-1" && sb_code(by_expr, "sandbox:edge-east-1:colab-g4") == "", form::json_stringify(by_expr))
   // (named, it runs there whatever it asks)
   let named = sb_decide(sb_world("8"), "{\"kind\":\"compute_task\",\"explicitStation\":\"sandbox:box-1\"}")
   sched_must(path_str(named, "decision.selected.targetId") == "sandbox:box-1", form::json_stringify(named))

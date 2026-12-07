@@ -433,8 +433,8 @@ pub fn project_legacy_account(station : String, runtime : String) -> form::Json 
 
 ///| A sandbox's row (`sandbox:<name>` here, `sandbox:<host>:<name>` on another station) as a task's target: no account
 ///| and no screen. A Colab one is a VM started as a task asks for it: "offline" with no account to start it on
-///| (`accounts` 0 or less) or `online: false`, else "hot" or "warm" where its row says so, else "sleeping"; another
-///| runs where it is: "hot" unless its row says otherwise. `gpu` where it names its card (also `labels.gpu`) or says
+///| (`accounts` 0 or less) or `online: false`, else "hot", "warm" or "offline" where its row says so, else
+///| "sleeping"; another runs where it is: "hot" unless its row says otherwise. `gpu` where it names its card (also `labels.gpu`) or says
 ///| `true`; `labels` its own (`scheduling.labels`, else the row's), then `sandboxKind`, `gpu` and `hostId` where they say none.
 pub fn project_sandbox(row : form::Json) -> form::Json {
   let said = jstr(row, "wakeState", "")
@@ -449,7 +449,7 @@ pub fn project_sandbox(row : form::Json) -> form::Json {
     }
     if none || online is form::Json::Bool(false) {
       "offline"
-    } else if said == "hot" || said == "warm" {
+    } else if said == "hot" || said == "warm" || said == "offline" {
       said
     } else {
       "sleeping"

@@ -381,10 +381,10 @@ pub fn Ctx::constraints_blocker(self : Ctx, t : Target, a : Option[Account], cs 
 ///| Hardware and placement filters of a compute task: a station, rig or sandbox, awake (or sleeping where the tier
 ///| wakes), taints tolerated, and what `require` asks of its OS and architecture (by `canon_os` and `canon_arch`,
 ///| whichever word each side says), GPU, memory, disk, cores (its CPUs and its slots both), screen and labels.
-///| A sandbox takes only a task that asks for one (`sandbox_asked`); one it was not asked for is no place the task may
-///| run at all, said in the trace (`note`) and never counted in the spillover reason.
-pub fn Ctx::task_hardware_ok(self : Ctx, t : Target, tier : Tier, tols : Array[Toleration], cs : Array[(String, Program)]) -> Bool {
-  if t.kind == "sandbox" && !self.sandbox_asked(t, tier) {
+///| A sandbox takes only a task that asks for one (`sandbox_asked`, in the branch's `pool`); one it was not asked for
+///| is no place the task may run at all, said in the trace (`note`) and never counted in the spillover reason.
+pub fn Ctx::task_hardware_ok(self : Ctx, t : Target, tier : Tier, pool : String, tols : Array[Toleration], cs : Array[(String, Program)]) -> Bool {
+  if t.kind == "sandbox" && !self.sandbox_asked(t, pool) {
     self.note(t.id, "", tier.name, "TARGET_KIND", t.id + " is a sandbox: no GPU, label, pool or name asks for it")
     return false
   }
@@ -397,14 +397,30 @@ pub fn Ctx::task_hardware_ok(self : Ctx, t : Target, tier : Tier, tols : Array[T
 }
 
 ///| Whether a task asks for a sandbox `t` may be (a Colab VM woken for it costs its accounts' quota, another holds
-///| none of the station's checkouts): it names it, requires a GPU or labels, or its tier keeps to a pool.
-fn Ctx::sandbox_asked(self : Ctx, t : Target, tier : Tier) -> Bool {
+///| none of the station's checkouts): it names it, requires a GPU or labels, or the branch's pool names its sandboxes
+///| (by `members`, which hold `t`, by `labels`, or by an `expr` that says "sandbox"). A pool of every target, or of
+///| every Linux one, asks for none.
+fn Ctx::sandbox_asked(self : Ctx, t : Target, pool : String) -> Bool {
   let labels = match jget(self.req.require, "labels") {
     Some(form::Json::Obj(e)) => e.length() > 0
     _ => false
   }
-  t.id == self.req.explicit_station || jbool(self.req.require, "gpu", false) || labels || tier.pool != "" ||
-  tier.split.length() > 0
+  if t.id == self.req.explicit_station || jbool(self.req.require, "gpu", false) || labels {
+    return true
+  }
+  let mut i = 0
+  while pool != "" && i < self.policy.pools.length() {
+    let p = self.policy.pools[i]
+    if p.name == pool {
+      let named = match p.labels {
+        form::Json::Obj(e) => e.length() > 0
+        _ => false
+      }
+      return p.has_members || named || p.expr.contains("sandbox")
+    }
+    i = i + 1
+  }
+  false
 }
 
 fn Ctx::task_hardware_blocker(self : Ctx, t : Target, tier : Tier, tols : Array[Toleration], cs : Array[(String, Program)]) -> (String, String) {

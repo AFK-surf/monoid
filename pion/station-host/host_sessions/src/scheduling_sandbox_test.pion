@@ -15,6 +15,11 @@ fn sb_rows(free : String) -> Array[base_codec::Json] {
     task_row("node-gpu-h", "linux", "x64", "{\"taskCpuSlots\":8,\"freeCpuSlots\":" + free + "}", load5m="0", gpus="[{\"name\":\"made-up accelerator\"}]"),
     task_row("node-rig-f", "linux", "x64", "{}", more="\"mode\":\"tasks\",\"sandboxes\":[{\"name\":\"colab-l4\",\"kind\":\"colab\",\"gpu\":\"L4\",\"accounts\":1}]"),
     sched_j("{\"id\":\"sandbox:box-1\",\"name\":\"box-1\",\"kind\":\"sandbox\"}"),
+    // (stations gone, not heard from or with no id: their Colab VMs start nothing)
+    sched_j("{\"id\":\"node-gone-x\",\"offline\":\"station is sleeping\",\"sandboxes\":[{\"name\":\"colab-g4\",\"kind\":\"colab\",\"gpu\":\"G4\",\"accounts\":1}]}"),
+    sched_j("{\"id\":\"node-mute-y\",\"unanswered\":\"timed out\",\"sandboxes\":[{\"name\":\"colab-g4\",\"kind\":\"colab\",\"gpu\":\"G4\",\"accounts\":1}]}"),
+    sched_j("{\"id\":\"node-down-z\",\"online\":false,\"sandboxes\":[{\"name\":\"colab-g4\",\"kind\":\"colab\",\"gpu\":\"G4\",\"accounts\":1}]}"),
+    sched_j("{\"id\":\"\",\"sandboxes\":[{\"name\":\"colab-anon\",\"kind\":\"colab\",\"gpu\":\"G4\",\"accounts\":1}]}"),
   ]
 }
 
@@ -38,13 +43,18 @@ test "station_task auto: the sandboxes each station says, every id once, never a
   rows.push(sched_j("{\"id\":\"sandbox:colab-t4\",\"name\":\"colab-t4\",\"kind\":\"sandbox\"}"))
   let ids : Array[String] = []
   for row in sched_task_world_rows(rows) { ids.push(field(row, "id")) }
-  sched_must(ids.join(",") == "node-linux-a,node-linux-r,node-gpu-h,sandbox:box-1,sandbox:colab-t4,sandbox:node-linux-r:colab-g4", ids.join(","))
+  sched_must(ids.join(",") == "node-linux-a,node-linux-r,node-gpu-h,sandbox:box-1,node-gone-x,node-mute-y,node-down-z,,sandbox:colab-t4,sandbox:node-linux-r:colab-g4", ids.join(","))
   let input = sched_task_live_input(sched_task_world_rows(sb_rows("8")))
   sched_must(prop(input, "includeSandboxes") is Bool(true), "asked for")
   let colab = sched_projected(input)
   let mut said = ""
-  for t in values(prop(colab, "targets")) { if field(t, "id") == "sandbox:node-linux-r:colab-g4" { said = base_codec::json_stringify(t) } }
+  let mut here = ""
+  for t in values(prop(colab, "targets")) {
+    if field(t, "id") == "sandbox:node-linux-r:colab-g4" { said = base_codec::json_stringify(t) }
+    if field(t, "id") == "sandbox:colab-t4" { here = base_codec::json_stringify(prop(t, "labels")) }
+  }
   sched_must(said == "{\"id\":\"sandbox:node-linux-r:colab-g4\",\"kind\":\"sandbox\",\"wakeState\":\"sleeping\",\"os\":\"linux\",\"arch\":\"x64\",\"screen\":false,\"gpu\":true,\"labels\":{\"sandboxKind\":\"colab\",\"gpu\":\"G4\",\"hostId\":\"node-linux-r\"}}", said)
+  sched_must(here == "{\"sandboxKind\":\"colab\",\"gpu\":\"T4\",\"hostId\":\"node-linux-a\"}", "this station's own, by its id: " + here)
   // (a sandbox of this station's is this station's; another's is not)
   sched_must(sched_task_said(input, "sandbox:colab-t4").1 && sched_task_said(input, "sandbox:box-1").1 && sched_task_said(input, "node-linux-a").1, "this station's")
   sched_must(!sched_task_said(input, "sandbox:node-linux-r:colab-g4").1 && !sched_task_said(input, "node-gpu-h").1, "another's")
@@ -84,4 +94,17 @@ test "station_task auto: a hold on a sandbox keeps its row and takes no slot it 
   for t in values(prop(sched_projected(input), "targets")) {
     if field(t, "id").starts_with("sandbox:") { sched_must(prop(t, "usage") is Null && prop(t, "capacity") is Null, "no slot made up: " + base_codec::json_stringify(t)) }
   }
+}
+
+test "station_task auto: /scheduling/explain over the stations as they are says what station_task would do of a task" {
+  // (the live world's input as `sched_live_input` gives it: no sandbox asked for)
+  let world = base_codec::json_obj([("stations", base_codec::json_arr(sb_rows("0"))), ("accounts", base_codec::json_arr([]))])
+  let body = fn(request : String) -> base_codec::Json { base_codec::json_obj([("request", sched_j(request))]) }
+  let now = base_codec::json_int64(TASK_T_NOW)
+  let gpu = sched_of(sched_answer(false, default_policy(), world, body("{\"kind\":\"compute_task\",\"require\":{\"gpu\":true}}"), now, live=true))
+  let placed = task_ok(sb_placed(sb_rows("0"), task_call("\"require\":{\"gpu\":true}")).0)
+  sched_must(field(prop(prop(gpu, "decision"), "selected"), "targetId") == "sandbox:colab-t4" && field(placed, "station") == "sandbox:colab-t4", "explained as placed: " + base_codec::json_stringify(gpu))
+  // (a chat's placement never reads a sandbox)
+  let chat = sched_of(sched_answer(false, default_policy(), world, body("{\"kind\":\"chat_placement\",\"runtime\":\"claude\"}"), now, live=true))
+  for f in values(prop(prop(chat, "trace"), "filteredOut")) { sched_must(!field(f, "targetId").starts_with("sandbox:"), "no sandbox: " + base_codec::json_stringify(chat)) }
 }

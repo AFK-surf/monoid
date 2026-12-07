@@ -110,15 +110,33 @@ fn sched_task_rows(rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
 }
 
 // Those stations' rows with the Colab sandboxes each says it has (`listed_colab_sandboxes`: `sandbox:<host>:<name>`,
-// this station's `sandbox:<name>`), each id once: the directory lists this station's other sandboxes itself.
+// this station's `sandbox:<name>`, its `hostId` this station's too), each id once: the directory lists this station's
+// other sandboxes itself. A station gone, not heard from, or with no id starts none of its own.
 fn sched_task_world_rows(rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
   let out = sched_task_rows(rows)
+  let hosts = out.copy()
   let seen : Map[String,Bool] = Map::new()
-  for row in out { seen.set(field(row,"id"),true) }
-  for box in listed_colab_sandboxes(out,true) {
-    if seen.get(field(box,"id")) is None { seen.set(field(box,"id"),true); out.push(box) }
+  for row in hosts { seen.set(field(row,"id"),true) }
+  for host in hosts {
+    let id = field(host,"id")
+    if id == "" || !(prop(host,"offline") is Null) || !(prop(host,"unanswered") is Null) || prop(host,"online") is Bool(false) { continue }
+    for box in listed_colab_sandboxes([host],true) {
+      if seen.get(field(box,"id")) is Some(_) { continue }
+      seen.set(field(box,"id"),true)
+      match box { Obj(fields) if prop(host,"here") is Bool(true) => base_codec::json_obj_set(fields,"hostId",base_codec::json_str(id)); _ => () }
+      out.push(box)
+    }
   }
   out
+}
+
+// The live world input of `/scheduling/explain` and `/simulate` for a compute task: the stations station_task "auto"
+// places among (`sched_task_world_rows`), so both say the same of a task.
+fn sched_task_explained(input : base_codec::Json) -> base_codec::Json {
+  let fields : Array[(String,base_codec::Json)] = match input { Obj(given) => given.copy(); _ => return input }
+  base_codec::json_obj_set(fields,"stations",base_codec::json_arr(sched_task_world_rows(values(prop(input,"stations")))))
+  base_codec::json_obj_set(fields,"includeSandboxes",base_codec::json_bool(true))
+  base_codec::json_obj(fields)
 }
 
 // The decision over `world` as the call's answer carries it: `Ok` `{station, placement}` (`placement`: the decision's

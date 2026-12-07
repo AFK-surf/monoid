@@ -57,7 +57,7 @@ fn Ctx::task(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
         } else {
           self.in_pool(pools[bi], t)
         }
-        if eligible && !has_target(fit, t.id) && self.task_hardware_ok(t, tier, tols, cs) {
+        if eligible && !has_target(fit, t.id) && self.task_hardware_ok(t, tier, pools[bi], tols, cs) {
           if filtering {
             hw.push((t, None))
           } else {
