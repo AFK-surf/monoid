@@ -607,4 +607,32 @@ test("deliverFromHub self-heals legacy peer remote connects without spawning dup
     event: msg("C4", "40.4"),
   }, workspace);
   assert.equal(received[3]?.connect, `fresh-hub@hub.${workspace}`);
+
+  // Original home station whose connect moved away (bare key "origin-home") then migrated to Hub
+  // from the new station (hashed as hubConnectIdFor("origin-home@peer-gt1")).
+  const originHomeHubId = hubConnectIdFor("origin-home@peer-gt1");
+  peerWc.remote.learn("origin-home", "src-station", { ...described, workspace, team: "T5", botUserId: "U_HOME" });
+  await peerWc.remote.written();
+  await eventHandler!(HUB_PEER, {
+    connect: `${originHomeHubId}@hub`,
+    described: { ...described, workspace, team: "T5", botUserId: "U_HOME" },
+    event: msg("C5", "50.5"),
+  }, workspace);
+  assert.equal(received[4]?.connect, "origin-home");
+  assert.equal(peerWc.remote.hubAlias(workspace, originHomeHubId), "origin-home");
+
+  // Mixed-version rolling upgrade: an older station saved { station: "hub" } without connectId;
+  // after upgrading, self-healing still recovers and fills connectId.
+  const mixedLocal = "mixed-ver@origin-6";
+  const mixedHubId = hubConnectIdFor(mixedLocal);
+  peerWc.remote.learn(mixedLocal, HUB_PEER, { ...described, workspace, team: "T6", botUserId: "U_MIX" });
+  await peerWc.remote.written();
+  assert.equal(peerWc.remote.hubAlias(workspace, mixedHubId), null);
+  await eventHandler!(HUB_PEER, {
+    connect: `${mixedHubId}@hub`,
+    described: { ...described, workspace, team: "T6", botUserId: "U_MIX" },
+    event: msg("C6", "60.6"),
+  }, workspace);
+  assert.equal(received[5]?.connect, mixedLocal);
+  assert.equal(peerWc.remote.hubAlias(workspace, mixedHubId), mixedLocal);
 });

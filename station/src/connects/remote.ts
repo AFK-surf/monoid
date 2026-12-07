@@ -631,8 +631,9 @@ export class RemoteConnects {
   }
 
   /// Resolves a Hub connector's local ID on this station: returns an existing Hub alias if present, otherwise adopts a
-  /// unique matching legacy non-Hub remote entry in the same workspace (covering offline peers or already-migrated
-  /// connectors whose `connect.moved` notification did not reach this station).
+  /// unique matching legacy remote entry in the same workspace (covering offline peers, already-migrated connectors
+  /// whose `connect.moved` notification did not reach this station, or mixed-version `{ station: "hub" }` entries that
+  /// predate `hubConnectId`).
   async resolveHubAlias(
     workspace: string,
     connectId: string,
@@ -644,16 +645,19 @@ export class RemoteConnects {
     await this.loading;
     const existing = this.hubAlias(workspace, connectId);
     if (existing !== null) return existing;
+    const here = this.here();
     const tier1: string[] = [];
     const tier2: string[] = [];
     for (const [id, record] of this.known) {
-      if (record.station === HUB_PEER) continue;
+      if (record.station === HUB_PEER && typeof record.connectId === "string" && record.connectId !== "") continue;
       if (record.described.workspace !== workspace || record.described.kind !== described.kind) continue;
       if (hasLocal?.(id) === true) continue;
       if (!hubDescribedCompatible(record.described, described)) continue;
-      if (hubIdOf(id) === connectId) {
+      const known = knownOf(id, here);
+      const originQualified = known.origin !== "" && !known.origin.startsWith("hub.") ? `${known.id}@${known.origin}` : "";
+      if (originQualified !== "" && hubIdOf(originQualified) === connectId) {
         tier1.push(id);
-      } else if (id.includes("@") && knownOf(id, this.here()).id === connectId && (hubDescribedSameBot(record.described, described) || hasThread?.(id) === true)) {
+      } else if (known.id === connectId && (hubDescribedSameBot(record.described, described) || hasThread?.(id) === true)) {
         tier2.push(id);
       }
     }

@@ -558,7 +558,8 @@ fn hub_db_has_connect_thread(db : sql_db::Db, local_id : String, ws : String, ho
 }
 
 /// Resolves a Hub connector's local ID on this station: returns an existing Hub alias if present,
-/// otherwise adopts a unique matching legacy non-Hub remote entry in the same workspace.
+/// otherwise adopts a unique matching legacy remote entry in the same workspace (including
+/// mixed-version `{ station: "hub" }` entries missing `connectId` and bare origin-home keys).
 fn remote_hub_resolve_alias(
   db : sql_db::Db,
   data : String,
@@ -583,14 +584,16 @@ fn remote_hub_resolve_alias(
       for row in records {
         let local_id = row.0
         let rec = row.1
-        if field(rec, "station") == station_mesh::HUB_PEER { continue }
+        if field(rec, "station") == station_mesh::HUB_PEER && is_hub_connect_id(field(rec, "connectId")) { continue }
         let had_desc = prop(rec, "described")
         if field(had_desc, "workspace") != ws || field(had_desc, "kind") != kind { continue }
         if local_connect_entry(data, local_id).is_some() { continue }
         if !hub_described_compatible(had_desc, desc) { continue }
-        if hub_connect_id_for(local_id) == connect {
+        let (known_id, known_origin) = connect_known_of(local_id, here)
+        let origin_qualified = if known_origin != "" && !known_origin.starts_with("hub.") { known_id + "@" + known_origin } else { "" }
+        if origin_qualified != "" && hub_connect_id_for(origin_qualified) == connect {
           tier1.push(local_id)
-        } else if local_id.contains("@") && connect_known_of(local_id, here).0 == connect && (hub_described_same_bot(had_desc, desc) || hub_db_has_connect_thread(db, local_id, ws, home_ws, channel, thread_ts)) {
+        } else if known_id == connect && (hub_described_same_bot(had_desc, desc) || hub_db_has_connect_thread(db, local_id, ws, home_ws, channel, thread_ts)) {
           tier2.push(local_id)
         }
       }
