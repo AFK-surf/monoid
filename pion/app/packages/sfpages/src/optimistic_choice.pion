@@ -57,7 +57,7 @@ fn OptimisticChoice::new[S : Eq, T : Eq](host : view::View, core : settings::Cor
   let init_val = read_val(init_read.value)
   let init_seq = if init_fresh { read_seq(init_read.value) } else { None }
   let accepted_auth = signals::signal(init_val)
-  let opt = signals::optimistic(fn() { accepted_auth.get() }, loc="src/sfpages/optimistic_choice.mbt:62:13-62:62@stillfail")
+  let opt = signals::optimistic(fn() { accepted_auth.get() }, loc="src/sfpages/optimistic_choice.pion@stillfail")
   let state : OptimisticChoice[S, T] = OptimisticChoice::{
     core: core,
     scope_: scope_,
@@ -257,7 +257,7 @@ fn OptimisticChoice::submit[S : Eq, T : Eq](self : OptimisticChoice[S, T], want 
   opt_batch(fn() {
     self.clear_slot()
     self.active_want.v = Some(want)
-    self.active_remove.v = Some(self.opt.set_value(want, loc="src/sfpages/optimistic_choice.mbt:278:35-278:59@stillfail"))
+    self.active_remove.v = Some(self.opt.set_value(want, loc="src/sfpages/optimistic_choice.pion@stillfail"))
     self.acked_need_seq.v = Option::None
   })
   send(live_scope, fn(ok, ack_seq) { self.on_done(g, cg, sq, ok, ack_seq) })

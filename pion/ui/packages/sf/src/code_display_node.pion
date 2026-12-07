@@ -54,15 +54,15 @@ pub fn code_display_node(parent : view::View, code : () -> String, groups? : Arr
   let groups = match groups { Some(v) => v, None => [3, 3] }
 
   parent.box(made_for=loc, fn(outer) {
-    style_node(outer, fn() { code_display_row }, loc="src/controls/code_display_node.mbt:47:5-47:49@ui")
-    outer.wraps(.Is(Some(ui::Space::S2.px())), loc="src/controls/code_display_node.mbt:48:5-48:46@ui") |> ignore
+    style_node(outer, fn() { code_display_row }, loc="src/controls/code_display_node.pion@ui")
+    outer.wraps(.Is(Some(ui::Space::S2.px())), loc="src/controls/code_display_node.pion@ui") |> ignore
     outer.each(fn() { collections::arr_mapi(code_segments(code(), groups=groups), fn(i, s) { (i, s) }) }, fn(e) { e.0 }, fn(cell, e) {
       cell
-      .words_runs(.By(fn() { [text::span(e.get().1, mono=true)] }), look=code_display_look, loc="src/controls/code_display_node.mbt:53:9-54:93@ui")
-      .ink(.By(fn() { theme().p.text }), loc="src/controls/code_display_node.mbt:53:9-55:42@ui")
+      .words_runs(.By(fn() { [text::span(e.get().1, mono=true)] }), look=code_display_look, loc="src/controls/code_display_node.pion@ui")
+      .ink(.By(fn() { theme().p.text }), loc="src/controls/code_display_node.pion@ui")
       |> ignore
-    }, along_row=true, loc="src/controls/code_display_node.mbt:49:5-59:6@ui")
-  }, loc="src/controls/code_display_node.mbt:46:3-60:5@ui")
+    }, along_row=true, loc="src/controls/code_display_node.pion@ui")
+  }, loc="src/controls/code_display_node.pion@ui")
 }
 
 ///|

@@ -90,7 +90,7 @@ pub fn LiveMap::copy[K, V](self : LiveMap[K, V]) -> collections::OrderedMap[K, V
 
 pub fn LiveMap::put[K : collections::Hash + Eq + collections::MapKey, V](self : LiveMap[K, V], key : K, value : V) -> Unit {
   self.data.set(key, value)
-  live_changed(self.changes, loc="src/controls/live.mbt:88:3-88:29@ui")
+  live_changed(self.changes, loc="src/controls/live.pion@ui")
 }
 
 ///|
@@ -228,7 +228,7 @@ pub fn LiveArray::contains[T : Eq](self : LiveArray[T], x : T) -> Bool {
 
 pub fn LiveArray::put[T](self : LiveArray[T], i : Int, x : T) -> Unit {
   self.data[i] = x
-  live_changed(self.changes, loc="src/controls/live.mbt:226:3-226:29@ui")
+  live_changed(self.changes, loc="src/controls/live.pion@ui")
 }
 
 ///|

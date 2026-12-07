@@ -757,7 +757,7 @@ test "wide & phone: API key sorting toggles sort mode, moves keys via arrows, pe
   if !(y_of("Google Vertex AI") < y_of("DeepSeek")) { panic("assertion failed at desk_profile_wbtest.mbt:786: Vertex moved ahead of DeepSeek") }
   if !(t.corner_faults() == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:787: wide sort mode corners") }
   if !(t.room_faults() == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:788: wide sort mode room") }
-  if !(collections::arr_filter(t.tree_room_faults(), fn(f) { f.starts_with("room:") && f.contains("places_side_node.mbt") }) == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:789: wide sort mode tree room") }
+  if !(collections::arr_filter(t.tree_room_faults(), fn(f) { f.starts_with("room:") && f.contains("places_side_node.pion") }) == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:789: wide sort mode tree room") }
   if !(t.contrast_faults() == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:790: wide sort mode contrast") }
   if !(t.squeeze_faults() == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:791: wide sort mode squeeze") }
   if !(t.fixed_outgrown() == []) { panic("assert_eq failed at desk_profile_wbtest.mbt:792: wide sort mode outgrown") }

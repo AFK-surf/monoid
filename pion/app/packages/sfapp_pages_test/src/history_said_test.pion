@@ -49,7 +49,7 @@ test "the history's details on a phone, the model's name at its longest, at the 
       let win = sfapptest::corner_windows[i]
       for scale in [1.0, 1.3] {
         let t = sfapptest::screen_in("history-details", win, "zh", said=true, font_scale=scale, loc="src/sfapp_pages_test/history_said_test.mbt:42:13-42:81@stillfail")
-        let wrong = name_line_wrong(t, "phone, words at \{dmath::format_double_shortest(scale)}", "Opus 5.5 — ", " · ", win.1, "sfapp/history.mbt")
+        let wrong = name_line_wrong(t, "phone, words at \{dmath::format_double_shortest(scale)}", "Opus 5.5 — ", " · ", win.1, "sfapp/history.pion")
         if !(wrong == "") { panic("assert_eq failed at history_said_test.mbt:44") }
       }
     }

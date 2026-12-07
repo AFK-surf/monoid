@@ -1066,7 +1066,7 @@ test "小屏聊天条：仅后台任务时不显示 web 胶囊，ⓘ 对话信�
   t_bg.run_for(ui::move_most_ms)
   if !(t_bg.find("盯 CI") is Some(_)) { panic("assertion failed at chat_bar_node_wbtest.mbt:1048: background jobs sheet must show 盯 CI") }
   if !(t_bg.find("web") is Option::None) { panic("assertion failed at chat_bar_node_wbtest.mbt:1049: background jobs sheet must not show web service") }
-  if !(collections::arr_filter(t_bg.audit(), fn(f) { f.contains("chat_bar_node") || f.contains("sheets.mbt") }) == []) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:1050") }
+  if !(collections::arr_filter(t_bg.audit(), fn(f) { f.contains("chat_bar_node") || f.contains("sheets.pion") }) == []) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:1050") }
 
   // 2. Mixed web service + background job (hasServices: true, serviceAlarm: fail)
   let mixed = fn(name : String, tp : sfbase::Topic) -> sfbase::Topic {
@@ -1092,7 +1092,7 @@ test "小屏聊天条：仅后台任务时不显示 web 胶囊，ⓘ 对话信�
   t_svc.run_for(ui::move_most_ms)
   if !(t_svc.find("web") is Some(_)) { panic("assertion failed at chat_bar_node_wbtest.mbt:1074: services sheet must show web service") }
   if !(t_svc.find("盯 CI") is Option::None) { panic("assertion failed at chat_bar_node_wbtest.mbt:1075: services sheet must not show background job") }
-  if !(collections::arr_filter(t_svc.audit(), fn(f) { f.contains("chat_bar_node") || f.contains("sheets.mbt") }) == []) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:1076") }
+  if !(collections::arr_filter(t_svc.audit(), fn(f) { f.contains("chat_bar_node") || f.contains("sheets.pion") }) == []) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:1076") }
 }
 
 ///|

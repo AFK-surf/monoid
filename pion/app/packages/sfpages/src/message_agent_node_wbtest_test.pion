@@ -107,7 +107,7 @@ test "what an agent said, made once as nodes: its Markdown, its links, a file it
       let faults = audit_but_card_marks(t)
       let time = collections::arr_filter(faults, fn(f) {
         f.starts_with("room: ") &&
-        f.contains("stillfail/src/sfpages/message_head_node.mbt:") &&
+        f.contains("stillfail/src/sfpages/message_head_node.pion") &&
         f.contains("to be pressed in, under 36")
       })
       if time.length() != ag_rooms(c.0, w) {

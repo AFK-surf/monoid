@@ -55,9 +55,9 @@ test "parity(background-work-read): startup recovery dispatches kick:waiting, wa
     fn(_row : Map[String, base_codec::Json]) -> Option[String] { None },
     fn(_row : Map[String, base_codec::Json], _k : String, _rt : String, _p : String, _pin : Bool) -> Bool { true },
     fn(_tids : Array[Int64]) -> Unit { () },
-    fn(_b : InputBatch, _r : Map[String, base_codec::Json], key : String, _ka : base_codec::Json, _th : Option[String], _pr : String, _pend : PendingInput, _new : String) -> Result[Unit, String] {
+    fn(_b : InputBatch, _r : Map[String, base_codec::Json], key : String, _ka : base_codec::Json, _th : Option[String], _pr : String, _pend : PendingInput, _new : String) -> Result[Bool, String] {
       called.push("kick:" + key)
-      Ok(())
+      Ok(true)
     },
   )
   debug_assert(res.is_ok(), "deliver_pending_with should succeed")

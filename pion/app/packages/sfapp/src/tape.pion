@@ -53,7 +53,7 @@ struct Tape {
 
 ///|
 fn tape_read(json : String) -> Tape {
-  let v = match codec::parse_json(json) { Ok(v2) => v2, Err(_) => halt::saying("the tape's JSON does not parse", loc="src/sfapp/tape.mbt:46:96-46:142@stillfail") }
+  let v = match codec::parse_json(json) { Ok(v2) => v2, Err(_) => halt::saying("the tape's JSON does not parse", loc="src/sfapp/tape.pion@stillfail") }
   let topics : Array[(codec::Json, codec::Json)] = []
   for x in settings::items(Some(v), "topics") {
     match (settings::field(Some(x), "topic"), settings::field(Some(x), "value")) {

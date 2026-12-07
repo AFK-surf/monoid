@@ -67,8 +67,8 @@ pub fn glass_button_node(parent : view::View, label : () -> String, press : () -
 
   headless::button(made_for=loc, parent, label, fn(_) { press() }, disabled=disabled, fn(b, btn) {
     let seen = motion::NodeWay::new(if signals::untracked(disabled) { 0.45 } else { 1.0 })
-    b.reacts(disabled, fn(off) { seen.go_ms(b, if off { 0.45 } else { 1.0 }, dur_ms, loc="src/controls/glass_button_node.mbt:66:34-66:85@ui") })
-    refused_shake(b, disabled, loc="src/controls/glass_button_node.mbt:67:5-67:31@ui")
+    b.reacts(disabled, fn(off) { seen.go_ms(b, if off { 0.45 } else { 1.0 }, dur_ms, loc="src/controls/glass_button_node.pion@ui") })
+    refused_shake(b, disabled, loc="src/controls/glass_button_node.pion@ui")
     let ink = fn() {
       if prominent {
         0xFFFFFFFFL
@@ -77,15 +77,15 @@ pub fn glass_button_node(parent : view::View, label : () -> String, press : () -
       }
     }
     b
-    .focus_ring_theme(loc="src/controls/glass_button_node.mbt:75:5-76:24@ui")
-    .row(.Is(true), loc="src/controls/glass_button_node.mbt:75:5-77:19@ui")
-    .height(.Is(Some(glass_button_height)), loc="src/controls/glass_button_node.mbt:75:5-78:43@ui")
-    .padding(.Is((glass_button_padx, 0.0, glass_button_padx, 0.0)), loc="src/controls/glass_button_node.mbt:75:5-79:67@ui")
-    .gap(.Is(glass_button_gap), loc="src/controls/glass_button_node.mbt:75:5-80:31@ui")
-    .radius(.Is(glass_button_height / 2.0), loc="src/controls/glass_button_node.mbt:75:5-81:43@ui")
-    .lines_up(.Is(Some(.Middle)), loc="src/controls/glass_button_node.mbt:75:5-82:32@ui")
-    .lies_along(.Is(.Middle), loc="src/controls/glass_button_node.mbt:75:5-83:28@ui")
-    .alpha(.By(fn() { seen.shown(b) }), loc="src/controls/glass_button_node.mbt:75:5-84:39@ui")
+    .focus_ring_theme(loc="src/controls/glass_button_node.pion@ui")
+    .row(.Is(true), loc="src/controls/glass_button_node.pion@ui")
+    .height(.Is(Some(glass_button_height)), loc="src/controls/glass_button_node.pion@ui")
+    .padding(.Is((glass_button_padx, 0.0, glass_button_padx, 0.0)), loc="src/controls/glass_button_node.pion@ui")
+    .gap(.Is(glass_button_gap), loc="src/controls/glass_button_node.pion@ui")
+    .radius(.Is(glass_button_height / 2.0), loc="src/controls/glass_button_node.pion@ui")
+    .lines_up(.Is(Some(.Middle)), loc="src/controls/glass_button_node.pion@ui")
+    .lies_along(.Is(.Middle), loc="src/controls/glass_button_node.pion@ui")
+    .alpha(.By(fn() { seen.shown(b) }), loc="src/controls/glass_button_node.pion@ui")
     |> ignore
     hover_ground_node(b, on=fn() { !disabled() }, color=fn() {
       if b.pressed() {
@@ -149,14 +149,14 @@ pub fn glass_button_node(parent : view::View, label : () -> String, press : () -
         tracking: view::letters_own,
         balance: false,
         max_lines: 0, diagonal_fractions: false, tabular: Option::None
-      }, loc="src/controls/glass_button_node.mbt:165:7-177:8@ui")
-      .ink(.By(ink), loc="src/controls/glass_button_node.mbt:165:7-178:20@ui")
+      }, loc="src/controls/glass_button_node.pion@ui")
+      .ink(.By(ink), loc="src/controls/glass_button_node.pion@ui")
       |> ignore
-    }, loc="src/controls/glass_button_node.mbt:163:5-180:7@ui")
+    }, loc="src/controls/glass_button_node.pion@ui")
     |> ignore
     match tips {
       Some(t) => tip_node(t, b, label, side=view::Side::Top) |> ignore
       Option::None => ()
     }
-  }, loc="src/controls/glass_button_node.mbt:64:3-186:5@ui")
+  }, loc="src/controls/glass_button_node.pion@ui")
 }

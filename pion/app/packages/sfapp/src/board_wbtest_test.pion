@@ -43,9 +43,9 @@ fn board_faults(t : ui::Tester) -> Array[String] {
   collections::arr_filter(t
     .audit(), fn(f) {
       (f.contains("board_node") || f.contains("sfdesk/board")) &&
-      !f.contains("sfapp/bar.mbt") &&
+      !f.contains("sfapp/bar.pion") &&
       // (the edge of the chat beside the board, half over each side as a side panel's is: board_beside_faults')
-      !f.contains("ui/src/controls/edge_node.mbt:37, in what was asked for at stillfail/src/sfpages/board_node.mbt:")
+      !f.contains("ui/src/controls/edge_node.mbt:37, in what was asked for at stillfail/src/sfpages/board_node.pion")
   })
 
 }
@@ -1146,7 +1146,7 @@ fn board_bar_at(mode : String, w : Double, h : Double, scale? : Double, name? : 
 ///|
 /// The audit's faults made in Home's bar (home_node.mbt's home_top_bar_node) or the board's own files.
 fn board_bar_faults(t : ui::Tester) -> Array[String] {
-  collections::arr_concat(board_faults(t), collections::arr_filter(t.audit(), fn(f) { f.contains("sfapp/home_node.mbt") }))
+  collections::arr_concat(board_faults(t), collections::arr_filter(t.audit(), fn(f) { f.contains("sfapp/home_node.pion") }))
 }
 
 ///|
@@ -2490,11 +2490,11 @@ test "大屏: the new task's card holds its words and send alone, no ＋ and no 
 /// other way round.
 fn board_beside_made_nodes(t : ui::Tester, words : String, at : String) -> Bool {
   let said = t.sources_of(words)
-  let by_nodes = said.contains("sfpages/chat_page_node.mbt") || said.contains("sfpages/chat_body_node.mbt")
+  let by_nodes = said.contains("sfpages/chat_page_node.pion") || said.contains("sfpages/chat_body_node.pion")
   let old_rows = collections::arr_iter(t.old_list_row_boxes()).any(fn(rows) { !rows.is_empty() })
   if !(by_nodes != old_rows) { panic("assertion failed at board_wbtest.mbt:2258: \{at}: its message drawn by nodes \{by_nodes}, an old list's rows \{old_rows}") }
   // (its field's words: 发消息 with the cursor in it, 按空格输入 without)
-  let composed = collections::arr_iter(["发消息", "按空格输入"]).any(fn(w) { t.sources_of(w).contains("sfpages/composer_node.mbt") })
+  let composed = collections::arr_iter(["发消息", "按空格输入"]).any(fn(w) { t.sources_of(w).contains("sfpages/composer_node.pion") })
   if !(composed == by_nodes) { panic("assert_eq failed at board_wbtest.mbt:2261: \{at}: its composer made as nodes \{composed}") }
   by_nodes
 }
@@ -2534,7 +2534,7 @@ test "大屏: the chat beside the board made as nodes, its composer too; words s
   t.run_for(ui::move_most_ms)
   let c7_last = "做完了：三个步骤整理成了一页文档，放在共享盘的「行政」里。"
   if !(board_beside_made_nodes(t, c7_last, "another")) { panic("assertion failed at board_wbtest.mbt:2302: another: the page made as nodes") }
-  if t.sources_of(c4_last).contains("sfpages/chat_body_node.mbt") { panic("assertion failed at board_wbtest.mbt:2303: the chat before let go") }
+  if t.sources_of(c4_last).contains("sfpages/chat_body_node.pion") { panic("assertion failed at board_wbtest.mbt:2303: the chat before let go") }
   if !(board_faults(t) == []) { panic("assert_eq failed at board_wbtest.mbt:2304") }
 }
 

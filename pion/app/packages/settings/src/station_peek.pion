@@ -26,7 +26,7 @@ pub fn open_station_peek(address : String, from~ : sf::Anchor, offline_note? : (
         (Some(_), Some(core)) => station_peek_node(b, core, address, close, offline_note)
         _ => ()
       }
-    }, loc="src/sfapp/settings/station_peek.mbt:16:7-21:9@stillfail")
+    }, loc="src/sfapp/settings/station_peek.pion@stillfail")
   }, from=from, live=fn() {
     match panels_core_now() {
       Some(core) => (peek_name(core, address), "", "")
@@ -441,13 +441,13 @@ fn station_peek_node(v : view::View, core : Core, address : String, close : () -
   // (hold the body until stations has answered or errored, or an offline note sits above its rows: showing
   // dialog_foot_rows alone directly below the 25pt grabber violates dialog_r=38 concentricity and jumps when stations arrives)
   v.show(fn() { stations.get().value is Some(_) || stations_err() is Some(_) || offline_note() != "" }, at_once=true, fn(b) {
-    sf::style_node(b, fn() { peek_body }, loc="src/sfapp/settings/station_peek.mbt:449:7-449:44@stillfail")
+    sf::style_node(b, fn() { peek_body }, loc="src/sfapp/settings/station_peek.pion@stillfail")
     b.show(fn() { s() is Some(_) || stations_err() is Some(_) || offline_note() != "" }, fn(w) {
       // (its words as far in as its rows' words: a dialog's, a small panel's)
-      sf::style_node(w, fn() { peek_words.then(sf::panel_words_in_node(w)) }, loc="src/sfapp/settings/station_peek.mbt:452:9-452:80@stillfail")
+      sf::style_node(w, fn() { peek_words.then(sf::panel_words_in_node(w)) }, loc="src/sfapp/settings/station_peek.pion@stillfail")
       w.show(fn() { text(s(), "summary") != "" }, at_once=true, fn(sm) {
-        sf::words_node(sm, fn() { text(s(), "summary") }, fn() { peek_said }, loc="src/sfapp/settings/station_peek.mbt:454:11-454:80@stillfail") |> ignore
-      }, loc="src/sfapp/settings/station_peek.mbt:453:9-455:11@stillfail")
+        sf::words_node(sm, fn() { text(s(), "summary") }, fn() { peek_said }, loc="src/sfapp/settings/station_peek.pion@stillfail") |> ignore
+      }, loc="src/sfapp/settings/station_peek.pion@stillfail")
       // (what its agents' processes are is on its page, a tap away)
       w.pick(fn() { flag(s(), "online") && offline_note() == "" }, fn(x, online) {
         if online {
@@ -463,28 +463,28 @@ fn station_peek_node(v : view::View, core : Core, address : String, close : () -
                 Option::None => peek_down(s())
               }
             }
-          }, fn() { peek_said }, loc="src/sfapp/settings/station_peek.mbt:461:13-471:35@stillfail") |> ignore
+          }, fn() { peek_said }, loc="src/sfapp/settings/station_peek.pion@stillfail") |> ignore
         }
-      }, loc="src/sfapp/settings/station_peek.mbt:457:9-473:11@stillfail")
-    }, loc="src/sfapp/settings/station_peek.mbt:450:7-474:9@stillfail")
+      }, loc="src/sfapp/settings/station_peek.pion@stillfail")
+    }, loc="src/sfapp/settings/station_peek.pion@stillfail")
     // where to go on: the panel's rows, their grounds out across its sides, their words on its line (in a dialog, at
     // its foot: concentric with its foot corners)
     sf::dialog_foot_rows_node(b, peek_rows, fn(r) {
       sf::submenu_row_node(r, fn() { tr("android-misc.screen.section") }, fn() {
         let sr = screens.get()
         peek_screen_items(core, address, sr.value, close, screens_retained=sr.is_retained())
-      }, loc="src/sfapp/settings/station_peek.mbt:478:9-481:11@stillfail")
+      }, loc="src/sfapp/settings/station_peek.pion@stillfail")
       r.show(fn() { field(field(s(), "overview"), "drive") is Some(codec::Json::Object(_)) }, fn(d) {
         sf::submenu_row_node(d, fn() { tr("android-misc.drive.title") }, fn() {
           peek_file_items(core, address, field(field(s(), "overview"), "drive"), close)
-        }, loc="src/sfapp/settings/station_peek.mbt:483:11-485:13@stillfail")
-      }, loc="src/sfapp/settings/station_peek.mbt:482:9-486:11@stillfail")
+        }, loc="src/sfapp/settings/station_peek.pion@stillfail")
+      }, loc="src/sfapp/settings/station_peek.pion@stillfail")
       sf::panel_row_node(r, fn() { tr("android-chat.station.details") }, fn() {
         close()
         (core.push)(.Station(address))
-      }, end="panel-open", plain=true, loc="src/sfapp/settings/station_peek.mbt:487:9-490:41@stillfail")
-    }, loc="src/sfapp/settings/station_peek.mbt:477:7-491:9@stillfail")
-  }, loc="src/sfapp/settings/station_peek.mbt:445:3-493:4@stillfail")
+      }, end="panel-open", plain=true, loc="src/sfapp/settings/station_peek.pion@stillfail")
+    }, loc="src/sfapp/settings/station_peek.pion@stillfail")
+  }, loc="src/sfapp/settings/station_peek.pion@stillfail")
 }
 
 ///|
@@ -527,13 +527,13 @@ fn station_net_of(v : Option[codec::Json]) -> Option[codec::Json] {
 /// read), its network under them (in its bones until it is read); faded while it is reconnecting.
 fn peek_figures_node(p : view::View, core : Core, s : () -> Option[codec::Json], net : () -> Option[codec::Json]) -> Unit {
   // (its chips as this device says a CPU: idle or busy, meters_said; told again only as what they say changes)
-  let busy = signals::computed(fn(_) { cpu_busy(core) }, loc="src/sfapp/settings/station_peek.mbt:536:14-536:57@stillfail")
-  let meters = signals::computed(fn(_) { meters_said(items(field(s(), "host"), "meters"), busy.get()) }, loc="src/sfapp/settings/station_peek.mbt:537:16-537:105@stillfail")
+  let busy = signals::computed(fn(_) { cpu_busy(core) }, loc="src/sfapp/settings/station_peek.pion@stillfail")
+  let meters = signals::computed(fn(_) { meters_said(items(field(s(), "host"), "meters"), busy.get()) }, loc="src/sfapp/settings/station_peek.pion@stillfail")
   p.box(fn(f) {
-    sf::style_node(f, fn() { peek_figures_box }, loc="src/sfapp/settings/station_peek.mbt:539:5-539:49@stillfail")
-    f.alpha(.By(fn() { if flag(s(), "reconnecting") { peek_faded } else { 1.0 } }), loc="src/sfapp/settings/station_peek.mbt:540:5-540:83@stillfail") |> ignore
+    sf::style_node(f, fn() { peek_figures_box }, loc="src/sfapp/settings/station_peek.pion@stillfail")
+    f.alpha(.By(fn() { if flag(s(), "reconnecting") { peek_faded } else { 1.0 } }), loc="src/sfapp/settings/station_peek.pion@stillfail") |> ignore
     f.box(fn(m) {
-      sf::style_node(m, fn() { peek_meters_room }, loc="src/sfapp/settings/station_peek.mbt:542:7-542:51@stillfail")
+      sf::style_node(m, fn() { peek_meters_room }, loc="src/sfapp/settings/station_peek.pion@stillfail")
       // (read: its chips; not yet: made-up ones in their bones; what this core cannot read: none)
       let way = fn() {
         match field(s(), "host") {
@@ -546,34 +546,34 @@ fn peek_figures_node(p : view::View, core : Core, s : () -> Option[codec::Json],
         match k {
           1 =>
           x.box(fn(r) {
-            sf::style_node(r, fn() { peek_meters }, loc="src/sfapp/settings/station_peek.mbt:555:15-555:54@stillfail")
-            sf::meter_line_node(r, fn() { meters.get() }, in_row=true, loc="src/sfapp/settings/station_peek.mbt:556:15-556:73@stillfail")
-          }, loc="src/sfapp/settings/station_peek.mbt:554:13-557:15@stillfail")
+            sf::style_node(r, fn() { peek_meters }, loc="src/sfapp/settings/station_peek.pion@stillfail")
+            sf::meter_line_node(r, fn() { meters.get() }, in_row=true, loc="src/sfapp/settings/station_peek.pion@stillfail")
+          }, loc="src/sfapp/settings/station_peek.pion@stillfail")
           |> ignore
           2 => sample_meters_node(x)
           _ => ()
         }
-      }, loc="src/sfapp/settings/station_peek.mbt:551:7-562:9@stillfail")
-    }, loc="src/sfapp/settings/station_peek.mbt:541:5-563:7@stillfail")
+      }, loc="src/sfapp/settings/station_peek.pion@stillfail")
+    }, loc="src/sfapp/settings/station_peek.pion@stillfail")
     |> ignore
     f.box(fn(n) {
-      sf::style_node(n, fn() { peek_net }, loc="src/sfapp/settings/station_peek.mbt:566:7-566:43@stillfail")
+      sf::style_node(n, fn() { peek_net }, loc="src/sfapp/settings/station_peek.pion@stillfail")
       // (the room under the 6, the bars laid over that alone)
       n.box(fn(w) {
-        sf::style_node(w, fn() { sf::full_width }, loc="src/sfapp/settings/station_peek.mbt:569:9-569:51@stillfail")
+        sf::style_node(w, fn() { sf::full_width }, loc="src/sfapp/settings/station_peek.pion@stillfail")
         // (until it is read, a made-up one's in its bones)
         w.pick(fn() { net() is Some(_) }, fn(x, read) {
           if read {
-            station_net_line_node(x, net, look=.Peek, egress=fn() { text(field(s(), "host"), "egressText") }, loc="src/sfapp/settings/station_peek.mbt:573:13-573:109@stillfail")
+            station_net_line_node(x, net, look=.Peek, egress=fn() { text(field(s(), "host"), "egressText") }, loc="src/sfapp/settings/station_peek.pion@stillfail")
           } else {
-            sf::waiting_node(x, fn(b) { station_net_line_node(b, fn() { Option::None }, look=.Peek, loc="src/sfapp/settings/station_peek.mbt:575:41-575:91@stillfail") }, loc="src/sfapp/settings/station_peek.mbt:575:13-575:94@stillfail")
+            sf::waiting_node(x, fn(b) { station_net_line_node(b, fn() { Option::None }, look=.Peek, loc="src/sfapp/settings/station_peek.pion@stillfail") }, loc="src/sfapp/settings/station_peek.pion@stillfail")
           }
-        }, loc="src/sfapp/settings/station_peek.mbt:571:9-577:11@stillfail")
-      }, loc="src/sfapp/settings/station_peek.mbt:568:7-578:9@stillfail")
+        }, loc="src/sfapp/settings/station_peek.pion@stillfail")
+      }, loc="src/sfapp/settings/station_peek.pion@stillfail")
       |> ignore
-    }, loc="src/sfapp/settings/station_peek.mbt:565:5-580:7@stillfail")
+    }, loc="src/sfapp/settings/station_peek.pion@stillfail")
     |> ignore
-  }, loc="src/sfapp/settings/station_peek.mbt:538:3-582:5@stillfail")
+  }, loc="src/sfapp/settings/station_peek.pion@stillfail")
   |> ignore
 }
 
@@ -586,13 +586,13 @@ fn peek_figures_node(p : view::View, core : Core, s : () -> Option[codec::Json],
 fn sample_meters_node(p : view::View) -> Unit {
   sf::waiting_node(p, fn(b) {
     b.box(fn(r) {
-      sf::style_node(r, fn() { peek_meters }, loc="src/sfapp/settings/station_peek.mbt:595:7-595:46@stillfail")
+      sf::style_node(r, fn() { peek_meters }, loc="src/sfapp/settings/station_peek.pion@stillfail")
       for n in [50, 60, 40] {
-        sf::fill_chip_node(r, fn() { 100 - n }, fn() { "" }, fn() { sf::sample_words(1) }, fn() { sf::sample_words(3) }, loc="src/sfapp/settings/station_peek.mbt:597:9-597:121@stillfail") |> ignore
+        sf::fill_chip_node(r, fn() { 100 - n }, fn() { "" }, fn() { sf::sample_words(1) }, fn() { sf::sample_words(3) }, loc="src/sfapp/settings/station_peek.pion@stillfail") |> ignore
       }
-    }, loc="src/sfapp/settings/station_peek.mbt:594:5-599:7@stillfail")
+    }, loc="src/sfapp/settings/station_peek.pion@stillfail")
     |> ignore
-  }, loc="src/sfapp/settings/station_peek.mbt:593:3-601:5@stillfail")
+  }, loc="src/sfapp/settings/station_peek.pion@stillfail")
 }
 
 ///|

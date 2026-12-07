@@ -195,7 +195,7 @@ fn agent_rooms_known(faults : Array[String], card : Option[codec::Json]) -> (Arr
   }
   let known = collections::arr_filter(faults, fn(f) {
     f.starts_with("room: ") &&
-    f.contains("stillfail/src/sfpages/agent_card_node.mbt:") &&
+    f.contains("stillfail/src/sfpages/agent_card_node.pion") &&
     (collections::arr_iter(names).any(fn(n) { f.starts_with("room: " + n + " ") }) || (f.starts_with("room: a box ") && f.contains(" 24×24, ")))
   })
   (known, collections::arr_filter(faults, fn(f) { !known.contains(f) }))

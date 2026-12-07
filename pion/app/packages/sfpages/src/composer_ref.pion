@@ -48,11 +48,11 @@ fn ref_panel_body(v : view::View, close : () -> Unit, src : sfbase::Source, key 
   let r = fn() { settings::field(file(), "ref") }
   let dir = fn() { settings::flag(r(), "dir") }
   if name != "" {
-    sf::dialog_facts_card_node(v, [(sf::t(if signals::untracked(dir) { "common.confirmFact.folder" } else { "common.confirmFact.file" }), name)], loc="src/sfpages/composer_ref.mbt:40:5-40:146@stillfail")
+    sf::dialog_facts_card_node(v, [(sf::t(if signals::untracked(dir) { "common.confirmFact.folder" } else { "common.confirmFact.file" }), name)], loc="src/sfpages/composer_ref.pion@stillfail")
   }
   // where it is: its station and its folder (its words on the panel's words' line, wherever it is drawn)
   v.box(fn(b) {
-    sf::style_node(b, fn() { sf::panel_words_in_node(b) }, loc="src/sfpages/composer_ref.mbt:44:5-44:59@stillfail")
+    sf::style_node(b, fn() { sf::panel_words_in_node(b) }, loc="src/sfpages/composer_ref.pion@stillfail")
     sf::words_node(b, fn() {
       let path = settings::text(r(), "path")
       let folder = match utf16::rev_find(path, "/") {
@@ -60,21 +60,21 @@ fn ref_panel_body(v : view::View, close : () -> Unit, src : sfbase::Source, key 
         _ => path
       }
       settings::text(r(), "stationName") + " · " + folder
-    }, fn() { ref_where }, loc="src/sfpages/composer_ref.mbt:45:5-56:6@stillfail")
+    }, fn() { ref_where }, loc="src/sfpages/composer_ref.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/composer_ref.mbt:43:3-58:5@stillfail")
+  }, loc="src/sfpages/composer_ref.pion@stillfail")
   |> ignore
   // how it goes: a folder only zipped on the chat's own station
   v.show(fn() { !dir() || settings::text(r(), "station") == station }, fn(block) {
-    sf::style_node(block, fn() { ref_block }, loc="src/sfpages/composer_ref.mbt:62:5-62:46@stillfail")
+    sf::style_node(block, fn() { ref_block }, loc="src/sfpages/composer_ref.pion@stillfail")
     block.box(fn(b) {
-      sf::style_node(b, fn() { sf::panel_words_in_node(b) }, loc="src/sfpages/composer_ref.mbt:64:7-64:61@stillfail")
-      sf::words_node(b, fn() { sf::t("web-main.file.sendAs") }, fn() { ref_label }, loc="src/sfpages/composer_ref.mbt:65:7-65:84@stillfail") |> ignore
-    }, loc="src/sfpages/composer_ref.mbt:63:5-66:7@stillfail")
+      sf::style_node(b, fn() { sf::panel_words_in_node(b) }, loc="src/sfpages/composer_ref.pion@stillfail")
+      sf::words_node(b, fn() { sf::t("web-main.file.sendAs") }, fn() { ref_label }, loc="src/sfpages/composer_ref.pion@stillfail") |> ignore
+    }, loc="src/sfpages/composer_ref.pion@stillfail")
     |> ignore
     let chosen = fn() { if settings::text(r(), "mode") == "file" { 1 } else { 0 } }
     block.box(fn(line) {
-      line.row(.Is(true), loc="src/sfpages/composer_ref.mbt:70:7-70:25@stillfail") |> ignore
+      line.row(.Is(true), loc="src/sfpages/composer_ref.pion@stillfail") |> ignore
       line.box(fn(slot) {
         sf::segmented_node(slot, fn() {
           [sf::t("web-main.file.modePath"), sf::t(if dir() { "web-main.file.modeZip" } else { "web-main.file.modeFile" })]
@@ -82,22 +82,22 @@ fn ref_panel_body(v : view::View, close : () -> Unit, src : sfbase::Source, key 
           if picked != signals::untracked(chosen) {
             sfbase::writing_mode(src, w, id, if picked == 0 { "path" } else { "file" })
           }
-        }, loc="src/sfpages/composer_ref.mbt:72:9-86:10@stillfail")
-      }, loc="src/sfpages/composer_ref.mbt:71:7-87:9@stillfail")
+        }, loc="src/sfpages/composer_ref.pion@stillfail")
+      }, loc="src/sfpages/composer_ref.pion@stillfail")
       |> ignore
-    }, loc="src/sfpages/composer_ref.mbt:69:5-89:7@stillfail")
+    }, loc="src/sfpages/composer_ref.pion@stillfail")
     |> ignore
-  }, loc="src/sfpages/composer_ref.mbt:61:3-91:5@stillfail")
+  }, loc="src/sfpages/composer_ref.pion@stillfail")
   // (this chat's say, a row as the page's rows are: on its card where narrow; the last of it, as far over the
   // dialog's foot as from its sides)
   v.box(fn(block) {
-    sf::style_node(block, fn() { ref_block.then(sf::panel_card_last_node(block)) }, loc="src/sfpages/composer_ref.mbt:95:5-95:84@stillfail")
+    sf::style_node(block, fn() { ref_block.then(sf::panel_card_last_node(block)) }, loc="src/sfpages/composer_ref.pion@stillfail")
     sf::group_node(block, fn(g) {
       sf::switch_row_node(g, fn() { sf::t("web-main.file.chatAsFiles") }, fn() { drops_as_files(src, key) }, fn(on) {
         set_drops_as_files(src, key, on)
-      }, loc="src/sfpages/composer_ref.mbt:97:7-99:9@stillfail")
-    }, loc="src/sfpages/composer_ref.mbt:96:5-100:7@stillfail")
-  }, loc="src/sfpages/composer_ref.mbt:94:3-101:5@stillfail")
+      }, loc="src/sfpages/composer_ref.pion@stillfail")
+    }, loc="src/sfpages/composer_ref.pion@stillfail")
+  }, loc="src/sfpages/composer_ref.pion@stillfail")
   |> ignore
 }
 

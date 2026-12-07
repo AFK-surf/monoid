@@ -45,8 +45,8 @@ fn adding_reset(known : Array[String], existing : Bool, tasks? : Bool) -> Unit {
   adding.own_step.set(false)
   adding.here_error.set("")
   adding.known.set(known)
-  adding.took.clear(loc="src/sfapp/settings/station_add.mbt:62:3-62:22@stillfail")
-  adding.order.clear(loc="src/sfapp/settings/station_add.mbt:63:3-63:23@stillfail")
+  adding.took.clear(loc="src/sfapp/settings/station_add.pion@stillfail")
+  adding.order.clear(loc="src/sfapp/settings/station_add.pion@stillfail")
   adding.picked.set("")
   adding.serial.set(adding.serial.get() + 1)
 }
@@ -153,13 +153,13 @@ fn add_station_body(v : view::View, core : Core, here : Here, manager : Bool, he
   let made = fn() { adding.made.get() is Some(_) }
   // the choice stays at the top
   v.show(fn() { (now.offered)() && !made() }, fn(b) {
-    sf::style_node(b, fn() { sf::panel_words_in_node(b).then(add_kind_room) }, loc="src/sfapp/settings/station_add.mbt:188:5-188:79@stillfail")
+    sf::style_node(b, fn() { sf::panel_words_in_node(b).then(add_kind_room) }, loc="src/sfapp/settings/station_add.pion@stillfail")
     add_choice_node(b, fn() { [tr("web-pages.settings.stations.kindNew"), tr("web-pages.settings.stations.kindExisting")] }, fn() { if adding.existing.get() { 1 } else { 0 } }, fn(i) { adding.existing.set(i == 1) })
-  }, loc="src/sfapp/settings/station_add.mbt:187:3-195:5@stillfail")
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
   // what the new machine will be, its managers' to choose (a member's is one that only runs tasks)
   if manager {
     v.show(fn() { !made() && !(now.joining)() }, fn(b) {
-      sf::style_node(b, fn() { sf::panel_words_in_node(b).then(add_mode_room) }, loc="src/sfapp/settings/station_add.mbt:199:7-199:81@stillfail")
+      sf::style_node(b, fn() { sf::panel_words_in_node(b).then(add_mode_room) }, loc="src/sfapp/settings/station_add.pion@stillfail")
       add_choice_node(b, fn() { [tr("web-pages.rigs.add.kind.full"), tr("web-pages.rigs.add.kind.tasks")] }, fn() { if adding.tasks.get() { 1 } else { 0 } }, fn(i) {
         if (i == 1) != adding.tasks.untracked() {
           adding.error.set("")
@@ -168,7 +168,7 @@ fn add_station_body(v : view::View, core : Core, here : Here, manager : Bool, he
         }
         adding.tasks.set(i == 1)
       })
-    }, loc="src/sfapp/settings/station_add.mbt:198:5-213:7@stillfail")
+    }, loc="src/sfapp/settings/station_add.pion@stillfail")
   }
   v.pick(now.joining, fn(b, joining) {
     if joining {
@@ -177,32 +177,32 @@ fn add_station_body(v : view::View, core : Core, here : Here, manager : Bool, he
       // this machine, where it has none: added here, no command to run (before a command is made)
       if here_addable {
         b.show(fn() { !made() && !adding.tasks.get() }, fn(h) {
-          sf::style_node(h, fn() { sf::panel_words_in_node(h).then(here_room) }, loc="src/sfapp/settings/station_add.mbt:222:11-222:81@stillfail")
+          sf::style_node(h, fn() { sf::panel_words_in_node(h).then(here_room) }, loc="src/sfapp/settings/station_add.pion@stillfail")
           add_this_machine_node(h, core, here, close)
-        }, loc="src/sfapp/settings/station_add.mbt:221:9-224:11@stillfail")
+        }, loc="src/sfapp/settings/station_add.pion@stillfail")
       }
       b.box(fn(n) {
-        sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_kind_room) }, loc="src/sfapp/settings/station_add.mbt:227:9-227:83@stillfail")
-        sf::words_node(n, fn() { if adding.tasks.get() { tr("web-pages.rigs.add.lead") } else { fill("android-settings.station.addNote", [("app", sf::product())]) } }, fn() { add_note_words }, loc="src/sfapp/settings/station_add.mbt:228:9-232:10@stillfail")
+        sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_kind_room) }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        sf::words_node(n, fn() { if adding.tasks.get() { tr("web-pages.rigs.add.lead") } else { fill("android-settings.station.addNote", [("app", sf::product())]) } }, fn() { add_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
         |> ignore
-      }, loc="src/sfapp/settings/station_add.mbt:226:7-234:9@stillfail")
+      }, loc="src/sfapp/settings/station_add.pion@stillfail")
       |> ignore
       b.box(fn(s) {
-        sf::style_node(s, fn() { sf::panel_words_in_node(s).then(full_room) }, loc="src/sfapp/settings/station_add.mbt:237:9-237:79@stillfail")
+        sf::style_node(s, fn() { sf::panel_words_in_node(s).then(full_room) }, loc="src/sfapp/settings/station_add.pion@stillfail")
         add_station_steps_node(s, core, here, close=close)
-      }, loc="src/sfapp/settings/station_add.mbt:236:7-239:9@stillfail")
+      }, loc="src/sfapp/settings/station_add.pion@stillfail")
       |> ignore
     }
-  }, loc="src/sfapp/settings/station_add.mbt:215:3-242:5@stillfail")
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
 }
 
 ///|
 /// A choice of a few in node `b` (segmented_node), along a row of its own: laid out as along a line, its share of it.
 fn add_choice_node(b : view::View, labels : () -> Array[String], chosen : () -> Int, choose : (Int) -> Unit) -> Unit {
   b.box(fn(line) {
-    line.row(.Is(true), loc="src/sfapp/settings/station_add.mbt:249:5-249:23@stillfail") |> ignore
-    line.box(fn(slot) { sf::segmented_node(slot, labels, chosen, choose, loc="src/sfapp/settings/station_add.mbt:250:25-250:73@stillfail") }, loc="src/sfapp/settings/station_add.mbt:250:5-250:76@stillfail") |> ignore
-  }, loc="src/sfapp/settings/station_add.mbt:248:3-251:5@stillfail")
+    line.row(.Is(true), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+    line.box(fn(slot) { sf::segmented_node(slot, labels, chosen, choose, loc="src/sfapp/settings/station_add.pion@stillfail") }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
   |> ignore
 }
 
@@ -233,18 +233,18 @@ fn add_station_foot(v : view::View, core : Core, here : Here, manager : Bool, cl
   let step = fn() { add_step(core, here) }
   // 取消 (joining, 完成 once one is joined), but where the machine has joined
   sf::foot_place_node(v, fn() { (now.joining)() || step() != 1 }, fn(p) {
-    sf::button_node(p, fn() { tr(if (now.joining)() && adding.took.length() > 0 { "common.done" } else { "common.cancel" }) }, fn() { close() }, loc="src/sfapp/settings/station_add.mbt:282:5-286:6@stillfail")
+    sf::button_node(p, fn() { tr(if (now.joining)() && adding.took.length() > 0 { "common.done" } else { "common.cancel" }) }, fn() { close() }, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
-  }, loc="src/sfapp/settings/station_add.mbt:281:3-288:5@stillfail")
-  sf::foot_place_node(v, fn() { !(now.joining)() && step() == 0 }, fn(p) { make_command_node(p, core, here) }, loc="src/sfapp/settings/station_add.mbt:289:3-289:111@stillfail")
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  sf::foot_place_node(v, fn() { !(now.joining)() && step() == 0 }, fn(p) { make_command_node(p, core, here) }, loc="src/sfapp/settings/station_add.pion@stillfail")
   sf::foot_place_node(v, fn() { !(now.joining)() && step() == 1 }, fn(p) {
-    sf::button_node(p, fn() { tr("common.done") }, fn() { close() }, tone=.Primary, loc="src/sfapp/settings/station_add.mbt:291:5-291:83@stillfail") |> ignore
-  }, loc="src/sfapp/settings/station_add.mbt:290:3-292:5@stillfail")
+    sf::button_node(p, fn() { tr("common.done") }, fn() { close() }, tone=.Primary, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
   sf::foot_place_node(v, now.joining, fn(p) {
     let chosen = fn() { join_chosen(core, here, (now.rows)()) }
-    sf::button_node(p, fn() { tr("web-pages.settings.stations.joinAction") }, fn() { join_station(core, here, manager, signals::untracked(chosen).0) }, tone=.Primary, busy=fn() { chosen().1 }, disabled=fn() { chosen().0 is Option::None }, loc="src/sfapp/settings/station_add.mbt:295:5-302:6@stillfail")
+    sf::button_node(p, fn() { tr("web-pages.settings.stations.joinAction") }, fn() { join_station(core, here, manager, signals::untracked(chosen).0) }, tone=.Primary, busy=fn() { chosen().1 }, disabled=fn() { chosen().0 is Option::None }, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
-  }, loc="src/sfapp/settings/station_add.mbt:293:3-304:5@stillfail")
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
 }
 
 ///|
@@ -256,7 +256,7 @@ fn make_command_node(p : view::View, core : Core, here : Here) -> Unit {
     // (the keys and the keyboard let go of, as the field is done with)
     p.focus_let_go()
     make_station_command(core, here, signals::untracked(tasks), signals::untracked(name))
-  }, tone=.Primary, busy=fn() { add_making(core, here, tasks()) }, disabled=fn() { name() == "" }, loc="src/sfapp/settings/station_add.mbt:312:3-323:4@stillfail")
+  }, tone=.Primary, busy=fn() { add_making(core, here, tasks()) }, disabled=fn() { name() == "" }, loc="src/sfapp/settings/station_add.pion@stillfail")
   |> ignore
 }
 
@@ -278,21 +278,21 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here) -> Uni
   let here_addable = local_station_addable_in(here.workspace, [])
   let now = adding_now(core, here)
   v.box(fn(col) {
-    sf::style_node(col, fn() { first_steps_column }, loc="src/sfapp/settings/station_add.mbt:345:5-345:53@stillfail")
+    sf::style_node(col, fn() { first_steps_column }, loc="src/sfapp/settings/station_add.pion@stillfail")
     if here_addable {
-      col.show(fn() { adding.made.get() is Option::None }, fn(h) { add_this_machine_node(h, core, here, fn() { }) }, loc="src/sfapp/settings/station_add.mbt:347:7-347:110@stillfail")
+      col.show(fn() { adding.made.get() is Option::None }, fn(h) { add_this_machine_node(h, core, here, fn() { }) }, loc="src/sfapp/settings/station_add.pion@stillfail")
     }
     add_station_steps_node(col, core, here, label=tr("android-settings.station.firstName"), placeholder=tr("android-settings.station.firstPlaceholder"))
     col.show(fn() { add_step(core, here) == 0 }, fn(r) {
-      sf::style_node(r, fn() { first_make_line }, loc="src/sfapp/settings/station_add.mbt:357:7-357:50@stillfail")
+      sf::style_node(r, fn() { first_make_line }, loc="src/sfapp/settings/station_add.pion@stillfail")
       make_command_node(r, core, here)
-    }, loc="src/sfapp/settings/station_add.mbt:356:5-359:7@stillfail")
+    }, loc="src/sfapp/settings/station_add.pion@stillfail")
     col.show(now.offered, fn(l) {
       sf::tap_text_node(l, fn() { tr("web-pages.settings.stations.firstExisting") }, fn() {
         open_add_station(core, here, [], existing=true)
-      }, size=14.0, loc="src/sfapp/settings/station_add.mbt:361:7-363:20@stillfail")
-    }, loc="src/sfapp/settings/station_add.mbt:360:5-364:7@stillfail")
-  }, loc="src/sfapp/settings/station_add.mbt:344:3-365:5@stillfail")
+      }, size=14.0, loc="src/sfapp/settings/station_add.pion@stillfail")
+    }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
   |> ignore
 }
 
@@ -348,10 +348,10 @@ fn join_existing_node(v : view::View, core : Core, here : Here, manager : Bool, 
   let join_as_tasks = fn() { !manager || adding.tasks.get() || !chosen_can_full() }
   sf::sheet_column_node(v, fn(col) {
     col.box(fn(l) {
-      sf::style_node(l, fn() { add_kind_room }, loc="src/sfapp/settings/station_add.mbt:428:7-428:48@stillfail")
-      sf::words_node(l, fn() { tr(if !manager { "web-pages.settings.stations.existingLeadTasks" } else { "web-pages.settings.stations.existingLead" }) }, fn() { add_note_words }, loc="src/sfapp/settings/station_add.mbt:429:7-433:8@stillfail")
+      sf::style_node(l, fn() { add_kind_room }, loc="src/sfapp/settings/station_add.pion@stillfail")
+      sf::words_node(l, fn() { tr(if !manager { "web-pages.settings.stations.existingLeadTasks" } else { "web-pages.settings.stations.existingLead" }) }, fn() { add_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
       |> ignore
-    }, loc="src/sfapp/settings/station_add.mbt:427:5-435:7@stillfail")
+    }, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
     sf::group_node(col, fn(g) {
       g.each(rows, fn(s) { text(Some(s), "station") }, fn(r, s) {
@@ -372,30 +372,30 @@ fn join_existing_node(v : view::View, core : Core, here : Here, manager : Bool, 
             }
           }, note=fn() { if took() { tr("web-pages.settings.stations.joinedRow") } else { text(st(), "line") } }, lead=fn(m) {
             if marked {
-              m.alpha(.By(fn() { if row_disabled() { 0.45 } else { 1.0 } }), loc="src/sfapp/settings/station_add.mbt:462:17-462:78@stillfail") |> ignore
+              m.alpha(.By(fn() { if row_disabled() { 0.45 } else { 1.0 } }), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
               station_mark_node_of(m, st, 15.0)
             } else {
               let icon = if is_rig { "boxes" } else { "server" }
-              sf::icon_node(m, icon, 15.0, .By(fn() { if row_disabled() { sf::theme().p.subtle } else { sf::theme().p.muted } }), loc="src/sfapp/settings/station_add.mbt:466:17-466:131@stillfail") |> ignore
+              sf::icon_node(m, icon, 15.0, .By(fn() { if row_disabled() { sf::theme().p.subtle } else { sf::theme().p.muted } }), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
             }
           }, trail?=if flag(Some(s.untracked()), "needsLock") {
             Some(fn(e) {
               e.show(fn() { !took() && flag(st(), "needsLock") }, at_once=true, fn(k) {
-                k.row(.Is(true), loc="src/sfapp/settings/station_add.mbt:472:19-472:34@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/settings/station_add.mbt:472:19-472:61@stillfail") |> ignore
-                sf::icon_node(k, "shield-check", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfapp/settings/station_add.mbt:473:19-473:92@stillfail") |> ignore
-              }, loc="src/sfapp/settings/station_add.mbt:471:17-474:19@stillfail")
+                k.row(.Is(true), loc="src/sfapp/settings/station_add.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+                sf::icon_node(k, "shield-check", 14.0, .By(fn() { sf::theme().p.subtle }), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+              }, loc="src/sfapp/settings/station_add.pion@stillfail")
             })
           } else {
             Option::None
-          }, disabled=row_disabled, loc="src/sfapp/settings/station_add.mbt:447:11-480:12@stillfail")
-        }, loc="src/sfapp/settings/station_add.mbt:440:9-481:11@stillfail")
+          }, disabled=row_disabled, loc="src/sfapp/settings/station_add.pion@stillfail")
+        }, loc="src/sfapp/settings/station_add.pion@stillfail")
         |> ignore
-      }, loc="src/sfapp/settings/station_add.mbt:438:7-483:9@stillfail")
-    }, loc="src/sfapp/settings/station_add.mbt:437:5-484:7@stillfail")
+      }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    }, loc="src/sfapp/settings/station_add.pion@stillfail")
     if manager {
       col.show(chosen_can_full, fn(b) {
-        sf::style_node(b, fn() { join_mode_room }, loc="src/sfapp/settings/station_add.mbt:487:9-487:51@stillfail")
-        sf::words_node(b, fn() { tr("web-pages.settings.stations.joinMode") }, fn() { join_mode_label_words }, loc="src/sfapp/settings/station_add.mbt:488:9-488:111@stillfail") |> ignore
+        sf::style_node(b, fn() { join_mode_room }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        sf::words_node(b, fn() { tr("web-pages.settings.stations.joinMode") }, fn() { join_mode_label_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
         add_choice_node(b, fn() { [tr("web-pages.rigs.add.kind.full"), tr("web-pages.rigs.add.kind.tasks")] }, fn() { if adding.tasks.get() { 1 } else { 0 } }, fn(i) {
           if (i == 1) != adding.tasks.untracked() {
             adding.error.set("")
@@ -404,19 +404,19 @@ fn join_existing_node(v : view::View, core : Core, here : Here, manager : Bool, 
           }
           adding.tasks.set(i == 1)
         })
-      }, loc="src/sfapp/settings/station_add.mbt:486:7-502:9@stillfail")
+      }, loc="src/sfapp/settings/station_add.pion@stillfail")
     }
     col.box(fn(f) {
-      sf::style_node(f, fn() { join_foot_room }, loc="src/sfapp/settings/station_add.mbt:505:7-505:49@stillfail")
-      sf::words_node(f, fn() { tr(if join_as_tasks() { "web-pages.settings.stations.joinTasksOnlyNote" } else { "web-pages.settings.stations.softIsolation" }) }, fn() { join_soft_words }, loc="src/sfapp/settings/station_add.mbt:506:7-510:8@stillfail")
+      sf::style_node(f, fn() { join_foot_room }, loc="src/sfapp/settings/station_add.pion@stillfail")
+      sf::words_node(f, fn() { tr(if join_as_tasks() { "web-pages.settings.stations.joinTasksOnlyNote" } else { "web-pages.settings.stations.softIsolation" }) }, fn() { join_soft_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
       |> ignore
       f.show(fn() { adding.error.get() != "" }, fn(e) {
-        sf::words_node(e, fn() { adding.error.get() }, fn() { add_error_words }, loc="src/sfapp/settings/station_add.mbt:513:9-513:81@stillfail") |> ignore
-      }, loc="src/sfapp/settings/station_add.mbt:512:7-514:9@stillfail")
+        sf::words_node(e, fn() { adding.error.get() }, fn() { add_error_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+      }, loc="src/sfapp/settings/station_add.pion@stillfail")
       own_step_node(f, core, close)
-    }, loc="src/sfapp/settings/station_add.mbt:504:5-516:7@stillfail")
+    }, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
-  }, loc="src/sfapp/settings/station_add.mbt:426:3-518:5@stillfail")
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
 }
 
 ///|
@@ -447,7 +447,7 @@ fn join_existing_node(v : view::View, core : Core, here : Here, manager : Bool, 
 ///|
 /// A station's mark in node `m` (station_mark's), `size` across, in the words' ink, as `s` says it now.
 fn station_mark_node_of(m : view::View, s : () -> Option[codec::Json], size : Double) -> Unit {
-  sf::station_mark_node(m, fn() { text(s(), "emoji") }, fn() { text(s(), "icon") }, size, fn() { sf::theme().p.text }, fn() { 1 }, loc="src/sfapp/settings/station_add.mbt:549:3-549:131@stillfail")
+  sf::station_mark_node(m, fn() { text(s(), "emoji") }, fn() { text(s(), "icon") }, size, fn() { sf::theme().p.text }, fn() { 1 }, loc="src/sfapp/settings/station_add.pion@stillfail")
 }
 
 ///|
@@ -475,7 +475,7 @@ fn join_station(core : Core, here : Here, manager : Bool, chosen : Option[codec:
           }
           other => other
         }
-        adding.took.push(kept, loc="src/sfapp/settings/station_add.mbt:577:9-577:31@stillfail")
+        adding.took.push(kept, loc="src/sfapp/settings/station_add.pion@stillfail")
       }
       Err(e) => {
         adding.error.set(error_text(e))
@@ -559,20 +559,20 @@ fn add_station_steps_node(v : view::View, core : Core, here : Here, label? : Str
 
   let field = station_name_field()
   v.pick(fn() { add_step(core, here) }, fn(b, step) {
-    sf::style_node(b, fn() { steps_column }, loc="src/sfapp/settings/station_add.mbt:664:7-664:47@stillfail")
+    sf::style_node(b, fn() { steps_column }, loc="src/sfapp/settings/station_add.pion@stillfail")
     match step {
       0 => {
-        sf::words_node(b, fn() { label }, fn() { step_label_words }, loc="src/sfapp/settings/station_add.mbt:667:11-667:71@stillfail") |> ignore
+        sf::words_node(b, fn() { label }, fn() { step_label_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
         sf::input_node(b, field, placeholder=placeholder) |> ignore
         b.show(fn() { adding.error.get() != "" }, fn(e) {
-          sf::words_node(e, fn() { adding.error.get() }, fn() { add_error_words }, loc="src/sfapp/settings/station_add.mbt:670:13-670:85@stillfail") |> ignore
-        }, loc="src/sfapp/settings/station_add.mbt:669:11-671:13@stillfail")
+          sf::words_node(e, fn() { adding.error.get() }, fn() { add_error_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+        }, loc="src/sfapp/settings/station_add.pion@stillfail")
         own_step_node(b, core, close)
       }
       1 => joined_line_node(b, fn() { text(station_joined(core, here), "name") })
       _ => {
-        sf::words_node(b, fn() { tr("android-settings.station.run") }, fn() { step_run_words }, loc="src/sfapp/settings/station_add.mbt:676:11-676:98@stillfail") |> ignore
-        sf::words_node(b, fn() { tr("android-settings.station.runUnix") }, fn() { step_label_words }, loc="src/sfapp/settings/station_add.mbt:677:11-677:104@stillfail") |> ignore
+        sf::words_node(b, fn() { tr("android-settings.station.run") }, fn() { step_run_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+        sf::words_node(b, fn() { tr("android-settings.station.runUnix") }, fn() { step_label_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
         command_node(b, fn() {
           match adding.made.get() {
             Some((install, _, _)) => install
@@ -586,11 +586,11 @@ fn add_station_steps_node(v : view::View, core : Core, here : Here, label? : Str
           }
         }
         b.show(fn() { windows() != "" }, fn(w) {
-          sf::style_node(w, fn() { steps_column }, loc="src/sfapp/settings/station_add.mbt:691:13-691:53@stillfail")
-          sf::words_node(w, fn() { tr("android-settings.station.runWindows") }, fn() { step_label_words }, loc="src/sfapp/settings/station_add.mbt:692:13-692:109@stillfail") |> ignore
+          sf::style_node(w, fn() { steps_column }, loc="src/sfapp/settings/station_add.pion@stillfail")
+          sf::words_node(w, fn() { tr("android-settings.station.runWindows") }, fn() { step_label_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
           command_node(w, windows)
-          sf::words_node(w, fn() { tr("android-settings.station.runWindowsNote") }, fn() { step_note_words }, loc="src/sfapp/settings/station_add.mbt:694:13-694:112@stillfail") |> ignore
-        }, loc="src/sfapp/settings/station_add.mbt:690:11-695:13@stillfail")
+          sf::words_node(w, fn() { tr("android-settings.station.runWindowsNote") }, fn() { step_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+        }, loc="src/sfapp/settings/station_add.pion@stillfail")
         let docker = fn() {
           match adding.made.get() {
             Some((_, _, d)) => d
@@ -598,16 +598,16 @@ fn add_station_steps_node(v : view::View, core : Core, here : Here, label? : Str
           }
         }
         b.show(fn() { docker() != "" }, fn(d) {
-          sf::style_node(d, fn() { steps_column }, loc="src/sfapp/settings/station_add.mbt:703:13-703:53@stillfail")
-          sf::words_node(d, fn() { tr("android-settings.station.runDocker") }, fn() { step_label_words }, loc="src/sfapp/settings/station_add.mbt:704:13-704:108@stillfail") |> ignore
+          sf::style_node(d, fn() { steps_column }, loc="src/sfapp/settings/station_add.pion@stillfail")
+          sf::words_node(d, fn() { tr("android-settings.station.runDocker") }, fn() { step_label_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
           command_node(d, docker)
-        }, loc="src/sfapp/settings/station_add.mbt:702:11-706:13@stillfail")
-        sf::words_node(b, fn() { fill("android-settings.station.runNote", [("app", sf::product())]) }, fn() { step_note_words }, loc="src/sfapp/settings/station_add.mbt:707:11-707:131@stillfail")
+        }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        sf::words_node(b, fn() { fill("android-settings.station.runNote", [("app", sf::product())]) }, fn() { step_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
         |> ignore
-        sf::wait_line_node(b, fn() { tr("android-settings.station.waiting") }, loc="src/sfapp/settings/station_add.mbt:709:11-709:81@stillfail") |> ignore
+        sf::wait_line_node(b, fn() { tr("android-settings.station.waiting") }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
       }
     }
-  }, loc="src/sfapp/settings/station_add.mbt:663:3-712:7@stillfail")
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
 }
 
 ///|
@@ -615,13 +615,13 @@ fn add_station_steps_node(v : view::View, core : Core, here : Here, label? : Str
 /// refused it (`adding.own_step`): 去安全设置, where the step that joins it is, the panel closed first (FB-99).
 fn own_step_node(b : view::View, core : Core, close : () -> Unit) -> Unit {
   b.show(fn() { adding.error.get() != "" && adding.own_step.get() }, fn(o) {
-    sf::style_node(o, fn() { own_step_line }, loc="src/sfapp/settings/station_add.mbt:720:5-720:46@stillfail")
+    sf::style_node(o, fn() { own_step_line }, loc="src/sfapp/settings/station_add.pion@stillfail")
     sf::button_node(o, fn() { tr("web-pages.vault.toSecurity") }, fn() {
       close()
       (core.push)(.Security)
-    }, loc="src/sfapp/settings/station_add.mbt:721:5-724:7@stillfail")
+    }, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
-  }, loc="src/sfapp/settings/station_add.mbt:719:3-726:5@stillfail")
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
 }
 
 ///|
@@ -633,7 +633,7 @@ fn own_step_node(b : view::View, core : Core, close : () -> Unit) -> Unit {
 /// A command to run on the machine in `parent`, `words` as they are now: the library's block of a command to copy
 /// (`@sf.code_block_node`'s `command`), as every command of the app is.
 fn command_node(parent : view::View, words : () -> String) -> Unit {
-  parent.box(fn(b) { sf::code_block_node(b, words, fn() { "" }, fn() { Option::None }, command=true, loc="src/sfapp/settings/station_add.mbt:738:22-738:93@stillfail") }, loc="src/sfapp/settings/station_add.mbt:738:3-738:96@stillfail") |> ignore
+  parent.box(fn(b) { sf::code_block_node(b, words, fn() { "" }, fn() { Option::None }, command=true, loc="src/sfapp/settings/station_add.pion@stillfail") }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
 }
 
 ///|
@@ -661,21 +661,21 @@ fn command_node(parent : view::View, words : () -> String) -> Unit {
 /// and 「name」已加入 in green beside it, 8 apart.
 fn joined_line_node(v : view::View, name : () -> String) -> Unit {
   v.box(fn(r) {
-    sf::style_node(r, fn() { joined_line }, loc="src/sfapp/settings/station_add.mbt:766:5-766:44@stillfail")
-    r.ground(.By(fn() { sf::alpha(sf::theme().p.green, 0.12) }), loc="src/sfapp/settings/station_add.mbt:767:5-767:64@stillfail").radius(.Is(12.0), loc="src/sfapp/settings/station_add.mbt:767:5-767:81@stillfail") |> ignore
+    sf::style_node(r, fn() { joined_line }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    r.ground(.By(fn() { sf::alpha(sf::theme().p.green, 0.12) }), loc="src/sfapp/settings/station_add.pion@stillfail").radius(.Is(12.0), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
     // (on its words' first line, however many they come to: @sf.first_line_node)
-    sf::first_line_node(r, .Ui, fn(l) { sf::icon_node(l, "check", 16.0, .By(fn() { sf::theme().p.green }), loc="src/sfapp/settings/station_add.mbt:769:40-769:105@stillfail") |> ignore }, leading=.L6, loc="src/sfapp/settings/station_add.mbt:769:5-769:130@stillfail")
+    sf::first_line_node(r, .Ui, fn(l) { sf::icon_node(l, "check", 16.0, .By(fn() { sf::theme().p.green }), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore }, leading=.L6, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
     r.box(fn(w) {
-      w.grow(.Is(1.0), loc="src/sfapp/settings/station_add.mbt:772:7-772:22@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/settings/station_add.mbt:772:7-772:43@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/station_add.mbt:772:7-772:68@stillfail") |> ignore
+      w.grow(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/settings/station_add.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
       w
-      .words(.By(fn() { fill("android-settings.station.joined", [("name", name())]) }), loc="src/sfapp/settings/station_add.mbt:773:7-774:87@stillfail")
-      .words_look(.By(fn() { ui::style_words(joined_words) }), loc="src/sfapp/settings/station_add.mbt:773:7-775:62@stillfail")
-      .ink(.By(fn() { sf::theme().p.green }), loc="src/sfapp/settings/station_add.mbt:773:7-776:45@stillfail")
+      .words(.By(fn() { fill("android-settings.station.joined", [("name", name())]) }), loc="src/sfapp/settings/station_add.pion@stillfail")
+      .words_look(.By(fn() { ui::style_words(joined_words) }), loc="src/sfapp/settings/station_add.pion@stillfail")
+      .ink(.By(fn() { sf::theme().p.green }), loc="src/sfapp/settings/station_add.pion@stillfail")
       |> ignore
-    }, loc="src/sfapp/settings/station_add.mbt:771:5-778:7@stillfail")
+    }, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
-  }, loc="src/sfapp/settings/station_add.mbt:765:3-780:5@stillfail")
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
   |> ignore
 }
 
@@ -701,20 +701,20 @@ fn add_this_machine_node(v : view::View, core : Core, here : Here, close : () ->
     }
   }
   v.box(fn(b) {
-    sf::style_node(b, fn() { here_column }, loc="src/sfapp/settings/station_add.mbt:806:5-806:44@stillfail")
-    sf::words_node(b, fn() { add_here_note(pc) }, fn() { here_words }, loc="src/sfapp/settings/station_add.mbt:807:5-807:71@stillfail") |> ignore
+    sf::style_node(b, fn() { here_column }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    sf::words_node(b, fn() { add_here_note(pc) }, fn() { here_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
     b.show(fn() { state().2 != "" }, fn(w) {
-      sf::words_node(w, fn() { state().2 }, fn() { join_soft_words }, loc="src/sfapp/settings/station_add.mbt:809:7-809:70@stillfail") |> ignore
-    }, loc="src/sfapp/settings/station_add.mbt:808:5-810:7@stillfail")
+      sf::words_node(w, fn() { state().2 }, fn() { join_soft_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+    }, loc="src/sfapp/settings/station_add.pion@stillfail")
     sf::button_node(b, fn() { tr(if pc { "web-pages.settings.thisPc.add" } else { "web-pages.settings.thisMac.add" }) }, fn() {
       let join_addr = signals::untracked(fn() { state().0 })
       press_add_here(core, here, join_addr, true, close)
-    }, busy=joining, disabled=fn() { state().1 || joining() }, loc="src/sfapp/settings/station_add.mbt:811:5-820:6@stillfail")
+    }, busy=joining, disabled=fn() { state().1 || joining() }, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
     b.show(fn() { adding.here_error.get() != "" }, fn(e) {
-      sf::words_node(e, fn() { adding.here_error.get() }, fn() { add_error_words }, loc="src/sfapp/settings/station_add.mbt:823:7-823:84@stillfail") |> ignore
-    }, loc="src/sfapp/settings/station_add.mbt:822:5-824:7@stillfail")
-  }, loc="src/sfapp/settings/station_add.mbt:805:3-825:5@stillfail")
+      sf::words_node(e, fn() { adding.here_error.get() }, fn() { add_error_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+    }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
   |> ignore
 }
 

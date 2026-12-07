@@ -43,7 +43,7 @@ pub fn pref_from(prefs : Option[codec::Json], name : String) -> String {
     Option::Some(v) => {
       // the core has it now: what it keeps from here on (another device may change it)
       if v == kept {
-        chosen.remove(name, loc="src/sfapp/settings/home.mbt:38:9-38:28@stillfail")
+        chosen.remove(name, loc="src/sfapp/settings/home.pion@stillfail")
       }
       v
     }
@@ -85,7 +85,7 @@ fn set_prefs_with(call : (String, codec::Json, (Result[codec::Json, codec::Json]
       Err(e) => {
         for ns in req_seqs {
           if collections::ordered_map_get_mapkey(chosen_seq, ns.0) == Some(ns.1) {
-            chosen.remove(ns.0, loc="src/sfapp/settings/home.mbt:92:15-92:34@stillfail")
+            chosen.remove(ns.0, loc="src/sfapp/settings/home.pion@stillfail")
           }
         }
         say(fill("android-misc.act.failed", [("what", tr("android-settings.appearance.title")), ("error", error_text(e))]))
@@ -102,7 +102,7 @@ pub fn appearance(prefs : Option[codec::Json]) -> String {
   let v = match chosen.get("appearance") {
     Option::Some(v) => {
       if v == kept {
-        chosen.remove("appearance", loc="src/sfapp/settings/home.mbt:110:9-110:36@stillfail")
+        chosen.remove("appearance", loc="src/sfapp/settings/home.pion@stillfail")
       }
       v
     }

@@ -24,42 +24,42 @@ pub fn send_button_node(parent : view::View, label : () -> String, ready : () ->
     let side = signals::untracked(fn() { theme().round.side })
     // (able: whether it can go; lit: the hand on it while it can; each eased as a control answers, from its change)
     let able = motion::NodeWay::new(if signals::untracked(ready) { 1.0 } else { 0.0 })
-    v.reacts(ready, fn(on) { able.go_ms(v, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/send_button_node.mbt:42:32-42:81@ui") })
+    v.reacts(ready, fn(on) { able.go_ms(v, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/send_button_node.pion@ui") })
     let lit = motion::NodeWay::new(0.0)
     v.reacts(fn() { ready() && (b.focus_shown() || b.hovered() || b.pressed()) }, fn(on) {
-      lit.go_ms(v, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/send_button_node.mbt:45:9-45:57@ui")
+      lit.go_ms(v, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/send_button_node.pion@ui")
     })
     v
-    .focus_ring_theme(loc="src/controls/send_button_node.mbt:47:7-48:26@ui")
-    .width(.Is(Some(side)), loc="src/controls/send_button_node.mbt:47:7-49:29@ui")
-    .height(.Is(Some(side)), loc="src/controls/send_button_node.mbt:47:7-50:30@ui")
-    .min_width(.Is(Some(side)), loc="src/controls/send_button_node.mbt:47:7-51:33@ui")
-    .radius(.Is(side / 2.0), loc="src/controls/send_button_node.mbt:47:7-52:30@ui")
-    .row(.Is(true), loc="src/controls/send_button_node.mbt:47:7-53:21@ui")
-    .lines_up(.Is(Some(.Middle)), loc="src/controls/send_button_node.mbt:47:7-54:34@ui")
-    .lies_along(.Is(.Middle), loc="src/controls/send_button_node.mbt:47:7-55:30@ui")
-    .ground(.By(fn() { send_ground(able.shown(v), lit.shown(v)) }), loc="src/controls/send_button_node.mbt:47:7-56:69@ui")
+    .focus_ring_theme(loc="src/controls/send_button_node.pion@ui")
+    .width(.Is(Some(side)), loc="src/controls/send_button_node.pion@ui")
+    .height(.Is(Some(side)), loc="src/controls/send_button_node.pion@ui")
+    .min_width(.Is(Some(side)), loc="src/controls/send_button_node.pion@ui")
+    .radius(.Is(side / 2.0), loc="src/controls/send_button_node.pion@ui")
+    .row(.Is(true), loc="src/controls/send_button_node.pion@ui")
+    .lines_up(.Is(Some(.Middle)), loc="src/controls/send_button_node.pion@ui")
+    .lies_along(.Is(.Middle), loc="src/controls/send_button_node.pion@ui")
+    .ground(.By(fn() { send_ground(able.shown(v), lit.shown(v)) }), loc="src/controls/send_button_node.pion@ui")
     |> ignore
     // (pressed while what is written cannot go (no new chat being made for it), shaken where it is drawn:
     // refused_shake; when ready, pressed sink & spring release matches button_node / icon_button_node)
-    motion::press_feel(v, live=ready, hovers=false, loc="src/controls/send_button_node.mbt:60:7-60:54@ui") |> ignore
-    refused_shake(v, fn() { !ready() && !starting() }, loc="src/controls/send_button_node.mbt:61:7-61:57@ui")
+    motion::press_feel(v, live=ready, hovers=false, loc="src/controls/send_button_node.pion@ui") |> ignore
+    refused_shake(v, fn() { !ready() && !starting() }, loc="src/controls/send_button_node.pion@ui")
     v.pick(starting, fn(i, turning) {
       if turning {
-        spinner_node(i, size=theme().round.glyph, loc="src/controls/send_button_node.mbt:64:11-64:52@ui") |> ignore
+        spinner_node(i, size=theme().round.glyph, loc="src/controls/send_button_node.pion@ui") |> ignore
       } else {
         icon_node(i, "arrow-up", theme().round.glyph, .By(fn() {
           let p = theme().p
           mix(p.canvas, able.shown(v), p.raised)
-        }), name_now=icon_now, loc="src/controls/send_button_node.mbt:66:11-69:33@ui")
+        }), name_now=icon_now, loc="src/controls/send_button_node.pion@ui")
         |> ignore
       }
-    }, loc="src/controls/send_button_node.mbt:62:7-72:9@ui")
+    }, loc="src/controls/send_button_node.pion@ui")
     tip.v = match tips {
       Some(t) => Some(tip_node(t, v, label, side=view::Side::Top))
       Option::None => Option::None
     }
-  }, loc="src/controls/send_button_node.mbt:24:3-78:4@ui")
+  }, loc="src/controls/send_button_node.pion@ui")
 }
 
 ///|

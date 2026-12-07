@@ -32,10 +32,10 @@ pub fn breathe_node(v : view::View, waits? : () -> Bool, low? : Double, failed? 
     due.v = fn() { }
     if w {
       whole.set(false)
-      share.go_ms(v, 1.0, dur_ms, ease=.Out, loc="src/controls/breathe_node.mbt:33:7-33:44@ui")
+      share.go_ms(v, 1.0, dur_ms, ease=.Out, loc="src/controls/breathe_node.pion@ui")
     } else {
-      share.go_ms(v, 0.0, dur_ms, ease=.Out, loc="src/controls/breathe_node.mbt:35:7-35:44@ui")
-      due.v = v.at_moment(share.end(), fn() { whole.set(true) }, loc="src/controls/breathe_node.mbt:36:17-36:67@ui")
+      share.go_ms(v, 0.0, dur_ms, ease=.Out, loc="src/controls/breathe_node.pion@ui")
+      due.v = v.at_moment(share.end(), fn() { whole.set(true) }, loc="src/controls/breathe_node.pion@ui")
     }
   })
   let breath = motion::breathe_alpha(v, period_ms=breath_ms, low=low, resident=false)

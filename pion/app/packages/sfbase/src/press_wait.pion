@@ -75,7 +75,7 @@ pub fn press_wait(ready : () -> Bool, go : () -> Unit, let_go? : () -> Unit, mos
   // (pressed as a menu's item: the menu held open as it was while it waits)
   w.held = if holds { sf::choice_held() } else { Option::None }
   if (most, ui::view_tree()) is (Some(ms), Some(tree)) {
-    let gate = view::HoldGate::new(acknowledged=w.held is Some(_), loc="src/sfbase/press_wait.mbt:77:16-77:67@stillfail")
+    let gate = view::HoldGate::new(acknowledged=w.held is Some(_), loc="src/sfbase/press_wait.pion@stillfail")
     let answered = signals::ref_new(false)
     w.stop = Some(fn() { gate.stop(give_up=false) })
     gate.open_when(tree.root(), most=ms, fn() {
@@ -102,7 +102,7 @@ pub fn press_wait(ready : () -> Bool, go : () -> Unit, let_go? : () -> Unit, mos
           }
         }
       }
-    }, loc="src/sfbase/press_wait.mbt:80:5-111:6@stillfail")
+    }, loc="src/sfbase/press_wait.pion@stillfail")
     return w
   }
   let owner = signals::set_owner(Option::None)
@@ -115,7 +115,7 @@ pub fn press_wait(ready : () -> Bool, go : () -> Unit, let_go? : () -> Unit, mos
       } else if ready() {
         signals::untracked(fn() { w.answered() })
       }
-    }, loc="src/sfbase/press_wait.mbt:116:5-124:7@stillfail")
+    }, loc="src/sfbase/press_wait.pion@stillfail")
   })
   signals::set_owner(owner) |> ignore
   if w.waiting {
@@ -225,7 +225,7 @@ pub fn watch_while_open(pred : () -> Bool, on_fire : () -> Unit) -> () -> Unit {
         active.v = false
         signals::untracked(on_fire)
       }
-    }, loc="src/sfbase/press_wait.mbt:228:5-234:7@stillfail")
+    }, loc="src/sfbase/press_wait.pion@stillfail")
   })
   signals::set_owner(owner) |> ignore
   if !active.v {

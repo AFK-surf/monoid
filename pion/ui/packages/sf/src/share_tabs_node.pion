@@ -17,8 +17,8 @@ fn share_tab_words_node(item : view::View, words : () -> String, it : headless::
   let on = fn() { it.chosen() }
   let lit = fn() { on() || it.hovered() || it.focus_shown() }
   let lit_w = motion::NodeWay::new(if signals::untracked(lit) { 1.0 } else { 0.0 })
-  item.reacts(lit, at_start=false, fn(v) { lit_w.go_ms(item, if v { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/share_tabs_node.mbt:21:5-24:45@ui") })
-  motion::press_feel(item, hovers=false, loc="src/controls/share_tabs_node.mbt:11:3-26:5@ui") |> ignore
+  item.reacts(lit, at_start=false, fn(v) { lit_w.go_ms(item, if v { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/share_tabs_node.pion@ui") })
+  motion::press_feel(item, hovers=false, loc="src/controls/share_tabs_node.pion@ui") |> ignore
   item.box(made_for=loc, fn(n) {
     let look = fn() {
       if on() {
@@ -28,8 +28,8 @@ fn share_tab_words_node(item : view::View, words : () -> String, it : headless::
       }
     }
     n
-    .words(.By(words), loc="src/controls/share_tabs_node.mbt:21:5-22:22@ui")
-    .words_look(.By(fn() { ui::style_words(look()) }), loc="src/controls/share_tabs_node.mbt:21:5-23:54@ui")
+    .words(.By(words), loc="src/controls/share_tabs_node.pion@ui")
+    .words_look(.By(fn() { ui::style_words(look()) }), loc="src/controls/share_tabs_node.pion@ui")
     .ink(.By(fn() {
       let p = lit_w.shown(item)
       if p <= 0.0 {
@@ -39,9 +39,9 @@ fn share_tab_words_node(item : view::View, words : () -> String, it : headless::
       } else {
         mix_seen(share_ink, p, share_dim)
       }
-    }), loc="src/controls/share_tabs_node.mbt:21:5-24:45@ui")
+    }), loc="src/controls/share_tabs_node.pion@ui")
     |> ignore
-  }, loc="src/controls/share_tabs_node.mbt:11:3-26:5@ui")
+  }, loc="src/controls/share_tabs_node.pion@ui")
   |> ignore
 }
 
@@ -51,16 +51,16 @@ fn share_tab_words_node(item : view::View, words : () -> String, it : headless::
 
 pub fn share_tabs_node[K : Eq](parent : view::View, label : () -> String, keys : Array[K], name : (K) -> String, chosen : () -> K, choose : (K) -> Unit, loc~ : String = "") -> view::View {
   headless::radio_group(made_for=loc, parent, label, chosen, choose, kind=headless::GroupKind::Tab, fn(row, rg) {
-    style_node(row, fn() { share_tabs_row }, loc="src/controls/share_tabs_node.mbt:44:5-44:45@ui")
+    style_node(row, fn() { share_tabs_row }, loc="src/controls/share_tabs_node.pion@ui")
     for key in keys {
       let words = fn() { name(key) }
       rg.item(row, fn() { key }, words, fn(item, it) {
-        style_node(item, fn() { share_tabs_item }, loc="src/controls/share_tabs_node.mbt:48:9-48:51@ui")
-        share_tab_words_node(item, words, it, loc="src/controls/share_tabs_node.mbt:49:9-49:46@ui")
-      }, loc="src/controls/share_tabs_node.mbt:47:7-50:9@ui")
+        style_node(item, fn() { share_tabs_item }, loc="src/controls/share_tabs_node.pion@ui")
+        share_tab_words_node(item, words, it, loc="src/controls/share_tabs_node.pion@ui")
+      }, loc="src/controls/share_tabs_node.pion@ui")
       |> ignore
     }
-  }, loc="src/controls/share_tabs_node.mbt:43:3-53:5@ui")
+  }, loc="src/controls/share_tabs_node.pion@ui")
 }
 
 ///|
@@ -69,30 +69,30 @@ pub fn share_tabs_node[K : Eq](parent : view::View, label : () -> String, keys :
 
 pub fn share_tabs_each_node(parent : view::View, label : () -> String, items : () -> Array[(String, String)], chosen : () -> String, choose : (String) -> Unit, loc~ : String = "") -> view::View {
   parent.box(made_for=loc, fn(host) {
-    style_node(host, fn() { share_tabs_scroll_host }, loc="src/controls/share_tabs_node.mbt:69:5-69:54@ui")
+    style_node(host, fn() { share_tabs_scroll_host }, loc="src/controls/share_tabs_node.pion@ui")
     host.box(fn(sc) {
-      sc.shrink(.Is(1.0), loc="src/controls/share_tabs_node.mbt:71:7-71:25@ui").min_width(.Is(Some(0.0)), loc="src/controls/share_tabs_node.mbt:71:7-71:50@ui") |> ignore
+      sc.shrink(.Is(1.0), loc="src/controls/share_tabs_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/share_tabs_node.pion@ui") |> ignore
       sc.scrolls(view::Scroll::across(), slop=ui::touch_slop(), fn(inner) {
         headless::radio_group(inner, label, chosen, choose, kind=headless::GroupKind::Tab, fn(row, rg) {
-          style_node(row, fn() { share_tabs_scroll_row }, loc="src/controls/share_tabs_node.mbt:74:11-74:58@ui")
+          style_node(row, fn() { share_tabs_scroll_row }, loc="src/controls/share_tabs_node.pion@ui")
           row.each(at_once=true, items, fn(e) { e.0 }, fn(slot, entry) {
-            slot.shrink(.Is(0.0), loc="src/controls/share_tabs_node.mbt:76:13-76:33@ui") |> ignore
+            slot.shrink(.Is(0.0), loc="src/controls/share_tabs_node.pion@ui") |> ignore
             let words = fn() { entry.get().1 }
             rg.item(slot, fn() { entry.get().0 }, words, fn(item, it) {
               // Inside a horizontal `scrolls` container (`bounds_input=true`), each tab needs at least `theme().items.least`
               // height (44pt on touch, 36pt on mouse) so its press target is never clipped vertically.
-              style_node(item, fn() { share_tabs_scroll_item.then(row_least_h()) }, loc="src/controls/share_tabs_node.mbt:81:15-81:84@ui")
-              share_tab_words_node(item, words, it, loc="src/controls/share_tabs_node.mbt:82:15-82:52@ui")
-            }, loc="src/controls/share_tabs_node.mbt:78:13-83:15@ui")
+              style_node(item, fn() { share_tabs_scroll_item.then(row_least_h()) }, loc="src/controls/share_tabs_node.pion@ui")
+              share_tab_words_node(item, words, it, loc="src/controls/share_tabs_node.pion@ui")
+            }, loc="src/controls/share_tabs_node.pion@ui")
             |> ignore
-          }, loc="src/controls/share_tabs_node.mbt:75:11-85:13@ui")
-        }, loc="src/controls/share_tabs_node.mbt:73:9-86:11@ui")
+          }, loc="src/controls/share_tabs_node.pion@ui")
+        }, loc="src/controls/share_tabs_node.pion@ui")
         |> ignore
       })
       |> ignore
-    }, loc="src/controls/share_tabs_node.mbt:70:5-90:7@ui")
+    }, loc="src/controls/share_tabs_node.pion@ui")
     |> ignore
-  }, loc="src/controls/share_tabs_node.mbt:68:3-92:5@ui")
+  }, loc="src/controls/share_tabs_node.pion@ui")
 }
 
 ///|

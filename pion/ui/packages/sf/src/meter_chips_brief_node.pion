@@ -59,9 +59,9 @@ pub fn meter_chips_brief_node(parent : view::View, meters : () -> Array[codec::J
       n
     }
     held.box(fn(r) {
-      style_node(r, fn() { meter_chips_line }, loc="src/controls/meter_chips_brief_node.mbt:56:7-56:47@ui")
+      style_node(r, fn() { meter_chips_line }, loc="src/controls/meter_chips_brief_node.pion@ui")
       // (its chips left out of it where it has not the room for all, as the old line's `drop`s)
-      r.fits(.Is(true), loc="src/controls/meter_chips_brief_node.mbt:58:7-58:23@ui") |> ignore
+      r.fits(.Is(true), loc="src/controls/meter_chips_brief_node.pion@ui") |> ignore
       r.each(fn() {
         let all = meters()
         let lows = collections::arr_filter(all, fn(x) { low(Some(x)) }).length()
@@ -85,14 +85,14 @@ pub fn meter_chips_brief_node(parent : view::View, meters : () -> Array[codec::J
         // (kept whole while what may be left out is (View::fit_whole, the old chip's `keep`); once nothing more may,
         // each gives way, its figure cut short (squeezes), never narrower than with two of its characters left)
         c
-        .fit_whole(.Is(true), loc="src/controls/meter_chips_brief_node.mbt:84:11-85:31@ui")
-        .shrink(.Is(1.0), loc="src/controls/meter_chips_brief_node.mbt:84:11-86:27@ui")
+        .fit_whole(.Is(true), loc="src/controls/meter_chips_brief_node.pion@ui")
+        .shrink(.Is(1.0), loc="src/controls/meter_chips_brief_node.pion@ui")
         .min_width(.By(fn() {
           match m() {
             Some(x) if short() => Some(meter_brief_wide(c, x, cut=true))
             _ => Some(0.0)
           }
-        }), loc="src/controls/meter_chips_brief_node.mbt:84:11-92:14@ui")
+        }), loc="src/controls/meter_chips_brief_node.pion@ui")
         |> ignore
         c.drops(.By(fn() {
           let all = meters()
@@ -108,7 +108,7 @@ pub fn meter_chips_brief_node(parent : view::View, meters : () -> Array[codec::J
             }
             plenty - nth + 1
           }
-        }), loc="src/controls/meter_chips_brief_node.mbt:94:11-108:14@ui")
+        }), loc="src/controls/meter_chips_brief_node.pion@ui")
         |> ignore
         fill_chip_node(c, fn() { 100 - chip_left(m()) }, fn() { chip_str(m(), "level") }, fn() { chip_str(m(), "short") }, fn() { meter_brief_figure(m()) }, small=true, squeezes=true, said=fn() {
           let note = chip_str(m(), "note")
@@ -116,13 +116,13 @@ pub fn meter_chips_brief_node(parent : view::View, meters : () -> Array[codec::J
             "" => ""
             label => label + " " + chip_str(m(), "value") + (if note != "" { " · " + note } else { "" })
           }
-        }, tips?=tips, loc="src/controls/meter_chips_brief_node.mbt:110:11-126:12@ui")
+        }, tips?=tips, loc="src/controls/meter_chips_brief_node.pion@ui")
         |> ignore
-      }, loc="src/controls/meter_chips_brief_node.mbt:59:7-129:8@ui")
-    }, loc="src/controls/meter_chips_brief_node.mbt:55:5-130:7@ui")
+      }, loc="src/controls/meter_chips_brief_node.pion@ui")
+    }, loc="src/controls/meter_chips_brief_node.pion@ui")
     |> ignore
   })
-  style_node(line, fn() { meter_brief_room }, in_row=true, loc="src/controls/meter_chips_brief_node.mbt:133:3-133:59@ui")
+  style_node(line, fn() { meter_brief_room }, in_row=true, loc="src/controls/meter_chips_brief_node.pion@ui")
 }
 
 ///|

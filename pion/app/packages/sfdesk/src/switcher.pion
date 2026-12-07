@@ -102,12 +102,12 @@ pub fn switcher_node(v : view::View, src : sfbase::Source) -> Unit {
     // side, an iPhone Duo's on its side: over_room, as confirm_panel's): room round it however narrow the frame is)
     let room = fn() { sf::dmin(switcher_w, sf::over_room(layer).0 - switcher_side - switcher_side) }
     across.box(fn(p) {
-      sf::style_node(p, fn() { switcher_panel.then(ui::style(w=.Fixed(room()))) }, in_row=true, loc="src/sfdesk/switcher.mbt:106:9-106:97@stillfail")
+      sf::style_node(p, fn() { switcher_panel.then(ui::style(w=.Fixed(room()))) }, in_row=true, loc="src/sfdesk/switcher.pion@stillfail")
       sf::dialog_surface_decorate(p)
-      .alpha(.By(fn() { look().alpha }), loc="src/sfdesk/switcher.mbt:107:9-108:42@stillfail")
-      .scale(.By(fn() { look().sx }), loc="src/sfdesk/switcher.mbt:107:9-109:39@stillfail")
-      .offset(.By(fn() { (look().dx, look().dy) }), loc="src/sfdesk/switcher.mbt:107:9-110:53@stillfail")
-      .says(.Is(Some(view::said(.Dialog, label=signals::untracked(fn() { sf::t("web-main.switcher.search") })))), loc="src/sfdesk/switcher.mbt:107:9-111:114@stillfail")
+      .alpha(.By(fn() { look().alpha }), loc="src/sfdesk/switcher.pion@stillfail")
+      .scale(.By(fn() { look().sx }), loc="src/sfdesk/switcher.pion@stillfail")
+      .offset(.By(fn() { (look().dx, look().dy) }), loc="src/sfdesk/switcher.pion@stillfail")
+      .says(.Is(Some(view::said(.Dialog, label=signals::untracked(fn() { sf::t("web-main.switcher.search") })))), loc="src/sfdesk/switcher.pion@stillfail")
       |> ignore
       // (↑ ↓ choose a line with the cursor in its field)
       sfpages::finder_keys_node(p)
@@ -117,8 +117,8 @@ pub fn switcher_node(v : view::View, src : sfbase::Source) -> Unit {
       // (the search's combobox: its field's box, its list's lines the options: finder_combobox_node)
       let combo : signals::Ref[Option[sf::SearchCombo]] = signals::ref_new(Option::None)
       p.box(fn(b) {
-        sf::style_node(b, fn() { switcher_search_box }, loc="src/sfdesk/switcher.mbt:121:11-121:58@stillfail")
-        b.alpha(.By(words_in), loc="src/sfdesk/switcher.mbt:122:11-122:32@stillfail") |> ignore
+        sf::style_node(b, fn() { switcher_search_box }, loc="src/sfdesk/switcher.pion@stillfail")
+        b.alpha(.By(words_in), loc="src/sfdesk/switcher.pion@stillfail") |> ignore
         combo.v = Some(sfpages::finder_combobox_node(b, fn() { sf::t("web-main.switcher.search") }, close))
         // (round its words the field's to a press too: a tap its caret and its menu to paste, a long press its 粘贴)
         ui::field_backdrop(b, sfpages::finder_field())
@@ -129,15 +129,15 @@ pub fn switcher_node(v : view::View, src : sfbase::Source) -> Unit {
           sfpages::finder_typed(typed)
           sfpages::finder_enter(close)
         })
-        f.grow(.Is(1.0), loc="src/sfdesk/switcher.mbt:144:11-144:26@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/switcher.mbt:144:11-144:47@stillfail").shrink(.Is(1.0), loc="src/sfdesk/switcher.mbt:144:11-144:63@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/switcher.mbt:144:11-144:88@stillfail") |> ignore
+        f.grow(.Is(1.0), loc="src/sfdesk/switcher.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/switcher.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/switcher.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/switcher.pion@stillfail") |> ignore
         field.v = Some(f)
-      }, loc="src/sfdesk/switcher.mbt:120:9-146:11@stillfail")
+      }, loc="src/sfdesk/switcher.pion@stillfail")
       |> ignore
       // The list reaches into the panel's foot padding, so the panel cuts what scrolls past to its own curve; at its
       // end the list gives that room back under its last row.
       p.box(fn(l) {
-        sf::style_node(l, fn() { ui::style(w=.Full).then(sf::outset_bottom(switcher_edge)) }, loc="src/sfdesk/switcher.mbt:151:11-151:95@stillfail")
-        l.alpha(.By(words_in), loc="src/sfdesk/switcher.mbt:152:11-152:32@stillfail") |> ignore
+        sf::style_node(l, fn() { ui::style(w=.Full).then(sf::outset_bottom(switcher_edge)) }, loc="src/sfdesk/switcher.pion@stillfail")
+        l.alpha(.By(words_in), loc="src/sfdesk/switcher.pion@stillfail") |> ignore
         sfpages::finder_list_node(l, collections::opt_unwrap(combo.v), src, workspace, fn() {
           match workspace() {
             Some(w) => switcher_offered(src, w, !(sf::layout(layer.window_w()) is sf::Layout::Small) || sf::native_able())
@@ -146,9 +146,9 @@ pub fn switcher_node(v : view::View, src : sfbase::Source) -> Unit {
         }, fn() { sfpages::found_stacked(room() - 2.0 * switcher_edge) }, idle_chats=true, most=fn() {
           Some(sf::dmin(switcher_most_h, layer.window_h() * switcher_most_share) - switcher_panel_rest + switcher_edge)
         }, foot_in=switcher_edge)
-      }, loc="src/sfdesk/switcher.mbt:150:9-171:11@stillfail")
+      }, loc="src/sfdesk/switcher.pion@stillfail")
       |> ignore
-    }, loc="src/sfdesk/switcher.mbt:105:7-173:9@stillfail")
+    }, loc="src/sfdesk/switcher.pion@stillfail")
     |> ignore
     collections::opt_unwrap(field.v)
   })

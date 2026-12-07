@@ -86,7 +86,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         Some(.Station(a)) => Some(a)
         _ => Option::None
       }
-    }, loc="src/sfdesk/places_side_node.mbt:71:18-77:7@stillfail")
+    }, loc="src/sfdesk/places_side_node.pion@stillfail")
     let lit = q.selected(fn() { chosen.get() })
     place_list_node(q, list_at, lines, stations_line_shape, stations_line_heads, fn(line, key, now, more) {
       let data = fn() { collections::opt_bind(now(), fn(p) { p.data }) }
@@ -100,16 +100,16 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       if made_as == 6 {
         let summed = signals::computed(fn(_) {
           sfpages::stations_overview_summary(stations_listed(src, w), settings::rigs_listed(core, here()), ws_view=src.topic("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(w.id))]; collections::ordered_map_from_array(pairs) })).get().value)
-        }, loc="src/sfdesk/places_side_node.mbt:92:22-98:11@stillfail")
+        }, loc="src/sfdesk/places_side_node.pion@stillfail")
         let ov_label = fn() { sf::t("web-pages.stations.overview.title") }
         sf::nav_item_node(line, list_at, fn() { lit("ov") }, ov_label, fn(_) {
           sfbase::place_pick.put(sfbase::place_key(w.id, "stations"), settings::Route::StationsOverview)
           sfbase::show_chosen()
-        }, fn(m) { sf::icon_node(m, "chart", sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.mbt:109:19-109:96@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, ov_label, loc="src/sfdesk/places_side_node.mbt:110:19-110:50@stillfail") }, lines=fn(ls) {
+        }, fn(m) { sf::icon_node(m, "chart", sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, ov_label, loc="src/sfdesk/places_side_node.pion@stillfail") }, lines=fn(ls) {
           ls.show(fn() { summed.get() != "" }, fn(k) {
-            sf::list_row_line_node(k, fn(r) { sf::nav_meta_node(r, fn() { summed.get() }, loc="src/sfdesk/places_side_node.mbt:113:49-113:92@stillfail") }, loc="src/sfdesk/places_side_node.mbt:113:15-113:95@stillfail")
-          }, loc="src/sfdesk/places_side_node.mbt:112:13-114:15@stillfail")
-        }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.mbt:100:9-118:10@stillfail")
+            sf::list_row_line_node(k, fn(r) { sf::nav_meta_node(r, fn() { summed.get() }, loc="src/sfdesk/places_side_node.pion@stillfail") }, loc="src/sfdesk/places_side_node.pion@stillfail")
+          }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
       } else if made_as == 7 {
         let hub_label = fn() { sf::t("web-pages.stations.hub.title") }
         let online = fn() { settings::flag(data(), "online") }
@@ -120,23 +120,23 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
           sf::list_row_line_node(ls, fn(r) { sfpages::hub_line_node(r, data, side=true) })
         }, keep_lines=1, more=more)
       } else if made_as == 0 {
-        sf::list_heading_node(line, fn() { sf::t("web-pages.devices.title") }, list_at, loc="src/sfdesk/places_side_node.mbt:120:9-120:88@stillfail")
+        sf::list_heading_node(line, fn() { sf::t("web-pages.devices.title") }, list_at, loc="src/sfdesk/places_side_node.pion@stillfail")
       } else if made_as == 4 {
-        sf::list_heading_node(line, fn() { sf::t("web-pages.rigs.mode.tasks") }, list_at, loc="src/sfdesk/places_side_node.mbt:122:9-122:90@stillfail")
+        sf::list_heading_node(line, fn() { sf::t("web-pages.rigs.mode.tasks") }, list_at, loc="src/sfdesk/places_side_node.pion@stillfail")
       } else if made_as == 1 || made_as == 5 {
         let online = fn() { settings::flag(data(), "online") }
         let ink = fn() { if online() { sf::theme().p.text } else { sf::theme().p.muted } }
         let is_local = made_as == 5
-        sf::nav_item_node(line, list_at, fn() { lit(address()) }, fn() { settings::text(data(), "name") }, fn(_) { pick(address()) }, fn(m) { sfbase::station_mark_at_node(m, address, fn() { settings::text(data(), "emoji") }, fn() { settings::text(data(), "icon") }, sfbase::StationMarkAt::Row, words=ink, loc="src/sfdesk/places_side_node.mbt:133:19-133:138@stillfail") }, fn(t) {
+        sf::nav_item_node(line, list_at, fn() { lit(address()) }, fn() { settings::text(data(), "name") }, fn(_) { pick(address()) }, fn(m) { sfbase::station_mark_at_node(m, address, fn() { settings::text(data(), "emoji") }, fn() { settings::text(data(), "icon") }, sfbase::StationMarkAt::Row, words=ink, loc="src/sfdesk/places_side_node.pion@stillfail") }, fn(t) {
           if is_local {
-            sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { !online() }, after=fn(a) { sf::row_tag_node(a, fn() { sf::t("web-pages.stations.thisMachine") }, loc="src/sfdesk/places_side_node.mbt:140:31-140:100@stillfail") }, loc="src/sfdesk/places_side_node.mbt:136:15-141:16@stillfail")
+            sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { !online() }, after=fn(a) { sf::row_tag_node(a, fn() { sf::t("web-pages.stations.thisMachine") }, loc="src/sfdesk/places_side_node.pion@stillfail") }, loc="src/sfdesk/places_side_node.pion@stillfail")
           } else {
-            sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { !online() }, loc="src/sfdesk/places_side_node.mbt:143:15-143:92@stillfail")
+            sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { !online() }, loc="src/sfdesk/places_side_node.pion@stillfail")
           }
-        }, end=fn(e) { sfpages::station_side_state_node(e, data) }, lines=fn(ls) { sfpages::station_side_line_node(ls, src, data) }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.mbt:127:9-150:10@stillfail")
+        }, end=fn(e) { sfpages::station_side_state_node(e, data) }, lines=fn(ls) { sfpages::station_side_line_node(ls, src, data) }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
       } else if made_as == 2 {
         // those that only run tasks: whose each is and how it is, in the figures' place
-        sf::nav_item_node(line, list_at, fn() { lit(address()) }, fn() { settings::text(data(), "name") }, fn(_) { pick(address()) }, fn(m) { sf::icon_node(m, "boxes", sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.mbt:159:19-159:96@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, fn() { settings::text(data(), "name") }, loc="src/sfdesk/places_side_node.mbt:160:19-160:71@stillfail") }, end=fn(e) { sfpages::rig_state_node(e, data) }, lines=fn(ls) { sfpages::rig_figures_node(ls, data) }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.mbt:153:9-165:10@stillfail")
+        sf::nav_item_node(line, list_at, fn() { lit(address()) }, fn() { settings::text(data(), "name") }, fn(_) { pick(address()) }, fn(m) { sf::icon_node(m, "boxes", sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, fn() { settings::text(data(), "name") }, loc="src/sfdesk/places_side_node.pion@stillfail") }, end=fn(e) { sfpages::rig_state_node(e, data) }, lines=fn(ls) { sfpages::rig_figures_node(ls, data) }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
       } else {
         // the workspace's devices (attached to a station, or a person's phone), each opening its panel
         sf::nav_item_node(line, list_at, fn() { false }, fn() { settings::text(data(), "name") }, fn(_) {
@@ -144,11 +144,11 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
           settings::open_device(core, signals::untracked(here), settings::text(d, "station"), settings::text(d, "id"), .Unanchored)
         }, fn(m) {
           m.pick(fn() { settings::device_icon(data()) }, fn(k, icon) {
-            sf::icon_node(k, icon, sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.mbt:179:15-179:89@stillfail") |> ignore
-          }, loc="src/sfdesk/places_side_node.mbt:178:13-180:15@stillfail")
-        }, fn(t) { sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { settings::field(data(), "online") is Some(codec::Json::False) }, loc="src/sfdesk/places_side_node.mbt:182:19-182:125@stillfail") }, lines=fn(ls) {
-          sf::list_row_line_node(ls, fn(r) { sf::nav_meta_node(r, fn() { settings::device_said(data()) }, loc="src/sfdesk/places_side_node.mbt:184:48-184:108@stillfail") }, loc="src/sfdesk/places_side_node.mbt:184:13-184:111@stillfail")
-        }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.mbt:168:9-187:10@stillfail")
+            sf::icon_node(k, icon, sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+          }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        }, fn(t) { sf::nav_title_node(t, fn() { settings::text(data(), "name") }, away=fn() { settings::field(data(), "online") is Some(codec::Json::False) }, loc="src/sfdesk/places_side_node.pion@stillfail") }, lines=fn(ls) {
+          sf::list_row_line_node(ls, fn(r) { sf::nav_meta_node(r, fn() { settings::device_said(data()) }, loc="src/sfdesk/places_side_node.pion@stillfail") }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
       }
     })
   })
@@ -221,7 +221,7 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         }
       }
       out
-    }, same=fn(a, b) { a == b }, loc="src/sfdesk/places_side_node.mbt:222:24-241:6@stillfail")
+    }, same=fn(a, b) { a == b }, loc="src/sfdesk/places_side_node.pion@stillfail")
     let station_of = fn(addr : String) -> Option[ProfileStationInfo] { collections::ordered_map_get_mapkey(stations_map.get(), addr) }
     let sorting_keys : signals::Signal[Bool] = signals::signal(false)
     let key_order : signals::Signal[Option[Array[String]]] = signals::signal(Option::None)
@@ -303,7 +303,7 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         out.set(k, sfbase::quota_compact_group(q, qs, tight=true))
       }, None => break } } }
       out
-    }, same=fn(a, b) { a == b }, loc="src/sfdesk/places_side_node.mbt:302:24-329:6@stillfail")
+    }, same=fn(a, b) { a == b }, loc="src/sfdesk/places_side_node.pion@stillfail")
     let group_of = fn(kind : String) {
       collections::ordered_map_get_mapkey(quota_groups.get(), kind).unwrap_or(sfbase::QuotaCompactGroup::empty())
     }
@@ -355,7 +355,7 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         Some(.Profile(a, id)) => Some(a + "/" + id)
         _ => Option::None
       }
-    }, loc="src/sfdesk/places_side_node.mbt:375:18-382:7@stillfail")
+    }, loc="src/sfdesk/places_side_node.pion@stillfail")
     let lit = q.selected(fn() { chosen.get() })
     place_list_node(q, list_at, lines, profiles_line_shape, profiles_line_heads, est=signals::untracked(fn() { sf::theme().chat_list.row_h + 24.0 }), fn(line, key, now, more) {
       let data = fn() { collections::opt_bind(now(), fn(p) { p.data }) }
@@ -363,40 +363,40 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       let made_as = profiles_line_shape(signals::untracked(key))
       if made_as == 0 {
         // (what it says of all of them, told on only as that comes out otherwise: a quota changed tells it nothing)
-        let summed = signals::computed(fn(_) { sfpages::profiles_side_summary(list()) }, loc="src/sfdesk/places_side_node.mbt:393:22-393:89@stillfail")
+        let summed = signals::computed(fn(_) { sfpages::profiles_side_summary(list()) }, loc="src/sfdesk/places_side_node.pion@stillfail")
         let summary = fn() { summed.get() }
         sf::nav_item_node(line, list_at, fn() { lit("ov") }, profiles_overview_label, fn(_) {
           sfbase::place_pick.put(sfbase::place_key(w.id, "profiles"), settings::Route::ProfilesOverview)
           sfbase::show_chosen()
-        }, fn(m) { sf::icon_node(m, "chart", sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.mbt:404:19-404:96@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, profiles_overview_label, loc="src/sfdesk/places_side_node.mbt:405:19-405:65@stillfail") }, lines=fn(ls) {
+        }, fn(m) { sf::icon_node(m, "chart", sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, profiles_overview_label, loc="src/sfdesk/places_side_node.pion@stillfail") }, lines=fn(ls) {
           ls.show(fn() { summary().0 != "" }, fn(k) {
             sf::list_row_line_node(k, fn(r) {
-              sf::nav_meta_node(r, fn() { summary().0 }, look=fn() { trouble_ink(summary().1) }, loc="src/sfdesk/places_side_node.mbt:409:17-409:99@stillfail")
-            }, loc="src/sfdesk/places_side_node.mbt:408:15-410:17@stillfail")
-          }, loc="src/sfdesk/places_side_node.mbt:407:13-411:15@stillfail")
-        }, more=more, loc="src/sfdesk/places_side_node.mbt:395:9-414:10@stillfail")
+              sf::nav_meta_node(r, fn() { summary().0 }, look=fn() { trouble_ink(summary().1) }, loc="src/sfdesk/places_side_node.pion@stillfail")
+            }, loc="src/sfdesk/places_side_node.pion@stillfail")
+          }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        }, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
       } else if made_as == 5 {
-        let share_sum = signals::computed(fn(_) { sfpages::profiles_sharing_summary(list()) }, same=fn(a, b) { a == b }, loc="src/sfdesk/places_side_node.mbt:416:25-416:121@stillfail")
+        let share_sum = signals::computed(fn(_) { sfpages::profiles_sharing_summary(list()) }, same=fn(a, b) { a == b }, loc="src/sfdesk/places_side_node.pion@stillfail")
         sf::nav_item_node(line, list_at, fn() { lit("sh") }, fn() { sf::t("web-pages.profiles.sharing.title") }, fn(_) {
           sfbase::place_pick.put(sfbase::place_key(w.id, "profiles"), settings::Route::ProfilesManage(""))
           sfbase::show_chosen()
-        }, fn(m) { sf::icon_node(m, "select-all", sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.mbt:426:19-426:101@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, fn() { sf::t("web-pages.profiles.sharing.title") }, loc="src/sfdesk/places_side_node.mbt:427:19-427:92@stillfail") }, lines=fn(ls) {
+        }, fn(m) { sf::icon_node(m, "select-all", sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, fn() { sf::t("web-pages.profiles.sharing.title") }, loc="src/sfdesk/places_side_node.pion@stillfail") }, lines=fn(ls) {
           ls.show(fn() { share_sum.get() != "" }, fn(k) {
-            sf::list_row_line_node(k, fn(r) { sf::nav_meta_node(r, fn() { share_sum.get() }, loc="src/sfdesk/places_side_node.mbt:430:49-430:95@stillfail") }, loc="src/sfdesk/places_side_node.mbt:430:15-430:98@stillfail")
-          }, loc="src/sfdesk/places_side_node.mbt:429:13-431:15@stillfail")
-        }, more=more, loc="src/sfdesk/places_side_node.mbt:417:9-434:10@stillfail")
+            sf::list_row_line_node(k, fn(r) { sf::nav_meta_node(r, fn() { share_sum.get() }, loc="src/sfdesk/places_side_node.pion@stillfail") }, loc="src/sfdesk/places_side_node.pion@stillfail")
+          }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        }, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
       } else if made_as == 6 {
         let has_above = fn() { data() == Some(codec::Json::True) }
         line.show(has_above, at_once=true, fn(sep_wrap) {
-          sep_wrap.padding(.Is((0.0, 6.0, 0.0, 6.0)), loc="src/sfdesk/places_side_node.mbt:438:11-438:53@stillfail") |> ignore
-          sep_wrap.box(fn(sep) { sf::style_node(sep, fn() { sf::rule_line }, loc="src/sfdesk/places_side_node.mbt:439:34-439:77@stillfail") }, loc="src/sfdesk/places_side_node.mbt:439:11-439:80@stillfail") |> ignore
-        }, loc="src/sfdesk/places_side_node.mbt:437:9-440:11@stillfail")
+          sep_wrap.padding(.Is((0.0, 6.0, 0.0, 6.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+          sep_wrap.box(fn(sep) { sf::style_node(sep, fn() { sf::rule_line }, loc="src/sfdesk/places_side_node.pion@stillfail") }, loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+        }, loc="src/sfdesk/places_side_node.pion@stillfail")
         sf::nav_item_node(line, list_at, fn() { false }, fn() { sf::t("web-pages.settings.profiles.add") }, fn(btn) {
           match signals::untracked(action) {
             Some(go) => go(.Node(btn))
             Option::None => ()
           }
-        }, fn(m) { sf::icon_node(m, "plus", sf::nav_mark_side, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/places_side_node.mbt:452:19-452:96@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, fn() { sf::t("web-pages.settings.profiles.add") }, loc="src/sfdesk/places_side_node.mbt:453:19-453:91@stillfail") }, more=more, loc="src/sfdesk/places_side_node.mbt:441:9-454:10@stillfail")
+        }, fn(m) { sf::icon_node(m, "plus", sf::nav_mark_side, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, fn() { sf::t("web-pages.settings.profiles.add") }, loc="src/sfdesk/places_side_node.pion@stillfail") }, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
       } else if made_as == 7 {
         sf::list_heading_with_ends_node(line, fn() { heading_words(data()) }, list_at, fn(e) {
           e.show(at_once=true, can_sort_keys, fn(b) {
@@ -418,17 +418,17 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
               if !next {
                 key_order.set(Option::None)
               }
-            }, loc="src/sfdesk/places_side_node.mbt:462:15-485:16@stillfail")
+            }, loc="src/sfdesk/places_side_node.pion@stillfail")
             |> ignore
-          }, loc="src/sfdesk/places_side_node.mbt:461:13-487:15@stillfail")
-        }, loc="src/sfdesk/places_side_node.mbt:456:9-489:10@stillfail")
+          }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        }, loc="src/sfdesk/places_side_node.pion@stillfail")
       } else if made_as == 1 {
         // (its words alone: a change of the account under it tells it nothing)
-        sf::list_heading_node(line, fn() { heading_words(data()) }, list_at, loc="src/sfdesk/places_side_node.mbt:492:9-492:77@stillfail")
+        sf::list_heading_node(line, fn() { heading_words(data()) }, list_at, loc="src/sfdesk/places_side_node.pion@stillfail")
       } else if made_as == 2 {
         sf::list_heading_node(line, fn() {
           sf::t("web-pages.profiles.machineSignedIn", args=[("station", heading_words(data()))])
-        }, list_at, loc="src/sfdesk/places_side_node.mbt:494:9-500:10@stillfail")
+        }, list_at, loc="src/sfdesk/places_side_node.pion@stillfail")
       } else if made_as == 3 || made_as == 8 {
         profile_side_row_node(line, src, w, tips, list_at, data, more, lit, group_of, station_of, quota_room_w, is_key_shape=made_as == 8, sorting_keys=fn() { sorting_keys.get() }, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key)
       } else {
@@ -615,13 +615,13 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
   // (each part of it it shows worked out once as the row's account changes, told on only as it comes out otherwise:
   // an account's state changed runs only what shows it)
   let held = fn(f : () -> String) {
-    let c = signals::computed(fn(_) { f() }, loc="src/sfdesk/places_side_node.mbt:702:13-702:45@stillfail")
+    let c = signals::computed(fn(_) { f() }, loc="src/sfdesk/places_side_node.pion@stillfail")
     fn() { c.get() }
   }
   let p = fn() { settings::field(e(), "profile") }
-  let route_c = signals::computed(fn(_) { profile_route(e()) }, loc="src/sfdesk/places_side_node.mbt:706:17-706:64@stillfail")
+  let route_c = signals::computed(fn(_) { profile_route(e()) }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let route = fn() { route_c.get() }
-  let usable_c = signals::computed(fn(_) { settings::flag(e(), "usable") }, loc="src/sfdesk/places_side_node.mbt:708:18-708:66@stillfail")
+  let usable_c = signals::computed(fn(_) { settings::flag(e(), "usable") }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let usable = fn() { usable_c.get() }
   // how it is where that is not simply fine, as the core says it, in its tone: what needs a look in colour
   let trouble = held(fn() { settings::text(settings::field(e(), "state"), "text") })
@@ -629,10 +629,10 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
   // its name, its plan and its allowance: where it can be used and which connects use it are its page's (the user,
   // 2026-11-14: 「额度的第二行感觉现在就一个有效信息」); the line under the name only for what is wrong, and a balance
   // where it has no windows
-  let quota_c = signals::computed(fn(_) { settings::field(p(), "quota") }, loc="src/sfdesk/places_side_node.mbt:716:17-716:65@stillfail")
+  let quota_c = signals::computed(fn(_) { settings::field(p(), "quota") }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let quota = fn() { quota_c.get() }
   let ok = fn() { settings::text(quota(), "state") == "ok" }
-  let windows_c = signals::computed(fn(_) { ok() && settings::items(quota(), "windows").length() > 0 }, loc="src/sfdesk/places_side_node.mbt:719:19-719:94@stillfail")
+  let windows_c = signals::computed(fn(_) { ok() && settings::items(quota(), "windows").length() > 0 }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let windows = fn() { windows_c.get() }
   let credits = fn() { ok() && !windows() && settings::text(quota(), "creditsText") != "" }
   let sub_line = held(fn() {
@@ -667,10 +667,10 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
   let kind = held(fn() { profile_kind(e()) })
   // (its provider group's compact quota column layout, told on only as that changes: another group's or same-digit-width
   // refresh runs nothing of this row's)
-  let quota_grp_c = signals::computed(fn(_) { group_of(kind()) }, same=fn(a, b) { a == b }, loc="src/sfdesk/places_side_node.mbt:754:21-754:92@stillfail")
+  let quota_grp_c = signals::computed(fn(_) { group_of(kind()) }, same=fn(a, b) { a == b }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let logo_c = signals::computed(fn(_) {
     (settings::text(p(), "runtime"), settings::text(settings::field(p(), "access"), "kind"), settings::text(p(), "providerMark"))
-  }, loc="src/sfdesk/places_side_node.mbt:755:16-757:5@stillfail")
+  }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let press_open = fn() {
     let route = signals::untracked(route)
     // (the one shown already: nothing to ask, nothing made anew to take it)
@@ -688,7 +688,7 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
       sfbase::show_chosen()
     })
   }
-  let st_info_c = signals::computed(fn(_) { station_of(settings::text(e(), "station")) }, same=fn(a, b) { a == b }, loc="src/sfdesk/places_side_node.mbt:775:19-775:106@stillfail")
+  let st_info_c = signals::computed(fn(_) { station_of(settings::text(e(), "station")) }, same=fn(a, b) { a == b }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let st_name = fn() {
     match st_info_c.get() {
       Option::Some(st) => st.name
@@ -699,29 +699,29 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
     ls.show(at_once=true, fn() { st_name() != "" || trouble() != "" }, fn(k) {
       sf::list_row_line_node(k, fn(r) {
         r.show(at_once=true, fn() { st_name() != "" }, fn(st) {
-          sf::style_node(st, fn() { profile_side_station }, loc="src/sfdesk/places_side_node.mbt:786:11-786:60@stillfail")
+          sf::style_node(st, fn() { profile_side_station }, loc="src/sfdesk/places_side_node.pion@stillfail")
           // No fixed width cap: shrink proportionally with the sibling trouble label when tight.
-          st.shrink(.Is(1.0), loc="src/sfdesk/places_side_node.mbt:788:11-788:29@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.mbt:788:11-788:54@stillfail") |> ignore
-          sfbase::station_mark_at_node(st, fn() { collections::opt_map(st_info_c.get(), fn(info) { info.address }).unwrap_or("") }, fn() { collections::opt_map(st_info_c.get(), fn(info) { info.emoji }).unwrap_or("") }, fn() { collections::opt_map(st_info_c.get(), fn(info) { info.icon }).unwrap_or("") }, .Inline, faint=fn() { collections::opt_map(st_info_c.get(), fn(info) { !info.online }).unwrap_or(false) }, loc="src/sfdesk/places_side_node.mbt:789:11-796:12@stillfail")
-          sf::nav_meta_node(st, st_name, loc="src/sfdesk/places_side_node.mbt:797:11-797:41@stillfail")
-        }, loc="src/sfdesk/places_side_node.mbt:785:9-798:11@stillfail")
+          st.shrink(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+          sfbase::station_mark_at_node(st, fn() { collections::opt_map(st_info_c.get(), fn(info) { info.address }).unwrap_or("") }, fn() { collections::opt_map(st_info_c.get(), fn(info) { info.emoji }).unwrap_or("") }, fn() { collections::opt_map(st_info_c.get(), fn(info) { info.icon }).unwrap_or("") }, .Inline, faint=fn() { collections::opt_map(st_info_c.get(), fn(info) { !info.online }).unwrap_or(false) }, loc="src/sfdesk/places_side_node.pion@stillfail")
+          sf::nav_meta_node(st, st_name, loc="src/sfdesk/places_side_node.pion@stillfail")
+        }, loc="src/sfdesk/places_side_node.pion@stillfail")
         r.show(at_once=true, fn() { trouble() != "" }, fn(tr) {
-          tr.shrink(.Is(1.0), loc="src/sfdesk/places_side_node.mbt:800:11-800:29@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.mbt:800:11-800:54@stillfail") |> ignore
-          sf::nav_meta_node(tr, trouble, look=fn() { trouble_ink(tone()) }, loc="src/sfdesk/places_side_node.mbt:801:11-801:76@stillfail")
-        }, loc="src/sfdesk/places_side_node.mbt:799:9-802:11@stillfail")
-      }, loc="src/sfdesk/places_side_node.mbt:784:7-803:9@stillfail")
-    }, loc="src/sfdesk/places_side_node.mbt:783:5-804:7@stillfail")
+          tr.shrink(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+          sf::nav_meta_node(tr, trouble, look=fn() { trouble_ink(tone()) }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        }, loc="src/sfdesk/places_side_node.pion@stillfail")
+      }, loc="src/sfdesk/places_side_node.pion@stillfail")
+    }, loc="src/sfdesk/places_side_node.pion@stillfail")
     ls.show(at_once=true, fn() { sub_line() != "" }, fn(k) {
-      sf::list_row_line_node(k, fn(r) { sf::nav_meta_node(r, sub_line, loc="src/sfdesk/places_side_node.mbt:806:41-806:71@stillfail") }, loc="src/sfdesk/places_side_node.mbt:806:7-806:74@stillfail")
-    }, loc="src/sfdesk/places_side_node.mbt:805:5-807:7@stillfail")
+      sf::list_row_line_node(k, fn(r) { sf::nav_meta_node(r, sub_line, loc="src/sfdesk/places_side_node.pion@stillfail") }, loc="src/sfdesk/places_side_node.pion@stillfail")
+    }, loc="src/sfdesk/places_side_node.pion@stillfail")
   }
   if !is_key_shape {
     // Non-key rows (subscriptions / services): zero sort wrappers or signals so initial-open budgets stay untouched.
-    sf::nav_item_node(line, list_at, fn() { lit(picked_as()) }, name, fn(_) { press_open() }, fn(m) { sfbase::provider_mark_node(m, fn() { logo_c.get() }, sf::nav_mark_side, loc="src/sfdesk/places_side_node.mbt:817:15-817:86@stillfail") }, fn(t) {
-      sf::nav_title_node(t, name, away=fn() { !usable() }, after=fn(a) { sf::row_tag_node(a, plan, loc="src/sfdesk/places_side_node.mbt:819:76-819:101@stillfail") }, after_shown=fn() {
+    sf::nav_item_node(line, list_at, fn() { lit(picked_as()) }, name, fn(_) { press_open() }, fn(m) { sfbase::provider_mark_node(m, fn() { logo_c.get() }, sf::nav_mark_side, loc="src/sfdesk/places_side_node.pion@stillfail") }, fn(t) {
+      sf::nav_title_node(t, name, away=fn() { !usable() }, after=fn(a) { sf::row_tag_node(a, plan, loc="src/sfdesk/places_side_node.pion@stillfail") }, after_shown=fn() {
         plan() != ""
-      }, loc="src/sfdesk/places_side_node.mbt:819:9-821:11@stillfail")
-    }, lines=row_lines, more=more, foot=fn(f) { sfbase::nav_quota_compact_node(f, quota, list_at, fn() { quota_grp_c.get() }, room_w, tips=tips, loc="src/sfdesk/places_side_node.mbt:825:20-825:112@stillfail") }, foot_on=windows, foot_capsule=sf::fill_chip_small_h, loc="src/sfdesk/places_side_node.mbt:811:5-828:6@stillfail")
+      }, loc="src/sfdesk/places_side_node.pion@stillfail")
+    }, lines=row_lines, more=more, foot=fn(f) { sfbase::nav_quota_compact_node(f, quota, list_at, fn() { quota_grp_c.get() }, room_w, tips=tips, loc="src/sfdesk/places_side_node.pion@stillfail") }, foot_on=windows, foot_capsule=sf::fill_chip_small_h, loc="src/sfdesk/places_side_node.pion@stillfail")
     return
   }
   let entry_key = held(fn() { settings::text(e(), "key") })
@@ -736,7 +736,7 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
       }
     }
     (idx, ks.length())
-  }, loc="src/sfdesk/places_side_node.mbt:832:16-843:5@stillfail")
+  }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let rank = fn() { rank_c.get() }
   let sorting_this = fn() { sorting_keys() && rank().0 >= 0 }
   let press = fn(_ : view::View) {
@@ -746,26 +746,26 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
     press_open()
   }
   // (its allowance's chips across its foot while it has windows)
-  sf::nav_item_roomy_node(line, list_at, fn() { !sorting_this() && lit(picked_as()) }, name, press, fn(m) { sfbase::provider_mark_node(m, fn() { logo_c.get() }, sf::nav_mark_side, loc="src/sfdesk/places_side_node.mbt:859:13-859:84@stillfail") }, fn(t) {
+  sf::nav_item_roomy_node(line, list_at, fn() { !sorting_this() && lit(picked_as()) }, name, press, fn(m) { sfbase::provider_mark_node(m, fn() { logo_c.get() }, sf::nav_mark_side, loc="src/sfdesk/places_side_node.pion@stillfail") }, fn(t) {
     t.show(at_once=true, sorting_this, fn(rk) {
-      rk.shrink(.Is(0.0), loc="src/sfdesk/places_side_node.mbt:862:9-862:27@stillfail").margin(.Is((0.0, 0.0, 4.0, 0.0)), loc="src/sfdesk/places_side_node.mbt:862:9-862:60@stillfail").min_width(.Is(Some(12.0)), loc="src/sfdesk/places_side_node.mbt:862:9-862:86@stillfail") |> ignore
+      rk.shrink(.Is(0.0), loc="src/sfdesk/places_side_node.pion@stillfail").margin(.Is((0.0, 0.0, 4.0, 0.0)), loc="src/sfdesk/places_side_node.pion@stillfail").min_width(.Is(Some(12.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
       sf::words_node(rk, fn() { (rank().0 + 1).to_string() }, fn() {
         ui::text_style(size=.Caption, weight=.Medium, color=.Muted, tabular=true, wrap=false)
-      }, loc="src/sfdesk/places_side_node.mbt:863:9-865:11@stillfail")
+      }, loc="src/sfdesk/places_side_node.pion@stillfail")
       |> ignore
-    }, loc="src/sfdesk/places_side_node.mbt:861:7-867:9@stillfail")
-    sf::nav_title_node(t, name, away=fn() { !usable() }, after=fn(a) { sf::row_tag_node(a, plan, loc="src/sfdesk/places_side_node.mbt:868:74-868:99@stillfail") }, after_shown=fn() {
+    }, loc="src/sfdesk/places_side_node.pion@stillfail")
+    sf::nav_title_node(t, name, away=fn() { !usable() }, after=fn(a) { sf::row_tag_node(a, plan, loc="src/sfdesk/places_side_node.pion@stillfail") }, after_shown=fn() {
       !sorting_this() && plan() != ""
-    }, loc="src/sfdesk/places_side_node.mbt:868:7-870:9@stillfail")
+    }, loc="src/sfdesk/places_side_node.pion@stillfail")
   }, end=fn(end_v) {
     end_v.show(at_once=true, sorting_this, fn(btns) {
-      btns.row(.Is(true), loc="src/sfdesk/places_side_node.mbt:874:9-874:27@stillfail").gap(.Is(2.0), loc="src/sfdesk/places_side_node.mbt:874:9-874:40@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/places_side_node.mbt:874:9-874:67@stillfail") |> ignore
+      btns.row(.Is(true), loc="src/sfdesk/places_side_node.pion@stillfail").gap(.Is(2.0), loc="src/sfdesk/places_side_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
       sf::icon_button_node(btns, "arrow-up", fn() { sf::t("web-pages.profiles.priority.moveUp") }, fn() {
         let (idx, _) = signals::untracked(rank)
         if idx > 0 {
           move_key(idx, idx - 1)
         }
-      }, tips=tips, size=26.0, icon_size=14.0, grounded=false, disabled=fn() { rank().0 <= 0 }, loc="src/sfdesk/places_side_node.mbt:875:9-890:10@stillfail")
+      }, tips=tips, size=26.0, icon_size=14.0, grounded=false, disabled=fn() { rank().0 <= 0 }, loc="src/sfdesk/places_side_node.pion@stillfail")
       |> ignore
       sf::icon_button_node(btns, "arrow-down", fn() { sf::t("web-pages.profiles.priority.moveDown") }, fn() {
         let (idx, total) = signals::untracked(rank)
@@ -775,10 +775,10 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
       }, tips=tips, size=26.0, icon_size=14.0, grounded=false, disabled=fn() {
         let (idx, total) = rank()
         idx < 0 || idx + 1 >= total
-      }, loc="src/sfdesk/places_side_node.mbt:892:9-910:10@stillfail")
+      }, loc="src/sfdesk/places_side_node.pion@stillfail")
       |> ignore
-    }, loc="src/sfdesk/places_side_node.mbt:873:7-912:9@stillfail")
-  }, roomy=sorting_this, lines=row_lines, more=more, foot=fn(f) { sfbase::nav_quota_compact_node(f, quota, list_at, fn() { quota_grp_c.get() }, room_w, tips=tips, loc="src/sfdesk/places_side_node.mbt:917:18-917:110@stillfail") }, foot_on=windows, foot_capsule=sf::fill_chip_small_h, on_menu=fn(m) {
+    }, loc="src/sfdesk/places_side_node.pion@stillfail")
+  }, roomy=sorting_this, lines=row_lines, more=more, foot=fn(f) { sfbase::nav_quota_compact_node(f, quota, list_at, fn() { quota_grp_c.get() }, room_w, tips=tips, loc="src/sfdesk/places_side_node.pion@stillfail") }, foot_on=windows, foot_capsule=sf::fill_chip_small_h, on_menu=fn(m) {
     if !signals::untracked(can_sort_keys) {
       return
     }
@@ -797,7 +797,7 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
     if entries.length() > 0 {
       sf::menu(entries, from=sf::at_point(m.wx, m.wy))
     }
-  }, loc="src/sfdesk/places_side_node.mbt:853:3-940:4@stillfail")
+  }, loc="src/sfdesk/places_side_node.pion@stillfail")
 }
 
 ///|
@@ -810,16 +810,16 @@ fn machine_side_row_node(line : view::View, src : sfbase::Source, core : setting
   let l = fn() { settings::field(row(), "login") }
   let station = fn() { settings::text(row(), "station") }
   // (what it shows worked out once as its login changes, told on only as each comes out otherwise)
-  let quota_c = signals::computed(fn(_) { settings::field(l(), "quota") }, loc="src/sfdesk/places_side_node.mbt:964:17-964:65@stillfail")
+  let quota_c = signals::computed(fn(_) { settings::field(l(), "quota") }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let quota = fn() { quota_c.get() }
-  let windows_c = signals::computed(fn(_) { settings::text(quota(), "state") == "ok" && settings::items(quota(), "windows").length() > 0 }, loc="src/sfdesk/places_side_node.mbt:966:19-966:120@stillfail")
+  let windows_c = signals::computed(fn(_) { settings::text(quota(), "state") == "ok" && settings::items(quota(), "windows").length() > 0 }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let windows = fn() { windows_c.get() }
-  let kind_c = signals::computed(fn(_) { offer_kind(l()) }, loc="src/sfdesk/places_side_node.mbt:968:16-968:60@stillfail")
+  let kind_c = signals::computed(fn(_) { offer_kind(l()) }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let kind = fn() { kind_c.get() }
   // (its provider group's compact quota column layout, told on only as that changes)
-  let quota_grp_c = signals::computed(fn(_) { group_of(kind()) }, same=fn(a, b) { a == b }, loc="src/sfdesk/places_side_node.mbt:971:21-971:92@stillfail")
+  let quota_grp_c = signals::computed(fn(_) { group_of(kind()) }, same=fn(a, b) { a == b }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let label = fn() { settings::runtime_label(settings::text(l(), "runtime")) }
-  let plan_c = signals::computed(fn(_) { settings::text(l(), "planText") }, loc="src/sfdesk/places_side_node.mbt:973:16-973:66@stillfail")
+  let plan_c = signals::computed(fn(_) { settings::text(l(), "planText") }, loc="src/sfdesk/places_side_node.pion@stillfail")
   let plan = fn() { plan_c.get() }
   sf::nav_item_node(line, list_at, fn() { false }, label, fn(_) {
     let station = signals::untracked(station)
@@ -829,23 +829,23 @@ fn machine_side_row_node(line : view::View, src : sfbase::Source, core : setting
       sfbase::show_chosen()
     })
   }, fn(m) {
-    m.pick(fn() { settings::text(l(), "runtime") }, fn(k, rt) { sf::maker_mark_node(k, "", rt, sf::nav_mark_side, loc="src/sfdesk/places_side_node.mbt:989:59-989:108@stillfail") |> ignore }, loc="src/sfdesk/places_side_node.mbt:989:9-989:121@stillfail")
+    m.pick(fn() { settings::text(l(), "runtime") }, fn(k, rt) { sf::maker_mark_node(k, "", rt, sf::nav_mark_side, loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore }, loc="src/sfdesk/places_side_node.pion@stillfail")
   }, // (its plan after its runtime as an account's is after its name: the core's planText)
   fn(t) {
-    sf::nav_title_node(t, label, after=fn(a) { sf::row_tag_node(a, plan, loc="src/sfdesk/places_side_node.mbt:993:52-993:77@stillfail") }, after_shown=fn() { plan() != "" }, loc="src/sfdesk/places_side_node.mbt:993:9-993:115@stillfail")
+    sf::nav_title_node(t, label, after=fn(a) { sf::row_tag_node(a, plan, loc="src/sfdesk/places_side_node.pion@stillfail") }, after_shown=fn() { plan() != "" }, loc="src/sfdesk/places_side_node.pion@stillfail")
   }, lines=fn(ls) {
     sf::list_row_line_node(ls, fn(r) {
       r.box(fn(g) {
-        g.grow(.Is(1.0), loc="src/sfdesk/places_side_node.mbt:998:13-998:28@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.mbt:998:13-998:53@stillfail") |> ignore
-        sf::nav_meta_node(g, fn() { settings::text(l(), "email") }, loc="src/sfdesk/places_side_node.mbt:999:13-999:62@stillfail")
-      }, loc="src/sfdesk/places_side_node.mbt:997:11-1000:13@stillfail")
+        g.grow(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+        sf::nav_meta_node(g, fn() { settings::text(l(), "email") }, loc="src/sfdesk/places_side_node.pion@stillfail")
+      }, loc="src/sfdesk/places_side_node.pion@stillfail")
       |> ignore
       sf::words_node(r, fn() { sf::t("android-settings.machine.use") }, fn() {
         sf::theme().chat_list.last.then(place_use)
-      }, loc="src/sfdesk/places_side_node.mbt:1002:11-1004:13@stillfail")
+      }, loc="src/sfdesk/places_side_node.pion@stillfail")
       |> ignore
-    }, loc="src/sfdesk/places_side_node.mbt:996:9-1006:11@stillfail")
-  }, more=more, foot=fn(f) { sfbase::nav_quota_compact_node(f, quota, list_at, fn() { quota_grp_c.get() }, room_w, tips=tips, loc="src/sfdesk/places_side_node.mbt:1009:20-1009:112@stillfail") }, foot_on=windows, foot_capsule=sf::fill_chip_small_h, loc="src/sfdesk/places_side_node.mbt:975:3-1012:6@stillfail")
+    }, loc="src/sfdesk/places_side_node.pion@stillfail")
+  }, more=more, foot=fn(f) { sfbase::nav_quota_compact_node(f, quota, list_at, fn() { quota_grp_c.get() }, room_w, tips=tips, loc="src/sfdesk/places_side_node.pion@stillfail") }, foot_on=windows, foot_capsule=sf::fill_chip_small_h, loc="src/sfdesk/places_side_node.pion@stillfail")
 }
 
 ///|
@@ -861,13 +861,13 @@ fn place_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
   let band_at = fn() { side_band_at(at(), false) }
   // (while the app's first page waits for what it shows: drawn at none, the splash in its place, as the old views are)
   s
-  .grow(.Is(1.0), loc="src/sfdesk/places_side_node.mbt:1033:3-1034:17@stillfail")
-  .min_height(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.mbt:1033:3-1035:29@stillfail")
-  .alpha(.By(fn() { if sfbase::first_page_waits.get() { 0.0 } else { 1.0 } }), loc="src/sfdesk/places_side_node.mbt:1033:3-1036:78@stillfail")
+  .grow(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail")
+  .min_height(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail")
+  .alpha(.By(fn() { if sfbase::first_page_waits.get() { 0.0 } else { 1.0 } }), loc="src/sfdesk/places_side_node.pion@stillfail")
   .takes_unseen(.Is(true))
   |> ignore
   s.pick(fn() { collections::opt_map(workspace(), fn(w) { w.id }) }, fn(q, _id) {
-    q.grow(.Is(1.0), loc="src/sfdesk/places_side_node.mbt:1040:5-1040:20@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.mbt:1040:5-1040:46@stillfail") |> ignore
+    q.grow(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
     guard signals::untracked(workspace) is Some(w) else { return }
     let core = sfbase::settings_core(src, w)
     let here = fn() { settings::here_of(core, w.id, w.name) }
@@ -883,29 +883,29 @@ fn place_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
     // clearance so the first row stays clear of the 42pt top-right corner
     q.show(fn() { show_add() || band_update() || list_at is sf::ListAt::Tape }, fn(band) {
       let tape = list_at is sf::ListAt::Tape
-      sf::style_node(band, fn() { if tape { band_new_tape(at=band_at()) } else { update_band(at=band_at()) } }, loc="src/sfdesk/places_side_node.mbt:1056:7-1056:112@stillfail")
+      sf::style_node(band, fn() { if tape { band_new_tape(at=band_at()) } else { update_band(at=band_at()) } }, loc="src/sfdesk/places_side_node.pion@stillfail")
       band.box(fn(main) {
-        sf::style_node(main, fn() { side_full }, in_row=true, loc="src/sfdesk/places_side_node.mbt:1058:9-1058:62@stillfail")
+        sf::style_node(main, fn() { side_full }, in_row=true, loc="src/sfdesk/places_side_node.pion@stillfail")
         if tape {
           // Keep the band's inner height equal to band_row_h() when no add row is shown (e.g. Profiles), so the
           // top corner clearance stays aligned with the 42pt tape corner on touch (38pt row) and mouse (32pt row).
-          main.min_height(.By(fn() { if !show_add() { Some(sf::band_row_h()) } else { Option::None } }), loc="src/sfdesk/places_side_node.mbt:1062:11-1062:92@stillfail") |> ignore
-          main.margin(.By(fn() { (0.0, 0.0, if band_update() { 0.0 } else { update_key_side }, 0.0) }), loc="src/sfdesk/places_side_node.mbt:1063:11-1063:103@stillfail") |> ignore
+          main.min_height(.By(fn() { if !show_add() { Some(sf::band_row_h()) } else { Option::None } }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+          main.margin(.By(fn() { (0.0, 0.0, if band_update() { 0.0 } else { update_key_side }, 0.0) }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
         }
         main.show(show_add, fn(o) {
           // (what it puts up beside the row pressed: the row's box)
-          o.row(.Is(true), loc="src/sfdesk/places_side_node.mbt:1067:11-1067:26@stillfail").grow(.Is(1.0), loc="src/sfdesk/places_side_node.mbt:1067:11-1067:40@stillfail") |> ignore
+          o.row(.Is(true), loc="src/sfdesk/places_side_node.pion@stillfail").grow(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
           sf::band_row_node(o, fn() { false }, label, fn() {
             match signals::untracked(action) {
               Some(go) => go(.Node(o))
               Option::None => ()
             }
           }, list_at, fn(b) {
-            sf::icon_node(b, "plus", sf::theme().chat_list.band_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/places_side_node.mbt:1074:13-1074:104@stillfail") |> ignore
-            sf::nav_words_node(b, label, loc="src/sfdesk/places_side_node.mbt:1075:13-1075:41@stillfail")
-          }, loc="src/sfdesk/places_side_node.mbt:1068:11-1076:13@stillfail")
-        }, loc="src/sfdesk/places_side_node.mbt:1065:9-1077:11@stillfail")
-      }, loc="src/sfdesk/places_side_node.mbt:1057:7-1078:9@stillfail")
+            sf::icon_node(b, "plus", sf::theme().chat_list.band_icon, .By(fn() { sf::theme().p.muted }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+            sf::nav_words_node(b, label, loc="src/sfdesk/places_side_node.pion@stillfail")
+          }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        }, loc="src/sfdesk/places_side_node.pion@stillfail")
+      }, loc="src/sfdesk/places_side_node.pion@stillfail")
       |> ignore
       band.show(band_update, fn(u) {
         sf::update_key_node(u, tips, update_key_side, update_key_mark, fn() { update_said().0 }, fn() { update_said().1 }, fn() { update_said().2 }, fn() {
@@ -913,23 +913,23 @@ fn place_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
             .Coming(_, part) => Some(part)
             _ => Option::None
           }
-        }, fn() { update_pressed(src) }, loc="src/sfdesk/places_side_node.mbt:1081:9-1096:10@stillfail")
-      }, loc="src/sfdesk/places_side_node.mbt:1080:7-1097:9@stillfail")
-    }, loc="src/sfdesk/places_side_node.mbt:1054:5-1098:7@stillfail")
+        }, fn() { update_pressed(src) }, loc="src/sfdesk/places_side_node.pion@stillfail")
+      }, loc="src/sfdesk/places_side_node.pion@stillfail")
+    }, loc="src/sfdesk/places_side_node.pion@stillfail")
     // the list under the band (side_scroll's): what scrolls, and takes the hand, starts at the rail's edge: the
     // sidebar's first 8 reach over the rail's empty side, which its places' keys take; its rows where they were, in from
     // the sidebar's edge, a row made only while it shows (place_list_node)
     q.box(fn(from) {
-      from.grow(.Is(1.0), loc="src/sfdesk/places_side_node.mbt:1103:7-1103:25@stillfail").shrink(.Is(1.0), loc="src/sfdesk/places_side_node.mbt:1103:7-1103:41@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.mbt:1103:7-1103:62@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.mbt:1103:7-1103:88@stillfail").margin(.Is((side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/places_side_node.mbt:1103:7-1103:132@stillfail") |> ignore
+      from.grow(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail").margin(.Is((side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
       from.box(fn(l) {
-        sf::style_node(l, fn() { sf::side_list().then(ui::style(px=.S0)) }, loc="src/sfdesk/places_side_node.mbt:1105:9-1105:75@stillfail")
-        l.grow(.Is(1.0), loc="src/sfdesk/places_side_node.mbt:1106:9-1106:24@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.mbt:1106:9-1106:50@stillfail") |> ignore
+        sf::style_node(l, fn() { sf::side_list().then(ui::style(px=.S0)) }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        l.grow(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
         rows(l, core, w, here, list_at, action)
-      }, loc="src/sfdesk/places_side_node.mbt:1104:7-1108:9@stillfail")
+      }, loc="src/sfdesk/places_side_node.pion@stillfail")
       |> ignore
-    }, loc="src/sfdesk/places_side_node.mbt:1102:5-1110:7@stillfail")
+    }, loc="src/sfdesk/places_side_node.pion@stillfail")
     |> ignore
-  }, loc="src/sfdesk/places_side_node.mbt:1039:3-1112:5@stillfail")
+  }, loc="src/sfdesk/places_side_node.pion@stillfail")
 }
 
 ///|
@@ -944,16 +944,16 @@ fn place_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
 fn place_list_node(l : view::View, list_at : sf::ListAt, lines : () -> Array[PlaceLine], shape : (String) -> Int, heads : (String) -> Bool, est? : Double, make : (view::View, () -> String, () -> Option[PlaceLine], () -> Bool) -> Unit) -> Unit {
   let est = collections::opt_unwrap_or_else(est, fn() { signals::untracked(fn() { sf::theme().chat_list.row_h }) })
   let held = l.keyed_by(fn() { place_rows(lines(), heads) }, fn(p) { p.line.key })
-  let keys = signals::computed(fn(_) { held.keys().copy() }, loc="src/sfdesk/places_side_node.mbt:1132:14-1132:61@stillfail")
+  let keys = signals::computed(fn(_) { held.keys().copy() }, loc="src/sfdesk/places_side_node.pion@stillfail")
   l.scrolls_reused(view::Scroll::list(), fn() { keys.get() }, shape=shape, est=est, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), end_room=fn() { sf::list_foot_in(list_at) }, fn(b, k) {
     b.box(fn(back) {
-      back.margin(.Is((-side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/places_side_node.mbt:1145:9-1145:58@stillfail") |> ignore
-      sf::style_node(back, fn() { sf::theme().chat_list.side_list.then(ui::style(h=.Hug)) }, loc="src/sfdesk/places_side_node.mbt:1146:9-1146:94@stillfail")
+      back.margin(.Is((-side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+      sf::style_node(back, fn() { sf::theme().chat_list.side_list.then(ui::style(h=.Hug)) }, loc="src/sfdesk/places_side_node.pion@stillfail")
       // (each told on only as it comes out otherwise: a row put in under it tells what reads its line nothing)
       let line_c = signals::computed(fn(_) { collections::opt_map(held.get(k()), fn(p) { p.line }) })
       let more_c = signals::computed(fn(_) { collections::opt_map(held.get(k()), fn(p) { p.more }).unwrap_or(false) })
       make(back, k, fn() { line_c.get() }, fn() { more_c.get() })
-    }, loc="src/sfdesk/places_side_node.mbt:1144:7-1148:9@stillfail")
+    }, loc="src/sfdesk/places_side_node.pion@stillfail")
     |> ignore
   })
   |> ignore

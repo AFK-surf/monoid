@@ -52,7 +52,7 @@ fn share_out_node(f : view::View, src : sfbase::Source, w : sfbase::Workspace) -
         ui::take_picture(share_shot, sf::share_w_most, fn(paper) { share_poster_node(paper, src, w, true) }, fn(png) {
           picture_out_now(png) |> ignore
         }, scale=share_scale)
-      }, loc="src/sfpages/stations_now.mbt:53:9-57:11@stillfail")
+      }, loc="src/sfpages/stations_now.pion@stillfail")
       |> ignore
       1 => {
         let going = fn() {
@@ -62,15 +62,15 @@ fn share_out_node(f : view::View, src : sfbase::Source, w : sfbase::Workspace) -
             _ => sf::t("web-main.stations.shareFetchingSoon")
           }
         }
-        sf::button_node(b, going, fn() { }, tone=.Primary, busy=fn() { true }, disabled=fn() { true }, on_night=true, loc="src/sfpages/stations_now.mbt:67:9-67:118@stillfail") |> ignore
+        sf::button_node(b, going, fn() { }, tone=.Primary, busy=fn() { true }, disabled=fn() { true }, on_night=true, loc="src/sfpages/stations_now.pion@stillfail") |> ignore
       }
       _ =>
       sf::button_node(b, fn() { sf::t("web-main.stations.shareFetchFailed") }, tone=.Primary, icon="retry", on_night=true, fn() {
         share_fetch_again(src)
-      }, loc="src/sfpages/stations_now.mbt:70:9-72:11@stillfail")
+      }, loc="src/sfpages/stations_now.pion@stillfail")
       |> ignore
     }
-  }, loc="src/sfpages/stations_now.mbt:50:3-75:5@stillfail")
+  }, loc="src/sfpages/stations_now.pion@stillfail")
 }
 
 ///|
@@ -126,7 +126,7 @@ fn share_poster_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
     if look_needs.get(look.key) != Some(files) {
       look_needs.put(look.key, files)
     }
-  }, loc="src/sfpages/stations_now.mbt:120:3-131:5@stillfail")
+  }, loc="src/sfpages/stations_now.pion@stillfail")
 }
 
 ///|
@@ -216,7 +216,7 @@ fn night_look(c : Pen, fleet : () -> Option[codec::Json], flat : Bool) -> Pen {
         }, false)
       })
       c.show(fn() { tasks() != "" }, style=pic_live_apart, fn(c) {
-        pic_line(c, fn(c) { sf::icon_node(c.v, "devices", pic_mark_side, .Is(sf::share_ink), loc="src/sfpages/stations_now.mbt:221:29-221:92@stillfail") |> ignore }, tasks, fn() {
+        pic_line(c, fn(c) { sf::icon_node(c.v, "devices", pic_mark_side, .Is(sf::share_ink), loc="src/sfpages/stations_now.pion@stillfail") |> ignore }, tasks, fn() {
           settings::text(fleet(), "tasksPer")
         }, true)
       })
@@ -359,7 +359,7 @@ fn pic_rings(c : Pen, spent : () -> Array[codec::Json]) -> Unit {
     }
     rings
   })
-  sf::rings_node(c.v, rings, pic_rings_side, pic_track_alpha, most=sf::share_rings.length(), loc="src/sfpages/stations_now.mbt:350:3-350:93@stillfail") |> ignore
+  sf::rings_node(c.v, rings, pic_rings_side, pic_track_alpha, most=sf::share_rings.length(), loc="src/sfpages/stations_now.pion@stillfail") |> ignore
 }
 
 ///|

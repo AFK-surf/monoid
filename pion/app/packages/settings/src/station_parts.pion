@@ -104,7 +104,7 @@ fn adb_phone_ask() -> Unit {
 pub fn adb_phone_node(v : view::View) -> () -> Option[codec::Json] {
   adb_host.readers = adb_host.readers + 1
   v.owns(fn() { adb_host.readers = if adb_host.readers > 0 { adb_host.readers - 1 } else { 0 } }) |> ignore
-  v.at_moment(0.0, adb_phone_ask, loc="src/sfapp/settings/station_parts.mbt:110:3-110:34@stillfail") |> ignore
+  v.at_moment(0.0, adb_phone_ask, loc="src/sfapp/settings/station_parts.pion@stillfail") |> ignore
   fn() { adb_host.phone.get() }
 }
 

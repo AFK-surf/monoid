@@ -49,24 +49,24 @@ pub fn found_words_node(parent : view::View, text : () -> String, marks : () -> 
   // (its strokes drawn in as it is made: one way over all of them, from the moment it is made)
   let drawn = motion::NodeWay::new(0.0)
   parent.box(made_for=loc, fn(o) {
-    o.grow(.Is(1.0), loc="src/controls/marked_node.mbt:51:5-51:20@ui").shrink(.Is(1.0), loc="src/controls/marked_node.mbt:51:5-51:36@ui").min_width(.Is(Some(0.0)), loc="src/controls/marked_node.mbt:51:5-51:61@ui") |> ignore
+    o.grow(.Is(1.0), loc="src/controls/marked_node.pion@ui").shrink(.Is(1.0), loc="src/controls/marked_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/marked_node.pion@ui") |> ignore
     o.by_room(loc=loc, fn(held, given) {
       let w = held.box(fn(w) {
         w
-        .words_runs(.By(runs), loc="src/controls/marked_node.mbt:54:9-55:30@ui")
-        .words_look(.By(fn() { ui::style_words(style()) }), loc="src/controls/marked_node.mbt:54:9-56:59@ui")
-        .ink(.By(fn() { ui::style_ink(style()) }), loc="src/controls/marked_node.mbt:54:9-57:50@ui")
-        .cuts(.Is(true), loc="src/controls/marked_node.mbt:54:9-58:24@ui")
-        .allow_ellipsis(.Is(true), loc="src/controls/marked_node.mbt:54:9-59:34@ui")
-        .min_width(.Is(Some(0.0)), loc="src/controls/marked_node.mbt:54:9-60:34@ui")
+        .words_runs(.By(runs), loc="src/controls/marked_node.pion@ui")
+        .words_look(.By(fn() { ui::style_words(style()) }), loc="src/controls/marked_node.pion@ui")
+        .ink(.By(fn() { ui::style_ink(style()) }), loc="src/controls/marked_node.pion@ui")
+        .cuts(.Is(true), loc="src/controls/marked_node.pion@ui")
+        .allow_ellipsis(.Is(true), loc="src/controls/marked_node.pion@ui")
+        .min_width(.Is(Some(0.0)), loc="src/controls/marked_node.pion@ui")
         |> ignore
-      }, loc="src/controls/marked_node.mbt:53:15-62:9@ui")
+      }, loc="src/controls/marked_node.pion@ui")
       // (again as what it marks changes: its strokes drawn in anew)
       w.reacts(fn() { (text(), kept()) }, fn(now) {
         let total = strokes_ms(now.1.length())
-        drawn.put(0.0, loc="src/controls/marked_node.mbt:66:9-66:23@ui")
+        drawn.put(0.0, loc="src/controls/marked_node.pion@ui")
         if now.1.length() > 0 {
-          drawn.go_ms(w, total, total, ease=.Linear, loc="src/controls/marked_node.mbt:68:11-68:52@ui")
+          drawn.go_ms(w, total, total, ease=.Linear, loc="src/controls/marked_node.pion@ui")
         }
       })
       // (how wide a part of the words is drawn on their one line: the marked ones bold, at the line's size as the
@@ -111,10 +111,10 @@ pub fn found_words_node(parent : view::View, text : () -> String, marks : () -> 
           ui::line_baseline(line, size=size) + 3.0 - cy
         }
         s
-        .over(.Is(true), loc="src/controls/marked_node.mbt:112:9-113:24@ui")
-        .offset(.By(fn() { (start() - 2.0 - cx, under()) }), loc="src/controls/marked_node.mbt:112:9-114:60@ui")
-        .width(.By(fn() { Some(wide() + line_stroke.width) }), loc="src/controls/marked_node.mbt:112:9-115:62@ui")
-        .height(.Is(Some(cy + dmax(dmax(0.0, line_stroke.up), dmax(line_stroke.down, line_stroke.end)) + line_stroke.width / 2.0)), loc="src/controls/marked_node.mbt:112:9-116:131@ui")
+        .over(.Is(true), loc="src/controls/marked_node.pion@ui")
+        .offset(.By(fn() { (start() - 2.0 - cx, under()) }), loc="src/controls/marked_node.pion@ui")
+        .width(.By(fn() { Some(wide() + line_stroke.width) }), loc="src/controls/marked_node.pion@ui")
+        .height(.Is(Some(cy + dmax(dmax(0.0, line_stroke.up), dmax(line_stroke.down, line_stroke.end)) + line_stroke.width / 2.0)), loc="src/controls/marked_node.pion@ui")
         .lines(.By(fn() {
           let part = stroke_part(drawn.shown(s), i)
           if part <= 0.0 || !shown() {
@@ -123,12 +123,12 @@ pub fn found_words_node(parent : view::View, text : () -> String, marks : () -> 
             let pts = collections::arr_map(stroke_points(line_stroke, wide()), fn(p) { (p.0 + cx, p.1 + cy) })
             [paint::line(pts, width=line_stroke.width, color=theme().p.accent, upto=dmin(part, 1.0))]
           }
-        }), loc="src/controls/marked_node.mbt:112:9-125:12@ui")
+        }), loc="src/controls/marked_node.pion@ui")
         |> ignore
-      }, loc="src/controls/marked_node.mbt:99:7-127:9@ui")
+      }, loc="src/controls/marked_node.pion@ui")
     })
     |> ignore
-  }, loc="src/controls/marked_node.mbt:50:3-130:5@ui")
+  }, loc="src/controls/marked_node.pion@ui")
 }
 
 ///|

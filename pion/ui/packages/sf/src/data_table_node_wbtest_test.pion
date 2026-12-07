@@ -47,6 +47,7 @@ test "data_table_node Card virtual_rows: hugs few rows, scrolls internally on ma
   let keys : signals::Signal[Array[String]] = signals::signal(["a", "b"])
   let t = ui::Tester::new(fn(_) { }, w=700.0, h=300.0, platform=0, loc="src/controls/data_table_node_wbtest.mbt:40:11-40:68@ui")
   ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
     root.box(fn(col) {
       col.width(.Is(Some(640.0)), loc="src/controls/data_table_node_wbtest.mbt:43:7-43:33@ui").height(.Is(Some(260.0)), loc="src/controls/data_table_node_wbtest.mbt:43:7-43:57@ui").padding(.Is((12.0, 12.0, 12.0, 12.0)), loc="src/controls/data_table_node_wbtest.mbt:43:7-43:95@ui") |> ignore
       data_table_node(col, fn(dt) {
@@ -122,6 +123,7 @@ test "data_table_node Plain rows renders non-virtualized rows and empty state" {
   let keys : signals::Signal[Array[String]] = signals::signal(["alpha", "beta"])
   let t = ui::Tester::new(fn(_) { }, w=500.0, h=400.0, platform=0, loc="src/controls/data_table_node_wbtest.mbt:141:11-141:68@ui")
   ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
     root.box(fn(col) {
       col.width(.Is(Some(460.0)), loc="src/controls/data_table_node_wbtest.mbt:144:7-144:33@ui").padding(.Is((12.0, 12.0, 12.0, 12.0)), loc="src/controls/data_table_node_wbtest.mbt:144:7-144:71@ui") |> ignore
       data_table_node(col, surface=DataTableSurface::Plain, max_height=fn() { 200.0 }, fn(dt) {
@@ -175,6 +177,7 @@ test "data_table_node group_header renders non-hoverable section headers alongsi
   let seen_kinds : Array[Int] = []
   let t = ui::Tester::new(fn(_) { }, w=700.0, h=400.0, platform=0, loc="src/controls/data_table_node_wbtest.mbt:212:11-212:68@ui")
   ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
     root.box(fn(col) {
       col.width(.Is(Some(640.0)), loc="src/controls/data_table_node_wbtest.mbt:215:7-215:33@ui").height(.Is(Some(360.0)), loc="src/controls/data_table_node_wbtest.mbt:215:7-215:57@ui").padding(.Is((12.0, 12.0, 12.0, 12.0)), loc="src/controls/data_table_node_wbtest.mbt:215:7-215:95@ui") |> ignore
       data_table_node(col, fn(dt) {
