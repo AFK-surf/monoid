@@ -489,7 +489,7 @@ test "sched policy: an answer past its size is never parsed" {
   sq_must(sq_held(core).epoch == 1L, "within it: kept")
 }
 
-test "sched policy: a read let go of as the workspace's authorization moved is read anew where it was asked again, else asked again as shown" {
+test "sched policy: a read let go of as the workspace's authorization moved is read anew under the one that stands" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
   let st2 = ChStation::new()
@@ -507,17 +507,47 @@ test "sched policy: a read let go of as the workspace's authorization moved is r
   st2.answer("GET", SQ_POLICY_PATH, 200, sq_answer(1, SQ_EDGE_OAK))
   let _ = rt.run_ready()
   sq_must(sq_held(core).epoch == 1L, "kept")
-  // let go of with nothing asked again: not marked asked, so asked again as the page shows
-  let _ = sq_shown(core, 2)
+  // let go of with nothing asked again: read anew at once under the authorization that stands now
   sq_must(st3.count("GET", SQ_POLICY_PATH) == 1, "Oak's still out")
   let _ = core.auth.bump_workspace(CH_WS)
   st3.answer("GET", SQ_POLICY_PATH, 404, "{}")
   let _ = rt.run_ready()
-  sq_must(!core.choose.sched_asked.contains(ch_st("st3")), "not marked asked")
-  // (the page made again, as what it reads changed: `sq_host`'s refresh)
-  core.router.invalidate_first_reads(fn(t) { t.name == "newChat" })
+  sq_must(st3.count("GET", SQ_POLICY_PATH) == 2 && core.choose.sched_asked.contains(ch_st("st3")), "read anew, still asked")
+}
+
+/// The first `method path` the station holds unanswered, failed as a link that dropped.
+fn sq_fail(st : ChStation, method : String, path : String) -> Unit {
+  for i in 0..<st.asked.length() {
+    let (m, p, _, k) = st.asked[i]
+    if !st.answered[i] && m == method && p == path {
+      st.answered[i] = true
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+      return
+    }
+  }
+  sq_must(false, "nothing asked as " + method + " " + path)
+}
+
+test "sched policy: a read with no answer is asked again as its stream opens again, never as a page is made again" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let st3 = ChStation::new()
+  let core = sq_core(rt, st1, st2, st3)
+  let _ = sq_shown(core, 1)
+  sq_fail(st2, "GET", SQ_POLICY_PATH)
+  let _ = rt.run_ready()
+  sq_must(core.choose.sched_reading.get(ch_st("st2")).is_none() && core.choose.sched_asked.contains(ch_st("st2")), "out no more, still asked")
+  // another station's readings coming, the page made again each time: Elm not asked again
+  sq_host(core, "st3", 8, "0.1", "900")
+  let _ = sq_shown(core, 2)
+  sq_host(core, "st3", 8, "0.2", "900")
   let _ = sq_shown(core, 3)
-  sq_must(st3.count("GET", SQ_POLICY_PATH) == 2, "asked again as shown")
+  sq_must(st2.count("GET", SQ_POLICY_PATH) == 1, "no read driven by a page made again: " + st2.count("GET", SQ_POLICY_PATH).to_string())
+  // its stream opening again (resumed too): asked again
+  core.station_stream_opened(ch_st("st2"), resumed=true)
+  let _ = rt.run_ready()
+  sq_must(st2.count("GET", SQ_POLICY_PATH) == 2, "asked again as its stream opened")
 }
 
 test "sched policy: an answer growing past its size is let go of at once, before its end" {
@@ -549,11 +579,14 @@ test "sched policy: an answer growing past its size is let go of at once, before
   (pieces[0])(Bytes::new(200000))
   let _ = rt.run_ready()
   sq_must(core.choose.sched_reading.get(ch_st("st2")).is_none(), "past it: let go of at once, though the stream never ended")
-  sq_must(core.choose.sched.get(CH_WS).is_none() && !core.choose.sched_asked.contains(ch_st("st2")), "nothing kept, asked again as shown")
+  sq_must(core.choose.sched.get(CH_WS).is_none() && core.choose.sched_asked.contains(ch_st("st2")), "nothing kept, still asked")
   // (the stream ending late answers nothing again)
   (ends[0])(effect::Exit::Succeeded(()))
   let _ = rt.run_ready()
   core.router.invalidate_first_reads(fn(t) { t.name == "newChat" })
   let _ = sq_shown(core, 2)
-  sq_must(pieces.length() == 2, "asked again")
+  sq_must(pieces.length() == 1, "a page made again asks nothing")
+  core.sched_stream_opened(ch_st("st2"))
+  let _ = rt.run_ready()
+  sq_must(pieces.length() == 2, "its stream opening again asks again")
 }

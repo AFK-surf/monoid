@@ -187,7 +187,7 @@ fn ClientCore::sched_policy_read(self : ClientCore, st : String) -> Unit {
     fn(got : StationGot) -> Unit {
       self.sched_policy_answered(st, seq, got)
     },
-    on_drop=fn() -> Unit { self.sched_read_dropped(st, seq, account) },
+    on_drop=fn() -> Unit { self.sched_read_dropped(st, seq, account, gen) },
     may=fn() -> Bool {
       self.account_epoch == account && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st) &&
       self.sched_read_out(st, seq)
@@ -233,9 +233,8 @@ fn ClientCore::sched_policy_answered(self : ClientCore, st : String, seq : Int64
       Some(k) => self.sched_policy_keep(choose_scope_of(st), k)
       None => ()
     }
-    // (no answer, or one past its size: nothing known of it, asked again as the page shows or its stream opens)
-    StationGot::NotAnswered(_) => if !again { self.choose.sched_asked.remove(st) }
-    // (a station from before the endpoint, or one that refused: it said, and keeps none)
+    // (a station from before the endpoint, one that refused, no answer or one past its size: nothing taken of it;
+    // still asked, so only its stream opening again or an event asks it again, never a page made again)
     _ => ()
   }
   if again {
@@ -244,18 +243,18 @@ fn ClientCore::sched_policy_answered(self : ClientCore, st : String, seq : Int64
 }
 
 /// Read `seq` of `st` let go of before its answer (what it was asked under moved: an authorization of the workspace, the
-/// station's readability): nothing known of it. Where it was asked again meanwhile and may be read now, read anew under
-/// what stands now; else not marked asked, so the page showing or its stream opening asks it again. One no longer out
-/// (an account's state let go of, a newer read) touches nothing.
-fn ClientCore::sched_read_dropped(self : ClientCore, st : String, seq : Int64, account : Int64) -> Unit {
+/// station's readability): nothing known of it. Where it was asked again meanwhile, or the workspace's authorization
+/// moved since it was sent (`gen`), and the station may be read now, read anew under what stands now; else left asked,
+/// so its stream opening again or an event asks it again. One no longer out (an account's state let go of, a newer
+/// read) touches nothing.
+fn ClientCore::sched_read_dropped(self : ClientCore, st : String, seq : Int64, account : Int64, gen : Int) -> Unit {
   let (ours, again) = self.sched_read_ended(st, seq)
   if !ours {
     return
   }
-  if again && self.account_epoch == account && self.station_read_open(st) {
+  let moved = self.auth.workspace_auth_gen(choose_scope_of(st)) != gen
+  if self.account_epoch == account && self.station_read_open(st) && (again || moved) {
     self.sched_policy_read(st)
-  } else {
-    self.choose.sched_asked.remove(st)
   }
 }
 
