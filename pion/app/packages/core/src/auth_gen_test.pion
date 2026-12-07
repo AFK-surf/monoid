@@ -647,3 +647,97 @@ test "r4 P2-3: Client::reset clears vaults_all_gen so new handshake vaultGlobal=
     panic("expected vault_gen_of(W, V) == 1 after reset, got " + c.vault_gen_of("W", vault="V").to_string())
   }
 }
+
+///|
+test "Workspace auth boundary keeps workspace listed with loaded=false and strips ownedWorkspaces until authoritative snapshot" {
+  let (c, _) = auth_client()
+  if !c.receive("{\"auth\":{\"conn\":1,\"global\":1}}") { panic("handshake") }
+  let sub = c.subscribe("workspaces")
+  let snap = codec::Json::Array([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("account", codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("acct-1"))]))),
+      ("loaded", codec::Json::True),
+      ("workspaces", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-personal")), ("name", codec::Json::String("Personal"))])),
+      ])),
+      ("ownedWorkspaces", codec::Json::Array([codec::Json::String("ws-personal")])),
+    ])),
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("account", codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("acct-2"))]))),
+      ("loaded", codec::Json::True),
+      ("error", codec::Json::String("transient")),
+      ("workspaces", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-company")), ("name", codec::Json::String("Company"))])),
+      ])),
+      ("ownedWorkspaces", codec::Json::Array([codec::Json::String("ws-company")])),
+    ])),
+  ])
+  if !c.receive(codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::Number(sub.id.to_double(), Option::None)),
+    ("value", snap),
+    ("conn", codec::Json::Number(1.0, Option::None)),
+    ("authGen", codec::Json::Number(1.0, Option::None)),
+  ])).stringify()) { panic("deliver workspaces") }
+  if !c.receive("{\"auth\":{\"conn\":1,\"global\":1,\"workspace\":\"ws-company\",\"authGen\":2}}") { panic("workspace boundary") }
+  match sub.value {
+    Some(codec::Json::Array(accounts)) => {
+      if accounts.length() != 2 { panic("expected 2 accounts preserved") }
+      match accounts[0] {
+        codec::Json::Object(m1) => {
+          if collections::ordered_map_get_mapkey(m1, "loaded") != Some(codec::Json::True) {
+            panic("unrelated acct-1 must remain loaded=true")
+          }
+          if collections::ordered_map_get_mapkey(m1, "ownedWorkspaces") != Some(codec::Json::Array([codec::Json::String("ws-personal")])) {
+            panic("unrelated acct-1 ownedWorkspaces must remain intact")
+          }
+        }
+        _ => panic("acct-1 must be object")
+      }
+      match accounts[1] {
+        codec::Json::Object(m2) => {
+          if collections::ordered_map_get_mapkey(m2, "loaded") != Some(codec::Json::False) {
+            panic("affected acct-2 must become loaded=false until authoritative snapshot arrives")
+          }
+          if collections::ordered_map_get_mapkey(m2, "error") is Some(_) {
+            panic("affected acct-2 stale error must be cleared so answered becomes false")
+          }
+          if collections::ordered_map_get_mapkey(m2, "ownedWorkspaces") != Some(codec::Json::Array([])) {
+            panic("ws-company must be stripped from ownedWorkspaces (fail-closed)")
+          }
+          match collections::ordered_map_get_mapkey(m2, "workspaces") {
+            Some(codec::Json::Array(ws_list)) => {
+              if ws_list.length() != 1 || !ws_list[0].stringify().contains("ws-company") {
+                panic("ws-company must remain listed in workspaces during pending boundary")
+              }
+            }
+            _ => panic("acct-2 workspaces must remain array")
+          }
+        }
+        _ => panic("acct-2 must be object")
+      }
+    }
+    _ => panic("workspaces snapshot must remain Some(Array)")
+  }
+  // Single-workspace user: auth boundary on their sole workspace must NOT flash sub.value to None.
+  let (c2, _) = auth_client()
+  if !c2.receive("{\"auth\":{\"conn\":1,\"global\":1}}") { panic("handshake 2") }
+  let sub2 = c2.subscribe("workspaces")
+  let sole = codec::Json::Array([
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("account", codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("acct-sole"))]))),
+      ("loaded", codec::Json::True),
+      ("workspaces", codec::Json::Array([
+        codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws-sole")), ("name", codec::Json::String("Sole"))])),
+      ])),
+      ("ownedWorkspaces", codec::Json::Array([codec::Json::String("ws-sole")])),
+    ])),
+  ])
+  if !c2.receive(codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::Number(sub2.id.to_double(), Option::None)),
+    ("value", sole),
+    ("conn", codec::Json::Number(1.0, Option::None)),
+    ("authGen", codec::Json::Number(1.0, Option::None)),
+  ])).stringify()) { panic("deliver sole") }
+  if !c2.receive("{\"auth\":{\"conn\":1,\"global\":1,\"workspace\":\"ws-sole\",\"authGen\":2}}") { panic("sole boundary") }
+  if sub2.value is Option::None { panic("sole workspace boundary must not flash workspaces sub.value to None") }
+}

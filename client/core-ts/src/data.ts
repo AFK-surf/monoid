@@ -1681,8 +1681,8 @@ export class Data {
       }
       return;
     }
-    if (topic.topic === "loginSessions") return this.#dbs.get(s("account"))?.putAccountDoc("login_sessions", value, at, topic);
-    if (topic.topic === "admin") return this.#dbs.get(s("account"))?.putAccountDoc(`admin/${s("list")}`, value, at, topic);
+    if (topic.topic === "loginSessions") return void this.#dbs.get(s("account"))?.putAccountDoc("login_sessions", value, at, topic);
+    if (topic.topic === "admin") return void this.#dbs.get(s("account"))?.putAccountDoc(`admin/${s("list")}`, value, at, topic);
     if (topic.topic === "workspace") return this.#ofWorkspace(s("workspace"))?.putWorkspace(s("workspace"), value, at);
     const station = typeof topic.station === "string" ? topic.station : null;
     if (station === null) return;
@@ -1871,7 +1871,7 @@ export class Data {
     if (db === "device") return void this.device.put(table, key, value);
     if (db === null) return;
     const topic = this.#recordTopic(table, key, db, k);
-    if (table === "me") return db.putAccountDoc("me", value, confirmed ? this.#host.nowMs() : null, topic);
+    if (table === "me") return void db.putAccountDoc("me", value, confirmed ? this.#host.nowMs() : null, topic);
     // (where the device is in a station's events: in the write of what they changed, never one of its own)
     if (table === "heard" && value !== undefined) return db.putCursor(HEARD_FLUSH_MS, key, k[0], k[1], value, topic);
     db.putWorkspacePref(k[0], k[1], value, topic);

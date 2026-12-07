@@ -529,7 +529,7 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
   let home = home_workspace(w, self.data)
   // (kept to the runtime, model and accounts its connect binds, as the connect's station said them)
   let account = fn(ev : host_connects::ConnectInboundEvent, bind : base_codec::Json) -> (Option[InboundRun], String) {
-    connect_run(Some(w), self.db, owner, if ev.workspace != "" { Some(ev.workspace) } else { home }, None, fn() -> InboundRun { inbound_run(self.data, ev, bind, None) }, clock_now_ms(w), bound=connect_bound(ev, bind))
+    connect_run(Some(w), self.db, owner, if ev.workspace != "" { Some(ev.workspace) } else { home }, None, fn() -> InboundRun { inbound_run(self.data, ev, bind, None) }, owner.wall_ms(w), bound=connect_bound(ev, bind))
   }
   match handle_connect_event_db(self.db, self.data, here, home, clock_now_ms(w), author, req.workspace, request, imported=imported, account=Some(account)) {
     Ok(deliver) => {

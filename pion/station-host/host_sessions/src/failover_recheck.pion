@@ -432,7 +432,7 @@ fn settle_auth_recheck_waiters(
   accepted : Bool,
 ) -> Unit {
   let (id, should_retry, stale_only) = match done {
-    Checked(_, pid, _, _, _, _) => {
+    Checked(_, pid, _, _, _, _, _) => {
       if !accepted {
         // Stale Checked (e.g. login_gen bumped or profile removed while waiting): settle any waiter
         // holding an outdated login_gen so it can never hang forever.

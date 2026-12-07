@@ -196,7 +196,7 @@ fn group_account(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : ba
 
 fn connect_account_of(w : World, db : sql_db::Db, owner : TurnOwner) -> (String, Option[String], String, String, Option[String]) -> Result[InboundRun, String] {
   fn(connect_id : String, ws : Option[String], runtime : String, profile : String, model : Option[String]) -> Result[InboundRun, String] {
-    group_account(Some(w), db, owner, disk_json(w, owner.data + "/config.json").unwrap_or(base_codec::json_null()), connect_id, ws, runtime, profile, model, clock_now_ms(w))
+    group_account(Some(w), db, owner, disk_json(w, owner.data + "/config.json").unwrap_or(base_codec::json_null()), connect_id, ws, runtime, profile, model, owner.wall_ms(w))
   }
 }
 

@@ -172,9 +172,22 @@ function passwordAsk(v: J): J | null {
   if (kind !== null) out.kind = kind;
   const command = trimmed(get(v, "command"));
   if (command !== null) out.command = command;
+  const timeoutKind = get(get(v, "timeout"), "kind");
+  const timeoutSeconds = get(get(v, "timeout"), "seconds");
+  if ((timeoutKind === "idle" || timeoutKind === "fixed") && typeof timeoutSeconds === "number") {
+    out.timeoutKind = timeoutKind;
+    out.timeoutSeconds = timeoutSeconds;
+  }
   const outcome = get(v, "outcome");
   const status = trimmed(get(outcome, "status"));
   if (status !== null) out.status = status;
+  const scope = trimmed(get(outcome, "scope"));
+  if (scope !== null) out.scope = scope;
+  const approved = get(outcome, "timeout");
+  if ((get(approved, "kind") === "idle" || get(approved, "kind") === "fixed") && typeof get(approved, "seconds") === "number") {
+    out.approvedTimeoutKind = get(approved, "kind");
+    out.approvedTimeoutSeconds = get(approved, "seconds");
+  }
   const matched = get(outcome, "matched");
   const provider = trimmed(get(matched, "provider")) ?? trimmed(get(outcome, "provider"));
   if (provider !== null) out.provider = provider;

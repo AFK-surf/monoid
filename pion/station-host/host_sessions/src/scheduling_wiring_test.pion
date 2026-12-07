@@ -15,7 +15,7 @@ fn wire_plane(scheduling : String, pressure : String, turns : Int, gpus : base_c
   let plane = host_mesh::PlaneInbox::new()
   let probe = station_jobs::live_sys_load_probe(fn() -> station_jobs::RunningCounts { station_jobs::RunningCounts::{ remote_tasks: 0, jobs: 0, services: 0, turns: turns } }, fn() -> Option[station_jobs::RelayLoad] { None })
   let (_, _, info, _) = sample_host_load(probe, station_sys::tmpdir(), "linux", gpus, base_codec::json_null(), [], 0)
-  let said = if scheduling == "" { base_codec::json_null() } else { match validate_station_scheduling(sched_j(scheduling)) { Ok(s) => s; Err(_) => panic("the fixture's scheduling is valid") } }
+  let said = if scheduling == "" { base_codec::json_null() } else { match host_upkeep::validate_station_scheduling(sched_j(scheduling)) { Ok(s) => s; Err(_) => panic("the fixture's scheduling is valid") } }
   plane.set_host_description(info, false, true, base_codec::json_obj([]), pressure, scheduling=said)
   plane
 }
