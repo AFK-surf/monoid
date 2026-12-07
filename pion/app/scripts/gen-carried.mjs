@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // What the app carries of still.fail's other sources, held to them (the MoonBit app's scripts/strings and
 // scripts/webassets.py, retired with it):
-//   - the words: each package's five tables (packages/sfbase and packages/settings, src/00_init_order.pion: `zh`, `en`
-//     as maps, `zh_tw_packed`, `ja_packed`, `ko_packed` as one string, `\u{1f}` between a key and its words, `\u{1e}`
-//     between entries), each key's words what client/i18n/catalog/<lang> says (a count's: the key's its `other`, the
-//     key's `.one` its `one`), the five tables the same keys in the same order. The keys a package says are its
-//     tables' own: a word is added by adding its key to the five tables (any words: this writes them), and changed in
-//     the catalog alone.
+//   - the words: each package's five tables (packages/sfbase and packages/settings, src/00_init_order.pion), one
+//     string each beside the keys they share (`words_keys`, `\u{1e}` between keys): `zh_packed`, `en_packed`,
+//     `zh_tw_packed`, `ja_packed`, `ko_packed` say each key's words in its order, `\u{1e}` between keys and a count's
+//     of one after `\u{1f}` where its language has one (each key written once for all five, unpacked only as its
+//     language is first said: sfbase's and settings' `lazy_words_table`). Each key's words are what
+//     client/i18n/catalog/<lang> says (a count's: its `other`, then its `one`). A word is added by adding its key to
+//     `words_keys` (this writes its words in the five), and changed in the catalog alone.
 //   - the web's own files a page of the app's carries (packages/sfbase/src/00_init_order.pion, each as `#|` lines):
 //     viz_css web/src/viz/viz.css, viz_bridge web/src/viz/bridge.js, viz_components web/src/viz/components.js,
 //     page_js pion/app/assets/preview/page.js, viz_icons design/icons/*.svg (each one's inside by its name, as JSON).
@@ -23,11 +24,11 @@ const ROOT = rootAt > 0 ? path.resolve(process.argv[rootAt + 1]) : path.resolve(
 const A = path.join(ROOT, "pion/app");
 const check = process.argv.includes("--check");
 const LANGS = [
-  ["zh", "zh", false],
-  ["zh_tw", "zh-TW", true],
-  ["en", "en", false],
-  ["ja", "ja", true],
-  ["ko", "ko", true],
+  ["zh", "zh"],
+  ["zh_tw", "zh-TW"],
+  ["en", "en"],
+  ["ja", "ja"],
+  ["ko", "ko"],
 ];
 const PACKAGES = ["packages/sfbase", "packages/settings"];
 const WEB = [
@@ -88,34 +89,28 @@ function unquote(s, i) {
   }
 }
 
-const body = (s) => s.replace(/[\\"\n\t\r]/g, (c) => ({ "\\": "\\\\", '"': '\\"', "\n": "\\n", "\t": "\\t", "\r": "\\r" })[c]);
+const body = (s) =>
+  s.replace(/[\\"\n\t\r\u{1e}\u{1f}]/gu, (c) => ({ "\\": "\\\\", '"': '\\"', "\n": "\\n", "\t": "\\t", "\r": "\\r", "\u{1e}": "\\u{1e}", "\u{1f}": "\\u{1f}" })[c]);
 
-// a table's line: [prefix, entries [[key, words]], packed]
-function readTable(line, ident, packed) {
-  if (packed) {
-    const pre = `let ${ident}_packed : String = "`;
-    const [text] = unquote(line, pre.length);
-    return text === "" ? [] : text.split("\u{1e}").map((e) => e.split("\u{1f}"));
-  }
-  const pre = `let ${ident} : collections::OrderedMap[String, String] = collections::ordered_map_from_array([`;
-  const entries = [];
-  let i = pre.length;
-  while (line[i] === "(") {
-    const [k, a] = unquote(line, i + 2);
-    const [v, b] = unquote(line, a + 3);
-    entries.push([k, v]);
-    i = b + 1;
-    if (line.slice(i, i + 2) === ", ") i += 2;
-  }
-  return entries;
-}
-
-function writeTable(ident, packed, entries) {
-  if (packed) return `let ${ident}_packed : String = "${entries.map(([k, v]) => body(k) + "\\u{1f}" + body(v)).join("\\u{1e}")}"`;
-  return `let ${ident} : collections::OrderedMap[String, String] = collections::ordered_map_from_array([${entries
-    .map(([k, v]) => `("${body(k)}", "${body(v)}")`)
-    .join(", ")}])`;
-}
+// a string's line (`let <ident> : String = "…"`): its words, or undefined when the line is not there; `whole` when the
+// literal ends the line (nothing put after it)
+const stringAt = (ls, ident) => {
+  const pre = `let ${ident} : String = "`;
+  const at = ls.findIndex((l) => l.startsWith(pre));
+  if (at < 0) return [at, undefined, false];
+  const [text, end] = unquote(ls[at], pre.length);
+  return [at, text, end === ls[at].length];
+};
+// whether the declaration at `at` goes on past its line: the next line that is not blank or a comment starts no
+// declaration of its own (Pion reads a `+ "…"` there as more of the string)
+const DECL = /^(let |pub |fn |struct |enum |type |impl |trait |import |const |#)/;
+const continues = (ls, at) => {
+  let i = at + 1;
+  while (i < ls.length && (ls[i].trim() === "" || ls[i].trimStart().startsWith("//"))) i++;
+  return i < ls.length && !DECL.test(ls[i]);
+};
+const writeString = (ident, text) => `let ${ident} : String = "${body(text)}"`;
+const split = (text, sep) => (text === "" ? [] : text.split(sep));
 
 const cats = new Map(LANGS.map(([, dir]) => [dir, catalog(dir)]));
 const files = new Map();
@@ -127,30 +122,36 @@ const lines = (rel) => {
 for (const pkg of PACKAGES) {
   const rel = `${pkg}/src/00_init_order.pion`;
   const ls = lines(rel);
-  let keys = null;
-  for (const [ident, dir, packed] of LANGS) {
-    const head = packed ? `let ${ident}_packed : String = "` : `let ${ident} : collections::OrderedMap[String, String] = `;
-    const at = ls.findIndex((l) => l.startsWith(head));
-    if (at < 0) { fatal.push(`${rel}: no ${ident} table`); continue; }
-    const have = readTable(ls[at], ident, packed);
-    // (the five the same keys: a count's .one only where its language has one)
-    const base = have.map(([k]) => k).filter((k) => !(k.endsWith(".one") && have.some(([b]) => b === k.slice(0, -4))));
-    if (keys === null) keys = base;
-    else if (base.join("\n") !== keys.join("\n")) fatal.push(`${rel}: ${ident}'s keys are not zh's (the five tables say the same keys, in one order)`);
+  const [keysAt, keysText, keysWhole] = stringAt(ls, "words_keys");
+  if (keysText === undefined) { fatal.push(`${rel}: no words_keys`); continue; }
+  if (!keysWhole) { fatal.push(`${rel}: words_keys is more than one string literal`); continue; }
+  if (continues(ls, keysAt)) { fatal.push(`${rel}: words_keys continues on the next line`); continue; }
+  const keys = split(keysText, "\u{1e}");
+  const seen = new Set();
+  for (const k of keys) {
+    if (k === "" || /[\u{1e}\u{1f}]/u.test(k) || seen.has(k)) fatal.push(`${rel}: words_keys says ${JSON.stringify(k)} (each key once, not empty)`);
+    seen.add(k);
+  }
+  for (const [ident, dir] of LANGS) {
+    const [at, have] = stringAt(ls, `${ident}_packed`);
+    if (at < 0) { fatal.push(`${rel}: no ${ident}_packed`); continue; }
+    if (continues(ls, at)) { fatal.push(`${rel}: ${ident}_packed continues on the next line`); continue; }
     const cat = cats.get(dir);
     const want = [];
-    for (const k of base) {
+    for (const k of keys) {
       const w = wordsOf(cat, k);
-      if (w === undefined) { fatal.push(`client/i18n/catalog/${dir} has no words for ${k} (${rel}): put them in the catalog, or take the key out of the five tables`); continue; }
-      want.push([k, w]);
+      if (w === undefined) { fatal.push(`client/i18n/catalog/${dir} has no words for ${k} (${rel}): put them in the catalog, or take the key out of words_keys`); continue; }
       const c = cat.get(k);
-      if (c && typeof c === "object" && typeof c.one === "string") want.push([k + ".one", c.one]);
+      const one = c && typeof c === "object" && typeof c.one === "string" ? c.one : undefined;
+      if (/[\u{1e}\u{1f}]/u.test(w + (one ?? ""))) { fatal.push(`client/i18n/catalog/${dir}: ${k}'s words hold U+001E or U+001F`); continue; }
+      want.push(one === undefined ? w : w + "\u{1f}" + one);
     }
-    const line = writeTable(ident, packed, want);
+    const text = want.join("\u{1e}");
+    const line = writeString(`${ident}_packed`, text);
     if (line !== ls[at]) {
-      const old = new Map(have);
-      const differ = want.filter(([k, v]) => old.get(k) !== v).map(([k]) => k).slice(0, 5);
-      problems.push(`${rel}: ${ident} is not what client/i18n/catalog/${dir} says${differ.length ? ` (${differ.join(", ")}…)` : ""}`);
+      const old = split(have, "\u{1e}");
+      const differ = keys.filter((_, i) => old[i] !== want[i]).slice(0, 5);
+      problems.push(`${rel}: ${ident}_packed is not what client/i18n/catalog/${dir} says${differ.length ? ` (${differ.join(", ")}…)` : ""}`);
       ls[at] = line;
     }
   }

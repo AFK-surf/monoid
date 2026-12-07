@@ -8,7 +8,7 @@ test "default_words covers every built-in key in zh and en" {
   if !(t("common.cancel") == "取消") { panic("assert_eq failed at default_words_wbtest.mbt:6") }
   if !(t("common.copy") == "复制") { panic("assert_eq failed at default_words_wbtest.mbt:7") }
   if !(t("web-pages.drive.reader.paper.white") == "纸白") { panic("assert_eq failed at default_words_wbtest.mbt:8") }
-  { let it = collections::ordered_map_iter_lazy(default_words_zh); while true { match (it.next)() { Some((k, expected)) => {
+  { let it = collections::ordered_map_iter_lazy(default_words_zh()); while true { match (it.next)() { Some((k, expected)) => {
     let got = t(k)
     if !(got == expected) { panic("assert_eq failed at default_words_wbtest.mbt:11") }
     if !(got != "" && got != k) { panic("assertion failed at default_words_wbtest.mbt:12: zh key \{k} returned \{got}") }
@@ -17,7 +17,7 @@ test "default_words covers every built-in key in zh and en" {
   if !(t("common.cancel") == "Cancel") { panic("assert_eq failed at default_words_wbtest.mbt:15") }
   if !(t("common.copy") == "Copy") { panic("assert_eq failed at default_words_wbtest.mbt:16") }
   if !(t("web-pages.drive.reader.paper.white") == "Paper") { panic("assert_eq failed at default_words_wbtest.mbt:17") }
-  { let it = collections::ordered_map_iter_lazy(default_words_zh); while true { match (it.next)() { Some((k, _)) => {
+  { let it = collections::ordered_map_iter_lazy(default_words_zh()); while true { match (it.next)() { Some((k, _)) => {
     let got = t(k)
     if !(got != "" && got != k) { panic("assertion failed at default_words_wbtest.mbt:20: en key \{k} returned \{got}") }
   }, None => break } } }
