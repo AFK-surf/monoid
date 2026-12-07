@@ -272,7 +272,7 @@
       "host_sessions/src/remote_meta.pion: generalized cross-call REMOTE_META_CACHES get/put/checked in remote_connect_meta_lookup_with to all 4 ops (userName, userEmail, userOf case-insensitive, channelName) without negative caching"
     ],
     "missing_assertions": [
-      "production WaitPool RemoteMetaLookupJob callers for userEmail/userOf/channelName (cross-call REMOTE_META_CACHES cache and userName WaitPool caller closed; station/test/remote-username-resilience.test.ts:55-100)"
+      "production WaitPool RemoteMetaLookupJob callers for userEmail/userOf/channelName, plus cc.pion remote-connect dispatch via remote_connect_post with job.stop cancel propagation (cross-call REMOTE_META_CACHES cache and userName WaitPool caller closed; station/test/remote-username-resilience.test.ts:55-100)"
     ],
     "notes": "Off-actor WaitPool async userName lookup and cross-call REMOTE_META_CACHES caching across all 4 ops (userName, userEmail, userOf, channelName) with NameBook pre-check, PeerGone non-negative caching, flaky null channelName recovery, and route generation invalidation are covered; production WaitPool callers for userEmail/userOf/channelName remain partial."
   },

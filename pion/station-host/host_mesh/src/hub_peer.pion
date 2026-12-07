@@ -427,8 +427,11 @@ fn Plane::hub_peer_result(self : Plane, frame : base_codec::Json, kind : String,
     return
   }
   if kind == "tell.ok" {
+    let waking = match base_codec::json_get(frame, "waking") { Some(Bool(b)) => b; _ => false }
     ask.answer.tell(Ok(PeerAnswer::of(base_codec::json_obj([
-      ("queued", base_codec::json_bool(true)), ("seq", base_codec::json_int64(hub_number(frame, "seq"))),
+      ("queued", base_codec::json_bool(true)),
+      ("seq", base_codec::json_int64(hub_number(frame, "seq"))),
+      ("waking", base_codec::json_bool(waking)),
     ]), None)))
     return
   }
