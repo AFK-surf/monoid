@@ -1,6 +1,6 @@
 // pion/app/scripts/gen-carried.mjs on a copy of what it reads and writes: current as checked in; a word changed in the
 // catalog written again; a key the tables say that one language's catalog lacks fails it, the tables left byte for byte
-// as they were (never written without that key).
+// as they were (never written without that key); a catalog's key a source names that the tables lack fails it too.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -11,7 +11,10 @@ import { test } from "node:test";
 const root = resolve(import.meta.dirname, "..");
 const script = join(root, "pion/app/scripts/gen-carried.mjs");
 const TABLES: string[] = ["pion/app/packages/sfbase/src/00_init_order.pion", "pion/app/packages/settings/src/00_init_order.pion"];
-const READ = ["client/i18n/catalog", "web/src/viz", "design/icons", "pion/app/assets/preview/page.js", ...TABLES];
+const SOURCE = "pion/app/packages/sfpages/src/connect.pion";
+const SETTINGS_SOURCE = "pion/app/packages/settings/src/adb_node.pion";
+const UI_SOURCE = "pion/ui/packages/sf/src/button_node.pion";
+const READ = ["client/i18n/catalog", "web/src/viz", "design/icons", "pion/app/assets/preview/page.js", SOURCE, SETTINGS_SOURCE, UI_SOURCE, ...TABLES];
 const KEY = "android-misc.invite.otherLink";
 
 function copy(): string {
@@ -22,7 +25,7 @@ function copy(): string {
   }
   return dir;
 }
-const run = (dir: string, ...args: string[]) => spawnSync(process.execPath, [script, "--root", dir, ...args], { encoding: "utf8" });
+const run = (dir: string, ...args: string[]) => spawnSync(process.execPath, [script, "--root", dir, ...args], { encoding: "utf8", timeout: 30_000 });
 const tables = (dir: string) => TABLES.map((rel) => readFileSync(join(dir, rel)));
 
 test("current as checked in", () => {
@@ -134,5 +137,117 @@ test("an expression on the line after a words string: fails, nothing written", (
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+});
+
+// (`gone` taken out of a package's words_keys: sfbase's, or `table`'s; all of them where none is said)
+function without(dir: string, gone: string[], table = TABLES[0]!): void {
+  const f = join(dir, table);
+  const lines = readFileSync(f, "utf8").split("\n");
+  const at = lines.findIndex((l) => l.startsWith("let words_keys : String = "));
+  const [open, end] = [lines[at]!.indexOf('"') + 1, lines[at]!.lastIndexOf('"')];
+  const keys = lines[at]!.slice(open, end).split("\\u{1e}");
+  for (const k of gone) assert.ok(keys.includes(k), `${table} says ${k}`);
+  const left = gone.length ? keys.filter((k) => !gone.includes(k)) : [];
+  lines[at] = lines[at]!.slice(0, open) + left.join("\\u{1e}") + lines[at]!.slice(end);
+  writeFileSync(f, lines.join("\n"));
+}
+// (both ways of running it fail, each of `said` in what they say, the tables byte for byte as they were)
+function refused(dir: string, what: string, ...said: string[]): void {
+  const before = tables(dir);
+  for (const args of [[], ["--check"]]) {
+    const r = run(dir, ...args);
+    assert.equal(r.status, 1, `${what} ${args.join(" ") || "write"}: ${r.stdout}`);
+    for (const s of said) assert.ok(r.stderr.includes(s), `${what}: ${s} in ${r.stderr}`);
+    assert.match(r.stderr, /nothing written/);
+    tables(dir).forEach((t, i) => assert.ok(t.equals(before[i]!), `${what}: ${TABLES[i]} changed`));
+  }
+}
+
+test("keys a source names that the tables lack: fails, nothing written", () => {
+  const [A, B] = [KEY, "android-chat.agent.account"];
+  const [app, ui] = ["pion/app/packages/sfpages/src/made_up.pion", "pion/ui/packages/sf/src/made_up.pion"];
+  const cases: [string, string, string, string[]][] = [
+    [app, "two on one line", `fn made_up(on : Bool) -> String { sf::t(if on { "${A}" } else { "${B}" }) }`, [`${A}@1`, `${B}@1`]],
+    [app, "on the lines after the call", `fn made_up() -> String {\n  sf::t(\n    "${A}",\n  )\n}`, [`${A}@3`]],
+    [app, "a raw string's one line", `let made_up : String =\n#|${A}\n`, [`${A}@2`]],
+    [app, "a raw string's one line, its file's lines ended by \\r\\n", `let made_up : String =\r\n#|${A}\r\n`, [`${A}@2`]],
+    [app, "after raw lines with U+2028 and \\r in them", `let a : String =\n#|a\u2028b\n#|c\rd\n\nlet b : String =\n#|\u2028\nlet c : String = "${A}"`, [`${A}@7`]],
+    [app, "after a string with // and quotes in it", `let made_up : Array[String] = ["https://a \\" // \\\\", "${A}"]`, [`${A}@1`]],
+    [ui, "in a string's own expression", `fn made_up() -> String { "a \\{sf::t("${A}")} b" }`, [`${A}@1`]],
+  ];
+  for (const [source, what, text, said] of cases) {
+    const dir = copy();
+    try {
+      without(dir, [A, B]);
+      assert.equal(run(dir).status, 0, "no source names them yet");
+      writeFileSync(join(dir, source), text + "\n");
+      refused(dir, what, ...said.map((s) => `${source}:${s.split("@")[1]} says ${s.split("@")[0]}, which no words_keys has`));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("a key the tables lack in a comment, some lines of a raw string, a test's source or no catalog: passes", () => {
+  const dir = copy();
+  try {
+    without(dir, [KEY]);
+    assert.equal(run(dir).status, 0);
+    const src = join(dir, "pion/app/packages/sfpages/src");
+    writeFileSync(join(src, "made_up.pion"), `// sf::t("${KEY}")\nlet made_up : String = "no.catalog.says-this"\nlet probe : Int = 1 // "${KEY}"\nlet lines : String =\n#|${KEY}\n#|and more\n`);
+    writeFileSync(join(src, "made_up_test.pion"), `test "x" { sf::t("${KEY}") |> ignore }\n`);
+    const r = run(dir, "--check");
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the keys connect.pion names, dropped from the tables as a merge once did: fails", () => {
+  const dir = copy();
+  try {
+    without(dir, ["web-pages.connect.auto", "web-pages.connect.visibility"]);
+    refused(dir, "connect", "says web-pages.connect.auto, which no words_keys has", "says web-pages.connect.visibility, which no words_keys has");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("both packages' words_keys empty: fails, nothing written", () => {
+  const dir = copy();
+  try {
+    for (const table of TABLES) without(dir, [], table);
+    refused(dir, "empty", "which no words_keys has", "which settings' words_keys lacks");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("settings' own tr looks in settings' table alone, sf::t in both", () => {
+  const key = "android-misc.adb.title";
+  const dir = copy();
+  try {
+    without(dir, [key], TABLES[1]);
+    // (sfbase's has it: what settings says by tr is still not found)
+    const f = join(dir, TABLES[0]!);
+    const sfbase = readFileSync(f, "utf8");
+    if (!sfbase.includes(`\\u{1e}${key}\\u{1e}`)) writeFileSync(f, sfbase.replace('let words_keys : String = "', `let words_keys : String = "${key}\\u{1e}`));
+    refused(dir, "tr", `${SETTINGS_SOURCE}:`, `says ${key}, which settings' words_keys lacks: add it to packages/settings/src/00_init_order.pion's`);
+    const source = join(dir, SETTINGS_SOURCE);
+    writeFileSync(source, `fn made_up() -> String { sf::t("${key}") }\n`);
+    assert.equal(run(dir).status, 0);
+    assert.equal(run(dir, "--check").status, 0);
+    // (said by a name: held to both tables)
+    writeFileSync(source, `fn made_up() -> String { let k = "web-pages.connect.auto"; sf::t(k) }\n`);
+    assert.equal(run(dir, "--check").status, 0);
+    for (const call of ["tr(KEY)", "fill(KEY, [])", "fill_named(KEY, [], named, words)", "said(KEY, [])", "localized(KEY)"]) {
+      writeFileSync(source, `fn made_up() -> Unit { ${call.replace("KEY", `"${key}"`)} |> ignore }\n`);
+      refused(dir, call, `${SETTINGS_SOURCE}:1 says ${key}, which settings' words_keys lacks`);
+    }
+    writeFileSync(source, `fn made_up() -> String { sf::t("${key}") + tr(\n  "${key}") }\n`);
+    refused(dir, "both", `${SETTINGS_SOURCE}:2 says ${key}, which settings' words_keys lacks`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
