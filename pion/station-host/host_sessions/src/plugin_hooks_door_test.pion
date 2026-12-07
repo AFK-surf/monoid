@@ -1,8 +1,9 @@
 // The plugins' event hooks fed from the station's own writes (plugin_hooks_door.pion): each of the five events through
-// the production write that makes it (`SessionEngine::store`, `close_card_in_tx_db_matched`, `jobs_ended_told` as
-// `Remoting::jobs_store` runs it after `jobEnded`), what the sessions actor does for them (nothing but memory: the same
-// statements on its database armed or not), what is put (no detail, no title), and the hooks' own pool bounded and
-// stopped. What a plugin does with an event is host_plugins' hooks_test.
+// the production write that makes it (`SessionEngine::store`, `close_card_in_tx_db_matched`, `persist_job_state` as
+// the job manager keeps every change and `jobs_store_dispatch_op`'s `jobEnded`), what the sessions actor does for them
+// (nothing but memory: the same statements on its database armed or not), what is put (no detail, no title), what
+// the pool takes it as (`hook_found`: the store's word, the home it was put under), and the hooks' own pool bounded
+// and stopped. What a plugin does with an event is host_plugins' hooks_test.
 
 import "base_codec"
 import "host_plugins"
@@ -26,17 +27,17 @@ fn hk_ck(cond : Bool, msg : String) -> Unit {
   }
 }
 
-fn hk_seed_session(db : sql_db::Db, key : String) -> Unit {
+fn hk_seed_session(db : sql_db::Db, key : String, ws : base_codec::Json = base_codec::json_str("ws1"), thread : Int = 1) -> Unit {
   let sql = "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,title) " +
-  "VALUES(?1,'ember',?1,'claude','api1','/w','tok',1,1,'ws1','Launch plan')"
-  hk_ck(db.run(sql, [base_codec::json_str(key)]).is_ok(), "seed session " + key)
-  hk_ck(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT',?1,?1,1)", [base_codec::json_str(key)]).is_ok(), "seed thread")
+  "VALUES(?1,'ember',?1,'claude','api1','/w','tok-' || ?1,1,1,?2,'Launch plan')"
+  hk_ck(db.run(sql, [base_codec::json_str(key), ws]).is_ok(), "seed session " + key)
+  hk_ck(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(?2,'chat','CHAT',?1,?1,1)", [base_codec::json_str(key), base_codec::json_int(thread)]).is_ok(), "seed thread")
 }
 
 // A feed whose pool is a list of the keys handed to it.
 fn hk_feed(keys : Array[String]) -> HookFeed {
   let feed = HookFeed::new()
-  feed.arm(fn(k : String) -> Bool { keys.push(k); true })
+  feed.arm(fn(k : String) -> Bool { keys.push(k); true }, "ws1")
   feed
 }
 
@@ -72,7 +73,7 @@ test "plugin hooks: turns started and ended through SessionEngine::store are put
   // (not armed: as before; armed: the very same statements, nothing read for the hooks)
   let unarmed = turn("turn-0", "completed", base_codec::json_str("all_done"))
   let keys : Array[String] = []
-  engine.hooks.arm(fn(k : String) -> Bool { keys.push(k); true })
+  engine.hooks.arm(fn(k : String) -> Bool { keys.push(k); true }, "ws1")
   let armed = turn("turn-1", "completed", base_codec::json_str("need_human"))
   hk_ck(unarmed.length() > 0 && armed == unarmed, "no statement of the hooks' on the actor: " + armed.join(" | "))
   let evs = hk_take(engine.hooks, keys)
@@ -95,11 +96,22 @@ test "plugin hooks: turns started and ended through SessionEngine::store are put
   hk_ck(engine.store("endTurn", [base_codec::json_str("turn-old"), base_codec::json_str("failed"), base_codec::json_str("x"), base_codec::json_null(), base_codec::json_null()]).is_ok(), "end old")
   let old = hk_take(engine.hooks, keys)
   hk_ck(old.length() == 2 && old[0].session == "" && old[0].subject() == "t:turn-old" && old[1].state == "failed", "its chat not known on the actor")
-  match hook_found(dir, old[0], fn() { panic("ws said") }) {
+  match hook_found(dir, old[0], "elsewhere") {
     Some((e, ws, title)) => hk_ck(e.session == "CHAT/hk" && ws == "ws1" && title == Some("Launch plan"), "found by its turn off the actor")
     None => panic("found")
   }
-  hk_ck(hook_found(dir, host_plugins::HookEvent::{ ..old[0], turn: "turn-none" }, fn() { Some("ws1") }) is None, "no such turn: none")
+  hk_ck(hook_found(dir, host_plugins::HookEvent::{ ..old[0], turn: "turn-none" }, "ws1") is None, "no such turn: none")
+  // (a card answered before the turn ended: the store keeps `final`, and the hooks are told what it kept)
+  hk_ck(engine.store("startTurnFor", [base_codec::json_str("turn-f"), base_codec::json_str("CHAT/hk"), base_codec::json_str("message"), base_codec::json_obj([])]).is_ok(), "start f")
+  hk_ck(store.db.run("UPDATE turns SET about_thread=1,about_n=5 WHERE id='turn-f'", []).is_ok(), "about a card")
+  hk_ck(store.db.run("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(1,5,'lin@example.com',2)", []).is_ok(), "the card closed")
+  hk_ck(engine.store("endTurn", [base_codec::json_str("turn-f"), base_codec::json_str("completed"), base_codec::json_null(), base_codec::json_str("need_human"), base_codec::json_null()]).is_ok(), "end f")
+  let fin = hk_take(engine.hooks, keys)
+  hk_ck(fin.length() == 3 && fin[1].declared == "need_human" && fin[2].state == "need_human", "as the actor asked it")
+  match (hook_found(dir, fin[1], "ws1"), hook_found(dir, fin[2], "ws1")) {
+    (Some((done, _, _)), Some((state, _, _))) => hk_ck(done.declared == "final" && done.status == "completed" && state.state == "all_done", "as the store kept it: " + done.declared + " " + state.state)
+    _ => panic("found")
+  }
   // (a burst of one chat's ends while none was taken: one of each event waits, the newest)
   for i in 0..<5 {
     let _ = turn("turn-b" + i.to_string(), "completed", base_codec::json_str("all_done"))
@@ -129,7 +141,7 @@ test "plugin hooks: a card closed by close_card_in_tx_db_matched, the station's 
   let evs = hk_take(feed, keys)
   hk_ck(evs.length() == 1 && evs[0].event == "card.answered" && evs[0].card_thread == 7L && evs[0].card_n == 3L && evs[0].option == "ship it" && evs[0].at_ms == 4000L, "put once")
   hk_ck(evs[0].session == "" && evs[0].subject() == "c:7:3", "its chat not known on the actor")
-  match hook_found(dir, evs[0], fn() { panic("ws said") }) {
+  match hook_found(dir, evs[0], "elsewhere") {
     Some((e, ws, _)) => hk_ck(e.session == "CHAT/hk" && ws == "ws1", "found by its card off the actor")
     None => panic("found")
   }
@@ -141,10 +153,16 @@ test "plugin hooks: a card closed by close_card_in_tx_db_matched, the station's 
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "plugin hooks: a job ended through jobs_store's jobEnded is told once it is over" {
+test "plugin hooks: a job's end is told once from where every local job's end is kept, and from the store alone" {
   let dir = hk_dir("jobs")
   let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  hk_seed_session(store.db, "CHAT/hk")
+  let keys : Array[String] = []
+  let feed = hk_feed(keys)
+  let schedule = JobSchedule::{ adopted: Map::new(), stop_waiters: Map::new(), next_check: 0L, through: -1L, hooks: Some(feed) }
   let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  // (as open_jobs keeps every change the manager makes)
+  jobs.on_job_changed = fn(j : station_jobs::JobRecord) -> Unit { let _ = persist_job_state(store.db, schedule, j) }
   let mk = fn(id : String, port : Option[Int]) -> station_jobs::JobRecord {
     station_jobs::JobRecord::{
       id, session: "CHAT/hk", name: id, command: "make test", cwd: dir, port, token: id, state: station_jobs::JobState::Running, pgid: None,
@@ -152,29 +170,71 @@ test "plugin hooks: a job ended through jobs_store's jobEnded is told once it is
       watch: false, queued: false, screen: false, small: false, ran_at: Some(1L), notices: [], next_restart_at: None, stop_deadline_at: None,
     }
   }
-  for j in [mk("job-1", None), mk("svc-1", Some(47123))] {
+  for j in [mk("job-1", None), mk("job-2", None)] {
+    hk_ck(station_store::insert_job(store.db, saved_job(j)).is_ok(), "row " + j.id)
     jobs.jobs.set(j.id, j)
     jobs.job_ids.push(j.id)
   }
-  let keys : Array[String] = []
-  let feed = hk_feed(keys)
-  let forwarded : Array[String] = []
-  let ended = fn(id : String, state : String, code : base_codec::Json) -> Unit {
-    let args = [base_codec::json_str(id), base_codec::json_str(state), code]
-    match jobs_store_dispatch_op("jobEnded", store.db, jobs, Map::new(), args) {
-      Some(Ok(_)) => jobs_ended_told(jobs, feed, id, 6000L, fn(i : String) -> Unit { forwarded.push(i) })
-      _ => panic("jobEnded")
+  // (`job_stop`'s way: the manager ends it and keeps it)
+  hk_ck(jobs.stop("job-1", 6000L, force_kill=true) is Ok(_), "stopped")
+  // (`jobEnded`'s way for a job the manager holds: kept through the same place, told once though kept twice)
+  match jobs_store_dispatch_op("jobEnded", store.db, jobs, Map::new(), [base_codec::json_str("job-2"), base_codec::json_str("exited"), base_codec::json_int(2)], hooks=Some(feed)) {
+    Some(Ok(_)) => ()
+    _ => panic("jobEnded")
+  }
+  match jobs.get("job-2") {
+    Some(j) => (jobs.on_job_changed)(j)
+    None => panic("held")
+  }
+  let evs = hk_take(feed, keys)
+  hk_ck(evs.length() == 2, "two ends, each once: " + evs.length().to_string())
+  hk_ck(evs[0].job == "job-1" && evs[0].job_state == "stopped" && evs[0].session == "CHAT/hk" && evs[0].at_ms == 6000L, "stopped told")
+  hk_ck(evs[1].job == "job-2" && evs[1].job_state == "exited" && evs[1].exit_code == Some(2L), "exited told")
+  hk_ck(!proto::json_text(evs[1].payload("ws1", None)).contains("make test"), "not its command")
+  // (one the manager no longer holds: its end kept in the store alone, its chat found there; a service is started again)
+  let svc = mk("svc-1", Some(47123))
+  hk_ck(station_store::insert_job(store.db, saved_job(svc)).is_ok() && station_store::insert_job(store.db, saved_job(mk("job-3", None))).is_ok(), "rows")
+  for id in ["job-3", "svc-1"] {
+    match jobs_store_dispatch_op("jobEnded", store.db, jobs, Map::new(), [base_codec::json_str(id), base_codec::json_str("exited"), base_codec::json_null()], hooks=Some(feed)) {
+      Some(Ok(_)) => ()
+      _ => panic("jobEnded " + id)
     }
   }
-  ended("job-1", "exited", base_codec::json_int(2))
-  let evs = hk_take(feed, keys)
-  hk_ck(evs.length() == 1 && evs[0].event == "job.ended" && evs[0].session == "CHAT/hk" && evs[0].job == "job-1" && evs[0].job_state == "exited" && evs[0].exit_code == Some(2L), "told")
-  hk_ck(forwarded == ["job-1"], "forwarded beside it")
-  let text = proto::json_text(evs[0].payload("ws1", None))
-  hk_ck(!text.contains("make test"), "not its command: " + text)
-  // (a service that exited with its port still held is not over: neither forwarded nor told)
-  ended("svc-1", "exited", base_codec::json_null())
-  hk_ck(keys.length() == 0 && forwarded.length() == 1, "not over")
+  let stored = hk_take(feed, keys)
+  hk_ck(stored.length() == 2 && stored[0].session == "" && stored[0].subject() == "j:job-3", "put with no chat known")
+  match hook_found(dir, stored[0], "ws1") {
+    Some((e, ws, _)) => hk_ck(e.session == "CHAT/hk" && ws == "ws1", "its chat found off the actor")
+    None => panic("found")
+  }
+  hk_ck(hook_found(dir, stored[1], "ws1") is None, "a service that exited is started again: not told")
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "plugin hooks: a chat of no workspace of its own is the home's only while the home is the one its event was put under" {
+  let dir = hk_dir("home")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  hk_seed_session(store.db, "CHAT/home", ws=base_codec::json_null())
+  let keys : Array[String] = []
+  let feed = HookFeed::new()
+  feed.arm(fn(k : String) -> Bool { keys.push(k); true }, "ws-a")
+  feed.emit(host_plugins::HookEvent::{ ..host_plugins::hook_event("turn.started", 1L), session: "CHAT/home", turn: "t1" })
+  let before = hk_take(feed, keys)
+  hk_ck(before.length() == 1 && before[0].home == "ws-a", "stamped with the home known")
+  match hook_found(dir, before[0], "ws-a") {
+    Some((_, ws, _)) => hk_ck(ws == "ws-a", "the home's while it stands")
+    None => panic("found")
+  }
+  // (the home changed before the pool took it: told to neither workspace's plugins)
+  hk_ck(hook_found(dir, before[0], "ws-b") is None && hook_found(dir, before[0], "") is None, "never the new home's")
+  // (once the pool read the new home, what is put after is the new home's)
+  feed.set_home("ws-b")
+  feed.emit(host_plugins::HookEvent::{ ..host_plugins::hook_event("turn.started", 2L), session: "CHAT/home", turn: "t2" })
+  let after = hk_take(feed, keys)
+  match hook_found(dir, after[0], "ws-b") {
+    Some((_, ws, _)) => hk_ck(ws == "ws-b", "the new home's")
+    None => panic("found")
+  }
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
@@ -184,7 +244,7 @@ test "plugin hooks: the hooks' own pool is bounded and its stop drops what waits
   let tools = host_plugins::PluginTools::new(dir, host_plugins::SyncBox::new())
   let pool = WaitPool::new(host_plugins::HOOK_THREADS, host_plugins::HOOK_QUEUE_MOST)
   let feed = HookFeed::new()
-  feed.arm(fn(key : String) -> Bool { pool.submit(Job::PluginHook(PluginHookJob::{ feed, tools, data: dir, key })) })
+  feed.arm(fn(key : String) -> Bool { pool.submit(Job::PluginHook(PluginHookJob::{ feed, tools, data: dir, key })) }, "ws1")
   // (no thread takes them here: what waits stays waiting)
   for i in 0..<(host_plugins::HOOK_QUEUE_MOST + 6) {
     feed.emit(host_plugins::HookEvent::{ ..host_plugins::hook_event("turn.started", 1L), session: "CHAT/" + i.to_string(), turn: "t" + i.to_string() })
@@ -199,7 +259,7 @@ test "plugin hooks: the hooks' own pool is bounded and its stop drops what waits
   // (a pool that refuses a key: it is dropped, never waits)
   let p2 = WaitPool::new(1, 1)
   let f2 = HookFeed::new()
-  f2.arm(fn(key : String) -> Bool { p2.submit(Job::PluginHook(PluginHookJob::{ feed: f2, tools, data: dir, key })) })
+  f2.arm(fn(key : String) -> Bool { p2.submit(Job::PluginHook(PluginHookJob::{ feed: f2, tools, data: dir, key })) }, "ws1")
   f2.emit(host_plugins::HookEvent::{ ..host_plugins::hook_event("turn.started", 1L), session: "A", turn: "a" })
   f2.emit(host_plugins::HookEvent::{ ..host_plugins::hook_event("turn.started", 1L), session: "B", turn: "b" })
   hk_ck(f2.queue.waiting() == 1 && f2.queue.dropped.load() == 1, "refused by the full pool, dropped")

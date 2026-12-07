@@ -6,12 +6,13 @@
 // The queue keeps one event a subject and event (the newest: a burst of one chat's ends is one hook), at most
 // `HOOK_QUEUE_MOST` waiting, and at most `HOOK_BURST_MOST` of one subject a `HOOK_BURST_MS` window, so a hook whose
 // request starts a turn that ends in an event again is bounded; what does not fit is dropped and counted, never
-// waited for. Once the queue is closed (the station stopping) whatever waits is dropped.
+// waited for. Once the queue is closed (the station stopping) whatever waits is dropped. Two threads take events, so
+// no order across events is kept: a plugin orders them by `atMs`.
 //
 // Each event is dispatched (`PluginTools::hook`) from one reckoning, as a tool is called: the registry read and its
 // head checked once, each plugin naming the event judged usable and its module read and checked (`load_entry`), and
-// run in an instance of its own as a tool's call runs (`Run`, class `Hook`), within one whole-dispatch deadline and
-// the station's stop. A hook is given no secret: no session stands behind an event, so no lease one could be read
+// run in an instance of its own as a tool's call runs (`Run`, class `Hook`), within one whole-dispatch deadline (set
+// before the registry is read; past it no further module is read or started) and the station's stop. A hook is given no secret: no session stands behind an event, so no lease one could be read
 // under. What it came to goes through the `SyncBox` as a call's does (three traps within a minute quarantine the
 // plugin, its tools and hooks alike); whatever it came to, the write it followed stands.
 //
@@ -47,10 +48,13 @@ pub struct HookEvent {
   pub card_n : Int64
   pub option : String
   pub at_ms : Int64
+  // (the station's home workspace as the writer knew it, for a chat of no workspace of its own: an event is never
+  // given to another workspace's plugins for the home having changed since)
+  pub home : String
 }
 
 pub fn hook_event(event : String, at_ms : Int64) -> HookEvent {
-  HookEvent::{ event, session: "", turn: "", status: "", declared: "", state: "", job: "", job_state: "", exit_code: None, card_thread: 0L, card_n: 0L, option: "", at_ms }
+  HookEvent::{ event, session: "", turn: "", status: "", declared: "", state: "", job: "", job_state: "", exit_code: None, card_thread: 0L, card_n: 0L, option: "", at_ms, home: "" }
 }
 
 /// The chat's state a turn's end leaves it in: what it declared, else how it ended (none for a turn that completed
@@ -71,14 +75,14 @@ pub fn chat_state(status : String, declared : String) -> Option[String] {
   }
 }
 
-/// What an event is of: its chat, else its turn, job or card.
+/// What an event is of: its job (two jobs of one chat are two subjects), else its chat, its turn or its card.
 pub fn HookEvent::subject(self : HookEvent) -> String {
-  if self.session != "" {
+  if self.job != "" {
+    "j:" + self.job
+  } else if self.session != "" {
     "s:" + self.session
   } else if self.turn != "" {
     "t:" + self.turn
-  } else if self.job != "" {
-    "j:" + self.job
   } else {
     "c:" + self.card_thread.to_string() + ":" + self.card_n.to_string()
   }
@@ -255,11 +259,11 @@ pub fn PluginTools::hook(self : PluginTools, ws : String, policy : reg::SafeMode
   if !proto::HOOK_EVENTS.contains(e.event) {
     return out
   }
+  let deadline = (env.clock)() + CALL_DEADLINE_MS
   let rk = match reckon(self.data, ws, policy, tally=Some(self.tally)) {
     Ok(rk) => rk
     Err(_) => return out
   }
-  let deadline = (env.clock)() + CALL_DEADLINE_MS
   let mut told : Option[Option[String]] = None
   for entry in rk.registry.entries {
     let m = match effective_of(entry) {
@@ -269,7 +273,7 @@ pub fn PluginTools::hook(self : PluginTools, ws : String, policy : reg::SafeMode
     if !m.contributes.hook_events.contains(e.event) || rk.usable(entry.id) is Err(_) {
       continue
     }
-    if host_runtime::cancelled(env.stop) {
+    if host_runtime::cancelled(env.stop) || (env.clock)() >= deadline {
       break
     }
     let wasm = match load_entry(self.data, rk, entry.id) {
@@ -290,6 +294,9 @@ pub fn PluginTools::hook(self : PluginTools, ws : String, policy : reg::SafeMode
       }
     } else {
       None
+    }
+    if (env.clock)() >= deadline {
+      break
     }
     let run = Run::{ tools: self, ws, id: entry.id, m, cls: proto::OpClass::Hook, op: proto::OP_HOOK_EVENT, env: CallEnv::{ ..env, secret: no_secret }, given: [], deadline }
     let ran = self.kept(ws, entry.id, entry.wasm_sha256, run.go(wasm, proto::obj([("event", proto::js(e.event)), ("body", e.payload(ws, t))])))

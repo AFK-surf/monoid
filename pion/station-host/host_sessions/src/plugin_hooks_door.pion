@@ -2,21 +2,30 @@ import "base_codec"
 import "host_plugins"
 import "host_runtime"
 import "sql_db"
+import "station_jobs"
 
 // The workspace's plugins' event hooks (host_plugins hooks.pion), fed from the station's own writes: a turn started
-// or ended and the chat's state it left (`SessionEngine::store`'s `startTurnFor` and `endTurn`), a job ended
-// (`Remoting::jobs_store`'s `jobEnded`) and a card answered (`close_card_in_tx_db_matched`, the station's own and a
-// member's). The sessions actor only puts what it wrote in the `HookQueue`, in memory, and hands its key to the hooks'
-// own pool (`WaitPool::new(HOOK_THREADS, HOOK_QUEUE_MOST)`, never the grants' or the waits'); nothing is read, waited
-// for or run on the actor. On the pool, the event's chat is found where the writer did not know it (from the turn
-// or the card), then its workspace, which must be one this station is a full station of, and the event dispatched
-// with the station's stop. A hook's outcome never changes the write it followed. `chat.created` is not fed yet.
+// or ended and the chat's state it left (`SessionEngine::store`'s `startTurnFor` and `endTurn`), a job's end once
+// kept (`persist_job_state`, every local job's change, `Remoting::jobs_store`'s `jobEnded` among them, and the store
+// alone for a job the manager no longer holds) and a card answered (`close_card_in_tx_db_matched`, the station's own
+// and a member's; Comma's silent close of a card by a reply is not fed). The sessions actor only puts what it wrote in
+// the `HookQueue`, in memory, and hands its key to the hooks' own pool (`WaitPool::new(HOOK_THREADS,
+// HOOK_QUEUE_MOST)`, never the grants' or the waits'); nothing is read, waited for or run on the actor. On the pool
+// the event is taken as the store kept it (`hook_found`): its chat where the writer did not know it, a turn's
+// outcome and declared state as committed (an `endTurn` the store turned to `final`, a card having been answered),
+// and its workspace, which must be one this station is a full station of; a chat of no workspace of its own is the
+// home's only while the home is the one the writer knew. A hook's outcome never changes the write it followed.
+// `chat.created` is not fed yet.
 
 struct HookFeed {
   queue : host_plugins::HookQueue
   // (the chats of the turns started in this process, so their ends merge by chat; one started before is found off
   // the actor)
   turns : Map[String, String]
+  // (the jobs' ends told, by id and end, so a job kept again after it ended is told once)
+  jobs_told : Map[String, Bool]
+  // The home workspace as last read off the actor (by the pool), stamped on each event.
+  home : Mutex[Array[String]]
   // How a key is handed to the hooks' pool (None: no plugins here, or the station stopping).
   mut submit : Option[(String) -> Bool]
 }
@@ -24,18 +33,33 @@ struct HookFeed {
 let HOOK_TURNS_MOST : Int = 4096
 
 fn HookFeed::new() -> HookFeed {
-  HookFeed::{ queue: host_plugins::HookQueue::new(), turns: Map::new(), submit: None }
+  HookFeed::{ queue: host_plugins::HookQueue::new(), turns: Map::new(), jobs_told: Map::new(), home: Mutex::new([""]), submit: None }
 }
 
-fn HookFeed::arm(self : HookFeed, submit : (String) -> Bool) -> Unit {
+// Arms the feed with its pool and the home workspace as the station starts.
+fn HookFeed::arm(self : HookFeed, submit : (String) -> Bool, home : String) -> Unit {
+  self.set_home(home)
   self.submit = Some(submit)
+}
+
+fn HookFeed::set_home(self : HookFeed, home : String) -> Unit {
+  let h = self.home.lock()
+  h[0] = home
+  self.home.unlock()
+}
+
+fn HookFeed::home_now(self : HookFeed) -> String {
+  let h = self.home.lock()
+  let home = h[0]
+  self.home.unlock()
+  home
 }
 
 // Puts `e` in the queue and hands a new key to the pool; a key the pool refuses is dropped and counted.
 fn HookFeed::emit(self : HookFeed, e : host_plugins::HookEvent) -> Unit {
   match self.submit {
     Some(submit) =>
-    match self.queue.put(e, e.at_ms) {
+    match self.queue.put(host_plugins::HookEvent::{ ..e, home: self.home_now() }, e.at_ms) {
       host_plugins::Queued::Fresh(key) => if !submit(key) { self.queue.forget(key) }
       _ => ()
     }
@@ -69,6 +93,33 @@ fn HookFeed::stored(self : HookFeed, name : String, args : Array[base_codec::Jso
   }
 }
 
+// Job `j` as it was just kept, told once it is over (a service that exited is started again: not over).
+fn HookFeed::job_kept(self : HookFeed, j : station_jobs::JobRecord) -> Unit {
+  if self.submit is None || !job_is_over(j) {
+    return
+  }
+  let at = j.ended_at.unwrap_or(0L)
+  let told = j.id + "@" + at.to_string()
+  if self.jobs_told.contains(told) {
+    return
+  }
+  if self.jobs_told.length() >= HOOK_TURNS_MOST {
+    self.jobs_told.clear()
+  }
+  self.jobs_told.set(told, true)
+  let code = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
+  self.emit(host_plugins::HookEvent::{ ..host_plugins::hook_event("job.ended", at), session: j.session, job: j.id, job_state: station_jobs::job_state_to_str(j.state), exit_code: code })
+}
+
+// A job the manager does not hold whose end `jobEnded` kept in the store alone (its chat, and whether it is a service
+// started again, found off the actor).
+fn HookFeed::job_stored(self : HookFeed, id : String, state : String, exit_code : Option[Int64], at : Int64) -> Unit {
+  if self.submit is None || (state != "exited" && state != "stopped" && state != "failed") {
+    return
+  }
+  self.emit(host_plugins::HookEvent::{ ..host_plugins::hook_event("job.ended", at), job: id, job_state: state, exit_code })
+}
+
 // The station stopping: nothing more is handed to the pool, and what waits is dropped.
 fn HookFeed::close(self : HookFeed) -> Unit {
   self.submit = None
@@ -89,37 +140,55 @@ fn hook_text(db : sql_db::Db, sql : String, args : Array[base_codec::Json], col 
   }
 }
 
-// Event `e` as the hooks are told it: its chat found where the writer did not know it (from its turn or its card),
-// the chat's workspace (none said: the station's `home`) and title. None: no chat of this station's.
-fn hook_found(data : String, e : host_plugins::HookEvent, home : () -> Option[String]) -> Option[(host_plugins::HookEvent, String, Option[String])] {
+// Event `e` as the store kept it, with its workspace and the chat's title: its chat found where the writer did not
+// know it (from its turn, job or card), a turn's outcome and declared state as committed (the chat's state from them
+// again), and the chat's workspace; a chat of none is the `home`'s only while that is the home `e` was written under.
+// None: nothing to tell (no chat of this station's, a state that is none, a service started again, the home changed).
+fn hook_found(data : String, e0 : host_plugins::HookEvent, home : String) -> Option[(host_plugins::HookEvent, String, Option[String])] {
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=1000) {
     Ok(db) => db
     Err(_) => return None
   }
-  let session = if e.session != "" {
-    e.session
-  } else if e.turn != "" {
-    hook_text(db, "SELECT session_key FROM turns WHERE id=?1", [base_codec::json_str(e.turn)], "session_key")
-  } else if e.card_thread != 0L {
-    hook_text(db, "SELECT author FROM entries WHERE thread=?1 AND n=?2 AND kind='message'", [sql_db::int64_to_json(e.card_thread), sql_db::int64_to_json(e.card_n)], "author")
-  } else {
-    ""
-  }
-  let row = match db.first("SELECT ws,title FROM sessions WHERE key=?1", [base_codec::json_str(session)]) {
-    Ok(Some(r)) => Some(r)
-    _ => None
-  }
+  let found = hook_found_in(db, e0, home)
   db.close()
-  match row {
-    Some(r) => {
-      let ws = match optional(text_column(r, "ws")) {
-        Some(ws) => ws
-        None => home().unwrap_or("")
-      }
-      if ws == "" { None } else { Some((host_plugins::HookEvent::{ ..e, session }, ws, optional(text_column(r, "title")))) }
+  found
+}
+
+fn hook_found_in(db : sql_db::Db, e0 : host_plugins::HookEvent, home : String) -> Option[(host_plugins::HookEvent, String, Option[String])] {
+  let mut e = e0
+  if e.event == "turn.completed" || e.event == "chat.state_changed" {
+    let r = match db.first("SELECT session_key,outcome,declared FROM turns WHERE id=?1", [base_codec::json_str(e.turn)]) {
+      Ok(Some(r)) => r
+      _ => return None
     }
-    None => None
+    e = host_plugins::HookEvent::{ ..e, session: text_column(r, "session_key"), status: text_column(r, "outcome"), declared: text_column(r, "declared") }
+    if e.event == "chat.state_changed" {
+      match host_plugins::chat_state(e.status, e.declared) {
+        Some(state) => e = host_plugins::HookEvent::{ ..e, state }
+        None => return None
+      }
+    }
+  } else if e.session == "" && e.job != "" {
+    let r = match db.first("SELECT session_key,port FROM jobs WHERE id=?1", [base_codec::json_str(e.job)]) {
+      Ok(Some(r)) => r
+      _ => return None
+    }
+    if e.job_state == "exited" && !(sql_db::row_val(r, "port") is Null) {
+      return None
+    }
+    e = host_plugins::HookEvent::{ ..e, session: text_column(r, "session_key") }
+  } else if e.session == "" && e.card_thread != 0L {
+    e = host_plugins::HookEvent::{ ..e, session: hook_text(db, "SELECT author FROM entries WHERE thread=?1 AND n=?2 AND kind='message'", [sql_db::int64_to_json(e.card_thread), sql_db::int64_to_json(e.card_n)], "author") }
   }
+  let r = match db.first("SELECT ws,title FROM sessions WHERE key=?1", [base_codec::json_str(e.session)]) {
+    Ok(Some(r)) => r
+    _ => return None
+  }
+  let ws = match optional(text_column(r, "ws")) {
+    Some(ws) => ws
+    None => if home != "" && home == e.home { home } else { return None }
+  }
+  Some((e, ws, optional(text_column(r, "title"))))
 }
 
 fn PluginHookJob::run(self : PluginHookJob, w : World, stop : host_runtime::CancelToken) -> Unit {
@@ -127,7 +196,9 @@ fn PluginHookJob::run(self : PluginHookJob, w : World, stop : host_runtime::Canc
     Some(e) => e
     None => return
   }
-  let (e, ws, title) = match hook_found(self.data, e, fn() { home_workspace(w, self.data) }) {
+  let home = home_workspace(w, self.data).unwrap_or("")
+  self.feed.set_home(home)
+  let (e, ws, title) = match hook_found(self.data, e, home) {
     Some(f) => f
     None => return
   }

@@ -56,9 +56,12 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   never `ActorHooks` or a bus of its own. The writer only puts the event in the `HookQueue`, in memory (one waiting a
   subject and event, bounded, a subject's burst bounded so a hook that starts a turn cannot loop unbounded), and the
   hooks' own pool takes it: nothing is read, waited for or run on the sessions actor, and what does not fit, or waits
-  as the station stops, is dropped and counted. `chat.created` is a manifest's to name but is not fed yet.
+  as the station stops, is dropped and counted. The pool takes an event as the store kept it (a turn's committed
+  declared state, a chat of no workspace of its own the home's only while that home is the one it was put under).
+  Two threads take events, so no order across events is kept: a plugin orders them by `atMs`. `chat.created` is a
+  manifest's to name but is not fed yet, nor Comma's silent close of a card by a reply.
 - A hook is dispatched as a tool is called (one reckoning, `load_entry`, its own instance, `Run` of class `Hook`), within
-  one deadline for the whole dispatch, and is given no secret: no session's lease stands behind an event. It is told
+  one deadline for the whole dispatch (past it no further module is read or started), and is given no secret: no session's lease stands behind an event. It is told
   the least that names what happened, never a message or an error's detail, and a chat's title only under
   `workspaceRead: chats.meta`. Its traps count with its tool calls': a quarantined plugin's tools and hooks stop alike.
   Whatever a hook comes to, the write it followed stands.

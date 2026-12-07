@@ -181,9 +181,9 @@ test "hooks: the whole dispatch's deadline and the station's stop end a hook at 
   install_tools(data, audit_manifest(), audit_wasm(), fn(_k) { true })
   let box = SyncBox::new()
   let tools = PluginTools::new(data, box)
-  // (each look at the clock a minute on: the deadline is passed before the event is handed in)
+  // (each look at the clock 20 s on: the deadline, set at 20 s, is reached at the run's first step)
   let mut t = 0L
-  let late = tools.hook(WS, locked(), ended("CHAT/1"), no_title(), env_of(FakeNet::new().net(), host_runtime::CancelToken::new(), fn() { t = t + 30000L; t }))
+  let late = tools.hook(WS, locked(), ended("CHAT/1"), no_title(), env_of(FakeNet::new().net(), host_runtime::CancelToken::new(), fn() { t = t + 20000L; t }))
   ck(late.length() == 1 && late[0].outcome == "error timeout", "timed out: " + late[0].outcome)
   // (the stop given while the title is asked, just before the run: it ends at its first step)
   let mut granted = audit_manifest().replace("\"capabilities\": {", "\"capabilities\": {\n    \"workspaceRead\": [\"chats.meta\"],")
@@ -244,4 +244,25 @@ test "hooks: a turn's end gives the chat's state" {
   ck(chat_state("failed", "waiting") == Some("waiting"), "failover waits")
   ck(chat_state("aborted", "") == Some("stopped") && chat_state("failed", "") == Some("failed"), "stopped, failed")
   ck(chat_state("completed", "") is None, "a nudge follows")
+}
+
+test "hooks: past the dispatch's deadline no further plugin's module is read or started" {
+  let data = temp_data("hooks-late")
+  let trap = hook_module([0x00, 0x0B])
+  install_tools(data, hook_manifest("monoid.test.first", trap), trap, fn(_k) { true })
+  install_tools(data, hook_manifest("monoid.test.second", trap), trap, fn(_k) { true })
+  let tools = PluginTools::new(data, SyncBox::new())
+  // (each look at the clock 20 s on: the deadline is set at 20 s, the first run reaches it at its first step)
+  let mut t = 0L
+  let out = tools.hook(WS, locked(), ended("CHAT/1"), no_title(), env_of(FakeNet::new().net(), host_runtime::CancelToken::new(), fn() { t = t + 20000L; t }))
+  ck(out.length() == 1 && out[0].id == "monoid.test.first" && out[0].outcome == "error timeout", "the first ended by the deadline: " + out.length().to_string())
+  ck(tallied(tools) == "1 1 1", "the second's module never read: " + tallied(tools))
+  remove_tree(data)
+}
+
+test "hooks: a job's end is its own subject, two jobs of one chat never merged" {
+  let q = HookQueue::new()
+  let a = HookEvent::{ ..hook_event("job.ended", 1L), session: "CHAT/1", job: "job-a", job_state: "exited" }
+  ck(q.put(a, 1L) is Queued::Fresh(_) && q.put(HookEvent::{ ..a, job: "job-b" }, 2L) is Queued::Fresh(_), "two subjects")
+  ck(q.waiting() == 2 && a.subject() == "j:job-a", "both wait")
 }

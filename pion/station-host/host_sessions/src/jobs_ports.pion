@@ -1,5 +1,4 @@
 import "base_codec"
-import "host_plugins"
 import "host_shim"
 import "station_jobs"
 import "station_sessions_host"
@@ -163,6 +162,7 @@ fn jobs_store_dispatch_op(
   jobs : station_jobs::JobManager,
   job_sandboxes : Map[String, base_codec::Json],
   args : Array[base_codec::Json],
+  hooks : Option[HookFeed] = None,
 ) -> Option[Result[base_codec::Json, String]] {
   match op {
     "getJob" => {
@@ -195,7 +195,14 @@ fn jobs_store_dispatch_op(
             Some(ended_at),
             queued=Some(0L),
           ) {
-            Ok(_) => Some(Ok(base_codec::json_null()))
+            Ok(_) => {
+              // (the manager holds it no more: its end, kept in the store alone, told from there)
+              match hooks {
+                Some(h) => h.job_stored(id, next_state, match exit_code { Some(c) => Some(c.to_int64()); None => None }, ended_at)
+                None => ()
+              }
+              Some(Ok(base_codec::json_null()))
+            }
             Err(e) => Some(Err(e.message))
           }
         }
@@ -205,28 +212,18 @@ fn jobs_store_dispatch_op(
   }
 }
 
-// A job `jobEnded` wrote, once it is over: told to the stations it ran for (`forward`) and to the plugins' hooks.
-fn jobs_ended_told(jobs : station_jobs::JobManager, hooks : HookFeed, id : String, now_ms : Int64, forward : (String) -> Unit) -> Unit {
-  match jobs.get(id) {
-    Some(j) if job_is_over(j) => {
-      forward(id)
-      let code = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
-      hooks.emit(host_plugins::HookEvent::{ ..host_plugins::hook_event("job.ended", now_ms), session: j.session, job: id, job_state: station_jobs::job_state_to_str(j.state), exit_code: code })
-    }
-    _ => ()
-  }
-}
-
 fn Remoting::jobs_store(self : Remoting, op : String, args : Array[base_codec::Json], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
-  match jobs_store_dispatch_op(op, self.db, self.jobs, self.job_sandboxes, args) {
+  match jobs_store_dispatch_op(op, self.db, self.jobs, self.job_sandboxes, args, hooks=Some(self.hooks)) {
     Some(Ok(v)) => {
       if op == "jobEnded" {
-        jobs_ended_told(self.jobs, self.hooks, arg_str(args, 0), remote_now(), fn(id : String) -> Unit {
-          match self.plane {
+        let id = arg_str(args, 0)
+        match self.jobs.get(id) {
+          Some(j) if job_is_over(j) => match self.plane {
             Some(p) => { let _ = p.forward_to(base_codec::json_obj([("job_ended",base_codec::json_str(id))]),self.pending(fn(_ : Result[host_mesh::PeerAnswer,String]) -> Unit { () })) }
             None => ()
           }
-        })
+          _ => ()
+        }
       }
       reply(Ok(v))
       return
