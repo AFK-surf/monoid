@@ -73,6 +73,9 @@ pub fn lock_wait_node(parent : view::View, core : settings::Core, here : setting
 /// then, and the person's own lock behind a Hub; the `lock` and `vaults` every frame of the app reads read none of it
 /// there (`client/core-ts/src/views/lock.ts`). Its value says nothing more.
 pub fn lock_live(core : settings::Core, ws : String) -> Unit {
+  if !(sfbase::lock_live_enabled.v)() {
+    return
+  }
   (core.topic)("lockLive", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })).get() |> ignore
 }
 
