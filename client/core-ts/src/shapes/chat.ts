@@ -18,6 +18,7 @@ const CHAT_ITEM: Parameters<typeof struct>[0] = [
   ["state", opt("Badge"), { doc: "block | run | failed" }],
   ["originText", opt("String"), { doc: "Where it came from (Slack · workspace · #channel), for a Slack chat; a Feishu one's (飞书 · tenant · group); a Comma Task's (Comma · Group)." }],
   ["originKind", opt("String"), { doc: "slack | feishu | weixin | comma | group: the kind of connect it came from (its mark)." }],
+  ["originThread", opt("i64"), { client: opt("I54"), doc: "The external connect's thread id, used for personal hide/unhide before a still.fail chat thread exists." }],
   ["offline", opt("String"), { doc: "Its station is offline, in words (\"Willow 离线\"): the row is shown greyed and marked. Absent while online,\nand from the `chats` list's rows, whose station says it once (StationState `offline`)." }],
   ["updating", opt("bool"), { doc: "Its station gone for its update: marked with the update's mark in place of the unplugged one. Absent otherwise,\nand from the `chats` list's rows (StationState `updating`)." }],
   ["reconnecting", opt("String"), { doc: "Its station's link coming back, or failing and retried, in words (\"正在重连 Willow…\"): the row is marked with a\nturning ring. Absent while linked (and while offline), and from the `chats` list's rows (StationState `reconnecting`)." }],
@@ -73,7 +74,7 @@ const CHAT_ITEM: Parameters<typeof struct>[0] = [
 /// Those of a chat's row's fields a row of the `chats` list carries (ListedChat).
 export const LISTED_CHAT: readonly string[] = [
   "id", "session", "thread", "clientKey", "station", "stationName", "stationEmoji", "stationIcon", "title", "unread", "hidden",
-  "settled", "tone", "state", "connect", "originKind", "originText", "opener", "stateText", "stateLead", "stateLeadText",
+  "settled", "tone", "state", "connect", "originKind", "originText", "originThread", "opener", "stateText", "stateLead", "stateLeadText",
   "stateRest", "stateAbout", "unsent", "last", "agents", "people", "creator", "peopleText", "pinned", "pending", "swipeArchive",
   "stage", "subchats", "archiveRead", "project", "projectLocked", "tags", "moveFailed",
 ];

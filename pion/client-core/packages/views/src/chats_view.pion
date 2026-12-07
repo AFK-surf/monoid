@@ -562,6 +562,11 @@ fn build_listed_chat(
   let (origin_kind, origin_text) = listed_chat_origin(raw, lang)
   push_opt_str(out, "originKind", origin_kind)
   push_opt_str(out, "originText", origin_text)
+  let origin_thread = match base_codec::json_get(raw, "origin") {
+    Some(o) => j_opt_int(o, "thread")
+    None => None
+  }
+  push_opt_int(out, "originThread", origin_thread)
   push_opt_json(out, "opener", base_codec::json_get(raw, "opener"))
   push_opt_bool(out, "unsent", j_opt_bool(raw, "unsent"))
   push_opt_json(out, "last", last_out)
@@ -972,7 +977,14 @@ pub fn project_chats(
           }
           None => ()
         }
-        match (thread_opt, changing_th_map.get(wr.station)) {
+        let changing_thread = match thread_opt {
+          Some(th) => Some(th)
+          None => match base_codec::json_get(raw, "origin") {
+            Some(o) => j_opt_int(o, "thread")
+            None => None
+          }
+        }
+        match (changing_thread, changing_th_map.get(wr.station)) {
           (Some(th), Some(m)) => {
             match m.get(th) {
               Some(x) => {

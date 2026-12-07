@@ -1332,6 +1332,66 @@ test "RowsMemo::row_told skips invalidating lists for led sub-chats and non-watc
   assert(l_watch.body.is_none() && l_watch.window.is_none() && !l_watch.counts.contains("ws/st"))
 }
 
+test "external-connect listed chat exposes originThread and matches changing hide overlay by origin.thread" {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let now = 1700000000000.to_int64()
+  let ext = base_codec::json_obj([
+    ("id", base_codec::json_str("wx-1")),
+    ("session", base_codec::json_str("wx-1")),
+    ("title", base_codec::json_str("WeChat")),
+    ("connect", base_codec::json_str("weixin")),
+    ("origin", base_codec::json_obj([("surface", base_codec::json_str("weixin:bot1")), ("thread", base_codec::json_int(77))])),
+    ("lastActiveAt", base_codec::json_int64(now)),
+    ("mine", base_codec::json_bool(true)),
+    ("hidden", base_codec::json_bool(false)),
+    ("agents", base_codec::json_arr([])),
+  ])
+  fake.chats.push(FakeChatEntry::{
+    station: "ws/st-1",
+    archived: 0,
+    id: "wx-1",
+    ord: 0.0,
+    thread: None,
+    session: Some("wx-1"),
+    pinned_at: None,
+    last_active: now,
+    unread: Some(0),
+    mine: 1,
+    hidden: 0,
+    led: 0,
+    watched: 0,
+    json: base_codec::json_stringify(ext),
+  })
+  let marks = ViewerMarks::new("alice@example.com")
+  let stations = [make_station("ws/st-1", "st-1", "Studio")]
+  let before = match project_chats(db, "ws", stations, now, RowsMemo::new(), marks, hidden_mode=2) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let before_days = j_arr(before, "days")
+  assert(before_days.length() == 1)
+  let before_items = j_arr(before_days[0], "items")
+  assert(before_items.length() == 1)
+  assert(j_opt_int(before_items[0], "originThread") == Some(77))
+  assert(j_opt_bool(before_items[0], "hidden") == Some(false))
+
+  fake.changing.push(("ws/st-1", 1, "{\"kind\":\"hide\",\"thread\":77,\"hidden\":true}"))
+  let after = match project_chats(db, "ws", stations, now, RowsMemo::new(), marks, hidden_mode=2) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let days = j_arr(after, "days")
+  assert(days.length() == 1)
+  let items = j_arr(days[0], "items")
+  assert(items.length() == 1)
+  assert(j_opt_int(items[0], "originThread") == Some(77))
+  assert(j_opt_bool(items[0], "hidden") == Some(true))
+}
+
 fn vt_stations(p : Array[base_codec::Json]) -> Array[String] {
   let out : Array[String] = []
   for v in vt_array(parse_json_or_null(vt_param_str(p, 0))) {

@@ -11,6 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { wall } from "../../src/ops/fibers.ts";
 import { Refused } from "../../src/api/request.ts";
 import { findRuntimeSource, type RuntimeSource } from "../../src/store/runtime-source.ts";
+import { birthExternalThreadOf } from "../../src/store/conversations.ts";
 import { usage15mQuery } from "../../src/store/usage-15m.ts";
 import { usageSince as storeUsageSince } from "../../src/store/usage.ts";
 import { type UsageChatCoverage, usageCardOutcomesComplete, usageChatStatsReady } from "../../src/store/usage-chat-stats.ts";
@@ -558,6 +559,10 @@ export function threadsOfShown(s: Store): number[] {
     `SELECT DISTINCT thread FROM thread_sessions WHERE session IN (SELECT session FROM thread_sessions WHERE thread IN (
        SELECT ts.thread FROM thread_sessions ts JOIN sessions x ON x.key = ts.session WHERE x.archived_at IS NULL))`,
   ).map((r) => r.thread as number);
+}
+
+export function birthExternalThread(s: Store, key: string): number | null {
+  return birthExternalThreadOf(s.db, key)?.id ?? null;
 }
 
 /// Threads with their sessions, last entry, latest message and the viewer's unread count, most recently said in
