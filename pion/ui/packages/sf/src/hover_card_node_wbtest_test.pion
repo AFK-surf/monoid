@@ -1101,8 +1101,8 @@ test "window-level hover exclusion between hover_card_node and hover_panel_node,
 /// rect, as usage_tiles_node's context does), the card kept open while that is presented (`held`: presented_from), the
 /// menu's 清空上下文 asking in the middle of the window (confirm); the presenters over all of it (presented_nodes).
 fn hover_menu_rig(platform : Int) -> (ui::Tester, signals::Ref[Option[HoverHand]]) {
-  set_words(fn(key, _) { key })
   let t = ui::Tester::new(fn(_c) { }, w=900.0, h=600.0, platform=platform, loc="src/controls/hover_card_node_wbtest.mbt:1106:11-1106:68@ui")
+  set_words(fn(key, _) { key })
   t.check_looks(false)
   let hand : signals::Ref[Option[HoverHand]] = signals::ref_new(Option::None)
   ui::set_view_app(fn(root) {
@@ -1377,8 +1377,8 @@ test "a wheel on a card under a modal layer does not reach the list the layer ke
 
 ///|
 test "transient L1 mutual exclusion inside a panel: submenu_row_node and hover_card_node close each other" {
-  set_words(fn(key, _) { key })
   let t = ui::Tester::new(fn(_c) { }, w=900.0, h=600.0, platform=0, loc="src/controls/hover_card_node_wbtest.mbt:1374:11-1374:69@ui")
+  set_words(fn(key, _) { key })
   t.check_looks(false)
   let card_hand : signals::Ref[Option[HoverHand]] = signals::ref_new(Option::None)
   ui::set_view_app(fn(root) {
@@ -1436,8 +1436,8 @@ test "transient L1 mutual exclusion inside a panel: submenu_row_node and hover_c
 
 ///|
 test "embedded submenu_row_node inside hover_card_node closes after submenu_close_ms when moving to another row in the same card while the card stays open" {
-  set_words(fn(key, _) { key })
   let t = ui::Tester::new(fn(_c) { }, w=900.0, h=600.0, platform=0, loc="src/controls/hover_card_node_wbtest.mbt:1435:11-1435:69@ui")
+  set_words(fn(key, _) { key })
   t.check_looks(false)
   let hand : signals::Ref[Option[HoverHand]] = signals::ref_new(Option::None)
   ui::set_view_app(fn(root) {
@@ -1493,8 +1493,8 @@ test "embedded submenu_row_node inside hover_card_node closes after submenu_clos
 
 ///|
 test "L1 hover card dismisses external L2 tip_node while allowing an internal tip_node inside the card" {
-  set_words(fn(key, _) { key })
   let t = ui::Tester::new(fn(_c) { }, w=900.0, h=600.0, platform=0, loc="src/controls/hover_card_node_wbtest.mbt:1490:11-1490:69@ui")
+  set_words(fn(key, _) { key })
   t.check_looks(false)
   let hand : signals::Ref[Option[HoverHand]] = signals::ref_new(Option::None)
   ui::set_view_app(fn(root) {
@@ -1561,8 +1561,8 @@ test "L1 hover card dismisses external L2 tip_node while allowing an internal ti
 
 ///|
 test "present() from outside immediately closes active hover_card_node while present() from Node(card) preserves it" {
-  set_words(fn(key, _) { key })
   let t = ui::Tester::new(fn(_c) { }, w=900.0, h=600.0, platform=0, loc="src/controls/hover_card_node_wbtest.mbt:1565:11-1565:69@ui")
+  set_words(fn(key, _) { key })
   t.check_looks(false)
   let hand : signals::Ref[Option[HoverHand]] = signals::ref_new(Option::None)
   let held = signals::signal(false)
@@ -1625,8 +1625,8 @@ test "present() from outside immediately closes active hover_card_node while pre
 
 ///|
 test "submenu_row_node clamps ultra-long items to submenu_max_w with clean audit" {
-  set_words(fn(key, _) { key })
   let t = ui::Tester::new(fn(_c) { }, w=1280.0, h=800.0, platform=0, loc="src/controls/hover_card_node_wbtest.mbt:1642:11-1642:70@ui")
+  set_words(fn(key, _) { key })
   t.check_looks(false)
   ui::set_view_app(fn(root) {
     ui::set_tree_theme(ui_theme_now)
@@ -1652,8 +1652,8 @@ test "submenu_row_node clamps ultra-long items to submenu_max_w with clean audit
 
 ///|
 test "submenu_row_node tapped by Finger on Medium/Large stays open past submenu_close_ms until outside tap" {
-  set_words(fn(key, _) { key })
   let t = ui::Tester::new(fn(_c) { }, w=1280.0, h=800.0, platform=1, loc="src/controls/hover_card_node_wbtest.mbt:1673:11-1673:70@ui")
+  set_words(fn(key, _) { key })
   t.check_looks(false)
   ui::set_view_app(fn(root) {
     ui::set_tree_theme(ui_theme_now)
@@ -1682,9 +1682,9 @@ test "submenu_row_node tapped by Finger on Medium/Large stays open past submenu_
 
 ///|
 test "floating overlay gap spec: panel hover_card (Left), hover_card submenu (Right), and centred dialog submenu (Right) each clear host outer edge by floating_surface_gap (8pt)" {
-  set_words(fn(key, _) { key })
   // 1) panel_node inner row -> hover_card_node(side=Left): card right edge to Dialog left edge == 8pt
   let t1 = ui::Tester::new(fn(_c) { }, w=1280.0, h=800.0, platform=0, loc="src/controls/hover_card_node_wbtest.mbt:1708:12-1708:71@ui")
+  set_words(fn(key, _) { key })
   t1.check_looks(false)
   ui::set_view_app(fn(root) {
     ui::set_tree_theme(ui_theme_now)

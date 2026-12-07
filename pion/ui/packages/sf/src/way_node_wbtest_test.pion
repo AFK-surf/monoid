@@ -193,8 +193,8 @@ fn way_menu_tester(went : Array[Int]) -> ui::Tester {
 
 ///|
 test "way_line_node: its …'s menu opened by the keyboard and shut by Escape gives the focus back to the …" {
-  let more = t("common.more")
   let t = way_menu_tester([])
+  let more = default_words("common.more", [])
   t.act(.Button, .Focus, label=more)
   let before = collections::opt_map(t.focused(), fn(s) { s.label })
   t.enter()
