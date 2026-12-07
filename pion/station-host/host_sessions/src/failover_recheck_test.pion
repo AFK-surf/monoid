@@ -167,6 +167,15 @@ test "failover_recheck: 1st refusal logical gen + AwaitCheck, 2nd refusal no Che
   }
   debug_assert(run_after_del == 0L, "delete cleared sessions.running=0")
 
+  // 4. auth_recheck_decision: CheckAny completion decides retry (ok/Given) vs short-circuit (login) vs stale (!accepted).
+  fo_set_status(db, "cc1", "{\"state\":\"login\",\"checkedAt\":7000}", "{\"state\":\"ok\",\"windows\":[],\"checkedAt\":7000}")
+  let done_login = ProfileDone::Checked(1L, "cc1", "{}", false, 1L, "gen:1", "")
+  debug_assert(auth_recheck_decision(db, done_login, true) == Some(("cc1", false, false)), "CheckAny login short-circuits without retry")
+  debug_assert(auth_recheck_decision(db, done_login, false) == Some(("cc1", false, true)), "stale CheckAny settles outdated waiters only")
+  fo_set_status(db, "cc1", "{\"state\":\"ok\",\"checkedAt\":7100}", "{\"state\":\"ok\",\"windows\":[],\"checkedAt\":7100}")
+  debug_assert(auth_recheck_decision(db, done_login, true) == Some(("cc1", true, false)), "CheckAny ok allows same-profile retry")
+  debug_assert(auth_recheck_decision(db, ProfileDone::Given(1L, "cc1"), true) == Some(("cc1", true, false)), "Given allows retry")
+
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
