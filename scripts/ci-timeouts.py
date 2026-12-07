@@ -12,6 +12,7 @@
 # `${{ github.event_name == 'push' && A || B }}`: A for a push (5 at most), B for the others (its LONGER); or
 # `!= 'schedule'`: A for all but the day's run (a push's, the merge queue's). A job that calls a workflow (`uses:`) is
 # that workflow's jobs, checked there. Prints each violation and fails.
+from __future__ import annotations
 import glob, os, re, sys, tempfile
 
 LIMIT = 5
@@ -253,7 +254,7 @@ def job_declared_slots(lines: list[str]) -> tuple[int, bool, str | None]:
     in_strategy = False
     in_matrix = False
     has_dynamic = False
-    matrix_indent = 6
+    strategy_child_indent = None
     axis_indent = None
     cur_axis = None
     item_indent = None
@@ -314,15 +315,17 @@ def job_declared_slots(lines: list[str]) -> tuple[int, bool, str | None]:
                 return 1, has_dynamic, f"unsupported strategy syntax: {stripped!r}"
             in_strategy = stripped == "strategy:"
             in_matrix = False
+            strategy_child_indent = None
             cur_axis = None
             axis_indent = None
             item_indent = None
             continue
         if not in_strategy:
             continue
-        if indent <= matrix_indent:
+        if strategy_child_indent is None:
+            strategy_child_indent = indent
+        if indent <= strategy_child_indent:
             if stripped.startswith("matrix:"):
-                matrix_indent = indent
                 rest = stripped[len("matrix:"):].strip()
                 if not rest:
                     in_matrix = True
@@ -355,7 +358,7 @@ def job_declared_slots(lines: list[str]) -> tuple[int, bool, str | None]:
             continue
         if axis_indent is None:
             axis_indent = indent
-        if cur_axis is not None and indent >= axis_indent and stripped.startswith("- "):
+        if cur_axis is not None and indent >= axis_indent and (stripped == "-" or stripped.startswith("- ")):
             if item_indent is None:
                 item_indent = indent
             if indent == item_indent:
@@ -369,7 +372,7 @@ def job_declared_slots(lines: list[str]) -> tuple[int, bool, str | None]:
             item_indent = None
             m = re.match(r"^([A-Za-z0-9_-]+):\s*(.*)$", stripped)
             if not m:
-                continue
+                return 1, has_dynamic, f"unsupported matrix entry: {stripped!r}"
             key, val = m.group(1), m.group(2).strip()
             if key == "exclude":
                 continue
@@ -393,21 +396,25 @@ def job_declared_slots(lines: list[str]) -> tuple[int, bool, str | None]:
     return _count_matrix_counts(base_axes, include_count), has_dynamic, None
 
 
-def check_registry_consistency() -> list[str]:
+def check_registry_consistency(
+    pion_workflows: frozenset[str] = PION_WORKFLOWS,
+    max_slots: dict[str, int] = MAX_PION_WORKFLOW_SLOTS,
+    dynamic_slots: dict[tuple[str, str], int] = DYNAMIC_SLOTS,
+) -> list[str]:
     bad: list[str] = []
-    missing_caps = sorted(PION_WORKFLOWS - set(MAX_PION_WORKFLOW_SLOTS))
-    extra_caps = sorted(set(MAX_PION_WORKFLOW_SLOTS) - PION_WORKFLOWS)
+    missing_caps = sorted(pion_workflows - set(max_slots))
+    extra_caps = sorted(set(max_slots) - pion_workflows)
     for wf in missing_caps:
         bad.append(f"scripts/ci-timeouts.py: {wf} in PION_WORKFLOWS is missing from MAX_PION_WORKFLOW_SLOTS")
     for wf in extra_caps:
         bad.append(f"scripts/ci-timeouts.py: {wf} in MAX_PION_WORKFLOW_SLOTS is missing from PION_WORKFLOWS")
-    for wf, cap in sorted(MAX_PION_WORKFLOW_SLOTS.items()):
-        if not isinstance(cap, int) or cap <= 0:
+    for wf, cap in sorted(max_slots.items()):
+        if isinstance(cap, bool) or not isinstance(cap, int) or cap <= 0:
             bad.append(f"scripts/ci-timeouts.py: MAX_PION_WORKFLOW_SLOTS[{wf!r}] must be a positive int, got {cap!r}")
-    for (wf, job_name), cap in sorted(DYNAMIC_SLOTS.items()):
-        if wf not in PION_WORKFLOWS:
+    for (wf, job_name), cap in sorted(dynamic_slots.items()):
+        if wf not in pion_workflows:
             bad.append(f"scripts/ci-timeouts.py: DYNAMIC_SLOTS[{wf!r}, {job_name!r}] references non-Pion workflow")
-        if not isinstance(cap, int) or cap <= 0:
+        if isinstance(cap, bool) or not isinstance(cap, int) or cap <= 0:
             bad.append(f"scripts/ci-timeouts.py: DYNAMIC_SLOTS[{wf!r}, {job_name!r}] must be a positive int, got {cap!r}")
     return bad
 
@@ -625,6 +632,44 @@ def self_test() -> int:
             "        shard: [a]\n",
             "        include:\n",
             "          - shard: b\n",
+        ])
+        assert (slots, is_dyn, err) == (2, False, None), (slots, is_dyn, err)
+
+        # 10. Registry consistency negative proofs (missing/extra/bool caps, non-Pion dynamic entry).
+        assert any("missing from MAX_PION_WORKFLOW_SLOTS" in e for e in check_registry_consistency(
+            frozenset({"pion-a.yml", "pion-b.yml"}), {"pion-a.yml": 1}, {},
+        ))
+        assert any("missing from PION_WORKFLOWS" in e for e in check_registry_consistency(
+            frozenset({"pion-a.yml"}), {"pion-a.yml": 1, "pion-extra.yml": 1}, {},
+        ))
+        assert any("positive int" in e for e in check_registry_consistency(
+            frozenset({"pion-a.yml"}), {"pion-a.yml": True}, {},
+        ))
+        assert any("non-Pion workflow" in e for e in check_registry_consistency(
+            frozenset({"pion-a.yml"}), {"pion-a.yml": 1}, {("other.yml", "j"): 2},
+        ))
+
+        # 11. 4-space strategy nesting, unsupported matrix keys (quoted/merge), and bare `-` sequence items.
+        slots, is_dyn, err = job_declared_slots([
+            "    strategy:\n",
+            "        matrix:\n",
+            "            shard: [a, b]\n",
+        ])
+        assert (slots, is_dyn, err) == (2, False, None), (slots, is_dyn, err)
+        _, _, err = job_declared_slots([
+            "    strategy:\n",
+            "      matrix:\n",
+            '        "shard": [a, b]\n',
+        ])
+        assert err and "unsupported matrix entry" in err, err
+        slots, is_dyn, err = job_declared_slots([
+            "    strategy:\n",
+            "      matrix:\n",
+            "        include:\n",
+            "          -\n",
+            "            shard: a\n",
+            "          -\n",
+            "            shard: b\n",
         ])
         assert (slots, is_dyn, err) == (2, False, None), (slots, is_dyn, err)
     return 0
