@@ -139,6 +139,8 @@ fn commit_pending_decision(
   new_status : String,
   updated_req : base_codec::Json,
   now_ms : Int64 = 0L,
+  grant_scope : String = "",
+  grant_timeout : Option[base_codec::Json] = None,
 ) -> Result[Bool, String] {
   let body = base_codec::json_stringify(updated_req)
   let res = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
@@ -150,7 +152,7 @@ fn commit_pending_decision(
       return Ok(false)
     }
     if now_ms > 0L {
-      queue_password_card_in_tx(t, updated_req, now_ms)?
+      queue_password_card_in_tx(t, updated_req, now_ms, grant_scope=grant_scope, grant_timeout=grant_timeout)?
     }
     Ok(true)
   })
@@ -401,17 +403,33 @@ fn request_model_of(j : base_codec::Json) -> PasswordRequest {
   }
 }
 
-fn queue_password_card_in_tx(t : sql_db::Db, req : base_codec::Json, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
+fn queue_password_card_in_tx(
+  t : sql_db::Db,
+  req : base_codec::Json,
+  now_ms : Int64,
+  grant_scope : String = "",
+  grant_timeout : Option[base_codec::Json] = None,
+) -> Result[Unit, sql_db::SqlError] {
   let thread = ji64_opt(req, "thread").unwrap_or(0L)
   let stamp = jstr(req, "cardTs")
   let session = jstr(req, "session")
   if thread <= 0L || stamp == "" || session == "" {
     return Ok(())
   }
-  let fields : Array[(String, base_codec::Json)] = [("status", base_codec::json_str(jstr(req, "status")))]
+  let status = jstr(req, "status")
+  let fields : Array[(String, base_codec::Json)] = [("status", base_codec::json_str(status))]
   match base_codec::json_get(req, "matched") {
     Some(Obj(m)) => fields.push(("matched", base_codec::json_obj(m)))
     _ => ()
+  }
+  if status == "granted" {
+    if grant_scope != "" {
+      fields.push(("scope", base_codec::json_str(grant_scope)))
+    }
+    match grant_timeout {
+      Some(tm) => fields.push(("timeout", tm))
+      None => ()
+    }
   }
   station_store::install_card_outbox(t)?
   let _ = t.run(
