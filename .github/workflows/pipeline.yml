@@ -306,8 +306,11 @@ jobs:
           fi
       # On main, restore cached Windows Pion updaters directly in plan and upload the artifact so
       # desktop-win and desktop-win-arm64 start immediately without waiting for desktop-updater-win's Ubuntu VM queue.
+      # Both cache restore and artifact upload are best-effort (continue-on-error: true): any transient failure falls
+      # back cleanly to desktop-updater-win without ever failing plan or blocking non-Windows main deployments.
       - id: win-updater-cache
         if: github.ref == 'refs/heads/main' && steps.plan.outputs.win_beta == 'true'
+        continue-on-error: true
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -315,7 +318,7 @@ jobs:
             ~/.cache/pion-station-toolchain
           key: mbui-win-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
       - id: win-updater-check
-        if: github.ref == 'refs/heads/main' && steps.plan.outputs.win_beta == 'true' && steps.win-updater-cache.outputs.cache-hit == 'true'
+        if: github.ref == 'refs/heads/main' && steps.plan.outputs.win_beta == 'true' && steps.win-updater-cache.outcome == 'success' && steps.win-updater-cache.outputs.cache-hit == 'true'
         run: |
           if [ -s pion/app/out/win-updater/stillfail-updater-win32-x64.exe ] && [ -s pion/app/out/win-updater/stillfail-updater-win32-arm64.exe ]; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
@@ -324,6 +327,7 @@ jobs:
           fi
       - id: win-updater-upload
         if: steps.win-updater-check.outputs.ready == 'true'
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: desktop-updater-win-${{ github.sha }}

@@ -509,4 +509,7 @@ test("plan.sh scopes check_rust_matrix to affected Rust crates and pipeline.yml 
   assert.match(pipeline, /matrix: \$\{\{ fromJSON\(needs\.plan\.outputs\.check_rust_matrix\) \}\}/);
   assert.match(pipeline, /win_updater_cached: \$\{\{ steps\.win-updater-ready\.outputs\.ready \}\}/);
   assert.match(pipeline, /needs\.plan\.outputs\.win_updater_cached != 'true'/);
+  // Best-effort restore/upload in plan must never fail plan on transient cache/artifact errors.
+  assert.match(pipeline, /- id: win-updater-cache\n[^\n]+\n        continue-on-error: true/);
+  assert.match(pipeline, /- id: win-updater-upload\n[^\n]+\n        continue-on-error: true/);
 });
