@@ -103,6 +103,7 @@ const NOT_MEASURED: Record<string, string> = {
   slackApp: RAW, jobs: RAW, machineLogins: RAW, machineLogin: RAW, machineLoginScreen: RAW, archivedRows: RAW, stationUsage: RAW, stationResources: RAW,
   stationSearch: RAW, profilePace: RAW, stationRates: RAW, stationWorkload: RAW,
   slackTokens: FORM, connectFlow: FORM, decisionForm: FORM, policyForm: FORM, agentEnvForm: FORM, profileFlow: FORM, lockDraft: FORM,
+  lockLive: "one boolean, that a page deciding of the lock is shown (views/lock.ts)",
   adbCard: "four fields, its line a word of the core's or the phone's message (adb.ts card)", releases: "one number (core.ts `told`)",
   fonts: "the fonts of a fixed catalogue, by id (font-files.ts, fonts.ids, SHARE_LOOKS_FILES)", drivePlace: "three fields (DrivePlace)",
   filesTabs: "twelve tabs at most, each of one or two panes (drive-browse.ts MOST_TABS)",

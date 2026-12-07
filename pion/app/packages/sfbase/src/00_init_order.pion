@@ -5235,6 +5235,12 @@ pub let passwords_plugin_enabled : signals::Ref[() -> Bool] = signals::ref_new(f
 /// keeps it `true`; `sfreplay` wires it to `@sfcore.trace_switch("MBUI_HUB")`, so traces from before ask nothing of it.
 pub let hub_enabled : signals::Ref[() -> Bool] = signals::ref_new(fn() { true })
 
+///|
+/// Whether `MBUI_LOCK_LIVE` (a page deciding of the lock says it is shown, `lockLive {workspace}`) is on for this run:
+/// production keeps it `true`; `sfreplay` wires it to `@sfcore.trace_switch("MBUI_LOCK_LIVE")`, so traces from before
+/// ask nothing of it.
+pub let lock_live_enabled : signals::Ref[() -> Bool] = signals::ref_new(fn() { true })
+
 // origin: source.mbt:410:1:33:48
 let empty_topic_params : codec::Json = codec::Json::Object(collections::ordered_map_new())
 

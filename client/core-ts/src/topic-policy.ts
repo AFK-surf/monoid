@@ -242,6 +242,9 @@ export const TOPIC_POLICY: Record<TopicName, TopicPolicy> = {
   screenCard: LIVE,
   terminalCard: LIVE,
   lockDraft: SENSITIVE,
+  // (what it says is only that it is shown: let go of as nothing shows it, never kept, so a page closed is no longer
+  // a decision shown, views/lock.ts `backgroundRead`)
+  lockLive: LIVE,
   lockPrompts: SENSITIVE,
   vaults: SENSITIVE,
   passwords: SENSITIVE,

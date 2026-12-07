@@ -750,6 +750,11 @@ pub struct StationEvents {
   mut reopening : Bool
   // when the stream last brought anything, on the runtime's clock (none: never)
   mut heard_at : Int64
+  // the stream open came by the Hub (`link.ts` `Link.viaHub`): kept alive by the Hub's own pings (`noping=1`), so
+  // `hub_alive`, not `heard_at`, says whether it lives; false while none is open
+  mut hub_live : Bool
+  // whether the Hub carrying the station is heard now (`HubWrappedStation::hub_alive`); none: no Hub wraps it
+  pub mut hub_alive : Option[() -> Bool]
   // the same on the wall clock (`station_events_wake.pion`: a freeze the runtime's clock may not show)
   mut heard_wall_at : Int64
   // the wakes heard and what they let the stream do (`station_events_wake.pion`, `link.ts` `#noteWake`)
@@ -879,6 +884,8 @@ pub fn StationEvents::new(
     handing_over: false,
     reopening: false,
     heard_at: -1L,
+    hub_live: false,
+    hub_alive: None,
     heard_wall_at: -1L,
     woke: StreamWoke::new(),
     link: StreamLink::new(),

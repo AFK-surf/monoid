@@ -288,6 +288,23 @@ fn ClientCore::lock_off_settled(self : ClientCore, ws : String, says : Option[St
   self.hub_routes().contains(ws)
 }
 
+/// Whether the `lock` topic subscribed reads nothing of `ws` (`views/lock.ts` `lockQuiet`): a workspace the Hub routes
+/// where nothing says there is a lock (none held and the cloud's view saying none or not come yet, or the one held
+/// turned off and nothing saying it moved on: `lock_off_settled`). Every frame of the app shows `lock`; what decides of
+/// it reads its stations as its page shows (`lockLive`, `lock_live_shown`).
+fn ClientCore::lock_quiet(self : ClientCore, ws : String) -> Bool {
+  if !self.hub_routes().contains(ws) {
+    return false
+  }
+  if self.lock_was(ws).head.is_some() {
+    return self.lock_off_settled(ws)
+  }
+  match self.lock_view_cloud_says(ws) {
+    Some(h) => h.length() == 0
+    None => true
+  }
+}
+
 /// Whether a station's `lock` event (`{workspace, head}`) only tells again the head of a lock held turned off that
 /// nothing says moved on (`lock_off_settled`): nothing read for it.
 fn ClientCore::lock_event_settled(self : ClientCore, ws : String, payload : base_codec::Json) -> Bool {

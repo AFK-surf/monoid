@@ -3486,8 +3486,8 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
       if (asked.length === 0) return [];
       if (!usesHub(sub) && !asked.some((at) => hubCarried(inner, at))) return null;
       const shown = new Set(inner.store.liveTopics().flatMap((topic) =>
-        (topic.topic === "lock" || topic.topic === "vaults" || topic.topic === "vaultItems" || topic.topic === "vaultUses") &&
-        typeof topic.workspace === "string" && inner.store.inUse(topic) ? [topic.workspace] : []));
+        // (a decision shown, `lockLive`: never the `lock` or `vaults` every frame of the app shows)
+        topic.topic === "lockLive" && typeof topic.workspace === "string" && inner.store.inUse(topic) ? [topic.workspace] : []));
       const decisions = asked.map((at) => {
         // Keep deferred workspaces behind their existing station-sync lane.
         const later = only === undefined && inner.stations.dialsLaterIn?.(at.workspace) === true;
@@ -3781,10 +3781,34 @@ const NONE = { available: false, locked: false, notice: false, role: "member", m
 const NO_PROMPTS = { waiting: [], prompt: null };
 const NO_DRAFT = { available: false, loading: false, canSign: false, owner: false, ready: false, members: [], devices: [], stations: [] };
 
+/// Shown: the lock read again now, what is held showing meanwhile; then what its stations keep (`readStations`), the
+/// devices that came to them (`readSeen`) and, behind a Hub, the person's own lock.
+function readShown(inner: Inner, ws: string): void {
+  inner.scheduler.enqueue("cloud", `lock/${ws}`, Priority.shown, Effect.tap(read(inner, ws), () => Effect.sync(() => {
+    const sub = inner.workspaces.owner(ws);
+    if (sub !== null && inner.stations.wire.hubConfigured?.(ws)) inner.runner.fork(Effect.ignore(inner.adb.personal().refresh(sub)));
+    inner.runner.fork(readStations(inner, ws));
+    // (and the devices that came to them, each one's last use shown there: `readSeen`)
+    inner.runner.fork(readSeen(inner, ws));
+  })));
+}
+
+/// Whether the `lock` topic subscribed reads nothing of `ws`: a workspace behind a Hub where nothing says there is a
+/// lock (none held and the cloud's view saying none or not come yet, or the one held turned off and nothing saying it
+/// moved on: `offSettled`). Every frame of the app shows it, so a read there dialed every station of the workspace as
+/// the app started (`lock` behind a Hub is read only for a hint at odds with what is held, or a decision: `lockLive`,
+/// views/AGENTS.md). A cloud's view saying a lock comes as `readSaid`; one turned on reaches no Hub (`hubConfigured`).
+export function lockQuiet(inner: Inner, ws: string): boolean {
+  if (inner.stations?.wire?.hubConfigured?.(ws) !== true) return false;
+  if (held(inner, ws)?.head) return offSettled(inner, ws);
+  const says = cloudSays(view(inner, ws));
+  return says === undefined || says === "";
+}
+
 /// The topics.
 function owner(inner: Inner): Owner {
   return {
-    owns: (t: Topic) => t.topic === "lock" || t.topic === "lockDraft" || t.topic === "lockPrompts",
+    owns: (t: Topic) => t.topic === "lock" || t.topic === "lockLive" || t.topic === "lockDraft" || t.topic === "lockPrompts",
     start: (t: Topic) => {
       if (inner.provider.kind !== "stillfail") return;
       const ws = t.workspace as string;
@@ -3802,16 +3826,15 @@ function owner(inner: Inner): Owner {
       // The prompts are of what each workspace's lock holds, read as their workspaces change.
       if (t.topic === "lockPrompts") return;
       if (t.topic === "lockDraft") inner.scheduler.enqueue("cloud", `lock/${ws}/draft`, Priority.shown, draft(inner, ws));
-      // Shown: read again now, what is held showing meanwhile; then what its stations keep.
-      else inner.scheduler.enqueue("cloud", `lock/${ws}`, Priority.shown, Effect.tap(read(inner, ws), () => Effect.sync(() => {
-        const sub = inner.workspaces.owner(ws);
-        if (sub !== null && inner.stations.wire.hubConfigured?.(ws)) inner.runner.fork(Effect.ignore(inner.adb.personal().refresh(sub)));
-        inner.runner.fork(readStations(inner, ws));
-        // (and the devices that came to them, each one's last use shown there: `readSeen`)
-        inner.runner.fork(readSeen(inner, ws));
-      })));
+      // A page deciding of the lock shown (设置 › 安全, the vault, waiting to be let in): read of its stations always.
+      else if (t.topic === "lockLive") readShown(inner, ws);
+      // The lock as every frame of the app shows it (its bars, the settings' list): of a workspace behind a Hub with
+      // nothing to say there is a lock, nothing is read, not a station dialed (`lockQuiet`).
+      else if (!lockQuiet(inner, ws)) readShown(inner, ws);
     },
     compute: (t: Topic) => {
+      // (`lockLive` says only that it is shown)
+      if (t.topic === "lockLive") return { ok: true };
       const ws = typeof t.workspace === "string" ? t.workspace : "";
       const seen = lockSeen(inner);
       seen.read("self");
