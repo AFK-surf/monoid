@@ -59,6 +59,7 @@ fn mb_views_ask(
         Err(e) => return Err((503, e))
       }
       Err(readops_core::ReadError::Refused(status, m)) => return Err((status, m))
+      Err(readops_core::ReadError::RefusedCoded(status, m, _)) => return Err((status, m))
       Err(e) => return Err((500, readops_core::read_error_message(e)))
     }
   }

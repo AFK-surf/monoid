@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
-import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
+import { stationDir, fresh, plane, pair, launch, given, readJson, binOf, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 
 setupRetireHarness();
 
@@ -102,5 +102,79 @@ test("blackbox HTTP: /connects/{takeover,drain,:id/move,:id/reconnect,:id/sessio
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();
+  }
+
+  // blackbox HTTP: two-station live mesh connect move & drain preserve config across peers
+  {
+    const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+    const { a, b, stations: [stA, stB] } = await pair(
+      ["a", "b"],
+      [
+        {
+          language: "en",
+          profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }],
+          connects: [
+            {
+              id: "sl-move",
+              kind: "slack",
+              name: "Moveable Slack",
+              workspace: "w1",
+              enabled: false,
+              slack: { appToken: "xapp-1-move-token", botToken: "xoxb-move-token" },
+              bind: { runtime: "claude", profile: "cc", model: "claude-opus-5-5" },
+            },
+          ],
+        },
+        {
+          language: "en",
+          profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }],
+          connects: [],
+        },
+      ],
+      [{}, {}],
+      [false, false],
+      grantKeys,
+    );
+    const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
+    const bound = () => addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+    const eps = [await bound(), await bound()];
+    try {
+      const portA = await given("station a mesh", () => stA.meshPort(), stA.err);
+      const portB = await given("station b mesh", () => stB.meshPort(), stB.err);
+      const connA = await openAdminConn(eps[0]!, a.id, `127.0.0.1:${portA}`, signMemberJwt("w1", eps[0]!.id(), "owner", { sub: "u-o", email: "o@example.com" }));
+      const connB = await openAdminConn(eps[1]!, b.id, `127.0.0.1:${portB}`, signMemberJwt("w1", eps[1]!.id(), "owner", { sub: "u-o", email: "o@example.com" }));
+      assert.ok(connA.helloReply.ok && connB.helloReply.ok);
+
+      const ask = async (c: typeof connA, method: string, path: string, body?: unknown) => {
+        const bytes = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
+        const r = await adminRaw(c.conn, method, path, {
+          "content-type": "application/json",
+          "stillfail-lang": "en",
+          ...(bytes ? { "content-length": String(bytes.length) } : {}),
+        }, bytes);
+        const text = r.body.toString("utf8");
+        let json: any = null;
+        try { json = JSON.parse(text); } catch {}
+        return { status: r.status, text, json };
+      };
+
+      // 1. Move connect sl-move from station a to station b.
+      const moved = await ask(connA, "POST", "/connects/sl-move/move", { station: b.id });
+      assert.equal(moved.status, 200, moved.text);
+      await given("connect leaves station a", () => readJson(join(a.data, "config.json"))?.connects?.find((c: any) => c.slack?.botToken === "xoxb-move-token") === undefined, stA.err);
+      const onB = await given("connect arrives on station b", () => readJson(join(b.data, "config.json"))?.connects?.find((c: any) => c.slack?.botToken === "xoxb-move-token"), stB.err);
+      assert.ok(onB, "connect must arrive on station b");
+
+      // 2. Drain station b back to station a.
+      const drained = await ask(connB, "POST", "/connects/drain", { to: a.id });
+      assert.equal(drained.status, 200, drained.text);
+      await given("connect drains off station b", () => readJson(join(b.data, "config.json"))?.connects?.find((c: any) => c.slack?.botToken === "xoxb-move-token") === undefined, stB.err);
+      const backOnA = await given("connect returns to station a", () => readJson(join(a.data, "config.json"))?.connects?.find((c: any) => c.slack?.botToken === "xoxb-move-token"), stA.err);
+      assert.ok(backOnA, "connect must return to station a");
+    } finally {
+      await Promise.all(eps.map((e) => e.close()));
+      await stA.stop();
+      await stB.stop();
+    }
   }
 });

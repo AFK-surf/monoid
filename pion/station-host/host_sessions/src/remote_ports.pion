@@ -710,14 +710,7 @@ fn Remoting::remote_store(self : Remoting, op : String, args : Array[base_codec:
       for n in notices { out.push(base_codec::json_obj([("at",base_codec::json_int64(n.at)),("text",base_codec::json_str(n.text))])) }
       reply(Ok(base_codec::json_arr(out)))
     }
-    "jobsEnds" => {
-      let out : Array[base_codec::Json] = []
-      match arg(args,0) {
-        Arr(ids) => { for v in ids { match v { Str(id) => match self.jobs.get(id) { Some(j) if j.ended_at.is_some() => out.push(job_row(j)); _ => () }; _ => () } } }
-        _ => ()
-      }
-      reply(Ok(base_codec::json_arr(out)))
-    }
+    "jobsEnds" => self.start_jobs_ends(args, reply)
     _ => self.jobs_store(op,args,reply)
   }
 }

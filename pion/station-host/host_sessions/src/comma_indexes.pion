@@ -105,7 +105,7 @@ fn comma_pages_of(data : String, ws : Option[String], now_secs : Double) -> Opti
 
 fn step_err(e : builders_core::StepError) -> String { match e { Sql(x) => x.message; _ => "the outflow chat index failed" } }
 
-fn read_err(e : readops_core::ReadError) -> String { match e { App(m) => m; Refused(_, m) => m; Sql(x) => x.message } }
+fn read_err(e : readops_core::ReadError) -> String { match e { App(m) => m; Refused(_, m) => m; RefusedCoded(_, m, _) => m; Sql(x) => x.message } }
 
 fn comma_read_usage(db : sql_db::Db, client : builders_core::ShellClient, data : String, ask : base_codec::Json) -> Result[String, String] {
   let mut made = false

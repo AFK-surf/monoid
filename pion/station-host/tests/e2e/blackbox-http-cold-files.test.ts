@@ -102,7 +102,7 @@ test("blackbox HTTP: cold-routes archived workspace uploads shown from archive a
 
     const missing = await s.ask(s.member, "GET", `/sessions/${encKey}/files?name=nothing.txt`);
     assert.equal(missing.status, 404, missing.text);
-    assert.deepEqual(missing.json, { error: "station.files.notFound" });
+    assert.deepEqual(missing.json, { error: "station.files.notFound", errorCode: { key: "station.files.notFound" } });
 
     // Viewer cannot send messages (403).
     assert.equal((await s.ask(s.viewer, "POST", `/threads/${id}/messages`, { text: "nope" })).status, 403);

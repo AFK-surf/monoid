@@ -537,6 +537,7 @@ fn job_name_first_members(
   match answer() {
     Ok(v) => Ok(v)
     Err(readops_core::ReadError::Refused(st, msg)) => Err(readops_core::ReadError::Refused(st, msg))
+    Err(readops_core::ReadError::RefusedCoded(st, msg, c)) => Err(readops_core::ReadError::RefusedCoded(st, msg, c))
     Err(e) => {
       let m = readops_core::read_error_message(e)
       let missing_tables = ["job_name_first_meta", "job_name_first", "session_up_job_rows"]

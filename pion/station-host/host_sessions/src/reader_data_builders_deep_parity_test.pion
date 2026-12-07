@@ -208,6 +208,8 @@ test "reader-data deep: full 56-op matrix with args.viewer, policyChecks, and se
         }
       }
       Err(e) => {
+        // (a refusal with its code is the same refusal here)
+        let e = match e { readops_core::ReadError::RefusedCoded(c, m, _) => readops_core::ReadError::Refused(c, m); other => other }
         match e {
           readops_core::ReadError::Refused(code, msg) => {
             // ONLY explicitly known unbuilt-index/missing-artifact ops may return their exact Refused status; never treat unexpected Refused as success
@@ -233,6 +235,7 @@ test "reader-data deep: full 56-op matrix with args.viewer, policyChecks, and se
           readops_core::ReadError::Sql(s) => {
             panic("unexpected Sql error on op " + op + ": " + s.message)
           }
+          readops_core::ReadError::RefusedCoded(_, m, _) => panic("unreachable (folded into Refused above): " + m)
         }
       }
     }

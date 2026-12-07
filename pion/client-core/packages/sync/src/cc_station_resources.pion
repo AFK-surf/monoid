@@ -245,7 +245,7 @@ fn ClientCore::resources_open(self : ClientCore, w : ResourcesWatch) -> Unit {
               w.done = true
               w.done_gen = gen
               self.station_resources.said.remove(st)
-              self.station_resources.refused.set(st, (Some(status), station_http_error(self.lang, status, why.to_bytes()).message, gen))
+              self.station_resources.refused.set(st, (Some(status), station_http_error(self.lang, status, why.to_bytes(), origin=self.cloud_origin).message, gen))
               self.resources_changed(st)
               return
             }

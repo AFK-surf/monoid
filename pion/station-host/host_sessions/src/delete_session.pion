@@ -397,7 +397,7 @@ fn delete_local_session(
       tell_removed(copies,db,key,gone)
       reply(200,base_codec::json_stringify(base_codec::json_obj([("ok",base_codec::json_bool(true)),("workspace",base_codec::json_str(outcome))])))
     }
-    (_,Err(e)) => reply(if e.starts_with("unknown session") { 404 } else { 409 },base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e))])))
+    (_,Err(e)) => if e.starts_with("unknown session") { coded(404,e,"station.refused.chat.gone") } else { said(409,e) }
   }
 }
 

@@ -5,6 +5,7 @@ import "host_upkeep"
 import "station_common"
 import "station_connects"
 import "station_drivers"
+import "station_ops"
 import "station_sessions"
 
 // A connect added through the pages, as every kind's route adds one (api/routes/connects.ts `connectEdits`,
@@ -16,9 +17,13 @@ import "station_sessions"
 struct Refusal {
   status : Int
   words : String
+  code : Option[base_codec::Json]
 }
 
-fn refusal(status : Int, words : String) -> Refusal { Refusal::{status:status,words:words} }
+fn refusal(status : Int, words : String) -> Refusal { Refusal::{status:status,words:words,code:None} }
+
+// (with the catalog key a client words it by: the words stay the site's own)
+fn refusal_coded(status : Int, words : String, key : String) -> Refusal { Refusal::{status:status,words:words,code:Some(station_ops::notice_code(key))} }
 
 // Who asks and in which words: the viewer, their words, the station's home workspace ("" where it has none).
 struct Asker {
