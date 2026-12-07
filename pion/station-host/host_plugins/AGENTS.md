@@ -72,3 +72,25 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   the traps `local-state.json` keeps now, never a secret's value or a KV key or value. It runs on the syncing thread,
   so a KV store is `lstat`ed and read only when small, within a budget for the answer; one that cannot be read is said
   for that plugin, never failing the whole answer.
+- An agent's ask to install (`asks.pion`, `plugin_asks` in the station's database) is no install: only a registry a
+  member's device made commits one, the ask naming the module it keeps here in place of `blobs`, and only where its
+  entry runs under the policy now (`entry_state` `Ready`). What an ask stages lives in
+  `<data>/workspaces/<ws>/plugin-asks/<ask id>`, never under `plugins/` (`prune_blobs` removes every module no
+  registry names, and that directory has one writer): staged only once the chat and the quotas were read, before its
+  row is written, and removed only after the row left `pending`. A package is checked whole
+  (`build_approval_request`) before anything is staged or a card posted, and the card goes only in a still.fail chat
+  of the ask's workspace.
+- The asks' table is made, and what no pending ask stages swept, by the sessions actor on its own connection once
+  the store is ready (`host_sessions` `actor.pion`): nothing here opens or writes `stillfail.db` before that, and no
+  read makes schema.
+- An ask leaves `pending` once, in one transaction with its card's close (the row changed counted as exactly one):
+  `closed_cards.viewer` is the person who decided, or the asking session itself for one expired or withdrawn, and
+  the card's entry is never rewritten (entries are append-only). Past `ASK_TTL_SECS` an ask is read as gone, never by
+  a timer; a member's read writes nothing, and the next write makes it `expired`. An archived chat's are withdrawn.
+- A member is told an ask's row and its bytes alone (hashed against the row each time they are served or installed),
+  never a permission, tier or grant worked out here: a device in safe mode works those out from the bytes it read.
+- `GET /plugins/module` serves a pending ask's module to its workspace's members, and an installed one by its hash
+  only while a plugin naming it is `Reckoning::usable` (judged before any module is read), each piece cut from bytes
+  hashed whole for that answer.
+- `plugin_install` stays off (`STILLFAIL_PLUGIN_INSTALL_TOOL=1` turns it on) until the apps draw its card and a
+  decision wakes the asking chat: an agent offered it before would wait on a card nobody can answer.
