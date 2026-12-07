@@ -608,3 +608,37 @@ test("Client metrics reads only the operator list and projects the selected rang
   assert.deepEqual(via.rows[0], { label: "relay-a.example.com", cells: ["5", "1.9 MB/s"] });
   assert.equal((admin({ ...topic, range: "day" }, read, NOW * 1000, 480) as J).ok.empty, true);
 });
+
+test("Client metrics shows the first-round byte ledger, by whole rounds, with older rows read as 0", () => {
+  const topic = { topic: "adminClientMetrics", account: "a", range: "day" };
+  const viewOf = (counts: Record<string, number>) => {
+    const read = () => ({ ok: { day: { start: NOW, step: 600, empty: false, counts, histograms: {}, series: {}, dims: {} } } });
+    const result = admin(topic, read, NOW * 1000, 480) as J;
+    return result.ok.sync.tables.find((table: J) => table.id === "firstRound");
+  };
+  const ledger = viewOf({
+    round_samples: 5, round_resumed: 2, round_cut: 1, round_cut_bytes: 700,
+    round_bytes: 4 * 1024 * 1024, round_sent_bytes: 8 * 1024, round_resumed_bytes: 300 * 1024, round_events_bytes: 40 * 1024,
+    round_requests: 18, round_unchanged: 9,
+  });
+  assert.equal(ledger.columns.length, 3);
+  assert.deepEqual(ledger.rows.map((row: J) => row.cells), [
+    ["5", "–"],
+    ["2", "50.0%"],
+    ["1", "20.0%"],
+    ["4.0 MB", "1.0 MB"],
+    ["8.0 KB", "2.0 KB"],
+    ["300 KB", "150 KB"],
+    ["40 KB", "10 KB"],
+    ["700 B", "700 B"],
+    ["18", "4.5"],
+    ["9", "50.0%"],
+  ]);
+  // Rows from before first rounds were counted say none of them: every total reads 0, no average is made up.
+  const older = viewOf({ hangs: 3 });
+  assert.equal(older.rows.length, 10);
+  for (const row of older.rows) {
+    assert.equal(row.cells[1], "–", row.label);
+    assert.match(row.cells[0], /^0( B)?$/, row.label);
+  }
+});
