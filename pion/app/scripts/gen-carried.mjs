@@ -7,12 +7,16 @@
 //     of one after `\u{1f}` where its language has one (each key written once for all five, unpacked only as its
 //     language is first said: sfbase's and settings' `lazy_words_table`). Each key's words are what
 //     client/i18n/catalog/<lang> says (a count's: its `other`, then its `one`). A word is added by adding its key to
-//     `words_keys` (this writes its words in the five), and changed in the catalog alone.
+//     `words_keys` (this writes its words in the five), and changed in the catalog alone. A key of the catalog that the
+//     app's or pion/ui's sources name as a string and the tables it is looked up in lack fails it (the app would show
+//     the key itself): `sf::t` looks in both packages' tables, what settings' own `tr`, `fill`,
+//     `fill_named`, `said` and `localized` are given in settings' alone (a key they get by a name is held to both). A
+//     key put together as it runs is not seen here.
 //   - the web's own files a page of the app's carries (packages/sfbase/src/00_init_order.pion, each as `#|` lines):
 //     viz_css web/src/viz/viz.css, viz_bridge web/src/viz/bridge.js, viz_components web/src/viz/components.js,
 //     page_js pion/app/assets/preview/page.js, viz_icons design/icons/*.svg (each one's inside by its name, as JSON).
 //
-//   node pion/app/scripts/gen-carried.mjs          writes what differs (a key a catalog has no words for: fails, nothing written)
+//   node pion/app/scripts/gen-carried.mjs          writes what differs (a key a catalog or the tables lack: fails, nothing written)
 //   node pion/app/scripts/gen-carried.mjs --check  fails, saying what differs (scripts/check.sh)
 import fs from "node:fs";
 import path from "node:path";
@@ -119,6 +123,8 @@ const lines = (rel) => {
   return files.get(rel);
 };
 
+// (each package's keys, once its words_keys is read: none of the sources' checked while one is not)
+const tableKeys = new Map();
 for (const pkg of PACKAGES) {
   const rel = `${pkg}/src/00_init_order.pion`;
   const ls = lines(rel);
@@ -132,6 +138,7 @@ for (const pkg of PACKAGES) {
     if (k === "" || /[\u{1e}\u{1f}]/u.test(k) || seen.has(k)) fatal.push(`${rel}: words_keys says ${JSON.stringify(k)} (each key once, not empty)`);
     seen.add(k);
   }
+  tableKeys.set(pkg, seen);
   for (const [ident, dir] of LANGS) {
     const [at, have] = stringAt(ls, `${ident}_packed`);
     if (at < 0) { fatal.push(`${rel}: no ${ident}_packed`); continue; }
@@ -153,6 +160,85 @@ for (const pkg of PACKAGES) {
       const differ = keys.filter((_, i) => old[i] !== want[i]).slice(0, 5);
       problems.push(`${rel}: ${ident}_packed is not what client/i18n/catalog/${dir} says${differ.length ? ` (${differ.join(", ")}…)` : ""}`);
       ls[at] = line;
+    }
+  }
+}
+
+// what settings looks its own words up by (settings/src/strings.pion): its table alone, never sfbase's
+const OWN = new Set(["tr", "fill", "fill_named", "said", "localized"]);
+
+// A Pion source's strings that could be a key, each [text, line, the innermost call it is in an argument of that looks
+// words up, or ""]: `"…"` (in another's `\{…}` too) and a `#|` line alone; nothing in a comment.
+function strings(src) {
+  const out = [];
+  // (the open brackets: a call's name for its `(`, `\{` where a string's expression ends at its `}`)
+  const open = [];
+  const called = () => open.findLast((o) => o === "sf::t" || o === "sf::t_around" || OWN.has(o)) ?? "";
+  const lineAt = (i) => { let n = 1; for (let k = src.indexOf("\n"); k >= 0 && k < i; k = src.indexOf("\n", k + 1)) n++; return n; };
+  const say = (text, i) => { if (/^[\w.-]+$/.test(text)) out.push([text, lineAt(i), called()]); };
+  let i = 0;
+  // (from inside a string at `i`, begun there or gone on after an expression in it; `from` -1 in the second)
+  const string = (from) => {
+    for (; i < src.length; i++) {
+      if (src[i] === "\\") {
+        if (src[i + 1] === "{") { open.push("\\{"); i += 2; return; }
+        i++;
+      } else if (src[i] === '"') {
+        if (from >= 0) say(src.slice(from, i), from);
+        i++;
+        return;
+      } else if (src[i] === "\n") return;
+    }
+  };
+  while (i < src.length) {
+    const c = src[i];
+    if (c === "/" && src[i + 1] === "/") i = (src.indexOf("\n", i) + 1 || src.length + 1) - 1;
+    else if (c === "#" && src[i + 1] === "|") {
+      const from = i;
+      const ls = [];
+      // (a line is what is up to its \n, whatever else ends one for a pattern, and each taken is gone past)
+      do {
+        const nl = src.indexOf("\n", i);
+        const line = src.slice(i, nl < 0 ? src.length : nl);
+        if (!line.trimStart().startsWith("#|")) break;
+        ls.push(line.slice(line.indexOf("#|") + 2).replace(/\r$/, ""));
+        i = nl < 0 ? src.length : nl + 1;
+      } while (i < src.length);
+      if (ls.length === 1) say(ls[0], from);
+    } else if (c === "'") {
+      const m = /^'(\\u\{[0-9a-fA-F]+\}|\\.|[^\\'\n]{1,2})'/.exec(src.slice(i, i + 14));
+      i += m ? m[0].length : 1;
+    } else if (c === '"') string(++i);
+    else {
+      if (c === "(") open.push(/[\w:]*$/.exec(src.slice(Math.max(0, i - 60), i))[0]);
+      else if (c === "[" || c === "{") open.push(c);
+      else if (c === ")" || c === "]" || c === "}") {
+        if (open.pop() === "\\{") { i++; string(-1); continue; }
+      }
+      i++;
+    }
+  }
+  return out;
+}
+
+if (tableKeys.size === PACKAGES.length) {
+  const named = new Set();
+  const [sfbase, settings] = PACKAGES.map((pkg) => tableKeys.get(pkg));
+  for (const packages of ["pion/app/packages", "pion/ui/packages"]) {
+    for (const pkg of fs.readdirSync(path.join(ROOT, packages)).sort()) {
+      const src = `${packages}/${pkg}/src`;
+      if (!fs.existsSync(path.join(ROOT, src))) continue;
+      for (const f of fs.readdirSync(path.join(ROOT, src)).filter((n) => n.endsWith(".pion") && !n.endsWith("_test.pion")).sort()) {
+        for (const [k, line, call] of strings(fs.readFileSync(path.join(ROOT, src, f), "utf8"))) {
+          if (!LANGS.some(([, dir]) => cats.get(dir).has(k))) continue;
+          const own = src === "pion/app/packages/settings/src" && OWN.has(call);
+          if (settings.has(k) || (!own && sfbase.has(k))) continue;
+          const table = `packages/${own ? "settings" : "sfbase"}/src/00_init_order.pion`;
+          if (named.has(`${table} ${k}`)) continue;
+          named.add(`${table} ${k}`);
+          fatal.push(`${src}/${f}:${line} says ${k}, which ${own ? "settings' words_keys lacks" : "no words_keys has"}: add it to ${table}'s`);
+        }
+      }
     }
   }
 }

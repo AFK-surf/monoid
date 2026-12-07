@@ -661,9 +661,12 @@ if part ts; then
   fi
   # The app's words (sfbase's and settings' five tables) are client/i18n/catalog's, and the web's files a page of it
   # carries (viz.css, bridge.js, components.js, design/icons, the preview's page.js) are those files as they are
-  # (pion/app/scripts/gen-carried.mjs: written again by it).
-  if touches '^client/i18n/catalog/|^web/src/viz/(viz\.css|bridge\.js|components\.js)$|^design/icons/|^pion/app/assets/preview/page\.js$|^pion/app/packages/(sfbase|settings)/src/00_init_order\.pion$|^pion/app/scripts/gen-carried\.mjs$'; then
+  # (pion/app/scripts/gen-carried.mjs: written again by it). Each key the app's sources name is in the tables.
+  if touches '^client/i18n/catalog/|^web/src/viz/(viz\.css|bridge\.js|components\.js)$|^design/icons/|^pion/app/assets/preview/page\.js$|^pion/(app|ui)/packages/[^/]+/src/[^/]+\.pion$|^pion/app/scripts/gen-carried\.mjs$'; then
     step "the app's words from client/i18n/catalog and the web's files it carries" node pion/app/scripts/gen-carried.mjs --check
+  fi
+  if touches '^pion/app/scripts/gen-carried\.mjs$|^test/gen-carried\.test\.ts$'; then
+    step "the app's words and carried files: what fails and what is written" node --test test/gen-carried.test.ts
   fi
   if touches '^scripts/gen-pion-i18n\.mjs$|^test/gen-pion-i18n\.test\.ts$'; then
     step "pion catalogs' generator's own test" node --test test/gen-pion-i18n.test.ts

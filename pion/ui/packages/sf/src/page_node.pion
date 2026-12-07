@@ -460,6 +460,17 @@ pub fn look_node(v : view::View) -> Look {
 }
 
 ///|
+/// How tall what stands over the blocks of the page node `v` is in is (narrow, its back line and what the frame keeps over
+/// it; wide, what the frame keeps): how far under the page's top what a block holds there (View::sticky) stands clear of
+/// it.
+pub fn page_top_node(v : view::View) -> Double {
+  match v.lent(page_top_lent) {
+    Some(f) => f()
+    None => 0.0
+  }
+}
+
+///|
 /// A row standing on a page's ground, no card under it (a link row, its words text_in into its own ground), made by
 /// `make` in `parent`, a page's block: reaching out past the block by as much as puts its words on the line the page's
 /// title and its headings start on, its ground (lit under the hand, rippling) past them by its own room: narrow, 12
@@ -514,6 +525,11 @@ fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[S
     let (top_pad, _) = narrow_back_bar_pads(frame().top)
     top_pad + dmax(pg_back_pill_h, title_h) + pg_back_foot
   }
+  let top_h = fn(node : view::View) -> Double {
+    let f = frame()
+    f.top + (if f.back is Some(_) && !f.named { back_bar_h(node) + pg_back_content_gap } else { 0.0 })
+  }
+  v.lends(page_top_lent, fn() { top_h(v) }) |> ignore
   let items = fn() -> Array[PageItem] {
     let f = frame()
     let out = []
@@ -578,15 +594,7 @@ fn narrow_page_node(v : view::View, title : () -> String, blocks : () -> Array[S
           // under what stands over it (a status bar and/or floating top bar)
           // under what stands over it (a status bar and/or floating top bar)
           PageItem::Top =>
-          s.height(.By(fn() {
-            let f = frame()
-            let bar = if f.back is Some(_) && !f.named {
-              back_bar_h(s) + pg_back_content_gap
-            } else {
-              0.0
-            }
-            Some(f.top + bar)
-          }), loc="src/controls/page_node.pion@ui")
+          s.height(.By(fn() { Some(top_h(s)) }), loc="src/controls/page_node.pion@ui")
           |> ignore
           // a head of its own in place of its title, in the page's room as its cards are (pg_card_room: 10 under it;
           // under the frame's bar that names it, 8 under that too: pg_barred_head)

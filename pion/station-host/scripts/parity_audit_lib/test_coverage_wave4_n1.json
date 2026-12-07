@@ -126,9 +126,19 @@
         {
           "file": "pion/station-host/host_devices/src/devices_test.pion",
           "test": "2. jobs(session_key, pgid) gating, idle lastUsedAt refresh >1h vs silence expiry, and cross-ws phone_port_owner"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/device_registry_test.pion",
+          "test": "remove_device_credentials_nofollow succeeds when devices or credentials dir is absent, unlinks existing .enc, and fails closed on file or symlink ancestors"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-devices.test.ts",
+          "test": "blackbox HTTP: /devices CRUD, scan & pair routes enforce RBAC, validation, 404 & workspace isolation"
         }
       ],
-      "bugs_fixed": [],
+      "bugs_fixed": [
+        "Fixed DELETE /devices/:id in host_sessions/src/device_registry.pion returning 500 when devices/credentials does not exist yet (layer-by-layer non-symlink directory validation before unlink_under_nofollow; fail-closed 500 on file/symlink/IO errors)"
+      ],
       "missing_assertions": [
         "Multi-station AirPlay pairing/credentials mock server and Android TV multiplexed HTTP+ADB port forwarding E2E assertions"
       ],

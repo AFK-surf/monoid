@@ -97,12 +97,15 @@ fn KeptTranscript::keep(self : KeptTranscript, line : String) -> Unit {
 }
 
 // The kept lines among parse_acp's events, written in order; `answered` told of a prompt's answer where it comes
-// among them (its usage kept before the turn's end, as acp.ts `took` keeps it).
-fn KeptTranscript::write_events(self : KeptTranscript, events : Array[js_json::JValue], answered : () -> Unit = fn() -> Unit {}) -> Unit {
+// among them (its usage kept before the turn's end, as acp.ts `took` keeps it); `on_live` told of each live step's
+// `event` JSON so live subscribers and text-only helpers (`infer_run.pion`) hear ACP output.
+fn KeptTranscript::write_events(self : KeptTranscript, events : Array[js_json::JValue], answered : () -> Unit = fn() -> Unit {}, on_live : (String) -> Unit = fn(_ : String) -> Unit {}) -> Unit {
   for ev in events {
     let typ = match js_json::jval_at(Some(ev),"type") { Some(js_json::JValue::Str(t)) => js_json::text(t); _ => "" }
     if typ == "kept" {
       match js_json::jval_at(Some(ev),"line") { Some(line) => self.keep(js_json::stringify(line)); None => () }
+    } else if typ == "live" {
+      match js_json::jval_at(Some(ev),"event") { Some(event) => on_live(js_json::stringify(event)); None => () }
     } else if typ == "answered" {
       answered()
     }
@@ -123,23 +126,23 @@ fn KeptTranscript::named(self : KeptTranscript, sid : String, cwd : String, bega
 }
 
 // A prompt given to it as `owner` (acp.ts `prompt`): the person's words kept.
-fn KeptTranscript::prompted(self : KeptTranscript, owner : String, text : String) -> Unit {
-  self.write_events(self.session.prompted(js_json::utf16_units(owner),js_json::utf16_units(text)))
+fn KeptTranscript::prompted(self : KeptTranscript, owner : String, text : String, on_live~ : (String) -> Unit = fn(_ : String) -> Unit {}) -> Unit {
+  self.write_events(self.session.prompted(js_json::utf16_units(owner),js_json::utf16_units(text)),on_live=on_live)
 }
 
 // A line its process said, its kept lines written (`answered` as for `write_events`).
-fn KeptTranscript::heard(self : KeptTranscript, raw : String, answered : () -> Unit) -> Unit {
+fn KeptTranscript::heard(self : KeptTranscript, raw : String, answered : () -> Unit, on_live~ : (String) -> Unit = fn(_ : String) -> Unit {}) -> Unit {
   match js_json::parse(raw) {
-    Ok(message) => self.write_events(self.session.line(message,fn() -> Double { host_shim::wall_ms().to_double() }).events,answered=answered)
+    Ok(message) => self.write_events(self.session.line(message,fn() -> Double { host_shim::wall_ms().to_double() }).events,answered=answered,on_live=on_live)
     Err(_) => ()
   }
 }
 
 // Its process went away, or the turn was given up, while a turn ran (acp.ts `cutShort`): what was being said kept,
 // then the turn's end, cancelled when it was asked to stop.
-fn KeptTranscript::cut_short(self : KeptTranscript, stopped : Bool, why : String) -> Unit {
+fn KeptTranscript::cut_short(self : KeptTranscript, stopped : Bool, why : String, on_live~ : (String) -> Unit = fn(_ : String) -> Unit {}) -> Unit {
   if !self.session.turn.busy { return }
-  self.write_events(self.session.cut_short())
+  self.write_events(self.session.cut_short(),on_live=on_live)
   self.session.turn.busy = false
   let end = if stopped { base_codec::json_obj([("type",base_codec::json_str("end")),("status",base_codec::json_str("cancelled"))]) } else {
     let message = if why.trim() == "" { "process exited" } else { why.trim() }

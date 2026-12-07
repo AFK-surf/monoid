@@ -767,3 +767,8 @@ test("start_forewarn_patrol periodically emits relay conflict warnings and sweep
   const root = await sandbox(t);
   await run(root, "forewarn-patrol", root);
 });
+
+test("run_archive_upkeep_if_due sweeps superseded runtime_sessions segments via runtime_sessions_page", async (t) => {
+  const root = await sandbox(t);
+  await run(root, "archive-upkeep-left-segments", root);
+});

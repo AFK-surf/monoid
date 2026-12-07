@@ -213,3 +213,130 @@ pub fn run_conformance(vectors : form::Json, update : Bool) -> form::Json {
   }
   form::Json::Obj(e)
 }
+
+// ── Projection vectors ────────────────────────────────────────────────────────────────────────────────────────────
+
+///| Projection vectors (`pion/sched/vectors/projection.json`): `{version: 1, cases: [{id, description, input,
+///| expectedWorld, policy?, request?, nowMs?, seed?, expectedDecision?, assert}]}`. Each case projects `input`
+///| (`project_world_json`), which must equal `expectedWorld` byte for byte; one with a `policy` decides its `request`
+///| over that world (`decide_json`), which must equal `expectedDecision`. Its `assert`s read `{world, result}`.
+pub fn run_projection_vectors(vectors : form::Json, update : Bool) -> form::Json {
+  let shape_ok = match (jget(vectors, "version"), jget(vectors, "cases")) {
+    (Some(form::Json::Num(v)), Some(form::Json::Arr(xs))) => v == 1.0 && xs.length() > 0
+    _ => false
+  }
+  if !shape_ok {
+    return form::Json::Obj([
+      ("ok", form::Json::Bool(false)),
+      ("cases", form::Json::Num(0.0)),
+      (
+        "failures",
+        form::Json::Arr([
+          form::Json::Obj([
+            ("id", form::Json::Str("(file)")),
+            ("problems", str_list_json(["vectors are {version: 1, cases: [...]} with at least one case"])),
+          ]),
+        ]),
+      ),
+    ])
+  }
+  let cases = jarr(vectors, "cases")
+  let failures : Array[form::Json] = []
+  let updated : Array[form::Json] = []
+  let ids : Array[String] = []
+  let mut i = 0
+  while i < cases.length() {
+    let c = cases[i]
+    let id = jstr(c, "id", "")
+    let problems : Array[String] = []
+    if id == "" {
+      problems.push("a case has an id")
+    } else if has_str(ids, id) {
+      problems.push("duplicate case id")
+    }
+    ids.push(id)
+    if jstr(c, "description", "") == "" {
+      problems.push("a case has a description")
+    }
+    let world = project_world_json(jfield(c, "input"))
+    let decides = !(jfield(c, "policy") is form::Json::Null)
+    let result = if decides {
+      let e : Array[(String, form::Json)] = [
+        ("policy", jfield(c, "policy")),
+        ("world", world),
+        ("request", jfield(c, "request")),
+        ("nowMs", form::Json::Num(jnum(c, "nowMs", 0.0))),
+      ]
+      match jget(c, "seed") {
+        Some(s) => e.push(("seed", s))
+        None => ()
+      }
+      decide_json(form::Json::Obj(e))
+    } else {
+      form::Json::Null
+    }
+    if !decides && jget(c, "expectedDecision") is Some(_) {
+      problems.push("expectedDecision without a policy")
+    }
+    let fails = check_asserts(form::Json::Obj([("world", world), ("result", result)]), jarr(c, "assert"))
+    let mut k = 0
+    while k < fails.length() {
+      problems.push(fails[k])
+      k = k + 1
+    }
+    if jarr(c, "assert").length() == 0 {
+      problems.push("a case states at least one assert")
+    }
+    if !update {
+      let got = form::json_stringify(world)
+      if form::json_stringify(jfield(c, "expectedWorld")) != got {
+        problems.push("world differs from expectedWorld: " + got)
+      }
+      if decides {
+        let out = form::json_stringify(result)
+        if form::json_stringify(jfield(c, "expectedDecision")) != out {
+          problems.push("decision differs from expectedDecision: " + out)
+        }
+      }
+    }
+    if problems.length() > 0 {
+      failures.push(form::Json::Obj([("id", form::Json::Str(id)), ("problems", str_list_json(problems))]))
+    }
+    match c {
+      form::Json::Obj(e) => {
+        let copy : Array[(String, form::Json)] = []
+        let mut j = 0
+        while j < e.length() {
+          if e[j].0 == "expectedWorld" {
+            copy.push(("expectedWorld", world))
+          } else if e[j].0 == "expectedDecision" {
+            if decides {
+              copy.push(("expectedDecision", result))
+            }
+          } else {
+            copy.push(e[j])
+          }
+          j = j + 1
+        }
+        if !(jget(c, "expectedWorld") is Some(_)) {
+          copy.push(("expectedWorld", world))
+        }
+        if decides && !(jget(c, "expectedDecision") is Some(_)) {
+          copy.push(("expectedDecision", result))
+        }
+        updated.push(form::Json::Obj(copy))
+      }
+      _ => ()
+    }
+    i = i + 1
+  }
+  let e : Array[(String, form::Json)] = [
+    ("ok", form::Json::Bool(failures.length() == 0)),
+    ("cases", form::Json::Num(cases.length().to_double())),
+    ("failures", form::Json::Arr(failures)),
+  ]
+  if update {
+    e.push(("vectors", form::Json::Obj([("version", form::Json::Num(1.0)), ("cases", form::Json::Arr(updated))])))
+  }
+  form::Json::Obj(e)
+}

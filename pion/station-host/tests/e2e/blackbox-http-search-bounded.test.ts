@@ -86,7 +86,7 @@ test("blackbox HTTP: GET /search enforces ?limit= pagination, ?kinds= filtering,
     // 1. Empty query -> 400.
     assert.equal((await ask(w1, "GET", "/search?q=")).status, 400);
 
-    // 2. Bounded limit=3 returns at most 3 message hits and indicates more=true; never leaks w2secret.
+    // 2. Bounded limit=3 returns at most 3 message hits ordered newest-first and indicates more=true; never leaks w2secret.
     const rPage = await ask(w1, "GET", "/search?q=zxcvneedle&kinds=message&limit=3");
     assert.equal(rPage.status, 200, rPage.text);
     const groups = rPage.json?.groups ?? rPage.json?.results ?? [];
@@ -94,7 +94,26 @@ test("blackbox HTTP: GET /search enforces ?limit= pagination, ?kinds= filtering,
     assert.ok(msgGroup, `expected message group in search response: ${rPage.text}`);
     assert.equal(msgGroup.hits.length, 3, rPage.text);
     assert.equal(msgGroup.more, true, rPage.text);
+    assert.ok(JSON.stringify(msgGroup.hits[0]).includes("item 12"), `expected newest message first: ${JSON.stringify(msgGroup.hits)}`);
     assert.ok(!rPage.text.includes("w2secret"), `w1 search leaked w2 message: ${rPage.text}`);
+
+    // 2b. Unbounded limit=20 returns all 12 hits with more=false.
+    const rAll = await ask(w1, "GET", "/search?q=zxcvneedle&kinds=message&limit=20");
+    assert.equal(rAll.status, 200, rAll.text);
+    const allGroups = rAll.json?.groups ?? rAll.json?.results ?? [];
+    const allMsg = Array.isArray(allGroups) ? allGroups.find((g: any) => g.kind === "message") : null;
+    assert.ok(allMsg, rAll.text);
+    assert.equal(allMsg.hits.length, 12, rAll.text);
+    assert.equal(allMsg.more, false, rAll.text);
+
+    // 2c. Verify SQLite covering/indexed query plan on stillfail.db for bounded message scan.
+    const dbCheck = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
+    try {
+      const plan = dbCheck.prepare("EXPLAIN QUERY PLAN SELECT thread, n, text FROM entries WHERE thread = ? ORDER BY n DESC LIMIT 3").all(tid1) as Array<{ detail: string }>;
+      assert.ok(plan.some((r) => r.detail.includes("SEARCH") || r.detail.includes("INDEX")), `expected indexed plan, got ${JSON.stringify(plan)}`);
+    } finally {
+      dbCheck.close();
+    }
 
     // 3. w2 search sees its own w2secret and zero w1 items.
     const rW2 = await ask(w2, "GET", "/search?q=zxcvneedle&kinds=message&limit=10");

@@ -1834,6 +1834,8 @@ pub fn reset() -> Unit {
   // what the settings' core keeps (settings_core.mbt, notices.mbt, faces.mbt, bars.mbt)
   reporting_host.set(Option::None)
   reporting_said.set(Option::None)
+  core_mode_host.set(Option::None)
+  core_mode_said.set(0)
   notices_reset()
   live_watch_reset()
   faces_reset()
