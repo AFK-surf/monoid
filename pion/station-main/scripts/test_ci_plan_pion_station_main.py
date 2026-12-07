@@ -426,13 +426,16 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         upkeep_block = m_upkeep.group(1)
         self.assertIn("needs.pion-main-unit.outputs.host_upkeep == 'true'", upkeep_block)
         self.assertIn(
-            "pionc test --json --package host_mesh --package host_upkeep --package host_connects pion/station-host",
+            "pionc test --json --package host_upkeep pion/station-host",
             upkeep_block,
         )
 
         m_sched = re.search(r"^  station-host-sessions:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", wf_text, re.M)
-        self.assertIsNotNone(m_sched, "pion-station-main.yml must define schedule/workflow_dispatch station-host-sessions")
+        self.assertIsNotNone(m_sched, "pion-station-main.yml must define station-host-sessions")
         sched_block = m_sched.group(1)
+        self.assertIn("needs.pion-main-unit.outputs.host_upkeep == 'true'", sched_block)
+        self.assertIn("pionc test --json --package host_mesh --package host_connects pion/station-host", sched_block)
+        self.assertIn("pion/station-host/tests/hub_rig", sched_block)
         self.assertIn("github.event_name == 'schedule'", sched_block)
         self.assertIn("github.event_name == 'workflow_dispatch'", sched_block)
         self.assertIn("needs.pion-main-unit.outputs.host_unit == 'true'", sched_block)

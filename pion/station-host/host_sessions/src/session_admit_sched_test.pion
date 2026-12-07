@@ -8,7 +8,7 @@ test "a policy turned off between a chat's admission and its pick leaves the ful
   let db = sched_db()
   let dir = sched_scratch("session-admit-off")
   let cfg = wire_cfg(wire_profile("acct-sub", "subscription", ",\"maxConcurrentSessions\":8") + "," + wire_profile("acct-payg", "anthropic-api", ""), "")
-  let admit = SessionAdmit::{ policy: form::Json::Null, request: base_codec::json_null(), station: base_codec::json_null() }
+  let admit = SessionAdmit::{ policy: form::Json::Null, request: base_codec::json_null(), station: base_codec::json_null(), soft: [] }
   let pick = fn(ids : Array[String], active : Int) -> Result[String, String] {
     let candidates = wire_candidates(cfg, dir, ids)
     let turns : Map[String, Int] = Map::new()

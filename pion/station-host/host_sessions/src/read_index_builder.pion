@@ -28,6 +28,7 @@ let KEY_ARCHIVE_MARKS : String = "\u{0}archive_marks"
 let KEY_SESSION_BINDINGS : String = "\u{0}session_bindings"
 let KEY_SESSION_LIST : String = "\u{0}session_list"
 let KEY_SESSION_DIR : String = "\u{0}session_dir"
+let KEY_PROCESS_JOBS : String = "\u{0}process_jobs"
 let KEY_SESSION_PREFIX : String = "s:"
 let KEY_CHAT_PREFIX : String = "c:"
 let KEY_ARCHIVE_LAST_PREFIX : String = "al:"
@@ -47,6 +48,7 @@ pub struct ReadIndexBuilder {
   session_up_queue : Mutex[Array[String]]
   said_queue : Mutex[Array[String]]
   said_cancelled : Mutex[Array[Int64]]
+  busy_retry_count : AtomicInt
   said_token_seq : AtomicInt
   search_scope_turn : AtomicInt
   legacy_lookup_turn : AtomicInt
@@ -161,6 +163,7 @@ pub fn ReadIndexBuilder::new(
     session_up_queue: Mutex::new([]),
     said_queue: Mutex::new([]),
     said_cancelled: Mutex::new([]),
+    busy_retry_count: AtomicInt::new(0),
     said_token_seq: AtomicInt::new(0),
     search_scope_turn: AtomicInt::new(0),
     legacy_lookup_turn: AtomicInt::new(0),
@@ -220,6 +223,11 @@ fn ReadIndexBuilder::enqueue_keys(self : ReadIndexBuilder, keys : Array[String])
 pub fn ReadIndexBuilder::release_handover(self : ReadIndexBuilder) -> Unit {
   self.handover_open.store(1)
   self.wake_now()
+}
+
+/// Total SQLITE_BUSY retries recorded by this builder.
+pub fn ReadIndexBuilder::busy_retries(self : ReadIndexBuilder) -> Int {
+  self.busy_retry_count.load()
 }
 
 pub fn ReadIndexBuilder::start(
@@ -444,6 +452,7 @@ enum ReadIndexWork {
   SessionChat(String)
   LatestThread(String)
   SessionDir
+  ProcessJobs
   JobEnds
   JobEndedTime
   WorkspaceActivity
@@ -588,6 +597,8 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
                               ReadIndexWork::LegacySaid
                             } else if p.contains(KEY_SESSION_DIR) {
                               ReadIndexWork::SessionDir
+                            } else if p.contains(KEY_PROCESS_JOBS) {
+                              ReadIndexWork::ProcessJobs
                             } else if self.fg_writes.load() > 0 {
                               ReadIndexWork::NoneWork
                             } else if p.contains(KEY_JOB_ENDS) {
@@ -753,6 +764,10 @@ fn ReadIndexBuilder::run_work_with(
       Ok(_) => builders_legacy::directory_step(db, limit=64)
       Err(e) => Err(e)
     }
+    ProcessJobs => match builders_legacy::process_jobs_install(db) {
+      Ok(_) => builders_legacy::process_jobs_step(db, limit=64)
+      Err(e) => Err(e)
+    }
     JobEnds => builders_legacy::job_ends_step(db)
     JobEndedTime => builders_legacy::job_ended_time_step(db)
     WorkspaceActivity => {
@@ -805,6 +820,7 @@ fn ReadIndexBuilder::run_work_with(
     Ok(false) => Ok(true)
     Err(e) => {
       if is_step_busy(e) {
+        let _ = self.busy_retry_count.fetch_add(1)
         Err(e)
       } else {
         let msg = step_error_text(e)

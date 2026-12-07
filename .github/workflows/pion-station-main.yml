@@ -264,11 +264,11 @@ jobs:
           elapsed=$(( $(date +%s) - JOB_START_EPOCH ))
           if [ "$elapsed" -gt 60 ]; then echo "::warning title=CI duration > 60s::station-host took ${elapsed}s"; fi
 
-  # Linux host_sessions unit tests for schedule/workflow_dispatch runs of this workflow (push runs execute in
-  # pipeline.yml's gate-blocking station-host-sessions job without duplication).
+  # Linux hub_rig integration suites (on every host_upkeep run) and host_sessions unit tests (on
+  # schedule/workflow_dispatch; push runs execute host_sessions unit tests in pipeline.yml without duplication).
   station-host-sessions:
     needs: [pion-main-unit, wait-shell]
-    if: ${{ always() && !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.pion-main-unit.outputs.host_unit == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
+    if: ${{ always() && !cancelled() && (needs.pion-main-unit.outputs.host_upkeep == 'true' || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.pion-main-unit.outputs.host_unit == 'true')) && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
@@ -310,9 +310,11 @@ jobs:
           RUNNER_DIR="$(node scripts/native.ts path runner linux-x64)"
           echo "LIBRARY_PATH=$SHELL_DIR" >> "$GITHUB_ENV"
           echo "STILLFAIL_RUNNER=$RUNNER_DIR/stillfail-runner" >> "$GITHUB_ENV"
-      - name: Run host_sessions unit tests
+      - name: Run hub_rig and host_sessions checks
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          RUN_HOST_SESSIONS: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.pion-main-unit.outputs.host_unit == 'true' }}
+          RUN_HUB_RIG: ${{ needs.pion-main-unit.outputs.host_upkeep == 'true' }}
         run: |
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
@@ -324,7 +326,74 @@ jobs:
           fi
           export PATH="$(dirname "$compiler"):$PATH"
           set -euo pipefail
-          pionc test --json --package host_sessions pion/station-host
+          at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
+          deadline="@$((JOB_END - 15))"
+          rc=0
+          p_hs=""
+          p_hr=""
+          p_u2=""
+          if [ "$RUN_HOST_SESSIONS" = "true" ]; then
+            ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" pionc test --json --package host_sessions pion/station-host 2>&1 | sed -u 's/^/[host-sessions] /' ) & p_hs=$!
+          fi
+          if [ "$RUN_HUB_RIG" = "true" ]; then
+            shards=2
+            (
+              set -o pipefail
+              hub_rig_bin="$RUNNER_TEMP/hub-rig-linux-x64"
+              rm -f "$hub_rig_bin"
+              rc_hr=0
+              if bash scripts/with-timeout.sh "$deadline" pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin" 2>&1 | sed -u 's/^/[hub-rig] /'; then
+                at "hub_rig built"
+                pids=()
+                for ((i = 0; i < shards; i++)); do
+                  ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" "$hub_rig_bin" --shard "${i}/${shards}" 2>&1 | sed -u "s/^/[hub-rig-${i}] /" ) &
+                  pids+=("$!")
+                done
+                for pid in "${pids[@]}"; do
+                  wait "$pid" || rc_hr=1
+                done
+              else
+                rc_hr=1
+              fi
+              rm -f "$hub_rig_bin"
+              exit "$rc_hr"
+            ) & p_hr=$!
+            (
+              set -o pipefail
+              rc_u2=0
+              bash scripts/with-timeout.sh "$deadline" \
+                pionc test --json --package host_mesh --package host_connects pion/station-host \
+                > "$RUNNER_TEMP/sessions-unit.out" 2>&1 || rc_u2=$?
+              python3 - "$RUNNER_TEMP/sessions-unit.out" "$rc_u2" <<'PY'
+          import json, sys
+          path, rc = sys.argv[1], int(sys.argv[2])
+          lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+          parsed = None
+          for line in reversed(lines):
+              if line.startswith('{"ok":'):
+                  try:
+                      parsed = json.loads(line)
+                      break
+                  except Exception:
+                      pass
+          if parsed is not None:
+              fails = [t for t in parsed.get("tests", []) if not t.get("ok")]
+              print(f"[unit-mesh-connects] ok={parsed.get('ok')} passed={parsed.get('passed')}/{parsed.get('total')} failed={parsed.get('failed')} packages={parsed.get('packages')}")
+              for t in fails[:20]:
+                  print(f"[unit-mesh-connects] FAIL [{t.get('pkg')}] {t.get('name')}: {t.get('error', '')}")
+          if rc != 0:
+              for line in lines[-60:]:
+                  if not line.startswith('{"ok":'):
+                      print(f"[unit-mesh-connects] {line}")
+          PY
+              exit "$rc_u2"
+            ) & p_u2=$!
+          fi
+          if [ -n "$p_hs" ]; then wait "$p_hs" || rc=1; fi
+          if [ -n "$p_hr" ]; then wait "$p_hr" || rc=1; fi
+          if [ -n "$p_u2" ]; then wait "$p_u2" || rc=1; fi
+          at "hub_rig and host_sessions ended"
+          exit "$rc"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
@@ -470,7 +539,7 @@ jobs:
 
   # Two stations moving chats between them (pion/station-host/tests/e2e) and black-box HTTP/member-door suites
   # (run-node-http-blackbox.mjs), apart from station-host's unit/CLI/live-peers suites and station-host-upkeep's
-  # integration contracts. Split in seven shards (faults-0/1, moves-0/1, copy handoffs, and blackbox-0/1), each
+  # integration contracts. Split in six shards (faults-0/1, moves-0/1, and blackbox-0/1), each
   # building the host on its own CAS slot (seeded from station-host-engines', which builds the same host, until main
   # has saved it). What the host does not do yet is named and skipped: Comma's and Feishu's sockets.
   station-host-e2e:
@@ -482,39 +551,38 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Non-blackbox E2E shards: 34 files (75 passes) balanced across 4 shards for Node's alphabetical
+          # `--test-concurrency=3` scheduler (4-vCPU runner) so no shard sits near the 3m cap.
           - shard: faults-0
-            pass: 18
+            pass: 24
             files: >-
-              pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts pion/station-host/tests/e2e/xshare-workspaces.test.ts
-              pion/station-host/tests/e2e/comma-worker.test.ts pion/station-host/tests/e2e/managed-mcp.test.ts
-              pion/station-host/tests/e2e/copies-named-data.test.ts pion/station-host/tests/e2e/cmft-auto-tiers.test.ts
-              pion/station-host/tests/e2e/ways-told.test.ts pion/station-host/tests/e2e/hub-streams.test.ts
-              pion/station-host/tests/e2e/cmft-dispatch.test.ts pion/station-host/tests/e2e/vault-plain.test.ts
-              pion/station-host/tests/e2e/scheduling-policy-stations.test.ts
+              pion/station-host/tests/e2e/comma-relay.test.ts pion/station-host/tests/e2e/scheduling-policy-stations.test.ts
+              pion/station-host/tests/e2e/whole-move.test.ts pion/station-host/tests/e2e/xshare-workspaces.test.ts
           - shard: faults-1
-            pass: 16
+            pass: 19
             files: >-
-              station/test/mb-fault-lock-and-mesh.test.ts station/test/mb-fault-net-and-backpressure.test.ts
-              pion/station-host/tests/e2e/mesh-directory.test.ts pion/station-host/tests/e2e/memory-sync.test.ts
-              pion/station-host/tests/e2e/fault-replica-retire.test.ts pion/station-host/tests/e2e/hub-fanout-sleep.test.ts
-              pion/station-host/tests/e2e/drive-transfers-stations.test.ts pion/station-host/tests/e2e/rescue.test.ts
+              pion/station-host/tests/e2e/copies-named-data.test.ts pion/station-host/tests/e2e/fault-replica-retire.test.ts
+              pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts pion/station-host/tests/e2e/group-worker.test.ts
+              pion/station-host/tests/e2e/hub-fanout-sleep.test.ts pion/station-host/tests/e2e/managed-mcp.test.ts
+              pion/station-host/tests/e2e/memory-sync.test.ts pion/station-host/tests/e2e/mesh-directory.test.ts
+              pion/station-host/tests/e2e/plugins-hub-sync.test.ts pion/station-host/tests/e2e/rescue.test.ts
+              pion/station-host/tests/e2e/vault-plain.test.ts
           - shard: moves-0
-            pass: 20
+            pass: 21
             files: >-
-              pion/station-host/tests/e2e/whole-move.test.ts pion/station-host/tests/e2e/connect-peer-rpcs.test.ts
-              pion/station-host/tests/e2e/connects-routes.test.ts pion/station-host/tests/e2e/connects-relay.test.ts
-              pion/station-host/tests/e2e/comma-relay.test.ts pion/station-host/tests/e2e/connect-directory.test.ts
-              pion/station-host/tests/e2e/connect-peer-platform.test.ts
+              pion/station-host/tests/e2e/cmft-auto-tiers.test.ts pion/station-host/tests/e2e/connect-directory.test.ts
+              pion/station-host/tests/e2e/connect-peer-rpcs.test.ts pion/station-host/tests/e2e/connects-relay.test.ts
+              pion/station-host/tests/e2e/connects-routes.test.ts pion/station-host/tests/e2e/drive-transfers-stations.test.ts
+              pion/station-host/tests/e2e/fault-move-and-connects.test.ts pion/station-host/tests/e2e/fault-replica-retire-move.test.ts
+              pion/station-host/tests/e2e/hub-streams.test.ts station/test/mb-fault-lock-and-mesh.test.ts
+              station/test/mb-fault-net-and-backpressure.test.ts
           - shard: moves-1
-            pass: 13
+            pass: 11
             files: >-
-              pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts pion/station-host/tests/e2e/fault-move-and-connects.test.ts
-              pion/station-host/tests/e2e/group-worker.test.ts pion/station-host/tests/e2e/fault-replica-retire-move.test.ts
-          - shard: copies
-            pass: 7
-            files: >-
-              pion/station-host/tests/e2e/copies-handoff.test.ts pion/station-host/tests/e2e/member-parity-final.test.ts
-              pion/station-host/tests/e2e/plugins-hub-sync.test.ts pion/station-host/tests/e2e/plugins-install-sched.test.ts
+              pion/station-host/tests/e2e/cmft-dispatch.test.ts pion/station-host/tests/e2e/comma-worker.test.ts
+              pion/station-host/tests/e2e/connect-peer-platform.test.ts pion/station-host/tests/e2e/copies-handoff.test.ts
+              pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts pion/station-host/tests/e2e/member-parity-final.test.ts
+              pion/station-host/tests/e2e/plugins-install-sched.test.ts pion/station-host/tests/e2e/ways-told.test.ts
           # Black-box HTTP shards: sorted lexicographically (C order), split by idx % 2.
           # Recompute suites/pass by counting top-level test() per file or running all shards locally.
           - shard: blackbox-0
@@ -560,12 +628,17 @@ jobs:
           BLACKBOX_SHARD: ${{ matrix.blackbox_shard }}
         run: |
           set -euo pipefail
-          pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
+          NEED_RESCUE=false
+          case " ${FILES:-} " in *" rescue.test.ts "*|*"/rescue.test.ts "*) NEED_RESCUE=true ;; esac
+          p_pnpm=""
+          trap 'kill ${p_pnpm:-} 2>/dev/null || true' EXIT
+          env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
+            pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
-          if [ "${MODE:-}" = "blackbox" ]; then
-            bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
-          else
+          if [ "$NEED_RESCUE" = "true" ]; then
             bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh rescue > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
+          else
+            bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
           fi
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
@@ -584,10 +657,10 @@ jobs:
           for f in "$RUNNER_TEMP/natives-other"/*.tar.gz; do
             [ -e "$f" ] && cp -n "$f" "$STILLFAIL_NATIVE_INBOX/" || true
           done
-          if [ "${MODE:-}" = "blackbox" ]; then
-            node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
-          else
+          if [ "$NEED_RESCUE" = "true" ]; then
             node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 rescue:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
+          else
+            node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           fi
           at "natives ready"
           SHELL_DIR="$(node scripts/native.ts path shell-station linux-x64)"
@@ -596,6 +669,7 @@ jobs:
           pionc build pion/station-host/host_main -o "$host_bin"
           at "host built"
           wait "$p_pnpm" || { cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
+          p_pnpm=""
           rc=0
           if [ "${MODE:-}" = "blackbox" ]; then
             if ! STILLFAIL_MB_STATION_BIN="$host_bin" \
@@ -608,12 +682,16 @@ jobs:
               rc=1
             fi
           elif [ -n "${FILES:-}" ]; then
+            rescue_bin=""
+            if [ "$NEED_RESCUE" = "true" ]; then
+              rescue_bin="$(node scripts/native.ts path rescue linux-x64)/stillfail-rescue"
+            fi
             # shellcheck disable=SC2086 # (the shard's files, one word each)
             if ! STILLFAIL_MB_STATION_BIN="$host_bin" \
               STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner" \
               STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
-              STILLFAIL_RESCUE_BIN="$(node scripts/native.ts path rescue linux-x64)/stillfail-rescue" \
-              node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=2 \
+              STILLFAIL_RESCUE_BIN="$rescue_bin" \
+              node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=3 \
               --test-skip-pattern='Comma.s socket refused' $FILES > "$RUNNER_TEMP/e2e.tap" 2>&1; then
               cat "$RUNNER_TEMP/e2e.tap"
               rc=1
@@ -817,13 +895,12 @@ jobs:
           ) & p_vr=$!
           ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/tests/runtime 2>&1 | sed -u 's/^/[runtime] /' ) & p_rt=$!
           ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/tests/streams 2>&1 | sed -u 's/^/[streams] /' ) & p_st=$!
-          ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/tests/hub_rig 2>&1 | sed -u 's/^/[hub-rig] /' ) & p_hr=$!
           ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_plugins/tests 2>&1 | sed -u 's/^/[plugins] /' ) & p_pl=$!
           (
             set -o pipefail
             rc_u=0
             bash scripts/with-timeout.sh "$deadline" \
-              pionc test --json --package host_mesh --package host_upkeep --package host_connects pion/station-host \
+              pionc test --json --package host_upkeep pion/station-host \
               > "$RUNNER_TEMP/upkeep-unit.out" 2>&1 || rc_u=$?
             python3 - "$RUNNER_TEMP/upkeep-unit.out" "$rc_u" <<'PY'
           import json, sys
@@ -857,7 +934,6 @@ jobs:
           wait "$p_vr" || rc=1
           wait "$p_rt" || rc=1
           wait "$p_st" || rc=1
-          wait "$p_hr" || rc=1
           wait "$p_pl" || rc=1
           wait "$p_unit" || rc=1
           at "upkeep and contracts ended"

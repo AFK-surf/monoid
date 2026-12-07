@@ -74,6 +74,8 @@ struct TurnOwner {
   stopping : Map[String,String]
   // When each session was last reminded to post how it goes (silent_progress.pion), wall ms.
   progress_reminded : Map[String,Int64]
+  // Open tool tracking & throttle for mid-turn progress reminders (silent_progress.pion).
+  active_progress : Map[String,ActiveProgress]
   // Sessions whose turn a restart cut off, waiting for a person to take them up again or let them be (hub.ts
   // `interruptedByRestart`).
   interrupted : Map[String,Bool]
@@ -167,39 +169,84 @@ fn failed_turn_notice_payload(msg : String) -> (String, station_store::EntryNoti
   (text, station_store::EntryNotice::coded(code))
 }
 
-fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], now_ms : Int64, keep_running : Bool = false, fail_kind : TurnFailKind = TurnFailKind::Other) -> Result[Option[Map[String, base_codec::Json]], String] {
+fn compact_failed_notice_payload(words : host_upkeep::Words, msg : String, fail_kind : TurnFailKind) -> (String, station_store::EntryNotice) {
+  let raw = msg.trim().replace("```", "ʼʼʼ")
+  let why_key = if station_common::ascii_lower(raw).contains("not enough messages") {
+    "station.context.tooShort"
+  } else {
+    match fail_kind {
+      TurnFailKind::Auth => "station.failure.auth"
+      TurnFailKind::RateLimit => "station.failure.rateLimit"
+      TurnFailKind::Model | TurnFailKind::ModelUnsupported => "station.failure.model"
+      TurnFailKind::Other => match station_drivers::failure_reason_to_str(station_drivers::failure_of(raw, station_drivers::FailureWords::empty())) {
+        "auth" => "station.failure.auth"
+        "refused" => "station.failure.refused"
+        "blocked" => "station.failure.blocked"
+        "rate_limit" => "station.failure.rateLimit"
+        "overloaded" => "station.failure.overloaded"
+        "network" => "station.failure.network"
+        "context" => "station.failure.context"
+        "model" => "station.failure.model"
+        _ => "station.failure.other"
+      }
+    }
+  }
+  let head = "⚠️ " + words.tr("station.notice.compactFailed", [("why", words.tr(why_key, []))])
+  let text = if raw == "" { head } else { head + "\n\n```\n" + raw + "\n```" }
+  let code = station_ops::notice_code("station.notice.compactFailed", args=[("why", station_ops::notice_code(why_key))], failed=true)
+  (text, station_store::EntryNotice::coded(code))
+}
+
+fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], now_ms : Int64, keep_running : Bool = false, fail_kind : TurnFailKind = TurnFailKind::Other, words : Option[host_upkeep::Words] = None) -> Result[Option[Map[String, base_codec::Json]], String] {
   e.app.gen().counters.now = now_ms.to_double()
   let id = base_codec::json_str(turn)
-  let row = match db.first("SELECT thread,declared,need,wait_seconds,about_thread FROM turns WHERE id=? AND session_key=? AND ended_at IS NULL",[id,base_codec::json_str(key)]) {
+  let row = match db.first("SELECT kind,thread,declared,need,wait_seconds,about_thread FROM turns WHERE id=? AND session_key=? AND ended_at IS NULL",[id,base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     Ok(None) => return Ok(None)
     Err(err) => return Err(err.message)
   }
-  match error {
-    Some(msg) => {
-      match fail_kind {
-        TurnFailKind::Model => {
-          let text = if msg.starts_with("⚠️") { msg } else { "⚠️ The model failed: " + first_line_trimmed(msg) }
-          let code = station_ops::notice_code("station.notice.modelWhy", args=[("why", base_codec::json_str(first_line_trimmed(msg)))], failed=true)
-          let _ = turn_notice_at(db, key, turn, text, now_ms, notice=Some(station_store::EntryNotice::coded(code)))
-        }
-        TurnFailKind::RateLimit => {
-          let text = if msg.starts_with("⚠️") { msg } else { "⚠️ Rate limit reached: " + first_line_trimmed(msg) }
-          let code = station_ops::notice_code("station.notice.rateLimit", failed=true)
-          let _ = turn_notice_at(db, key, turn, text, now_ms, notice=Some(station_store::EntryNotice::coded(code)))
-        }
-        TurnFailKind::Auth => {
-          let text = if msg.starts_with("⚠️") { msg } else { "⚠️ Authentication failed: " + first_line_trimmed(msg) }
-          let code = station_ops::notice_code("station.notice.auth", failed=true)
-          let _ = turn_notice_at(db, key, turn, text, now_ms, notice=Some(station_store::EntryNotice::coded(code)))
-        }
-        TurnFailKind::ModelUnsupported | TurnFailKind::Other => {
-          let (text, coded) = failed_turn_notice_payload(msg)
-          let _ = turn_notice_at(db, key, turn, text, now_ms, notice=Some(coded))
-        }
+  let is_compact = text_column(row, "kind") == "compact"
+  if is_compact {
+    let _ = db.run("UPDATE sessions SET context_before=NULL WHERE key=?1 AND context_before IS NOT NULL", [base_codec::json_str(key)])
+    let w_lang = match words { Some(ws) => ws; None => host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() } }
+    match error {
+      None => {
+        let text = w_lang.tr("station.notice.compacted", [])
+        let code = station_ops::notice_code("station.notice.compacted")
+        let _ = turn_notice_at(db, key, turn, text, now_ms, bind_retry=false, notice=Some(station_store::EntryNotice::coded(code)))
+      }
+      Some(msg) => {
+        let (text, coded) = compact_failed_notice_payload(w_lang, msg, fail_kind)
+        let _ = turn_notice_at(db, key, turn, text, now_ms, bind_retry=false, notice=Some(coded))
       }
     }
-    None => ()
+  } else {
+    match error {
+      Some(msg) => {
+        match fail_kind {
+          TurnFailKind::Model => {
+            let text = if msg.starts_with("⚠️") { msg } else { "⚠️ The model failed: " + first_line_trimmed(msg) }
+            let code = station_ops::notice_code("station.notice.modelWhy", args=[("why", base_codec::json_str(first_line_trimmed(msg)))], failed=true)
+            let _ = turn_notice_at(db, key, turn, text, now_ms, notice=Some(station_store::EntryNotice::coded(code)))
+          }
+          TurnFailKind::RateLimit => {
+            let text = if msg.starts_with("⚠️") { msg } else { "⚠️ Rate limit reached: " + first_line_trimmed(msg) }
+            let code = station_ops::notice_code("station.notice.rateLimit", failed=true)
+            let _ = turn_notice_at(db, key, turn, text, now_ms, notice=Some(station_store::EntryNotice::coded(code)))
+          }
+          TurnFailKind::Auth => {
+            let text = if msg.starts_with("⚠️") { msg } else { "⚠️ Authentication failed: " + first_line_trimmed(msg) }
+            let code = station_ops::notice_code("station.notice.auth", failed=true)
+            let _ = turn_notice_at(db, key, turn, text, now_ms, notice=Some(station_store::EntryNotice::coded(code)))
+          }
+          TurnFailKind::ModelUnsupported | TurnFailKind::Other => {
+            let (text, coded) = failed_turn_notice_payload(msg)
+            let _ = turn_notice_at(db, key, turn, text, now_ms, notice=Some(coded))
+          }
+        }
+      }
+      None => ()
+    }
   }
   let detail = match error { Some(msg) => base_codec::json_str(msg); None => base_codec::json_null() }
   e.store("endTurn",[id,base_codec::json_str(if error.is_none() { "completed" } else { "failed" }),detail,sql_db::row_val(row,"declared"),sql_db::row_val(row,"wait_seconds")])?
@@ -209,7 +256,11 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
 }
 
 fn finish_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], now_ms : Int64, comma_bridge : Option[host_connects::CommaBridge] = None, group_bridge : Option[host_connects::GroupBridge] = None, data : String = "", s_opt : Option[Scope] = None, keep_running : Bool = false, opener : Option[(String,String,String,String) -> Unit] = None, remote_live : Option[(String,String,String,String,String,Option[String],Option[String]) -> Unit] = None, fail_kind : TurnFailKind = TurnFailKind::Other) -> Result[Unit,String] {
-  let row = match finish_turn_core(e, db, key, turn, error, now_ms, keep_running=keep_running, fail_kind=fail_kind)? {
+  let words = match w_opt {
+    Some(w) if data != "" => Some(host_upkeep::config_lang(w, data))
+    _ => None
+  }
+  let row = match finish_turn_core(e, db, key, turn, error, now_ms, keep_running=keep_running, fail_kind=fail_kind, words=words)? {
     Some(r) => r
     None => return Ok(())
   }
@@ -325,6 +376,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
           key: key,
           turn: turn,
           runtime: station_drivers::runtime_kind_to_str(spec.runtime),
+          compact: compact,
           prompt: prompt,
           resume: input.resume,
           credential: input.credential,
@@ -431,7 +483,8 @@ fn compact_chat_preflight(db : sql_db::Db, owner : TurnOwner, key : String) -> R
     Ok(Some(r)) => r
     _ => return Err("no conversation to compact")
   }
-  if text_column(row,"runtime") != "claude" { return Err("only Claude conversations can be compacted here") }
+  let rt = text_column(row,"runtime")
+  if rt != "claude" && rt != "codex" { return Err(runtime_title_of(rt) + " cannot compact its context") }
   let cmft_prep = cmft_prepare_turn(db, owner.cmft, key)?
   Ok((row, cmft_prep))
 }
@@ -441,14 +494,37 @@ fn compact_chat(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   let target = base_codec::json_str(key)
   let rsid = text_column(row,"runtime_session_id")
   if rsid == "" { return Err(host_upkeep::config_lang(w,owner.data).tr("station.context.empty",[])) }
+  let rt = text_column(row,"runtime")
   // (a borrowed login is lent first: asked now, compacted on the next press once it came)
-  if owner.borrow.waits(w,owner,text_column(row,"profile"),"claude",text_column(row,"ws")) { return Err("the account's login is being lent by its station; compact again in a moment") }
+  if owner.borrow.waits(w,owner,text_column(row,"profile"),rt,text_column(row,"ws")) { return Err("the account's login is being lent by its station; compact again in a moment") }
   let id = new_id(w)
   let by = base_codec::json_obj([("profile",sql_db::row_val(row,"profile")),("thread",sql_db::row_val(row,"thread"))])
   e.store("startTurnFor",[base_codec::json_str(id),target,base_codec::json_str("compact"),by])?
   match start_runner(w,s,e,db,owner,row,key,id,user_line("/compact"),true,cmft_prepared=cmft_prep) {
-    Err(err) => { finish(w,e,db,key,id,Some(err),opener=owner.opener)?; Err(err) }
+    Err(err) => { finish(w,e,db,key,id,Some(err),data=owner.data,opener=owner.opener)?; Err(err) }
     Ok(_) => Ok(())
+  }
+}
+
+// Automatically compact a session whose context cap was lowered under what it holds (`actor_run_lifecycle.pion:1156`).
+// Never interrupts an active turn and never cancels a `waiting` timer.
+fn try_compact_to_cap(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
+  let k = base_codec::json_str(key)
+  let row = match db.first("SELECT context_before FROM sessions WHERE key=?1 AND archived_at IS NULL", [k]) {
+    Ok(Some(r)) => r
+    _ => return false
+  }
+  if sql_db::row_val(row, "context_before") is Null { return false }
+  if owner.active.contains(key) || owner.waiting.contains(key) || owner.rooms.held(key) || has_auth_recheck_waiter(owner, key) || owner.cmft.has_settling(key) {
+    return false
+  }
+  match compact_chat(w, s, e, db, owner, key) {
+    Ok(_) => true
+    Err(_) => {
+      let _ = db.run("UPDATE sessions SET context_before=NULL WHERE key=?1 AND context_before IS NOT NULL", [k])
+      told_session(owner, key)
+      false
+    }
   }
 }
 

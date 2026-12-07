@@ -1,17 +1,18 @@
 import "base_codec"
 
 // What this station says of itself to the workspace's scheduler (config.json's `scheduling`): labels, taints, the
-// egress group it reaches the internet through, how many task CPU slots it gives and, where its owner caps them, how
-// many sessions it runs at once (`maxSessions`: the station then says the turns under way on it too). Checked the one way here
-// (`validate_station_scheduling`) wherever it is read or written, kept as checked in the host description and said to
-// peers in `describe` (host_mesh host_description.pion) and, its labels and egress group, in `share.autoChats`
-// (share_selector.pion); a station with none set says none.
+// egress group it reaches the internet through, how many task CPU slots it gives, where its owner caps them, how many
+// sessions it runs at once (`maxSessions`: the station then says the turns under way on it too), and whether it has a
+// screen a task may take (`hasScreen`: none said is none, so a task asking one is never placed there). Checked the one
+// way here (`validate_station_scheduling`) wherever it is read or written, kept as checked in the host description and
+// said to peers in `describe` (host_mesh host_description.pion) and, its labels and egress group, in
+// `share.autoChats` (share_selector.pion); a station with none set says none.
 
 let STATION_LABELS_MOST : Int = 64
 let STATION_TAINTS_MOST : Int = 32
 let STATION_CPU_SLOTS_MOST : Int64 = 1024L
 let STATION_SESSIONS_MOST : Int64 = 100000L
-let STATION_SCHEDULING_KEYS : Array[String] = ["labels", "taints", "egressGroup", "taskCpuSlots", "maxSessions"]
+let STATION_SCHEDULING_KEYS : Array[String] = ["labels", "taints", "egressGroup", "taskCpuSlots", "maxSessions", "hasScreen"]
 let STATION_TAINT_KEYS : Array[String] = ["key", "value", "effect", "expiresAtMs"]
 
 fn sched_error(path : String, message : String) -> base_codec::Json {
@@ -39,7 +40,7 @@ pub fn validate_station_scheduling(j : base_codec::Json) -> Result[base_codec::J
   let errors : Array[base_codec::Json] = []
   let fields = match j {
     Obj(fs) => fs
-    _ => return Err([sched_error("scheduling", "an object of labels, taints, egressGroup, taskCpuSlots and maxSessions")])
+    _ => return Err([sched_error("scheduling", "an object of labels, taints, egressGroup, taskCpuSlots, maxSessions and hasScreen")])
   }
   unknown_keys(fields, STATION_SCHEDULING_KEYS, "scheduling", errors)
   let out : Array[(String, base_codec::Json)] = []
@@ -91,6 +92,11 @@ pub fn validate_station_scheduling(j : base_codec::Json) -> Result[base_codec::J
       Some(n) if n >= 1L => out.push(("maxSessions", base_codec::json_int64(n)))
       _ => errors.push(sched_error("scheduling.maxSessions", "a whole number from 1 to " + STATION_SESSIONS_MOST.to_string() + "; none for no cap"))
     }
+  }
+  match base_codec::json_obj_get(fields, "hasScreen") {
+    None | Some(Null) => ()
+    Some(Bool(b)) => out.push(("hasScreen", base_codec::json_bool(b)))
+    Some(_) => errors.push(sched_error("scheduling.hasScreen", "true or false"))
   }
   if errors.length() > 0 { Err(errors) } else { Ok(base_codec::json_obj(out)) }
 }

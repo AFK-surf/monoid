@@ -34,7 +34,7 @@ async function start(env = {}, extraArgs = ["--launcher-carries"], dir = data) {
     }
     const child = spawn(binary, ["run", "--app", dir, "--data", dir, "--launcher-fds", "3,4,5", ...extraArgs], {
       stdio: ["ignore", "ignore", "inherit", ...listeners.map(s => s._handle.fd), "pipe"],
-      env: { ...process.env, ...env },
+      env: { ...process.env, STILLFAIL_JOB_CGROUP: "0", ...env },
     });
     const ended = once(child, "exit");
     const peer = { child, ended };
@@ -195,7 +195,7 @@ try {
   const alone = await mkdtemp(join(tmpdir(), "host-alone-"));
   try {
     await writeFile(join(alone, "BUILD"), "");
-    const c = spawn(binary, ["run", "--app", alone, "--data", alone, "--port", "0"], { stdio: ["ignore", "ignore", "inherit"] });
+    const c = spawn(binary, ["run", "--app", alone, "--data", alone, "--port", "0"], { stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, STILLFAIL_JOB_CGROUP: "0" } });
     const cEnded = once(c, "exit");
     active.add({ child: c, ended: cEnded });
     for (let i = 0; ; i++) {

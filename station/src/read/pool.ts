@@ -76,6 +76,7 @@ type Asked = {
   background: boolean;
   at: number;
   took: number;
+  onTag?: (tag: string) => void;
   resolve: (text: Text) => void;
   reject: (error: Error) => void;
 };
@@ -389,6 +390,7 @@ export class Readers {
               if (!this.closed) log.warn("readers", "preparing workspace up jobs failed", { error: (error as Error).message });
             }).finally(() => { this.preparingWorkspaceUpJobs = false; });
           }
+          if (answer.etag !== undefined) asked.onTag?.(answer.etag);
           asked.resolve(text);
         }
         // (with the reader's code of it, when one a client takes; none otherwise, as before codes: passed on as `errorCode`,
@@ -473,16 +475,16 @@ export class Readers {
   /// page): after every other read waiting, and one at a time. In line with the rest, a sweep's pages (1 to 4 s each on
   /// a station, 2 to 7 MB of a Codex transcript read: 2026-11-03) held the sidebar, a session opened and the rest 10 s and
   /// more behind them, four at once from each device.
-  read(op: string, args: unknown, lang: Ask["lang"], options: { told?: boolean; background?: boolean; signal?: AbortSignal } = {}): Promise<string> {
+  read(op: string, args: unknown, lang: Ask["lang"], options: { told?: boolean; background?: boolean; signal?: AbortSignal; onTag?: (tag: string) => void } = {}): Promise<string> {
     return this.answer(op, args, lang, options).then((text) => typeof text === "string" ? text : text.toString());
   }
 
   /// A read's answer as bytes, for what only passes it on (a device's request): the reader's as it gave them.
-  readBytes(op: string, args: unknown, lang: Ask["lang"], options: { told?: boolean; background?: boolean; signal?: AbortSignal } = {}): Promise<Buffer> {
+  readBytes(op: string, args: unknown, lang: Ask["lang"], options: { told?: boolean; background?: boolean; signal?: AbortSignal; onTag?: (tag: string) => void } = {}): Promise<Buffer> {
     return this.answer(op, args, lang, options).then((text) => typeof text === "string" ? Buffer.from(text) : text);
   }
 
-  private answer(op: string, args: unknown, lang: Ask["lang"], { told = false, background = false, signal }: { told?: boolean; background?: boolean; signal?: AbortSignal } = {}): Promise<Text> {
+  private answer(op: string, args: unknown, lang: Ask["lang"], { told = false, background = false, signal, onTag }: { told?: boolean; background?: boolean; signal?: AbortSignal; onTag?: (tag: string) => void } = {}): Promise<Text> {
     if (op === "usage") return this.usageRead(args, lang, told, signal);
     if (op === "outflowUsage") return this.outflowUsageRead(args, lang, told, background, signal);
     if (op === "outflowChats") return this.outflowChatsRead(args, lang, told, background, signal);
@@ -492,7 +494,7 @@ export class Readers {
     const bg = background || filling(op, args);
     if (op === "timeline" && !told) return this.timelineRead(args, lang, bg, signal);
     if (op === "sessionPlace" && !told && !bg) return this.sessionPlaceRead(args, lang, signal);
-    return this.saidRead(op, args, lang, told, bg, signal);
+    return this.saidRead(op, args, lang, told, bg, signal, onTag);
   }
 
   private coalesce(inFlight: Map<string, InFlightRead>, key: string, run: (signal: AbortSignal) => Promise<Text>, signal?: AbortSignal): Promise<Text> {
@@ -796,9 +798,9 @@ export class Readers {
     return this.covered(this.ccIndex.readyLatest(sessions, signal), signal);
   }
 
-  private async saidRead(op: string, args: unknown, lang: Ask["lang"], told: boolean, background: boolean, signal?: AbortSignal): Promise<Text> {
+  private async saidRead(op: string, args: unknown, lang: Ask["lang"], told: boolean, background: boolean, signal?: AbortSignal, onTag?: (tag: string) => void): Promise<Text> {
     while (!this.closed) {
-      try { return await this.enqueue(op, args, lang, told, op === CHECKPOINT, background, signal); }
+      try { return await this.enqueue(op, args, lang, told, op === CHECKPOINT, background, signal, onTag); }
       catch (error) {
         if (!(error instanceof HttpError)) throw error;
         if (error.message === LEGACY_EDITS_PENDING) {
@@ -970,7 +972,7 @@ export class Readers {
   }
 
   /// `first`: before the reads waiting (CHECKPOINT).
-  private enqueue(op: string, args: unknown, lang: Ask["lang"], told: boolean, first = false, background = false, signal?: AbortSignal): Promise<Text> {
+  private enqueue(op: string, args: unknown, lang: Ask["lang"], told: boolean, first = false, background = false, signal?: AbortSignal, onTag?: (tag: string) => void): Promise<Text> {
     if (this.closed) return Promise.reject(stopping());
     if (signal?.aborted) return Promise.reject(cancelled());
     const tail = op === TAIL_READ;
@@ -997,6 +999,7 @@ export class Readers {
       const done = () => { finished = true; signal?.removeEventListener("abort", abort); };
       const asked: Asked = {
         ask, session, home: home !== undefined && line.slots.includes(home) ? home : null, background, at: wall.now(), took: 0,
+        ...(onTag ? { onTag } : {}),
         resolve: (text) => { if (!finished) { done(); resolve(text); } },
         reject: (error) => { if (!finished) { done(); reject(error); } },
       };

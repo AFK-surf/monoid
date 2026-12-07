@@ -376,7 +376,7 @@ fn fx_git_identity_json(ws : String) -> codec::Json {
 ///|
 /// The made-up settings as a run starts (reset): none changed, no sheet or scroll to put up.
 fn fixture_reset() -> Unit {
-  fx_progress.v = (10.0, "require")
+  fx_progress.v = (10.0, "require", false)
   fx_git_identities.clear()
   fx_git_identities.set("ws1", ("Lin", "lin@spark.example.com"))
   fx_git_identities.set("ws2", ("Lin", "lin@personal.example.com"))
@@ -3175,7 +3175,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     // what the settings say of the workspace (the core's views/settings.ts): Willow's completion rule on
     "settings" =>
     Some(obj([("decisionsOn", codec::Json::Number(1.0, Option::None)), ("decisionsText", str("1 台 station 已启用")), // (Willow reviews, Maple is offline: nothing to say of the hint)
-      ("hintNoReview", codec::Json::False), ("hintReviewText", str("")), ("progressMinutes", codec::Json::Number(fx_progress.v.0, Option::None)), ("progressStrength", str(fx_progress.v.1))]),)
+      ("hintNoReview", codec::Json::False), ("hintReviewText", str("")), ("progressMinutes", codec::Json::Number(fx_progress.v.0, Option::None)), ("progressStrength", str(fx_progress.v.1)), ("progressDuringTurn", if fx_progress.v.2 { codec::Json::True } else { codec::Json::False })]),)
     // (as the core answers it: every tab, the one asked (`part`, the first where none or another is said) with its
     // days, its first `limit` of them; two changes, none more)
     // (as the core answers it: every tab, the one asked (`part`, the first where none or another is said) with its
@@ -3431,13 +3431,17 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
     return Some(Err(obj([("code", str("personal_outside")), ("message", str("此设备尚未获批：先在这台设备的「设置 › 安全」发送批准请求，输入你的受信任设备上显示的安全码"))])))
   }
   if name == "progress.set" {
-    let (minutes, strength) = fx_progress.v
+    let (minutes, strength, during_turn) = fx_progress.v
     { let res = fx_progress; res.v = ((match number(p, "minutes") {
       num if (num == 0.0) => minutes
       n => n
     }, match text(p, "strength") {
       "" => strength
       s => s
+    }, match field(p, "duringTurn") {
+      Some(codec::Json::True) => true
+      Some(codec::Json::False) => false
+      _ => during_turn
     })) }
     fx_changed()
     return Some(Ok(obj([])))

@@ -372,7 +372,7 @@ fn handle_release(w : World,s : Scope,engine : SessionEngine,db : sql_db::Db,job
       None => ()
     }
     match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
-    if serving { fire_due_waiting(w,s,engine,db,owner,clock_monotonic_us()/1000L) }
+    if serving { fire_due_waiting(w,s,engine,db,owner,owner.mono_ms()) }
   }
 }
 
@@ -385,7 +385,7 @@ fn handle_release_stopped(w : World,s : Scope,engine : SessionEngine,db : sql_db
       None => ()
     }
     match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
-    if serving { fire_due_waiting(w,s,engine,db,owner,clock_monotonic_us()/1000L) }
+    if serving { fire_due_waiting(w,s,engine,db,owner,owner.mono_ms()) }
   }
 }
 

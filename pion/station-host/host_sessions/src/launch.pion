@@ -147,9 +147,20 @@ fn program_on_path(w : World, prog : String) -> Bool {
   host_upkeep::program_on_path_for_os(env_get(w, "PATH").unwrap_or(""), prog, station_sys::os_name())
 }
 
-/// Checks `spec.program` against `base_path` plus any installed station-owned Node bins (`<data>/node/node-v*`)
-/// behind system PATH, and appends those bins to `spec.env`'s `PATH` so the spawned runtime process finds both
-/// its command and its Node (`station/src/updates/updates.ts` `putOwnNodes` / `putOwnNodesSoon`).
+fn spec_env_path(env : Array[(String, String)], base_path : String, os : String) -> String {
+  let mut found = base_path
+  for entry in env {
+    let is_path = if os == "win32" { station_common::ascii_lower(entry.0) == "path" } else { entry.0 == "PATH" }
+    if is_path {
+      found = entry.1
+    }
+  }
+  found
+}
+
+/// Checks `spec.program` against `spec.env`'s `PATH` (or `base_path`) plus any installed station-owned Node bins
+/// (`<data>/node/node-v*`) behind system PATH, and appends those bins to `spec.env`'s `PATH` so the spawned runtime
+/// process finds both its command and its Node (`station/src/updates/updates.ts` `putOwnNodes` / `putOwnNodesSoon`).
 fn apply_own_node_path_to_launch(
   spec : station_drivers::DriverLaunchSpec,
   runtime : String,
@@ -158,7 +169,8 @@ fn apply_own_node_path_to_launch(
   os : String,
   arch : String,
 ) -> Result[Unit, String] {
-  let effective_path = host_upkeep::path_with_own_nodes_for(base_path, data, os, arch)
+  let path_for_check = spec_env_path(spec.env, base_path, os)
+  let effective_path = host_upkeep::path_with_own_nodes_for(path_for_check, data, os, arch)
   if !host_upkeep::program_on_path_for_os(effective_path, spec.program, os) {
     return Err(missing_runtime_error(runtime, spec.program))
   }
@@ -391,7 +403,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     apply_own_node_path_to_launch(spec, runtime, base_path, data, os, arch)?
   }
   if (kind is station_drivers::RuntimeKind::Agy) && spec.program != "agy" {
-    let effective_path = host_upkeep::path_with_own_nodes_for(base_path, data, os, arch)
+    let effective_path = host_upkeep::path_with_own_nodes_for(spec_env_path(spec.env, base_path, os), data, os, arch)
     if !host_upkeep::program_on_path_for_os(effective_path, "agy", os) {
       return Err(missing_runtime_error(runtime, "agy"))
     }
@@ -438,6 +450,10 @@ fn build_planned_launch_spec(
     Some(m) => catalog_sees_images_for(data, m)
     None => None
   }
+  let context_cap : Option[Int] = match row.get("context") {
+    Some(Num(n, _)) if n > 0.0 => Some(n.to_int())
+    _ => None
+  }
   station_drivers::build_driver_launch(
     kind,
     station_drivers::OpenOptions::{
@@ -457,6 +473,7 @@ fn build_planned_launch_spec(
       effort: optional(text_column(row, "effort")),
       fast: fast,
       speed: optional(text_column(row, "speed")),
+      context: context_cap,
       resume: resume_opt,
       hermes_header_line: hermes_header(profile.home, text_column(row, "runtime"), resume_opt),
       external_token: external,

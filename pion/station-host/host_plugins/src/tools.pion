@@ -39,10 +39,12 @@ pub struct PluginTools {
   kv : Mutex[Map[String, Int]]
   // (what its reckonings read)
   tally : DiskTally
+  // (what its plugins signalled to the scheduler: signals.pion)
+  pub signals : SignalStore
 }
 
 pub fn PluginTools::new(data : String, box : SyncBox) -> PluginTools {
-  PluginTools::{ data, box, kv: Mutex::new(Map::new()), tally: DiskTally::new() }
+  PluginTools::{ data, box, kv: Mutex::new(Map::new()), tally: DiskTally::new(), signals: SignalStore::new() }
 }
 
 /// The policy in force here for workspace `ws` (`policy_of`), or None where this is not a full station of it now.
@@ -205,7 +207,7 @@ pub fn PluginTools::call(self : PluginTools, ws : String, policy : reg::SafeMode
     Err(e) => return said("bad_args: " + e, true)
   }
   let id = n.entry.id
-  let run = Run::{ tools: self, ws, id, m: n.m, cls: proto::OpClass::Tool, op: proto::OP_TOOL_CALL, env, given: [], deadline: (env.clock)() + CALL_DEADLINE_MS }
+  let run = Run::{ tools: self, ws, id, m: n.m, cls: proto::OpClass::Tool, op: proto::OP_TOOL_CALL, env, given: [], deadline: (env.clock)() + CALL_DEADLINE_MS, signalled: 0 }
   match self.kept(ws, id, n.entry.wasm_sha256, run.go(wasm, proto::obj([("tool", proto::js(n.tool.name)), ("args", a)]))) {
     Ran::Trapped(why) => said("the plugin " + id + " failed: " + why, true)
     Ran::Answered(r) =>
@@ -309,6 +311,8 @@ struct Run {
   env : CallEnv
   given : Array[String]
   deadline : Int64
+  // (the schedule signals this run asked for, every continuation's together)
+  mut signalled : Int
 }
 
 fn Run::fuel(self : Run) -> Int64 {
@@ -496,6 +500,18 @@ fn Run::perform_all(self : Run, effects : Array[proto::Effect]) -> Array[proto::
         Err(pe) => proto::AsyncResult::Failed(id, pe.code, pe.message)
       }
       (None, proto::Effect::KvGet(_, _)) | (None, proto::Effect::KvPut(_, _, _)) | (None, proto::Effect::KvDel(_, _)) => kv_effect(self.tools.kv, self.tools.data, self.ws, m, e)
+      (None, proto::Effect::EmitSchedSignal(_, target, key, value, ttl)) => {
+        self.signalled = self.signalled + 1
+        let kept = if self.signalled > MAX_SIGNAL_EMITS_PER_RUN {
+          Err(proto::policy_err("signal_quota", "at most " + MAX_SIGNAL_EMITS_PER_RUN.to_string() + " schedule signals a run"))
+        } else {
+          self.tools.signals.put(self.ws, self.id, target, key, value, ttl, (self.env.clock)())
+        }
+        match kept {
+          Ok(_) => proto::AsyncResult::Ack(id)
+          Err(pe) => proto::AsyncResult::Failed(id, pe.code, pe.message)
+        }
+      }
       _ => proto::AsyncResult::Failed(id, "effect_forbidden", "a " + proto::op_class_name(self.cls) + " may not ask for `" + proto::effect_kind(e) + "`")
     }
     if id != 0L {

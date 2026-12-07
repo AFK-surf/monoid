@@ -492,3 +492,76 @@ test "parity(search): message runtime preservation after switch, edited/archived
   host_native::release_shell()
   spbh_cleanup(dir)
 }
+
+test "parity(search-bounded): 2,003-document Pages top-K pagination and 1,000-body eager excerpt retention" {
+  let asker = builders_search::Asker::{ workspace: "W2", home: false, scopes: ["write"] }
+
+  // 1. 2,003 documents with at = (i * 593) % 2003, limit=5, offset=3 (want=8).
+  let count = 2003
+  let pages = builders_search::Pages::new(["needle"], asker, 5, 3)
+  for i in 0..<count {
+    pages.add(builders_search::Doc::{
+      key: i.to_string(),
+      kind: "message",
+      ws: Some("W2"),
+      doc_scope: None,
+      title: "",
+      body: "needle",
+      at: Some(((i * 593) % count).to_double()),
+      refs: [],
+    })
+  }
+  let groups = pages.result_raw()
+  debug_assert(groups.length() == 1, "one message group")
+  let g = match base_codec::json_parse(groups[0]) { Ok(v) => v; Err(e) => panic("parse group: " + e) }
+  debug_assert(base_codec::json_get(g, "more") is Some(Bool(true)), "more=true for 2003 > 8")
+  let expected : Array[String] = []
+  for target in [1999, 1998, 1997, 1996, 1995] {
+    for i in 0..<count {
+      if (i * 593) % count == target {
+        expected.push(i.to_string())
+        break
+      }
+    }
+  }
+  match base_codec::json_get(g, "hits") {
+    Some(Arr(hits)) => {
+      debug_assert(hits.length() == 5, "5 hits returned")
+      for idx in 0..<5 {
+        let got_key = match base_codec::json_get(hits[idx], "key") { Some(Str(s)) => s; _ => "" }
+        debug_assert(got_key == expected[idx], "hit[" + idx.to_string() + "] expected " + expected[idx] + ", got " + got_key)
+      }
+    }
+    _ => panic("expected hits array")
+  }
+
+  // 2. 1,000 documents with limit=2: retains only top 2 eager excerpts ["999","needle 999"], ["998","needle 998"].
+  let pages2 = builders_search::Pages::new(["needle"], asker, 2, 0)
+  for i in 0..<1000 {
+    pages2.add(builders_search::Doc::{
+      key: i.to_string(),
+      kind: "message",
+      ws: Some("W2"),
+      doc_scope: None,
+      title: "",
+      body: "needle " + i.to_string(),
+      at: Some(i.to_double()),
+      refs: [],
+    })
+  }
+  let groups2 = pages2.result_raw()
+  debug_assert(groups2.length() == 1, "one message group for 1000 docs")
+  let g2 = match base_codec::json_parse(groups2[0]) { Ok(v) => v; Err(e) => panic("parse group2: " + e) }
+  match base_codec::json_get(g2, "hits") {
+    Some(Arr(hits)) => {
+      debug_assert(hits.length() == 2, "2 hits returned")
+      let k0 = match base_codec::json_get(hits[0], "key") { Some(Str(s)) => s; _ => "" }
+      let t0 = match base_codec::json_get(hits[0], "text") { Some(Str(s)) => s; _ => "" }
+      let k1 = match base_codec::json_get(hits[1], "key") { Some(Str(s)) => s; _ => "" }
+      let t1 = match base_codec::json_get(hits[1], "text") { Some(Str(s)) => s; _ => "" }
+      debug_assert(k0 == "999" && t0 == "needle 999", "hit 0: " + k0 + " " + t0)
+      debug_assert(k1 == "998" && t1 == "needle 998", "hit 1: " + k1 + " " + t1)
+    }
+    _ => panic("expected hits array for 1000 docs")
+  }
+}

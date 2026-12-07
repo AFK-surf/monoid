@@ -5365,8 +5365,9 @@ export class Vaults {
     this.#ctx = ctx;
   }
 
-  #station(station: string, method: string, path: string, body: unknown, guard?: () => boolean) {
-    return this.#inner.stations.requests.call(new StationAddr(this.ws, station), method, path, body, { ctx: this.#ctx, ...(guard ? { guard } : {}) });
+  /// `dial`: the person's setup or a write of theirs waits on it (requests.ts `P2P_DIAL`).
+  #station(station: string, method: string, path: string, body: unknown, guard?: () => boolean, dial = false) {
+    return this.#inner.stations.requests.call(new StationAddr(this.ws, station), method, path, body, { ctx: this.#ctx, ...(guard ? { guard } : {}), ...(dial ? { dial } : {}) });
   }
 
   #authCap(): AuthCapability {
@@ -6199,7 +6200,7 @@ export class Vaults {
             if (res._tag === "Failure" && res.failure.status === 409 && res.failure.code === "prereg_revoked") {
               yield* sentStore.forget(addr, valid);
               // Clock-lag recovery on genuine re-sign-in: read the station's tombstone timestamp and advance `at` once if within skew bounds.
-              const probed = yield* Effect.result(self.#station(s.id, "GET", "/lock/device-keys", null));
+              const probed = yield* Effect.result(self.#station(s.id, "GET", "/lock/device-keys", null, undefined, true));
               if (probed._tag === "Success") {
                 const revEntry = arr(get(probed.success, "revoked")).find((r) => str(get(r, "base")) === base);
                 const revAt = revEntry ? get(revEntry, "at") : undefined;
@@ -6267,7 +6268,7 @@ export class Vaults {
       const [results, seenNow] = yield* Effect.all([
         answersOf(
           inner,
-          stations.map((s) => self.#station(s.id, "GET", "/lock/device-keys", null).pipe(Effect.map((r) => ({ id: s.id, body: r })))),
+          stations.map((s) => self.#station(s.id, "GET", "/lock/device-keys", null, undefined, true).pipe(Effect.map((r) => ({ id: s.id, body: r })))),
           () => OTHERS_MS,
         ),
         readSeen(inner, self.ws),
@@ -6458,7 +6459,7 @@ export class Vaults {
           const checkNow = nowS(inner);
           const liveResults = yield* answersOf(
             inner,
-            stationsOf(inner, self.ws).map((s) => self.#station(s.id, "GET", "/lock/device-keys", null).pipe(Effect.map((r) => ({ id: s.id, body: r })))),
+            stationsOf(inner, self.ws).map((s) => self.#station(s.id, "GET", "/lock/device-keys", null, undefined, true).pipe(Effect.map((r) => ({ id: s.id, body: r })))),
             () => OTHERS_MS,
           );
           const liveByBase = new Map<string, PreRegDeviceKey[]>();

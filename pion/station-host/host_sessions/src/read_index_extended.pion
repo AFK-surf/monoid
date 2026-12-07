@@ -266,6 +266,11 @@ fn step_decision_time(db : sql_db::Db) -> Result[Bool, builders_core::StepError]
 }
 
 fn step_decision_session(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
+  match db.has_schema("index", "decision_checks_session") {
+    Ok(true) => return Ok(true)
+    Ok(false) => ()
+    Err(e) => return Err(builders_core::StepError::Sql(e))
+  }
   match builders_legacy::decision_session_repair_step(db) {
     Ok(true) => builders_legacy::decision_session_step(db)
     Ok(false) => Ok(false)
@@ -286,6 +291,7 @@ fn work_key(work : ReadIndexWork) -> String {
     SessionChat(s) => KEY_CHAT_PREFIX + s
     LatestThread(s) => KEY_LATEST_THREAD_PREFIX + s
     SessionDir => KEY_SESSION_DIR
+    ProcessJobs => KEY_PROCESS_JOBS
     JobEnds => KEY_JOB_ENDS
     JobEndedTime => KEY_JOB_ENDED_TIME
     WorkspaceActivity => KEY_WORKSPACE_ACTIVITY

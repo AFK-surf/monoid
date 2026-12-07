@@ -402,10 +402,19 @@ fn ClientCore::project_lock_with_refusals(
   } else {
     None
   }
+  // (`keeps`: of the chain held's genesis, as its stations say their heads; never the state in force's, whose genesis
+  // is the moved root where the chain moved)
+  let held_genesis = match self.held_lock_of(ws) {
+    Some((g, _, _, _)) => Some(g)
+    None => None
+  }
   let station_keeps = fn(id : String) -> Bool {
     match (effective, self.lock_writes.reads.get(ws)) {
-      (Some(lock), Some(reads)) => match reads.heads.get(id) {
-        Some(Some(head)) => head.genesis == lock.state.genesis
+      (Some(_), Some(reads)) => match reads.heads.get(id) {
+        Some(Some(head)) => match held_genesis {
+          Some(g) => head.genesis == g
+          None => true
+        }
         Some(None) => false
         None => true
       }

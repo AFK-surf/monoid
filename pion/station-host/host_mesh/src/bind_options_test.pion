@@ -17,15 +17,32 @@ test "the station's bind is Node's: its protocols in Node's order, defaults left
   let bind = station_bind(Bytes::new(32), ["https://relay.example/"], env, "bbr", "")
   debug_assert(bind.op == "iroh.bind", bind.op)
   // (front.ts `FrontEndpoint.bind`: no `dht` but false, no `relayOnly`, no `bindAddr` unset, no `dscp` unset)
-  let want = "{\"alpns\":" + hex_list(["stillfail/admin/1", "stillfail/http/1", "stillfail/station/2", "stillfail/station/1", "comma/tools/1", "stillfail/mesh-enrollment/1"]) + ",\"relayUrls\":[\"https://relay.example/\"],\"discovery\":true,\"congestion\":\"bbr\"}"
+  let want = "{\"alpns\":" + hex_list(["stillfail/admin/1", "stillfail/http/1", "stillfail/station/2", "stillfail/station/1", "comma/tools/1", "stillfail/mesh-enrollment/1"]) + ",\"relayUrls\":[\"https://relay.example/\"],\"discovery\":true,\"congestion\":\"bbr\",\"backupKeepAliveMs\":5000,\"backupIdleMs\":15000}"
   let got = base_codec::json_stringify(bind.args)
   debug_assert(got == want, got)
+}
+
+test "STILLFAIL_NO_BACKUP_SLOW_TIMING and network.backupSlowTiming disable slow backup timing" {
+  let env_off = BindEnv::of(None, None, None, None, no_backup_slow=Some("1"))
+  let got_env_off = base_codec::json_stringify(station_bind(Bytes::new(32), ["https://relay.example/"], env_off, "bbr", "").args)
+  debug_assert(!got_env_off.contains("backupKeepAliveMs") && !got_env_off.contains("backupIdleMs"), got_env_off)
+  let env_on = BindEnv::of(None, None, None, None, no_backup_slow=Some("0"))
+  let got_cfg_off = base_codec::json_stringify(station_bind(Bytes::new(32), ["https://relay.example/"], env_on, "bbr", "", backup_slow=backup_slow_timing_of("{\"network\":{\"backupSlowTiming\":false}}")).args)
+  debug_assert(!got_cfg_off.contains("backupKeepAliveMs") && !got_cfg_off.contains("backupIdleMs"), got_cfg_off)
+  debug_assert(backup_slow_timing_of("{}"), "default backup_slow_timing_of true")
+  debug_assert(backup_slow_timing_of("{\"network\":{\"backupSlowTiming\":true}}"), "explicit true")
+  debug_assert(!backup_slow_timing_of("{\"network\":{\"backupSlowTiming\":false}}"), "explicit false")
+  debug_assert(station_channel_of("{}", "beta") == "beta", "CHANNEL=beta enables")
+  debug_assert(station_channel_of("{}", "stable") == "stable", "CHANNEL=stable stays stable")
+  debug_assert(station_channel_of("{}", "") == "stable", "missing CHANNEL stays stable")
+  debug_assert(station_channel_of("{\"updateChannel\":\"beta\"}", "stable") == "beta", "config updateChannel overrides CHANNEL")
+  debug_assert(station_channel_of("{\"updateChannel\":\"stable\"}", "beta") == "stable", "config updateChannel=stable disables beta")
 }
 
 test "what the environment says is bound as Node binds it" {
   let env = BindEnv::of(Some("1"), Some("1"), Some("127.0.0.1:4100"), Some("46"))
   let got = base_codec::json_stringify(station_bind(Bytes::new(32), [], env, "cubic", "tok").args)
-  for part in ["\"discovery\":false", "\"dht\":false", "\"bindAddr\":\"127.0.0.1:4100\"", "\"congestion\":\"cubic\"", "\"dscp\":46", "\"relayToken\":\"tok\""] {
+  for part in ["\"discovery\":false", "\"dht\":false", "\"bindAddr\":\"127.0.0.1:4100\"", "\"congestion\":\"cubic\"", "\"dscp\":46", "\"relayToken\":\"tok\"", "\"backupKeepAliveMs\":5000", "\"backupIdleMs\":15000"] {
     debug_assert(got.contains(part), got + " lacks " + part)
   }
   debug_assert(!got.contains("relayOnly"), got)
@@ -33,7 +50,7 @@ test "what the environment says is bound as Node binds it" {
   // (an empty address is none, as Node takes it; no DSCP named is none)
   let plain = BindEnv::of(Some("0"), Some("0"), Some(""), None)
   let unset = base_codec::json_stringify(station_bind(Bytes::new(32), [], plain, "bbr", "").args)
-  debug_assert(plain.dscp_refused == "" && !unset.contains("bindAddr") && !unset.contains("dscp") && !unset.contains("dht") && unset.contains("\"discovery\":true"), unset)
+  debug_assert(plain.dscp_refused == "" && !unset.contains("bindAddr") && !unset.contains("dscp") && !unset.contains("dht") && unset.contains("\"discovery\":true") && unset.contains("\"backupKeepAliveMs\":5000"), unset)
 }
 
 test "a DSCP the environment names wrong refuses the bind, as Node's does" {
