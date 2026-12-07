@@ -58,7 +58,7 @@ fn trim_left_runners(owner : TurnOwner, now : Int64) -> Int64 {
 }
 
 fn trim_warm(w : World, owner : TurnOwner) -> Int64 {
-  let now = clock_monotonic_us()/1000L
+  let now = owner.mono_ms()
   let soonest = trim_left_runners(owner, now)
   let warm = trim_warm_runners(w,owner,now)
   if soonest >= 0L && (warm < 0L || soonest < warm) { soonest } else { warm }
@@ -307,7 +307,7 @@ fn handle_warm_closed(owner : TurnOwner, key : String, stamp : String, retry_lef
   match owner.warm.get(key) {
     Some(r) if r.stamp == stamp => {
       let _ = owner.warm.remove(key)
-      if retry_left { owner.leave_runner(r.id, key, clock_monotonic_us() / 1000L) }
+      if retry_left { owner.leave_runner(r.id, key, owner.mono_ms()) }
     }
     _ => ()
   }
@@ -319,7 +319,7 @@ fn end_left_of(owner : TurnOwner, key : String) -> Unit {
   let ids : Array[String] = []
   for id in owner.left.keys() { if owner.left[id].key == key { ids.push(id) } }
   let runners = station_drivers::runners_dir(owner.data,"/")
-  let now = clock_monotonic_us() / 1000L
+  let now = owner.mono_ms()
   for id in ids {
     if end_left_runner_hard(runners,id).is_ok() { let _ = owner.left.remove(id) } else { owner.keep_left(id,now) }
   }
@@ -330,7 +330,7 @@ fn detach_warm_for_retry(owner : TurnOwner, key : String) -> Unit {
     Some(r) => {
       host_runtime::cancel(r.stop)
       let _ = owner.warm.remove(key)
-      owner.leave_runner(r.id, key, clock_monotonic_us() / 1000L)
+      owner.leave_runner(r.id, key, owner.mono_ms())
     }
     None => ()
   }
@@ -565,7 +565,7 @@ fn take_up_left_from(db : sql_db::Db, owner : TurnOwner, keep : Int64, now : Int
 // The runners left running as the process before stopped: a session's kept for it as an idle one is kept, one whose
 // session is gone (archived, deleted, moved away) ended at once.
 fn take_up_left(_w : World, db : sql_db::Db, owner : TurnOwner, keep : Int64, agents : Map[String,String]) -> Result[Unit, String] {
-  take_up_left_from(db,owner,keep,clock_monotonic_us()/1000L,agents=agents)
+  take_up_left_from(db,owner,keep,owner.mono_ms(),agents=agents)
 }
 
 // A runner left by the process before that nothing took up: ended with its agent.
@@ -705,7 +705,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
     owner,
     runners,
     id,
-    clock_monotonic_us()/1000L,
+    owner.mono_ms(),
     previous.is_none(),
     fn() -> Bool { !fresh && runs_as(runners,id,spec,signature) && still_open(w,spec.runtime,first.input.profile_home,first.input.resume) },
     fn(socket : String, pid : Int) -> Result[RunnerSocket,String] { runner_link(w,socket,pid,slot.stop) },

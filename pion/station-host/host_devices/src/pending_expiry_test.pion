@@ -30,3 +30,61 @@ test "a phone request past its day is let go: refused, its card closed and its o
   debug_assert(!expire_phone_if_due(store, now, (1000L + 86400L) * 1000L, subs), "let go once")
   store.close()
 }
+
+fn pe_plan(store : DevicesStore, sql : String) -> String {
+  let stmt = match store.db.prepare("EXPLAIN QUERY PLAN " + sql) { Ok(s) => s; Err(e) => panic(sql_err(e)) }
+  let mut out = ""
+  while stmt.step() == sqlite_ffi::SQLITE_ROW {
+    out = out + stmt.column_text(3) + "\n"
+  }
+  let _ = stmt.finalize()
+  out
+}
+
+test "parity(adb-rig-card-deadline): startup quiet expiry vs post-start notification and status_at index plans" {
+  let store = match DevicesStore::open(":memory:", "w") { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(store.db.exec(
+    "CREATE TABLE IF NOT EXISTS threads (id INTEGER PRIMARY KEY, surface TEXT, channel TEXT, thread_ts TEXT, title TEXT, created_at INTEGER);" +
+    "CREATE TABLE IF NOT EXISTS thread_sessions (thread INTEGER NOT NULL, session TEXT NOT NULL, connect TEXT NOT NULL, joined_at INTEGER NOT NULL, left_at INTEGER, PRIMARY KEY(thread, session));" +
+    "CREATE TABLE IF NOT EXISTS entries (thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, target INTEGER, ts TEXT, author_kind TEXT, author TEXT, text TEXT, at INTEGER, card TEXT, PRIMARY KEY(thread, n));" +
+    "CREATE TABLE IF NOT EXISTS deliveries (thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER, PRIMARY KEY(thread, n, session));" +
+    "INSERT INTO sessions(key,workspace,ws,archived_at) VALUES('sa','/w/a','w',NULL),('sb','/w/b','w',NULL);" +
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','Ca','1.1',1),(2,'chat','Cb','1.1',1);" +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'sa','app',1),(2,'sb','app',1);" +
+    "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,card,at) VALUES" +
+    "(1,1,'c-old','message','agent','sa','may I?','{\"type\":\"options\",\"adb\":{\"request\":\"q-old\"}}',1000000)," +
+    "(2,1,'c-new','message','agent','sb','may I?','{\"type\":\"options\",\"adb\":{\"request\":\"q-new\"}}',44200000);" +
+    "INSERT INTO adb_requests(id,session,owner,status,body) VALUES" +
+    "('q-old','sa','pat@example.test','pending','{\"id\":\"q-old\",\"session\":\"sa\",\"chat\":\"CHAT/1\",\"owner\":\"pat@example.test\",\"reason\":\"debug\",\"at\":1000,\"status\":\"pending\",\"thread\":1,\"cardTs\":\"c-old\"}')," +
+    "('q-new','sb','pat@example.test','pending','{\"id\":\"q-new\",\"session\":\"sb\",\"chat\":\"CHAT/2\",\"owner\":\"pat@example.test\",\"reason\":\"debug\",\"at\":44200,\"status\":\"pending\",\"thread\":2,\"cardTs\":\"c-new\"}');",
+  ).is_ok(), "seed quiet vs live")
+  let subs : Array[DeviceEventsQueue] = [DeviceEventsQueue::new()]
+  let rec_old = match store.get_phone_request("q-old") { Ok(Some(r)) => r; _ => panic("q-old") }
+  let rec_new = match store.get_phone_request("q-new") { Ok(Some(r)) => r; _ => panic("q-new") }
+
+  // Startup quiet expiry at T = 1000 + 25h: q-old expires quietly (0 station notices), q-new still pending.
+  let t_start = (1000L + 25L * 3600L) * 1000L
+  debug_assert(expire_phone_if_due(store, rec_old, t_start, subs, quiet=true), "q-old expires quietly on start")
+  debug_assert(!expire_phone_if_due(store, rec_new, t_start, subs, quiet=true), "q-new still within 24h on start")
+  debug_assert(pe_count(store, "SELECT COUNT(*) FROM closed_cards WHERE thread=1 AND n=1") == 1L, "q-old card closed")
+  debug_assert(pe_count(store, "SELECT COUNT(*) FROM entries WHERE author_kind='station'") == 0L, "quiet start posts zero station notices")
+
+  // Post-start live expiry at T = 44200 + 24h: q-new expires and posts station notice + delivery to sb.
+  let t_live = (44200L + 86400L) * 1000L
+  debug_assert(expire_phone_if_due(store, rec_new, t_live, subs, quiet=false), "q-new expires after start")
+  debug_assert(pe_count(store, "SELECT COUNT(*) FROM closed_cards WHERE thread=2 AND n=1") == 1L, "q-new card closed")
+  debug_assert(pe_count(store, "SELECT COUNT(*) FROM entries WHERE thread=2 AND author_kind='station' AND text LIKE '%q-new%'") == 1L, "live expiry notifies agent")
+  debug_assert(pe_count(store, "SELECT COUNT(*) FROM deliveries WHERE thread=2 AND session='sb'") == 1L, "live expiry queues delivery")
+
+  // Index EXPLAIN QUERY PLAN checks for both adb_requests_by_status_at and rig_requests_by_status_at (no TEMP B-TREE).
+  let adb_first = pe_plan(store, "SELECT json_extract(body, '$.at') AS at FROM adb_requests WHERE status = 'pending' ORDER BY json_extract(body, '$.at') LIMIT 1")
+  let adb_due = pe_plan(store, "SELECT body FROM adb_requests WHERE status = 'pending' AND json_extract(body, '$.at') <= 0 ORDER BY json_extract(body, '$.at') LIMIT 64")
+  debug_assert(adb_first.contains("adb_requests_by_status_at") && adb_due.contains("adb_requests_by_status_at"), "adb index plan: " + adb_first + " / " + adb_due)
+  debug_assert(!adb_first.contains("TEMP B-TREE") && !adb_due.contains("TEMP B-TREE"), "adb no temp B-tree")
+
+  let rig_first = pe_plan(store, "SELECT json_extract(body, '$.at') AS at FROM rig_requests WHERE status = 'pending' ORDER BY json_extract(body, '$.at') LIMIT 1")
+  let rig_due = pe_plan(store, "SELECT body FROM rig_requests WHERE status = 'pending' AND json_extract(body, '$.at') <= 0 ORDER BY json_extract(body, '$.at') LIMIT 64")
+  debug_assert(rig_first.contains("rig_requests_by_status_at") && rig_due.contains("rig_requests_by_status_at"), "rig index plan: " + rig_first + " / " + rig_due)
+  debug_assert(!rig_first.contains("TEMP B-TREE") && !rig_due.contains("TEMP B-TREE"), "rig no temp B-tree")
+  store.close()
+}

@@ -280,11 +280,12 @@ fn Reader::answer_in(
       match readops_core::json_val(args, "op") {
         Some(base_codec::Json::Str(list)) => {
           if list == "chats" || list == "sharedChats" || list == "sessions" || list == "threads" {
-            let inner = with_inner_args(ask, readops_core::json_val_or_null(args, "args"))
+            let inner_args = readops_core::json_val_or_null(args, "args")
+            let inner = with_inner_args(ask, inner_args)
             match self.answer_in(db, list, inner, signals) {
               Ok(list_val) => {
                 if list == "sharedChats" {
-                  let viewer = readops_core::json_val_or_null(inner, "viewer")
+                  let viewer = readops_core::json_val_or_null(inner_args, "viewer")
                   let lang = match builders_core::json_get_last(ask, "lang") {
                     Some(base_codec::Json::Str(s)) => s
                     _ => "en"

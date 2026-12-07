@@ -21,7 +21,8 @@ let PASSWORD_REQUESTS_SCHEMA : String = "CREATE TABLE IF NOT EXISTS password_req
 "body TEXT NOT NULL);" +
 "CREATE INDEX IF NOT EXISTS password_requests_by_ws_owner ON password_requests (ws, owner, status, at DESC);" +
 "CREATE INDEX IF NOT EXISTS password_requests_by_ws_owner_at ON password_requests (ws, owner, at DESC);" +
-"CREATE INDEX IF NOT EXISTS password_requests_by_session ON password_requests (session, status);"
+"CREATE INDEX IF NOT EXISTS password_requests_by_session ON password_requests (session, status);" +
+"CREATE INDEX IF NOT EXISTS password_requests_by_status_at ON password_requests (status, at);"
 
 pub fn ensure_passwords_schema(db : sql_db::Db) -> Result[Unit, String] {
   match db.exec(PASSWORD_REQUESTS_SCHEMA) {

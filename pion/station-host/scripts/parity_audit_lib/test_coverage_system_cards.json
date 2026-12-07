@@ -5,19 +5,26 @@
   "files": [
     {
       "ts_file": "station/test/adb-card-deadline.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_devices/src/pending_expiry_test.pion",
           "test": "a phone request past its day is let go: refused, its card closed and its outcome queued"
+        },
+        {
+          "file": "pion/station-host/host_devices/src/pending_expiry_test.pion",
+          "test": "parity(adb-rig-card-deadline): startup quiet expiry vs post-start notification and status_at index plans"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/system_cards_matrix_parity_test.pion",
+          "test": "parity(adb-rig-signin-vault-stranded): stranded cards, quiet start vs live expiry, and signin index plan"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "startup quiet expiry of pre-existing past-due phone requests vs post-start agent notification",
-        "stranded phone card cleanup when request row is missing"
+      "bugs_fixed": [
+        "pion/station-host/host_devices/src/store.pion: added adb_requests_by_status_at index for bounded deadline lookups without TEMP B-TREE"
       ],
-      "notes": "Covers 24h phone request deadline expiry, card closure, and card_outbox outcome queueing in host_devices."
+      "missing_assertions": [],
+      "notes": "Covers 24h phone request deadline expiry, startup quiet expiry vs post-start agent notification, stranded phone card cleanup (quiet >=24h, notified <24h and later), and adb_requests_by_status_at EXPLAIN QUERY PLAN without TEMP B-TREE."
     },
     {
       "ts_file": "station/test/chat-handover-cards.test.ts",
@@ -78,34 +85,49 @@
     },
     {
       "ts_file": "station/test/password-card-deadline.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_passwords/src/expiry_test.pion",
           "test": "host_passwords: a request let go as its day ends, with no read, queues its outcome and tells its agent"
+        },
+        {
+          "file": "pion/station-host/host_passwords/src/expiry_test.pion",
+          "test": "parity(password-card-deadline): startup quiet expiry vs post-start notification and status_at index plan"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/system_cards_matrix_parity_test.pion",
+          "test": "parity(system-cards-e2e): full 5-kind matrix (adb, password, rig, vault, signin) x 4 cases through CardOutcomeWorker"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "startup quiet expiry of pre-existing past-due password requests vs post-start notification"
+      "bugs_fixed": [
+        "pion/station-host/host_passwords/src/store.pion: added password_requests_by_status_at index for bounded deadline lookups without TEMP B-TREE"
       ],
-      "notes": "Covers 24h password request deadline expiry without reads, card_outbox queueing, and agent notification."
+      "missing_assertions": [],
+      "notes": "Covers 24h password request deadline expiry without reads, startup quiet expiry vs post-start notification, stranded card cleanup, and password_requests_by_status_at EXPLAIN QUERY PLAN without TEMP B-TREE."
     },
     {
       "ts_file": "station/test/rig-card-deadline.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/system_cards_parity_test.pion",
           "test": "parity(rig-card-deadline): RigRequests::expire_due denies unattended request at 24h, quiet on start and notifying after"
+        },
+        {
+          "file": "pion/station-host/host_devices/src/pending_expiry_test.pion",
+          "test": "parity(adb-rig-card-deadline): startup quiet expiry vs post-start notification and status_at index plans"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/system_cards_matrix_parity_test.pion",
+          "test": "parity(adb-rig-signin-vault-stranded): stranded cards, quiet start vs live expiry, and signin index plan"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "rig_requests_by_status_at EXPLAIN QUERY PLAN without TEMP B-TREE",
-        "stranded rig card cleanup when rig_requests row is missing before/after SystemCards.start"
+      "bugs_fixed": [
+        "pion/station-host/host_devices/src/store.pion: added rig_requests_by_status_at index for bounded deadline lookups without TEMP B-TREE"
       ],
-      "notes": "Covers RigRequests::expire_due 24h deadline, quiet startup expiry, and post-startup agent notification."
+      "missing_assertions": [],
+      "notes": "Covers RigRequests::expire_due 24h deadline, quiet startup expiry vs post-start notification, stranded rig card cleanup, and rig_requests_by_status_at EXPLAIN QUERY PLAN without TEMP B-TREE."
     },
     {
       "ts_file": "station/test/said-past-station.test.ts",
@@ -122,18 +144,22 @@
     },
     {
       "ts_file": "station/test/signin-card-deadline.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/system_cards_test.pion",
           "test": "an undecided sign-in past its day is let go on the clock: its card closed, its outcome queued, its agent told"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/system_cards_matrix_parity_test.pion",
+          "test": "parity(adb-rig-signin-vault-stranded): stranded cards, quiet start vs live expiry, and signin index plan"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "startup quiet expiry of pre-existing past-due sign-in requests without agent notification"
+      "bugs_fixed": [
+        "pion/station-host/host_main/src/schema.pion: added signin_asks_pending_at partial index for bounded deadline lookups without TEMP B-TREE"
       ],
-      "notes": "Covers 24h sign-in request expiry on SystemCardsClock, card closure, card_outbox queueing, and agent notification."
+      "missing_assertions": [],
+      "notes": "Covers 24h sign-in expiry on SystemCardsClock, startup quiet expiry vs post-start notification, standing preservation for person/done+save vs denied/gone closure, and signin_asks_pending_at EXPLAIN QUERY PLAN without TEMP B-TREE."
     },
     {
       "ts_file": "station/test/stranded-need.test.ts",
@@ -163,7 +189,7 @@
     },
     {
       "ts_file": "station/test/system-cards-e2e.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/system_cards_parity_test.pion",
@@ -172,17 +198,19 @@
         {
           "file": "pion/station-host/host_sessions/src/system_cards_test.pion",
           "test": "a card whose request is gone is closed and its agent told; one whose request waits is kept until its day"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/system_cards_matrix_parity_test.pion",
+          "test": "parity(system-cards-e2e): full 5-kind matrix (adb, password, rig, vault, signin) x 4 cases through CardOutcomeWorker"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "full 5-kind matrix (phone, password, rig, vault, sign-in) x 4 cases (old stranded, fresh stranded, pre-expired quiet, live 24h expiry) through CardOutcomeWorker"
-      ],
-      "notes": "Covers quiet startup settlement, stranded card closure, and 24h clock expiry through card_outbox for sign-in and password/login cards."
+      "missing_assertions": [],
+      "notes": "Covers full 5-kind matrix (adb, password, rig, vault, signin) x 4 cases (old stranded, fresh stranded, pre-expired quiet, live 24h expiry) through SystemCardsClock and CardOutcomeWorker."
     },
     {
       "ts_file": "station/test/system-cards-start.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/system_cards_test.pion",
@@ -191,17 +219,19 @@
         {
           "file": "pion/station-host/host_sessions/src/system_cards_test.pion",
           "test": "a request's day ends: the clock lets it go by its part, with no read asked"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/system_cards_matrix_parity_test.pion",
+          "test": "parity(system-cards-start): failing settlement pass does not block startup or deadline arming"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "failing settlement pass does not block station startup or deadline arming"
-      ],
-      "notes": "Covers startup quiet threshold (>= 24h silent, < 24h notifies agent) and SystemCardsClock deadline arming."
+      "missing_assertions": [],
+      "notes": "Covers startup quiet threshold (>= 24h silent, < 24h notifies agent), SystemCardsClock deadline arming, and non-blocking retry/resilience when a settlement read or part table fails."
     },
     {
       "ts_file": "station/test/vault-card-deadline.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_vault/src/vault_expiry_test.pion",
@@ -210,13 +240,19 @@
         {
           "file": "pion/station-host/host_vault/src/vault_expiry_test.pion",
           "test": "a vault request let go as it is read, or as its chat ends, closes its card too"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/system_cards_matrix_parity_test.pion",
+          "test": "parity(adb-rig-signin-vault-stranded): stranded cards, quiet start vs live expiry, and signin index plan"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/system_cards_matrix_parity_test.pion",
+          "test": "parity(system-cards-e2e): full 5-kind matrix (adb, password, rig, vault, signin) x 4 cases through CardOutcomeWorker"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "startup quiet expiry of pre-existing past-due vault requests without agent notification"
-      ],
-      "notes": "Covers 24h vault request deadline expiry, card closure, card_outbox queueing, and read/archive expiry."
+      "missing_assertions": [],
+      "notes": "Covers 24h vault request deadline expiry, startup quiet expiry vs post-start notification, stranded card cleanup, card_outbox queueing + CardOutcomeWorker replay, and read/archive expiry."
     }
   ]
 }

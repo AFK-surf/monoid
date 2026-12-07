@@ -857,7 +857,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   }
                   PutArchiving(body) => admin_put_archiving(w,data,body)
                   PutDecisionPolicy(ws, body) => admin_put_decision_policy(w,db,data,ws,body)
-                  GetOverview(_) => match admin_get_overview_or_park(w,data,overview_for,profiles.pending_overviews,done,clock_monotonic_us()/1000L) {
+                  GetOverview(_) => match admin_get_overview_or_park(w,data,overview_for,profiles.pending_overviews,done,owner.mono_ms()) {
                     Some(rep) => rep
                     None => continue
                   }

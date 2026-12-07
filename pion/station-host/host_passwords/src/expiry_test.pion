@@ -39,3 +39,57 @@ test "host_passwords: a request let go as its day ends, with no read, queues its
   let _ = station_sys::unlink(db_path + "-shm")
   let _ = station_sys::rmdir(dir)
 }
+
+test "parity(password-card-deadline): startup quiet expiry vs post-start notification and status_at index plan" {
+  let dir = "/tmp/sf-host-pw-quiet-" + station_sys::random_hex(6).unwrap_or("2")
+  let _ = station_sys::mkdir_p(dir)
+  let db_path = dir + "/stillfail.db"
+  let ws = "ws_test"
+  let session = "chat:c-q"
+  let owner = "alice@example.com"
+  let at_old = 1795945000000L
+  let at_new = at_old + 12L * 3600000L
+  setup_test_db(db_path, ws, session, owner, dir)
+  let svc = PasswordsService::new(db_path, dir, "st-1", host_runtime::CancelToken::new())
+  let old_req = match svc.ask_with(session, base_codec::json_obj([("name", base_codec::json_str("Old")), ("reason", base_codec::json_str("deploy")), ("mode", base_codec::json_str("env"))]), at_old, Some(ws), station_ops::Lang::En) {
+    Ok(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(e) => panic(e) }
+    Err(e) => panic(e)
+  }
+  let new_req = match svc.ask_with(session, base_codec::json_obj([("name", base_codec::json_str("Recent")), ("reason", base_codec::json_str("deploy")), ("mode", base_codec::json_str("env"))]), at_new, Some(ws), station_ops::Lang::En) {
+    Ok(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(e) => panic(e) }
+    Err(e) => panic(e)
+  }
+  let id_old = jstr(old_req, "request")
+  let id_new = jstr(new_req, "request")
+  let _ = svc.events.drain()
+
+  // Startup quiet expiry at at_old + 25h: old expires quietly (no wake_session/notice_text), new stays pending.
+  let t_start = at_old + 25L * 3600000L
+  test_password_assert(svc.expire_due(id_old, t_start, quiet=true), "old expires quietly on start")
+  test_password_assert(!svc.expire_due(id_new, t_start, quiet=true), "new stays pending on start")
+  let ev_start = svc.events.drain()
+  test_password_assert(ev_start.length() == 1 && ev_start[0].data_json.contains("\"status\":\"expired\""), "quiet expiry emits device event")
+  test_password_assert(ev_start[0].wake_session == "" && ev_start[0].notice_text == "", "quiet expiry does not wake or notify agent")
+
+  // Post-start live expiry at at_new + 24h + 1s: new expires and notifies agent.
+  let t_live = at_new + 86401000L
+  test_password_assert(svc.expire_due(id_new, t_live, quiet=false), "new expires after start")
+  let ev_live = svc.events.drain()
+  test_password_assert(ev_live.length() == 1 && ev_live[0].wake_session == session && ev_live[0].notice_text.contains(id_new) && ev_live[0].notice_text.contains("(Recent) expired"), "live expiry notifies agent")
+
+  // EXPLAIN QUERY PLAN for password_requests_by_status_at (no TEMP B-TREE).
+  let db = match sql_db::Db::attach(db_path, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let rows1 = match db.all("EXPLAIN QUERY PLAN SELECT at FROM password_requests WHERE status = 'pending' ORDER BY at LIMIT 1", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  let rows2 = match db.all("EXPLAIN QUERY PLAN SELECT body FROM password_requests WHERE status = 'pending' AND at < 0 ORDER BY at LIMIT 64", []) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  let mut p1 = ""
+  for r in rows1 { p1 = p1 + match sql_db::row_val(r, "detail") { Str(s) => s; _ => "" } + "\n" }
+  let mut p2 = ""
+  for r in rows2 { p2 = p2 + match sql_db::row_val(r, "detail") { Str(s) => s; _ => "" } + "\n" }
+  test_password_assert(p1.contains("password_requests_by_status_at") && p2.contains("password_requests_by_status_at"), "password index plan: " + p1 + " / " + p2)
+  test_password_assert(!p1.contains("TEMP B-TREE") && !p2.contains("TEMP B-TREE"), "password no temp B-tree")
+  db.close()
+  let _ = station_sys::unlink(db_path)
+  let _ = station_sys::unlink(db_path + "-wal")
+  let _ = station_sys::unlink(db_path + "-shm")
+  let _ = station_sys::rmdir(dir)
+}
