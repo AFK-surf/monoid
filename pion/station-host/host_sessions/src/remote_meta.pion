@@ -216,11 +216,9 @@ fn remote_connect_meta_lookup_with(
   let (station, d) = match remote_connect_of(data, local) { Some(r) => r; None => return None }
   let route_ws = field(d, "workspace")
   if route_ws == "" || want_ws == "" || route_ws != want_ws { return None }
-  if op == "userName" {
-    match remote_meta_cache_get_user_name(local, arg) {
-      Some(hit) => return Some(hit)
-      None => ()
-    }
+  match remote_meta_cache_get(local, op, arg) {
+    Some(hit) => return Some(hit)
+    None => ()
   }
   let here = field(remote_connects_here(data), "station")
   let (known_id, known_origin) = connect_known_of(local, here)
@@ -243,16 +241,14 @@ fn remote_connect_meta_lookup_with(
     "channelName" => surface.channel_name(arg)
     _ => None
   }
-  if op == "userName" {
-    match res {
-      Some(name) if name != "" => {
-        match expected_gen {
-          Some(eg) => { let _ = remote_meta_cache_put_user_name_checked(local, eg, arg, name) }
-          None => remote_meta_cache_put_user_name(local, arg, name)
-        }
+  match res {
+    Some(v) if v != "" => {
+      match expected_gen {
+        Some(eg) => { let _ = remote_meta_cache_put_checked(local, eg, op, arg, v) }
+        None => remote_meta_cache_put(local, op, arg, v)
       }
-      _ => ()
     }
+    _ => ()
   }
   res
 }
@@ -454,17 +450,40 @@ fn run_remote_meta_lookup_job(job : RemoteMetaLookupJob) -> Unit {
   remote_meta_finish_inflight(job.data, job.connect, job.op, job.arg, job.gen, got.is_none(), Some(job.box))
 }
 
-fn remote_meta_cache_get_user_name(local : String, user : String) -> Option[String] {
+fn remote_meta_cache_get(local : String, op : String, arg : String) -> Option[String] {
   let m = REMOTE_META_CACHES.lock()
   let hit = match m.get(local) {
-    Some(c) => c.user_names.get(user)
+    Some(c) =>
+    match op {
+      "userName" => c.user_names.get(arg)
+      "userEmail" => c.user_emails.get(arg)
+      "userOf" => {
+        let key = station_common::ascii_lower(arg.trim())
+        if key == "" { None } else { c.user_by_email.get(key) }
+      }
+      "channelName" => c.channel_names.get(arg)
+      _ => None
+    }
     None => None
   }
   REMOTE_META_CACHES.unlock()
   hit
 }
 
-fn remote_meta_cache_put_user_name(local : String, user : String, name : String) -> Unit {
+fn remote_meta_cache_store_entry(c : RemoteMetaCache, op : String, arg : String, value : String) -> Unit {
+  match op {
+    "userName" => meta_cache_put(c.user_names, c.user_names_order, arg, value)
+    "userEmail" => meta_cache_put(c.user_emails, c.user_emails_order, arg, value)
+    "userOf" => {
+      let key = station_common::ascii_lower(arg.trim())
+      if key != "" { meta_cache_put(c.user_by_email, c.user_by_email_order, key, value) }
+    }
+    "channelName" => meta_cache_put(c.channel_names, c.channel_names_order, arg, value)
+    _ => ()
+  }
+}
+
+fn remote_meta_cache_put(local : String, op : String, arg : String, value : String) -> Unit {
   let m = REMOTE_META_CACHES.lock()
   let c = match m.get(local) {
     Some(existing) => existing
@@ -474,11 +493,11 @@ fn remote_meta_cache_put_user_name(local : String, user : String, name : String)
       created
     }
   }
-  meta_cache_put(c.user_names, c.user_names_order, user, name)
+  remote_meta_cache_store_entry(c, op, arg, value)
   REMOTE_META_CACHES.unlock()
 }
 
-fn remote_meta_cache_put_user_name_checked(local : String, expected_gen : Int64, user : String, name : String) -> Bool {
+fn remote_meta_cache_put_checked(local : String, expected_gen : Int64, op : String, arg : String, value : String) -> Bool {
   let g = REMOTE_META_GENERATIONS.lock()
   let cur_gen = g.get(local).unwrap_or(0L)
   if cur_gen != expected_gen {
@@ -494,10 +513,22 @@ fn remote_meta_cache_put_user_name_checked(local : String, expected_gen : Int64,
       created
     }
   }
-  meta_cache_put(c.user_names, c.user_names_order, user, name)
+  remote_meta_cache_store_entry(c, op, arg, value)
   REMOTE_META_CACHES.unlock()
   REMOTE_META_GENERATIONS.unlock()
   true
+}
+
+fn remote_meta_cache_get_user_name(local : String, user : String) -> Option[String] {
+  remote_meta_cache_get(local, "userName", user)
+}
+
+fn remote_meta_cache_put_user_name(local : String, user : String, name : String) -> Unit {
+  remote_meta_cache_put(local, "userName", user, name)
+}
+
+fn remote_meta_cache_put_user_name_checked(local : String, expected_gen : Int64, user : String, name : String) -> Bool {
+  remote_meta_cache_put_checked(local, expected_gen, "userName", user, name)
 }
 
 /// Non-blocking off-actor preparation for remote connect `userName` lookups in `deliver_pending`.

@@ -202,16 +202,18 @@ fn test_export_bounded_live(w : World, root : String) -> Unit {
         exp.close()
       })
       let handle = host_upkeep::CopiesHandle::start(w, s, data, plane, exports)
-      db.set_query_observer(Some(fn(_sql : String, _params : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit { calls = calls + 1 }))
+      db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+        calls = calls + 1
+        if wired && (sql.starts_with("INSERT") || sql.starts_with("UPDATE") || sql.starts_with("DELETE")) {
+          handle.poke()
+        }
+      }))
       let tid = cl_insert_chat(db, data, "chat:one", 10)
       debug_assert(db.run("INSERT OR REPLACE INTO reads(viewer,thread,n,at) VALUES('p@x',?1,3,10)", [sql_db::int64_to_json(tid)]).is_ok(), "read")
       debug_assert(db.run("INSERT OR REPLACE INTO pins(viewer,session,at) VALUES('p@x','chat:one',10)", []).is_ok(), "pin")
       debug_assert(db.run("UPDATE threads SET title='Named' WHERE id=?1", [sql_db::int64_to_json(tid)]).is_ok(), "title")
       debug_assert(db.run("INSERT INTO turns(id,session_key,kind,profile,person,thread,started_at) VALUES('turn-one','chat:one','message','cc','p@x',?1,10)", [sql_db::int64_to_json(tid)]).is_ok(), "turn start")
       debug_assert(db.run("UPDATE turns SET outcome='completed',declared='all_done',ended_at=11 WHERE id='turn-one'", []).is_ok(), "turn end")
-      if wired {
-        handle.told("[{\"type\":\"session\",\"key\":\"chat:one\"},{\"type\":\"thread\",\"id\":" + tid.to_string() + "},{\"type\":\"read\",\"viewer\":\"p@x\",\"thread\":" + tid.to_string() + "},{\"type\":\"pins\",\"viewer\":\"p@x\",\"session\":\"chat:one\"}]")
-      }
       db.set_query_observer(None)
       if wired {
         let deadline = clock_monotonic_us() + 5000000L

@@ -436,14 +436,25 @@ fn Copies::hello_answered(self : Copies, w : World, ws : String, peer : String, 
 
 // Another station is up (`replica.hello`): what it holds asked of it again, and brought level where it keeps this
 // station's copies (copies.ts `heard`).
-fn Copies::heard(self : Copies, w : World, peer : String, ws : String, accept : Bool) -> Unit {
+fn Copies::heard_with(
+  self : Copies,
+  peer : String,
+  ws : String,
+  accept : Bool,
+  on_level : (String, String) -> Unit,
+  on_level_all : (String) -> Unit,
+) -> Unit {
   let _ = self.old.remove(peer)
   self.online.set(peer,true)
   self.accepts.set(peer,accept)
   match self.keeping.get(ws + "\n" + peer) { Some(k) => k.known = None; None => () }
   let keeps = self.backup.mode == "auto" && station_common::str_array_contains(self.keepers_of(ws),peer)
-  if accept && (station_common::str_array_contains(self.targets(ws),peer) || keeps) { self.level(w,ws,peer,true,true) }
-  else if !accept && self.backup.mode == "auto" { self.level_all(w,ws) }
+  if accept && (station_common::str_array_contains(self.targets(ws),peer) || keeps) { on_level(ws, peer) }
+  else if !accept && self.backup.mode == "auto" { on_level_all(ws) }
+}
+
+fn Copies::heard(self : Copies, w : World, peer : String, ws : String, accept : Bool) -> Unit {
+  self.heard_with(peer, ws, accept, fn(x : String, p : String) -> Unit { self.level(w,x,p,true,true) }, fn(x : String) -> Unit { self.level_all(w,x) })
 }
 
 // The stations `ws`'s copies of this one fall to (peers.ts `keepers`), whether reached or not.

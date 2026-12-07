@@ -26,3 +26,27 @@ test "refuse_stopping replies 503 to HandoffOpen so WaitPool never deadlocks on 
   debug_assert(field(j, "error") == "station is stopping", "error message")
   debug_assert(num_of_j(j, "status").to_int() == 503, "503 status")
 }
+
+test "replica-export-bounded(:84-93): StoreWatch detects store writes without adding extra write statements" {
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic("create :memory:: " + e.message) }
+  match station_store::init_schema(db) { Ok(_) => (); Err(e) => panic("init_schema: " + e.message) }
+  let watch = StoreWatch::new(db)
+  debug_assert(!watch.look(None), "no writes yet -> StoreWatch::look returns false")
+  let mut calls = 0
+  db.set_query_observer(Some(fn(_sql : String, _params : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit { calls = calls + 1 }))
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:one','chat','thread','claude','cc','/w','tok',1,1,NULL)",
+      [],
+    ).is_ok(),
+    "insert session",
+  )
+  debug_assert(db.run("INSERT INTO threads(surface,channel,thread_ts,home,title,created_by,created_at) VALUES('chat','CHAT','1.1','chat:one','Named','p@x',1)", []).is_ok(), "insert thread")
+  debug_assert(db.run("INSERT OR REPLACE INTO reads(viewer,thread,n,at) VALUES('p@x',1,3,10)", []).is_ok(), "setRead")
+  debug_assert(db.run("INSERT OR REPLACE INTO pins(viewer,session,at) VALUES('p@x','chat:one',10)", []).is_ok(), "setPin")
+  db.set_query_observer(None)
+  debug_assert(calls == 4, "exact 4 write statements with StoreWatch active")
+  debug_assert(watch.look(None), "StoreWatch::look detects writes and triggers poke")
+  debug_assert(!watch.look(None), "StoreWatch::look is idempotent until next write")
+  db.close()
+}
