@@ -1,6 +1,6 @@
 import "cellbuf"
 import "input"
-import "mbt_compat"
+import "codec"
 import "richtext"
 import "widgets"
 
@@ -80,7 +80,7 @@ fn Workbench::overlay_key(self : Workbench, key : Int, mods : Int, event : input
         self.field.handle(event)
         if before != self.field.text {
           self.selection = 0
-          self.command_result = mbt_compat::MbtJson::Null
+          self.command_result = codec::Json::Null
           return [self.commands_request()]
         }
       }
@@ -302,7 +302,8 @@ pub fn Workbench::render(self : Workbench, screen : cellbuf::ScreenBuf) -> Unit 
   }
   let glyph = field(self.chats, "glyph")
   let online = number(glyph, "online")
-  let mut status = online.to_string() + "/" + (online + number(glyph, "dim")).to_string() + " Station 在线"
+  let total = online + number(glyph, "dim") + number(glyph, "failing")
+  let mut status = online.to_string() + "/" + total.to_string() + " Station 在线"
   if flag(self.lock_view, "locked") { status = status + "  ·  安全模式" }
   if self.result != "" && self.overlay is Overlay::None { status = self.result }
   widgets::status_bar(screen, panes.status, theme, status, if self.leader { "Ctrl+X  b 列表  i 详情  n 新建  z 聚焦  ? 帮助" } else { "Ctrl+P 命令  ·  Ctrl+X ? 快捷键" })

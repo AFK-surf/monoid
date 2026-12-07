@@ -124,6 +124,11 @@ pub fn main(w : World) -> Int {
   }
   if args.length() > 2 && args[2] == "rebox" {
     rebox_startup_contract(w, path)
+    wave7_vault_contracts(w)
+    return 0
+  }
+  if args.length() > 2 && args[2] == "feature6" {
+    feature6_contract(w, path)
     return 0
   }
   if args.length() > 2 {

@@ -17,6 +17,7 @@ import { handlers } from "./core/execute.ts";
 import { deviceApp, deviceName } from "./prefs.ts";
 import { CoreError, asCoreError } from "./error.ts";
 import { t } from "./i18n.ts";
+import { noRoute } from "./notice-code.ts";
 import { relativeTime } from "./format.ts";
 import { encode } from "./ops.ts";
 import { unavailable } from "./permissions.ts";
@@ -316,12 +317,18 @@ export function checkInput(input: unknown): J {
     case "scale":
       if (!finite(input.percent) || !Number.isInteger(input.percent) || input.percent < 100 || input.percent > 500) throw bad();
       return { t: "scale", percent: input.percent };
-    // The display's resolution, one of its modes (a screen whose state says `resolution`).
+    // The display's resolution (a screen whose state says `resolution`): one of its modes, or on a Mac a size of a
+    // display of its helper's own (an upright phone's too, 390×844), at the rate asked (60 or 120) where asked.
     case "resolution": {
-      const px = (n: unknown) => finite(n) && Number.isInteger(n) && n >= 640 && n <= 16384;
+      const px = (n: unknown) => finite(n) && Number.isInteger(n) && n >= 360 && n <= 16384;
       if (!px(input.width) || !px(input.height)) throw bad();
-      return { t: "resolution", width: input.width, height: input.height };
+      if (input.hz !== undefined && input.hz !== 60 && input.hz !== 120) throw bad();
+      return { t: "resolution", width: input.width, height: input.height, ...(input.hz !== undefined ? { hz: input.hz } : {}) };
     }
+    // The privacy curtain up or down (a screen whose state says `curtain`: a Mac driven from afar).
+    case "curtain":
+      if (typeof input.on !== "boolean") throw bad();
+      return { t: "curtain", on: input.on };
     // A login form filled from this device's password manager, for the site the view's state said (`login`).
     case "fill": {
       const word = (v: unknown) => v === undefined || (typeof v === "string" && v.length <= FILL_MAX);
@@ -639,9 +646,9 @@ type Outcome = { ended: string | null; gone?: true } | { reopen: true } | { drop
 /// What a failure to open a view says the view is now: done for good (a phase), or worth trying again (null). The
 /// station's statuses: 404 no such screen, 400/415 no codec in common, 501 not supported here,
 /// 503 not now (no grant, the capture failed), 403 not this member's.
-function verdict(error: CoreError, outdated: boolean): { phase: string; message: string } | null {
+export function verdict(error: CoreError, outdated: boolean): { phase: string; message: string } | null {
   if (error.status === 404) {
-    if (outdated || error.message.startsWith("no route ")) return { phase: "outdated", message: t("core-views.screen.outdated") };
+    if (outdated || noRoute(error)) return { phase: "outdated", message: t("core-views.screen.outdated") };
     return { phase: "gone", message: t("core-views.screen.gone") };
   }
   if (error.status === 401 || error.status === 403 || error.status === 501 || error.status === 503) return { phase: "denied", message: error.message || t("core-views.screen.denied") };
@@ -1066,9 +1073,10 @@ function view(inner: Inner, c: Extract<ScreenCall, { kind: "view" }>, progress: 
           ask();
           if (!soundOn) write(soundFrame(false));
           if (micOn && control) write(micOnFrame(true));
-          // (its virtual microphone and gamepad status said by this stream anew)
+          // (its virtual microphone, gamepad status and curtain said by this stream anew)
           delete state.mic;
           delete state.gamepad;
+          delete state.curtain;
           yield* Effect.addFinalizer(() => Effect.sync(() => (out = out === queue ? null : out)));
           // Its writer goes with the stream (the attempt's scope).
           yield* Effect.forkScoped(Effect.ignore(Effect.forever(Effect.flatMap(Queue.take(queue), (bytes) => socket.send.write(bytes))), { log: "Unhandled", message: "screen input sent" }));
@@ -1224,6 +1232,16 @@ function view(inner: Inner, c: Extract<ScreenCall, { kind: "view" }>, progress: 
                   const driver = d === "vigembus" || d === "uinput" || d === "missing" || d === "unsupported" ? d : "missing";
                   state.gamepad = { native: s.gamepad.native === true, driver, mouse: s.gamepad.mouse === true };
                 }
+                // The Mac's privacy curtain, while driving it (`{t: "curtain", on}` puts it up or down). Its own person
+                // ending it there (Esc twice: this view only watches after) is counted, said once, as the view goes on to
+                // only look and the curtain with it; and so is its helper refusing to put it up.
+                if (s.curtain === null) delete state.curtain;
+                else if (isObject(s.curtain) && typeof s.curtain.on === "boolean") {
+                  const reason = s.curtain.reason === "escape" || s.curtain.reason === "ended" || s.curtain.reason === "refused" ? s.curtain.reason : undefined;
+                  if (!s.curtain.on && reason === "escape") state.curtainEnded = (state.curtainEnded ?? 0) + 1;
+                  if (!s.curtain.on && reason === "refused" && state.control) state.curtainRefused = (state.curtainRefused ?? 0) + 1;
+                  if (state.control) state.curtain = { on: s.curtain.on, ...(reason !== undefined ? { reason } : {}) };
+                }
                 // A page's passkey sign-in, while driving it: this device's passkeys may answer it (`passkey`).
                 if (s.passkey === null) delete state.passkey;
                 else if (state.control && isObject(s.passkey)) {
@@ -1274,6 +1292,7 @@ function view(inner: Inner, c: Extract<ScreenCall, { kind: "view" }>, progress: 
                   delete state.passkey;
                   delete state.mic;
                   delete state.gamepad;
+                  delete state.curtain;
                 }
                 if (typeof s.site === "string") {
                   if (s.site !== "" && s.site.length <= 253) state.site = s.site;

@@ -49,10 +49,10 @@ pub fn keyed_apart(apart : Array[String]) -> String {
 
 pub fn sql_chat_window() -> String {
   "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord " +
-  "FROM chat AS c " +
-  "WHERE c.archived = 0 AND instr(?1, char(1) || c.station || char(1)) > 0 " +
-  "AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) " +
-  "AND coalesce(c.led, 0) = 0 AND (?4 = 0 OR c.watched = 1) " +
+  "FROM chat AS c INDEXED BY chat_recent " +
+  "WHERE c.archived = 0 AND coalesce(c.led, 0) = 0 AND (?2 = 0 OR c.mine = 1) " +
+  "AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) AND (?4 = 0 OR c.watched = 1) " +
+  "AND instr(?1, char(1) || c.station || char(1)) > 0 " +
   "AND (?5 = '' OR c.thread IS NULL OR instr(?5, char(1) || c.station || char(2) || c.thread || char(1)) = 0) " +
   "AND (?6 = '' OR c.session IS NULL OR instr(?6, char(1) || c.station || char(2) || c.session || char(1)) = 0) " +
   "ORDER BY c.pinned_at DESC, c.last_active DESC, instr(?1, char(1) || c.station || char(1)), c.ord, c.id LIMIT ?7"
@@ -61,40 +61,40 @@ pub fn sql_chat_window() -> String {
 pub fn sql_chat_unread_window() -> String {
   "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord " +
   "FROM chat AS c INDEXED BY chat_unread " +
-  "WHERE c.archived = 0 AND c.unread = 1 AND instr(?1, char(1) || c.station || char(1)) > 0 " +
-  "AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) " +
-  "AND coalesce(c.led, 0) = 0 AND (?4 = 0 OR c.watched = 1) " +
+  "WHERE c.archived = 0 AND c.unread = 1 AND coalesce(c.led, 0) = 0 AND (?2 = 0 OR c.mine = 1) " +
+  "AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) AND (?4 = 0 OR c.watched = 1) " +
+  "AND instr(?1, char(1) || c.station || char(1)) > 0 " +
   "AND (?5 = '' OR c.thread IS NULL OR instr(?5, char(1) || c.station || char(2) || c.thread || char(1)) = 0) " +
   "AND (?6 = '' OR c.session IS NULL OR instr(?6, char(1) || c.station || char(2) || c.session || char(1)) = 0) " +
   "ORDER BY c.pinned_at DESC, c.last_active DESC, instr(?1, char(1) || c.station || char(1)), c.ord, c.id LIMIT ?7"
 }
 
 pub fn sql_chat_by_key() -> String {
-  "SELECT station, archived, id, json FROM chat WHERE station = ? AND archived = ? AND id = ?"
+  "SELECT station, archived, id, json, unread FROM chat WHERE station = ? AND archived = ? AND id = ?"
 }
 
 pub fn sql_chat_by_thread() -> String {
-  "SELECT station, archived, id, json FROM chat INDEXED BY chat_thread WHERE station = ? AND archived = 0 AND thread = ? ORDER BY ord, id LIMIT 1"
+  "SELECT station, archived, id, json, unread FROM chat INDEXED BY chat_thread WHERE station = ? AND archived = 0 AND thread = ? ORDER BY ord, id LIMIT 1"
 }
 
 pub fn sql_chat_by_thread_any() -> String {
-  "SELECT station, archived, id, json FROM chat WHERE station = ? AND thread = ? ORDER BY archived, ord, id LIMIT 1"
+  "SELECT station, archived, id, json, unread FROM chat WHERE station = ? AND thread = ? ORDER BY archived, ord, id LIMIT 1"
 }
 
 pub fn sql_chat_by_session() -> String {
-  "SELECT station, archived, id, json FROM chat WHERE station = ? AND session = ? AND archived = 0 ORDER BY ord, id LIMIT 1"
+  "SELECT station, archived, id, json, unread FROM chat WHERE station = ? AND session = ? AND archived = 0 ORDER BY ord, id LIMIT 1"
 }
 
 pub fn sql_chat_by_session_any() -> String {
-  "SELECT station, archived, id, json FROM chat WHERE station = ? AND session = ? ORDER BY archived, ord, id LIMIT 1"
+  "SELECT station, archived, id, json, unread FROM chat WHERE station = ? AND session = ? ORDER BY archived, ord, id LIMIT 1"
 }
 
 pub fn sql_chat_by_client_key() -> String {
-  "SELECT station, archived, id, json FROM chat WHERE station = ? AND +archived = 0 AND client_key IS NOT NULL AND client_key = ? LIMIT 1"
+  "SELECT station, archived, id, json, unread FROM chat WHERE station = ? AND +archived = 0 AND client_key IS NOT NULL AND client_key = ? LIMIT 1"
 }
 
 pub fn sql_chat_by_client_key_any() -> String {
-  "SELECT station, archived, id, json FROM chat WHERE station = ? AND client_key IS NOT NULL AND client_key = ? LIMIT 1"
+  "SELECT station, archived, id, json, unread FROM chat WHERE station = ? AND client_key IS NOT NULL AND client_key = ? LIMIT 1"
 }
 
 pub fn sql_outbox_one() -> String {
@@ -233,6 +233,9 @@ pub struct ChatRecord {
   pub archived : Int
   pub id : String
   pub json : String
+  /// What the row says of the viewer having read it, kept apart from its JSON (`db/chats.ts` `#chatRow`): none where
+  /// its column is null.
+  pub unread : Option[Int]
 }
 
 pub struct OutboxRow {
@@ -327,6 +330,7 @@ pub fn get_chat_by_key(
           archived: sql::col_int(r, 1),
           id: sql::col_text(r, 2),
           json: sql::col_text(r, 3),
+          unread: match sql::col_opt_int64(r, 4) { Some(n) => Some(n.to_int()); None => None },
         }))
       } else {
         sql::SqlResult::Ok(None)
@@ -347,6 +351,7 @@ pub fn get_chat_by_thread(db : sql::Sql, station : String, thread : Int) -> sql:
           archived: sql::col_int(r, 1),
           id: sql::col_text(r, 2),
           json: sql::col_text(r, 3),
+          unread: match sql::col_opt_int64(r, 4) { Some(n) => Some(n.to_int()); None => None },
         }))
       } else {
         sql::SqlResult::Ok(None)
@@ -367,6 +372,7 @@ pub fn get_chat_by_thread_any(db : sql::Sql, station : String, thread : Int) -> 
           archived: sql::col_int(r, 1),
           id: sql::col_text(r, 2),
           json: sql::col_text(r, 3),
+          unread: match sql::col_opt_int64(r, 4) { Some(n) => Some(n.to_int()); None => None },
         }))
       } else {
         sql::SqlResult::Ok(None)
@@ -387,6 +393,7 @@ pub fn get_chat_by_session(db : sql::Sql, station : String, session : String) ->
           archived: sql::col_int(r, 1),
           id: sql::col_text(r, 2),
           json: sql::col_text(r, 3),
+          unread: match sql::col_opt_int64(r, 4) { Some(n) => Some(n.to_int()); None => None },
         }))
       } else {
         sql::SqlResult::Ok(None)
@@ -418,6 +425,7 @@ pub fn get_chat_by_client_key(
           archived: sql::col_int(r, 1),
           id: sql::col_text(r, 2),
           json: sql::col_text(r, 3),
+          unread: match sql::col_opt_int64(r, 4) { Some(n) => Some(n.to_int()); None => None },
         }))
       }
     }
@@ -469,6 +477,7 @@ pub fn get_chat_by_session_any(db : sql::Sql, station : String, session : String
           archived: sql::col_int(r, 1),
           id: sql::col_text(r, 2),
           json: sql::col_text(r, 3),
+          unread: match sql::col_opt_int64(r, 4) { Some(n) => Some(n.to_int()); None => None },
         }))
       } else {
         sql::SqlResult::Ok(None)
@@ -1162,4 +1171,17 @@ pub fn list_workspace_station_documents(
     }
   }
   sql::SqlResult::Ok(out)
+}
+
+/// What the viewer read of one chat, kept beside its record (its `unread` column), of its key alone: none of its JSON.
+pub fn get_chat_unread(db : sql::Sql, station : String, archived : Int, id : String) -> sql::SqlResult[Option[Int]] {
+  match db.all("SELECT unread FROM chat WHERE station = ? AND archived = ? AND id = ?", params=[
+    base_codec::json_str(station),
+    base_codec::json_int(archived),
+    base_codec::json_str(id),
+  ]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) =>
+    sql::SqlResult::Ok(if rows.length() > 0 { match sql::col_opt_int64(rows[0], 0) { Some(n) => Some(n.to_int()); None => None } } else { None })
+  }
 }

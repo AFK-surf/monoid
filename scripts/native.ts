@@ -79,7 +79,7 @@ const REPO = process.env.STILLFAIL_NATIVE_REPO ?? "AFK-surf/monoid";
 const RELEASE = process.env.STILLFAIL_NATIVE_RELEASE ?? "native-artifacts";
 /// The store of the parts prebuilt on a development machine (`prebuild`): the releases bucket's natives/, served by
 /// still.fail cloud (install.ts releaseType) to anyone, as the release is by GitHub.
-const STORE = process.env.STILLFAIL_NATIVE_STORE ?? "https://app.still.fail/releases/natives";
+const STORE = process.env.STILLFAIL_NATIVE_STORE ?? "https://app.monoid.build/releases/natives";
 /// GitHub and its API, where the release is (others only for scripts/native-download-test.mjs's server of its own).
 const GITHUB = process.env.STILLFAIL_NATIVE_GITHUB ?? "https://github.com";
 const GITHUB_API = process.env.STILLFAIL_NATIVE_GITHUB_API ?? "https://api.github.com";
@@ -88,7 +88,7 @@ const GITHUB_API = process.env.STILLFAIL_NATIVE_GITHUB_API ?? "https://api.githu
 /// original Host and TLS name, and leave GitHub and any other store or redirect to the machine's usual routing.
 export async function fetchNative(at: string, init: RequestInit = {}, redirects = 0): Promise<Response> {
   const url = new URL(at), dns = process.env.STILLFAIL_DIRECT_DNS;
-  if (!dns || url.protocol !== "https:" || url.hostname !== "app.still.fail" || (init.method && init.method !== "GET")) return fetch(at, init);
+  if (!dns || url.protocol !== "https:" || (url.hostname !== "app.monoid.build" && url.hostname !== "app.still.fail") || (init.method && init.method !== "GET")) return fetch(at, init);
   if (redirects > 20) throw new Error("too many native store redirects");
   try {
     const resolver = new Resolver();
@@ -132,7 +132,7 @@ export async function fetchNative(at: string, init: RequestInit = {}, redirects 
 }
 /// still.fail Helper's icon (design/brand/make.py draws it): in its own directory, one of its inputs.
 const HELPER_ICON = "station/native/helper/icon.png";
-const VENDORED = ["vendor/iroh", "vendor/iroh-mdns-address-lookup", "vendor/n0-mainline", "vendor/noq-udp", "vendor/swarm-discovery"];
+const VENDORED = ["vendor/iroh", "vendor/iroh-mdns-address-lookup", "vendor/n0-mainline", "vendor/netwatch", "vendor/noq-udp", "vendor/swarm-discovery"];
 /// The Hermes of the core's engine: React Native's `rn` (on Android its hermes-android, libhermes.so and its headers, as
 /// pion/app/scripts/android-core.sh packs it), and on Windows, which has no prebuilt one with its C++ API,
 /// facebook/hermes at the tag that Hermes is made from.
@@ -234,6 +234,10 @@ const STATION_HOST_INPUTS = [
   ...STATION_PION_INPUTS,
   "pion/station-host",
   "pion/station/packages",
+  "pion/plugin_registry/packages/plugin_registry",
+  "pion/plugin_sdk/packages/plugin_proto",
+  ":(exclude,glob)pion/plugin_registry/**/*_test.pion",
+  ":(exclude,glob)pion/plugin_sdk/**/*_test.pion",
   ":(exclude,glob)pion/station-host/**/*_test.pion",
   ":(exclude,glob)pion/station-host/**/*_test.c",
   ":(exclude,glob)pion/station-host/**/tests/**",
@@ -499,7 +503,7 @@ const PARTS: Record<string, Part> = {
   // With libghostty-vt linked (macOS, Linux, Windows), the screen of a terminal it keeps (its build.rs, src/ghostty.rs).
   runner: withGhosttyVt({ ...stationCrate("station/native/runner", exe("stillfail-runner"), exe("stillfail-runner")), targets: STATION_BINS, env: "STILLFAIL_RUNNER" }),
   // Independent out-of-band rescue daemon (station/native/rescue): minimal iroh mesh server installed outside <data>/app/.
-  rescue: { ...stationCrate("station/native/rescue", exe("stillfail-rescue"), exe("stillfail-rescue"), ["vendor/noq-udp"]), targets: STATION_BINS, env: "STILLFAIL_RESCUE" },
+  rescue: { ...stationCrate("station/native/rescue", exe("stillfail-rescue"), exe("stillfail-rescue"), ["vendor/noq-udp", "vendor/netwatch"]), targets: STATION_BINS, env: "STILLFAIL_RESCUE" },
   // Windows' display as the station's desktop screen, what still.fail Helper is on macOS,
   // with its optional LocalSystem service binary beside it for UAC / elevated windows / lock screen.
   screen: withScreenService(stationCrate("station/native/screen", () => "stillfail-screen.exe", "stillfail-screen.exe")),
@@ -513,6 +517,18 @@ const PARTS: Record<string, Part> = {
     publish: ["darwin-arm64", "linux-x64"],
   },
   "station-load": { ...stationCrate("station/tools/load", () => "station-load", "station-load", VENDORED), env: "E2E_LOAD", publish: ["darwin-arm64"] },
+  // The browser's PDF renderer worker (client/pdf-wasm): standalone Hayro wasm32 crate (does not touch client/Cargo.lock).
+  "pdf-wasm": {
+    files: () => ["pdf-worker.wasm"],
+    targets: ["wasm32"],
+    inputs: ["client/pdf-wasm"],
+    recipe: () => ({ script: "client/pdf-wasm/build.sh" }),
+    build(_t, out) {
+      const target = targetDir(join(ROOT, "client/pdf-wasm/target"), "pdf-wasm");
+      rustTarget("wasm32-unknown-unknown");
+      run("sh", [join(ROOT, "client/pdf-wasm/build.sh"), out], { env: rustEnv({ CARGO_TARGET_DIR: target }) });
+    },
+  },
   // The browser's iroh (web/src/core/iroh-pkg): wasm-bindgen's module, by client/iroh-wasm/build.sh.
   "iroh-wasm": {
     files: () => ["stillfail_iroh_wasm.js", "stillfail_iroh_wasm.d.ts", "stillfail_iroh_wasm_bg.wasm", "stillfail_iroh_wasm_bg.wasm.d.ts"],

@@ -135,18 +135,6 @@ fn header_int(reply : HttpReply, name : String) -> Option[Int64] {
   }
 }
 
-/// A station from before a route answers `404` with `no route …` (`requests.ts` `isNoRoute`).
-fn is_no_route(body : Bytes) -> Bool {
-  match base_codec::json_parse(bytes_to_str(body)) {
-    base_codec::JsonParseResult::Ok(j) =>
-    match base_codec::json_get(j, "error") {
-      Some(base_codec::Json::Str(e)) => e.starts_with("no route ")
-      _ => false
-    }
-    base_codec::JsonParseResult::Err(_) => false
-  }
-}
-
 fn ClientCore::file_unreadable(self : ClientCore) -> protocol::CoreError {
   protocol::CoreError::{ code: "io", message: i18n::tr(self.lang, "station.core.fileUnreadable", []) }
 }
@@ -240,14 +228,14 @@ fn ClientCore::chat_part_answer(self : ClientCore, offset : Int64, received : In
     Ok(x) => x
     Err(f) => return Err(f)
   }
-  if reply.status == 404 && is_no_route(reply.body) {
+  if station_no_route(reply.status, reply.body) {
     return Err(file_fail(protocol::CoreError::{ code: "unsupported", message: i18n::tr(self.lang, "station.core.fileOldStation", []) }, 404))
   }
   if reply.status != 200 {
     if reply.status == 404 {
       return Err(file_fail(protocol::CoreError::{ code: "http_404", message: i18n::tr(self.lang, "station.core.fileUnreadable", []) }, 404))
     }
-    return Err(file_fail(station_http_error(self.lang, reply.status, reply.body), reply.status))
+    return Err(file_fail(station_http_error(self.lang, reply.status, reply.body, origin=self.cloud_origin), reply.status))
   }
   let total = match header_int(reply, "stillfail-total") {
     Some(t) => t
@@ -262,11 +250,11 @@ fn ClientCore::drive_part_answer(self : ClientCore, offset : Int64, received : I
     Ok(x) => x
     Err(f) => return Err(f)
   }
-  if reply.status == 404 && is_no_route(reply.body) {
+  if station_no_route(reply.status, reply.body) {
     return Err(file_fail(protocol::CoreError::{ code: "unsupported", message: i18n::tr(self.lang, "station.core.driveOldStation", []) }, 404))
   }
   if reply.status != 200 {
-    return Err(file_fail(station_http_error(self.lang, reply.status, reply.body), reply.status))
+    return Err(file_fail(station_http_error(self.lang, reply.status, reply.body, origin=self.cloud_origin), reply.status))
   }
   let total = match header_int(reply, "stillfail-total") {
     Some(t) => t

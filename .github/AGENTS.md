@@ -7,11 +7,10 @@
 - A pull request merges once its own checks passed (`gh pr merge --squash`), no queue before it. Red on main holds no
   one back and is mended forward by whoever brought it, never rolled back.
 - Push-triggered workflows use `branches: ["**"]` (or an explicit branch list) so force-pushing the `deployed/beta` tag never re-runs CI. `workflows/cache-prune.yml` runs on its 15-minute schedule and manual dispatch (no `workflow_run` fan-out). To stay under `GITHUB_TOKEN`'s 1,000 req/hr REST limit, CI lookups prefer git or the separate GraphQL quota over REST, REST wait loops poll at a deadline-clamped 15 s cadence and skip `/artifacts` while queued, and rolling check caches save only when their contents change.
-- Every job says `timeout-minutes`, 5 at most, except the limits listed in `scripts/ci-timeouts.py`'s `LONGER`.
-  Those allow 10 minutes, except `prebuild.yml`'s `build` job, which allows 15. Cold Windows shell builds take around
-  540 seconds and can exceed 10 minutes with setup and packaging. Pion workflows (`pion-station.yml`,
-  `pion-station-main.yml`, `pion-ui.yml`, `pion-updater.yml`, `pion-tui.yml`) are capped at 3 minutes (`PION_LIMIT` in
-  `scripts/ci-timeouts.py`) and emit a `::warning title=CI duration > 60s::` summary step (`if: always()`). Other jobs that need longer are made faster,
+- Every job declares `timeout-minutes` <= 5 except `scripts/ci-timeouts.py`'s `LONGER` (10m; `prebuild.yml` `build`
+  15m for cold Windows shell ~540s). Pion workflows (`pion-*.yml`, `PION_WORKFLOWS`) cap jobs at 3m (`PION_LIMIT`),
+  total slots at `MAX_PION_WORKFLOW_SLOTS` (`DYNAMIC_SLOTS` for dynamic matrices; caps only fall), and warn `> 60s`
+  (`if: always()`). Jobs needing longer are made faster,
   never finished over several pushes or reruns (on `main`/`workflow_dispatch` only, a cut Windows Pion build may still save partial CAS under `<prefix>-<run_id>-<attempt>` — sharing `cache_prune.mbt`'s `kind_of` with the full key — to break cold-cache starvation while leaving `main` red; branches never save). Minutes are whole (the runner cut a
   step's 3.8 at 3): a step that
   must end some seconds before its job, for the caches saved after it, runs under `scripts/with-timeout.sh`
@@ -32,22 +31,26 @@
   (`station/side/pion-station-sessions-host-e2e.test.ts`) is a step of `check-base` (`scripts/check.sh` part station,
   `g3_paths`; `test/g3-gate-plan.test.ts`), not a job of its own.
 - Use GitHub's standard `ubuntu-24.04` runners for Linux CI; do not use paid runners. The pipeline plans only
-  missing native parts. `natives-build` splits heavy independent Rust builds (`shell-station` and `mesh`) onto separate
-  VMs with per-target Cargo target and Zig caches (kept warm on main by `workflows/native-cargo-cache.yml`), and defers Linux readers to `natives-linux-readers` when
-  `shell-station` is rebuilt so cold builds stay under 5 minutes. On main, `workflows/main-natives-linux.yml` publishes missing Linux `shell-station` and `mesh` archives immediately whenever `pipeline.yml` is queued behind an earlier deploy (skipping when `pipeline.yml`'s `plan` is already active), so the 3-minute `pion-station*` workflows do not fail behind the deploy lock. Main publishes the archives by source key. A branch
-  stages them in company R2 and uploads per-slot receipt artifacts for the rest of that run. `natives` combines the
-  status for the pipeline and Windows preview. `natives-linux-readers`, `natives-win-reader`, and `natives-harness`
-  take their static shell from that run when it changed. The reader jobs build the Pion reader (`pion-reader`), the
-  opt-in Pion station (`station-pion`) and the core tests' harness (`pion-harness` for check-core), keeping pionc's CAS through
-  `actions/pion-cas`. Each Rust check shard uses its own GitHub runner and Cargo target. `plan.sh` selects Rust checks when their inputs changed.
+  missing native parts. `natives-build-linux` (`linux-x64`, `wasm32`) and `natives-build` (cross targets) split
+  heavy Rust builds (`shell-station`, `mesh`) onto separate VMs with per-target Cargo/Zig caches (warmed on main by
+  `workflows/native-cargo-cache.yml`), and defer readers to `natives-readers-linux` / `natives-linux-readers` when
+  `shell-station` rebuilds so cold builds stay under 5m. Linux check/bundle/web jobs depend directly on
+  `natives-build-linux` (and `natives-readers-linux`), bypassing cross-builds and the `natives` aggregator (kept for
+  `station`, `natives-store`, `done`, Windows preview); branches scope `win32-*` to `station`/`station_windows_test`,
+  `pdf-wasm` to `release_smoke`, and skip `android-arm64`. On main, `workflows/main-natives-linux.yml` publishes all
+  missing `--linux` and `--mac` archives behind a blocked `pipeline.yml` (skipping if its `plan` is active). Main
+  publishes by source key; branches stage in R2 with per-slot receipt artifacts.
+  `natives-readers-linux`, `natives-linux-readers`, `natives-win-reader`, and `natives-harness` take their static shell
+  from stage 1 when rebuilt, keeping pionc's CAS via `actions/pion-cas`. Each Rust check shard uses its own runner
+  and Cargo target; `plan.sh` selects Rust checks when inputs change.
 - Keep the Apple native jobs and Xcode or simulator tasks on their existing Mac pools. A branch's `check-mac`
-  runs on GitHub's `macos-26` (main's too with `vars.MINI1 = 'off'`). A branch plans `natives-mac` only when a
-  job uses those parts, `natives-mac-reader` only for `check-mac` and `mac-build`, and `natives-mac-shell-station` /
-  `natives-mac-station-pion` only when `station=true` or `mac-build` runs (`mac_build_macos=true` or `release_smoke=true`). On main, those four jobs — and
-  `workflows/stable.yml`'s `station-natives-mac` — on the self-hosted Macs put what the store lacks in the store (`native.ts ensure --publish-store`, the `production`
-  environment's Cloudflare token), never in the release: `gh release upload` from Shanghai timed out at the job's 5
-  minutes. GitHub's `macos-26`, or a run without the token, still uses `--publish`. Android release builds
-  and `station-update` use Mini1; Mac app and station release signing use GitHub's `macos-26`.
+  runs on `macos-26` (main's too when `vars.MINI1 = 'off'`). A branch plans `natives-mac` only when a job uses it,
+  `natives-mac-reader` for `check-mac`/`mac-build`, `natives-mac-shell-station` for
+  `station`/`mac_build_macos`/`release_smoke`/`station_host_macos`, and `natives-mac-station-pion` for
+  `station`/`mac_build_macos`/`release_smoke`. On main, those four jobs — and `workflows/stable.yml`'s
+  `station-natives-mac` — on self-hosted Macs use `native.ts ensure --publish-store` (Cloudflare token, `production`
+  env), never `--publish` (Shanghai `gh release upload` timed out at 5m); `macos-26` or runs without the token use
+  `--publish`. Android release builds and `station-update` use Mini1; Mac app and station signing use `macos-26`.
 - A job that needs another job's output says that job's result in its `if:` (`contains(fromJSON('["success","skipped"]'),
   needs.natives.result)`): one cut at its `timeout-minutes` is `cancelled`, not `failure`, and the run is not
   cancelled, so `!cancelled() && !failure()` alone ran nine jobs without the readers (main 44466921858).
@@ -124,10 +127,9 @@
 - The Android delta's deflater is part of the format: JZlib's version (`pion/app/android/jzlib`) and the level and settings
   `Delta.java` deflates with must be what every installed app carries, or what it makes no longer is the release's APK
   (each delta is checked by the Java applier before it is published, so such a change only stops Android's deltas).
-- `pion-ui.yml`'s `pion-app-host-build` runs `pion/app/scripts/check-android-java.py` (staging via
-  `ANDROID_PION_STAGE_ONLY=1 pion/app/scripts/android-pion.sh` for both `ts` and `pion` cores on variant `beta`, then
-  `aapt2` + `javac 17`) beside the native Android arm64 link gate so `invar` Java or `apk.lock` drift fails on PRs
-  before breaking `main`'s Android release. Its pruned Maven/AAR cache (`~/.cache/stillfail-android-java-gate`,
+- `pion-ui.yml`'s `pion-app-host-build` runs `pion/app/scripts/check-android-java.py` (`ANDROID_PION_STAGE_ONLY=1
+  android-pion.sh` staging of the `ts`, `pion` and `dual` cores on variant `beta`, `aapt2` + `javac 17`) beside the
+  Android arm64 link gate, so `invar` Java or `apk.lock` drift fails on PRs, not `main`'s Android release. Its pruned Maven/AAR cache (`~/.cache/stillfail-android-java-gate`,
   `pion-ui-android-java-v1-<hashFiles('pion/app/android/apk.lock')>`, saved on `main`/`workflow_dispatch` only) avoids
   network fetches on warm hits; on a cache miss or `apk.lock` change it intentionally fetches from Google Maven and
   Maven Central fail-closed (`check-android-java.py: failed to fetch ...` on a Maven outage).

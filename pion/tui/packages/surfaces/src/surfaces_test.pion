@@ -1,4 +1,4 @@
-import "base_codec"
+import "codec"
 import "cellbuf"
 import "input"
 import "parity_manifest"
@@ -8,10 +8,10 @@ fn require(value : Bool, message : String) -> Unit {
   if !value { panic(message) }
 }
 
-fn decode(value : String) -> base_codec::Json {
-  match base_codec::json_parse(value) {
-    base_codec::JsonParseResult::Ok(json) => json
-    base_codec::JsonParseResult::Err(note) => panic(note)
+fn decode(value : String) -> codec::Json {
+  match codec::parse_json(value) {
+    Ok(json) => json
+    Err(note) => panic(note)
   }
 }
 
@@ -86,7 +86,7 @@ fn drive_scene() -> Drive {
   drive
 }
 
-fn vt_state(types : Bool, cols : Int, rows : Int) -> base_codec::Json {
+fn vt_state(types : Bool, cols : Int, rows : Int) -> codec::Json {
   obj([("state", obj([
     ("id", str("term-test")), ("types", yes(types)), ("typing", str("Maya")),
     ("cwd", str("/srv/build")), ("cols", num(cols)), ("rows", num(rows)), ("inband", yes(true)),
@@ -204,7 +204,36 @@ test "history opening, jump, failures and tool payloads use transcript entries" 
   }
   history.handle(press(101), 24) |> ignore
   let grid = scene_roundtrip(Surface::Timeline(history), 80, 24)
-  require(grid.contains("errors") && !grid.contains("Inspecting the release manifest"), "error filter leaked successful steps")
+  require(grid.contains("仅错误") && !grid.contains("Inspecting the release manifest"), "error filter leaked successful steps")
+
+  // Embedded RemoteTerminal chrome uses panel ground while full-screen uses page background.
+  let term = terminal_scene()
+  let rect = cellbuf::Rect::new(0, 0, 50, 12)
+  let buf_full = cellbuf::ScreenBuf::new(50, 12)
+  Surface::Terminal(term).render(buf_full, rect, light=false, embedded=false)
+  let buf_side = cellbuf::ScreenBuf::new(50, 12)
+  Surface::Terminal(term).render(buf_side, rect, light=false, embedded=true)
+  require(buf_full.cell(49, 0).2.bg == dark_theme.background && buf_side.cell(49, 0).2.bg == dark_theme.panel,
+    "embedded terminal chrome should use panel ground while full-screen uses background")
+
+  // Stacked narrow-screen CoreForm QR keeps page background immediately past its quiet zone (n + 8 cols).
+  let form = CoreForm::new("Pair")
+  form.note = "Scan QR"
+  form.qr = ["10101", "01010", "10101", "01010", "10101"]
+  let qr_buf = cellbuf::ScreenBuf::new(40, 24)
+  qr_buf.fill(cellbuf::Rect::new(0, 0, 40, 24), surface_style(cellbuf::Style::plain(), false))
+  form.render(qr_buf, cellbuf::Rect::new(0, 0, 40, 24), light=false)
+  let qr_y = 2 + max(4, 21 - (form.qr.length() + 9) / 2)
+  require(qr_buf.cell(0, qr_y).2.bg == 0xffffff && qr_buf.cell(form.qr.length() + 8, qr_y).2.bg == dark_theme.background,
+    "QR quiet zone must not smear white across the rest of the row")
+
+  // Embedded ListDetail fills the full inner width on short selected labels.
+  let sub = Inspector::new("example/station-a", "agent", 1L, InspectorTab::Subchats)
+  sub.list.replace([DetailRow::{ id: "s1", label: "Short", note: "", lines: [], open: None }])
+  let sub_buf = cellbuf::ScreenBuf::new(28, 12)
+  Surface::Side(sub).render(sub_buf, cellbuf::Rect::new(0, 0, 28, 12), light=false, embedded=true)
+  require(sub_buf.cell(27, 2).2.bg == dark_theme.selection_bg,
+    "embedded ListDetail selected short label must fill the rightmost cell")
 }
 
 test "Drive actions stay on the chosen station and respect editor versions" {
@@ -260,7 +289,7 @@ fn page_cases() -> Array[Page] {
   ]
 }
 
-fn page_params(page : Page) -> base_codec::Json {
+fn page_params(page : Page) -> codec::Json {
   match page {
     Page::Files | Page::Drive | Page::DriveRead | Page::DrivePlay => decode(
       "{\"station\":\"example/station-a\",\"root\":\"/srv\",\"path\":\"build\",\"size\":2048,\"mtime\":100}"
@@ -281,7 +310,7 @@ fn page_params(page : Page) -> base_codec::Json {
 fn supply_page(view : Surface, ctx : SurfaceContext) -> Surface {
   match view {
     Surface::Remote(remote) => {
-      remote.receive("terminals", obj([("terminals", base_codec::Json::Arr([obj([
+      remote.receive("terminals", obj([("terminals", codec::Json::Array([obj([
         ("id", str("term-test")), ("cwd", str("/srv/build")), ("typing", str("Maya")),
       ])]))]))
       view
@@ -308,6 +337,17 @@ fn supply_page(view : Surface, ctx : SurfaceContext) -> Surface {
 
 fn settings_samples(settings : Settings) -> Unit {
   match settings.route {
+    Route::Hub => {
+      settings.receive("hub", decode(
+        "{\"host\":\"hub.example.com\",\"online\":true,\"reconnecting\":false,\"routedStations\":1,\"routedStationIds\":[\"example/station-a\"],\"net\":{\"rtt\":{\"text\":\"42 ms\",\"level\":\"ok\"},\"down\":\"18 KB/s\",\"up\":\"4.1 KB/s\"}}"
+      )) |> ignore
+      settings.receive("stations", decode(
+        "[{\"id\":\"station-a\",\"station\":\"example/station-a\",\"name\":\"Station A\",\"online\":true,\"stateText\":\"Online\"},{\"id\":\"station-b\",\"station\":\"example/station-b\",\"name\":\"Station B\",\"online\":true}]"
+      )) |> ignore
+      settings.receive("connects", decode(
+        "{\"items\":[{\"station\":\"hub\",\"stationName\":\"Monoid Hub\",\"hubHosted\":true,\"connect\":{\"id\":\"c-slack\",\"name\":\"Slack on call\",\"placeText\":\"Slack\"}}]}"
+      )) |> ignore
+    }
     Route::StationsOverview | Route::Stations | Route::Archiving | Route::Backup | Route::Memories |
     Route::LocalStation | Route::StationMove(_) | Route::McpServers | Route::AutoDecisions => {
       settings.receive("stations", decode(
@@ -387,7 +427,7 @@ test "all 53 settings routes and 18 page bindings match the manifest at both siz
       }
     }
   }
-  require(pages == 18 && route_count == 53, "manifest size changed: update the surfaces binding and route list")
+  require(pages == 18 && route_count == 54, "manifest size changed: update the surfaces binding and route list")
 }
 
 test "file peek reissues a numbered line and renders Core ink for CJK text" {
@@ -451,6 +491,36 @@ test "fleet and usage snapshots include live projection fields" {
   require(usage.contains("Daily spending") && usage.contains("$14.10"), "usage lost its daily series")
 }
 
+test "the Hub page shows its link once, only the stations it reaches and the connects it runs" {
+  let ctx = test_context(140, 42).settings
+  let hub = Settings::new(Route::Hub, ctx)
+  settings_samples(hub)
+  let shown = scene_roundtrip(Surface::Configuration(hub), 140, 42)
+  require(shown.contains("hub.example.com") && shown.contains("42 ms") && shown.contains("Online"), "Hub lost its state")
+  require(shown.contains("Station A") && !shown.contains("Station B"), "Hub listed a station it does not reach")
+  require(shown.contains("Slack on call"), "Hub lost the connects it runs")
+  let gone = Settings::new(Route::Hub, ctx)
+  gone.receive("hub", decode("null")) |> ignore
+  require(scene_roundtrip(Surface::Configuration(gone), 140, 42).contains("No Monoid Hub"), "a workspace without a Hub said nothing")
+}
+
+test "the stations list reads the Hub and links to it only while the workspace has one" {
+  let ctx = test_context(140, 42).settings
+  let mut reads_hub = false
+  for effect in Route::Stations.reads(ctx) {
+    if effect is SurfaceEffect::Subscribe("hub", _) { reads_hub = true }
+  }
+  require(reads_hub, "the stations list never hears of the Hub")
+  let with_hub = Settings::new(Route::Stations, ctx)
+  settings_samples(with_hub)
+  with_hub.receive("hub", decode("{\"host\":\"hub.example.com\",\"online\":true}")) |> ignore
+  require(scene_roundtrip(Surface::Configuration(with_hub), 140, 42).contains("Monoid Hub"), "no Hub link while there is a Hub")
+  let without = Settings::new(Route::Stations, ctx)
+  settings_samples(without)
+  without.receive("hub", decode("null")) |> ignore
+  require(!scene_roundtrip(Surface::Configuration(without), 140, 42).contains("Monoid Hub"), "a Hub link without a Hub")
+}
+
 test "screen and job links use Core routes and stop requires a second key" {
   let ctx = test_context(140, 42)
   let screen = Handoff::new(HandoffKind::Screen, ctx.settings.station, "desktop", "", "", Graphics::Text, app_url=ctx.settings.app_url)
@@ -500,4 +570,15 @@ test "safe mode submits the exact six digits and rechecks device ownership" {
     "{\"members\":[{\"you\":false,\"sub\":\"other\",\"groups\":[{\"devices\":[{\"id\":\"phone\",\"nameText\":\"Other phone\",\"removable\":true}]}]}]}"
   )) |> ignore
   require(settings.handle(press(121), 140, 42).is_empty(), "device removal survived a change in ownership")
+}
+
+test "exact integers survive without a decimal text round trip" {
+  require(exact_int64(decode("9007199254740993")) == Some(9007199254740993L), "an id past 2^53 lost its digits")
+  require(exact_int64(num64(-9223372036854775807L - 1L)) == Some(-9223372036854775807L - 1L), "Int64 minimum")
+  require(exact_int64(num64(9223372036854775807L)) == Some(9223372036854775807L), "Int64 maximum")
+  require(exact_int64(decode("9223372036854775808")) is None, "past Int64 was read")
+  require(exact_int64(decode("-42")) == Some(-42L), "negative")
+  require(exact_int64(decode("1.5")) is None && exact_int64(decode("\"7\"")) is None, "a fraction or a string was read")
+  require(num64(9007199254740993L).stringify() == "9007199254740993", "num64 keeps its digits")
+  require(encode_component("a b/é") == "a%20b%2F%C3%A9", "component encoding")
 }

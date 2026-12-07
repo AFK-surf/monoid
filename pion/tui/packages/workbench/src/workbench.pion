@@ -1,6 +1,6 @@
 import "cellbuf"
 import "input"
-import "mbt_compat"
+import "codec"
 import "richtext"
 import "widgets"
 
@@ -16,8 +16,8 @@ struct Hit {
 
 enum HitTarget {
   Workspace(Int)
-  Chat(mbt_compat::MbtJson)
-  Draft(mbt_compat::MbtJson)
+  Chat(codec::Json)
+  Draft(codec::Json)
   Message(Int)
   Link(String)
   SidebarSplit
@@ -35,7 +35,7 @@ struct TranscriptRow {
 struct LocalSend {
   id : String
   text : String
-  quotes : Array[mbt_compat::MbtJson]
+  quotes : Array[codec::Json]
   mut failed : String
 }
 
@@ -56,30 +56,31 @@ pub struct Workbench {
   mut grouping : Grouping
   mut leader : Bool
   mut chat_focus : Bool
-  mut workspaces : Array[mbt_compat::MbtJson]
-  mut workspace_marks : mbt_compat::MbtJson
-  mut chats : mbt_compat::MbtJson
-  mut archived : mbt_compat::MbtJson
-  mut chat : mbt_compat::MbtJson
-  mut lock_view : mbt_compat::MbtJson
-  mut live : mbt_compat::MbtJson
-  mut history : mbt_compat::MbtJson
+  mut workspaces : Array[codec::Json]
+  mut workspace_marks : codec::Json
+  mut chats : codec::Json
+  mut archived : codec::Json
+  mut chat : codec::Json
+  mut lock_view : codec::Json
+  mut live : codec::Json
+  mut history : codec::Json
   mut tail : Array[TranscriptRow]
   mut tail_dirty : Bool
   mut live_session : String
-  mut drafts : mbt_compat::MbtJson
-  mut prefs : mbt_compat::MbtJson
-  mut new_chat : mbt_compat::MbtJson
-  mut pick : mbt_compat::MbtJson
-  mut skills : mbt_compat::MbtJson
-  mut stations : mbt_compat::MbtJson
-  mut login : Map[String, mbt_compat::MbtJson]
-  mut login_leases : Map[String, String]
+  mut drafts : codec::Json
+  mut prefs : codec::Json
+  mut new_chat : codec::Json
+  mut pick : codec::Json
+  mut skills : codec::Json
+  mut stations : codec::Json
+  mut login : Map[String, codec::Json]
+  mut login_leases : Map[String, codec::Json]
   mut qr : Map[String, widgets::QrView]
   mut auth_url : String
   mut auth_listening : Bool
   mut pair_started : Bool
   mut result : String
+  mut result_error : Bool
   field : widgets::TextInput
   cache : richtext::HistoryCache
   mut history_dirty : Bool
@@ -93,25 +94,25 @@ pub struct Workbench {
   mut anchor_requested : Bool
   mut draft_cleared : Bool
   collapsed : Map[String, Bool]
-  mut quote : Array[mbt_compat::MbtJson]
+  mut quote : Array[codec::Json]
   mut pending : Array[LocalSend]
   mut send_id : Int
   client_prefix : String
   mut list_at : Int
-  mut sidebar_rows : Array[mbt_compat::MbtJson]
+  mut sidebar_rows : Array[codec::Json]
   mut board_col : Int
   mut board_row : Int
-  mut menu_row : mbt_compat::MbtJson
+  mut menu_row : codec::Json
   mut selection : Int
   mut keymap_scroll : Int
-  mut command_result : mbt_compat::MbtJson
-  mut find_hits : Array[mbt_compat::MbtJson]
+  mut command_result : codec::Json
+  mut find_hits : Array[codec::Json]
   mut find_index : Int
   mut search_text : String
   mut completion_token : String
   mut completion_remote : Array[widgets::Completion]
   mut completion_extra : Array[widgets::Completion]
-  mut completion_skills : Array[mbt_compat::MbtJson]
+  mut completion_skills : Array[codec::Json]
   mut create : NewChatForm
   hits : Array[Hit]
   mut mouse_drag : Option[(widgets::Pane, Int)]
@@ -123,14 +124,14 @@ pub fn Workbench::new(client_prefix : String) -> Workbench {
     layout: widgets::LayoutState::new(), composer: widgets::Composer::new(), theme: widgets::Theme::dark(),
     scroll: widgets::VirtualList::new(), workspace: "", target: None, theme_background: -1, appearance: "", account: "", viewer: "",
     mode: Mode::Loading, overlay: Overlay::None, filter: Filter::All, grouping: Grouping::Time, leader: false, chat_focus: true,
-    workspaces: [], workspace_marks: mbt_compat::MbtJson::Null, chats: mbt_compat::MbtJson::Null, archived: mbt_compat::MbtJson::Null, chat: mbt_compat::MbtJson::Null,
-    lock_view: mbt_compat::MbtJson::Null, live: mbt_compat::MbtJson::Null, history: mbt_compat::MbtJson::Null, tail: [], tail_dirty: true, live_session: "", drafts: mbt_compat::MbtJson::Null, prefs: mbt_compat::MbtJson::Null, new_chat: mbt_compat::MbtJson::Null,
-    pick: mbt_compat::MbtJson::Null, skills: mbt_compat::MbtJson::Null, stations: mbt_compat::MbtJson::Null, login: Map::new(), login_leases: Map::new(), qr: Map::new(),
-    auth_url: "", auth_listening: false, pair_started: false, result: "", field: widgets::TextInput::new("", false),
+    workspaces: [], workspace_marks: codec::Json::Null, chats: codec::Json::Null, archived: codec::Json::Null, chat: codec::Json::Null,
+    lock_view: codec::Json::Null, live: codec::Json::Null, history: codec::Json::Null, tail: [], tail_dirty: true, live_session: "", drafts: codec::Json::Null, prefs: codec::Json::Null, new_chat: codec::Json::Null,
+    pick: codec::Json::Null, skills: codec::Json::Null, stations: codec::Json::Null, login: Map::new(), login_leases: Map::new(), qr: Map::new(),
+    auth_url: "", auth_listening: false, pair_started: false, result: "", result_error: false, field: widgets::TextInput::new("", false),
     cache: richtext::HistoryCache::new(), history_dirty: true, history_width: 0, transcript: [], seen_seq: 0L,
     arrivals: 0, visible_height: 0, selected_message: -1, anchor_seq: None, anchor_requested: false, draft_cleared: false, collapsed: Map::new(), quote: [], pending: [],
-    send_id: 0, client_prefix, list_at: 0, sidebar_rows: [], board_col: 0, board_row: 0, menu_row: mbt_compat::MbtJson::Null,
-    selection: 0, keymap_scroll: 0, command_result: mbt_compat::MbtJson::Null, find_hits: [], find_index: -1, search_text: "",
+    send_id: 0, client_prefix, list_at: 0, sidebar_rows: [], board_col: 0, board_row: 0, menu_row: codec::Json::Null,
+    selection: 0, keymap_scroll: 0, command_result: codec::Json::Null, find_hits: [], find_index: -1, search_text: "",
     completion_token: "", completion_remote: [], completion_extra: [], completion_skills: [], create: NewChatForm::new(), hits: [], mouse_drag: None, cols: 0,
   }
 }
@@ -163,6 +164,7 @@ fn Workbench::reset_input(self : Workbench, placeholder : String, masked : Bool)
   self.field.masked = masked
   self.selection = 0
   self.result = ""
+  self.result_error = false
 }
 
 fn Workbench::clear_chat(self : Workbench, actions : Array[Action]) -> Unit {
@@ -187,9 +189,9 @@ fn Workbench::clear_chat(self : Workbench, actions : Array[Action]) -> Unit {
   self.login.clear()
   self.qr.clear()
   self.target = None
-  self.chat = mbt_compat::MbtJson::Null
-  self.live = mbt_compat::MbtJson::Null
-  self.history = mbt_compat::MbtJson::Null
+  self.chat = codec::Json::Null
+  self.live = codec::Json::Null
+  self.history = codec::Json::Null
   self.tail = []
   self.tail_dirty = true
   self.live_session = ""
@@ -239,7 +241,7 @@ pub fn Workbench::save_draft(self : Workbench) -> Array[Action] {
   if !self.draft_cleared && self.composer.text() == "" && self.quote.length() == 0 { return [] }
   let session = first(target.session, self.live_session)
   if session == "" { return [] }
-  [call("draft.put", [("station", str(target.station)), ("chat", str(session)), ("text", str(self.composer.text())), ("quotes", mbt_compat::MbtJson::Array(self.quote))])]
+  [call("draft.put", [("station", str(target.station)), ("chat", str(session)), ("text", str(self.composer.text())), ("quotes", codec::Json::Array(self.quote))])]
 }
 
 fn Workbench::leave_workspace(self : Workbench, actions : Array[Action]) -> Unit {
@@ -247,7 +249,7 @@ fn Workbench::leave_workspace(self : Workbench, actions : Array[Action]) -> Unit
     actions.push(drop("chats", self.chat_scope()))
     actions.push(drop("stations", [("scope", str(self.workspace))]))
     actions.push(drop("lock", [("workspace", str(self.workspace))]))
-    actions.push(drop("boardDrafts", [("workspace", str(self.workspace))]))
+    actions.push(drop("boardDrafts", [("scope", str(self.workspace))]))
     match self.filter {
       Filter::Archived => actions.push(drop("archive", [("scope", str(self.workspace))]))
       _ => ()
@@ -255,11 +257,11 @@ fn Workbench::leave_workspace(self : Workbench, actions : Array[Action]) -> Unit
   }
   self.clear_chat(actions)
   self.workspace = ""
-  self.chats = mbt_compat::MbtJson::Null
-  self.lock_view = mbt_compat::MbtJson::Null
-  self.stations = mbt_compat::MbtJson::Null
-  self.drafts = mbt_compat::MbtJson::Null
-  self.archived = mbt_compat::MbtJson::Null
+  self.chats = codec::Json::Null
+  self.lock_view = codec::Json::Null
+  self.stations = codec::Json::Null
+  self.drafts = codec::Json::Null
+  self.archived = codec::Json::Null
   self.list_at = 0
   self.sidebar_rows = []
   self.filter = Filter::All
@@ -277,7 +279,7 @@ pub fn Workbench::open_workspace(self : Workbench, workspace : String) -> Array[
   actions.push(sub("chats", self.chat_scope()))
   actions.push(sub("stations", [("scope", str(workspace))]))
   actions.push(sub("lock", [("workspace", str(workspace))]))
-  actions.push(sub("boardDrafts", [("workspace", str(workspace))]))
+  actions.push(sub("boardDrafts", [("scope", str(workspace))]))
   actions
 }
 
@@ -296,7 +298,7 @@ pub fn Workbench::auth_link(self : Workbench, url : String, listening : Bool) ->
   self.mode = Mode::Auth
   self.auth_url = if http_url(url) { url } else { "" }
   self.auth_listening = listening
-  self.reset_input("http://127.0.0.1/…/oauth/callback", false)
+  self.reset_input(if listening { "http://127.0.0.1/…/oauth/callback" } else { "stillfail://auth/callback?…" }, false)
 }
 
 pub fn Workbench::editor_result(self : Workbench, target : ChatTarget, text : String) -> Unit {
@@ -305,7 +307,7 @@ pub fn Workbench::editor_result(self : Workbench, target : ChatTarget, text : St
 
 /// Feed the value of a lease after Core has applied keyed patches. The same
 /// parameters from Subscribe identify the lease and fence old workspace/chat data.
-pub fn Workbench::topic(self : Workbench, name : String, params : mbt_compat::MbtJson, value : mbt_compat::MbtJson) -> Array[Action] {
+pub fn Workbench::topic(self : Workbench, name : String, params : codec::Json, value : codec::Json) -> Array[Action] {
   let workspace = first(words(params, "scope"), words(params, "workspace"))
   if workspace != "" && workspace != self.workspace { return [] }
   match name {
@@ -318,7 +320,7 @@ pub fn Workbench::topic(self : Workbench, name : String, params : mbt_compat::Mb
         self.account = ""
         self.viewer = ""
         self.workspaces = []
-        self.workspace_marks = mbt_compat::MbtJson::Null
+        self.workspace_marks = codec::Json::Null
         actions
       } else {
         let active = words(accounts[0], "sub")
@@ -332,6 +334,8 @@ pub fn Workbench::topic(self : Workbench, name : String, params : mbt_compat::Mb
           self.auth_url = ""
           self.auth_listening = false
           self.field.text = ""
+          self.result = ""
+          self.result_error = false
         }
         self.account = active
         self.viewer = words(accounts[0], "email")
@@ -358,7 +362,7 @@ pub fn Workbench::topic(self : Workbench, name : String, params : mbt_compat::Mb
       []
     }
     "chats" => {
-      if !mbt_compat::mbt_json_eq(params, object(self.chat_scope())) { return [] }
+      if !codec::json_eq(params, object(self.chat_scope())) { return [] }
       self.chats = value
       []
     }

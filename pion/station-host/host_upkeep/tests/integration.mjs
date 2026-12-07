@@ -287,6 +287,21 @@ for (const [name, what] of [
   });
 }
 
+test("handover: history=without skips transcripts on both move and move.back while history=with carries them", async (t) => {
+  const data = await realpath(await sandbox(t));
+  await run(data, "handover", data, "w7b-handover-history");
+});
+
+test("handover: two-agent conversation moves together A -> B -> A preserving conv anchor and members_of", async (t) => {
+  const data = await realpath(await sandbox(t));
+  await run(data, "handover", data, "w7b-handover-conversation");
+});
+
+test("handover: placings flush before returning, flush failure rolls back cleanly, and mid-handover receiver reboot drops and retries whole", async (t) => {
+  const data = await realpath(await sandbox(t));
+  await run(data, "handover", data, "w7b-handover-flush");
+});
+
 test("disk quota reminders persist and recovery keeps remote station limits", async (t) => {
   const data = await sandbox(t);
   const ws = join(data,"workspace");
@@ -616,6 +631,11 @@ test("stdio managed MCP server reaps exit code and stderr on EPIPE instead of re
   await run(root, "mcp-stdio-epipe", root);
 });
 
+test("legacy HTTP+SSE managed MCP server handshake, tool calls, header refresh, errors, and drop", async (t) => {
+  const root = await sandbox(t);
+  await run(root, "mcp-sse", root);
+});
+
 test("update_config serializes concurrent durable edits, runs on_fail on error, and refuses corrupt config.json", async (t) => {
   const root = await sandbox(t);
   await run(root, "config-durable", root);
@@ -736,4 +756,19 @@ test("S3 multipart upload, abort on part failure, and Pace streaming rate limit 
   assert.equal(pacedReqMeta.contentLength, String(65536 * 5 + 7), "paced PUT sent exact Content-Length");
   assert.equal(pacedReqMeta.transferEncoding, undefined, "paced PUT was not chunked");
   assert.deepEqual(pacedReqMeta.bytes, Buffer.alloc(65536 * 5 + 7, 7), "paced PUT bytes intact");
+});
+
+test("log-export blocks disabled leaks and cancels an 8s slow collector within the 5s shutdown budget", async (t) => {
+  const root = await sandbox(t);
+  await run(root, "log-export-shutdown", root);
+});
+
+test("start_forewarn_patrol periodically emits relay conflict warnings and sweeps dead orphan runners", async (t) => {
+  const root = await sandbox(t);
+  await run(root, "forewarn-patrol", root);
+});
+
+test("run_archive_upkeep_if_due sweeps superseded runtime_sessions segments via runtime_sessions_page", async (t) => {
+  const root = await sandbox(t);
+  await run(root, "archive-upkeep-left-segments", root);
 });

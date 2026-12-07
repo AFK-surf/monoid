@@ -2,6 +2,9 @@ import "base_codec"
 import "effect"
 import "form"
 import "mesh"
+import "present"
+import "sql"
+import "store"
 
 fn b6b1b2_device(id : String, who : String, label : String, kind : String = "app", signer : Option[Bytes] = None, endpoint : String = "") -> form::Json {
   let fields = [("id", lw_s(id)), ("sub", lw_s(who)), ("label", lw_s(label)), ("kind", lw_s(kind))]
@@ -129,6 +132,23 @@ test "b6b1b2 lock-prompts: devices group by app with this device first and the m
     "device details shown under each name differ")
   b6b1b2_cloud_must(cj_string(alice, "devicesText") == Some("3 台受信任设备 · 1 台设备 · 1 个网页版") &&
     cj_string(bob, "devicesText") == Some("1 台设备 · 1 个网页版"), "localized device totals differ")
+  // (the topic as it goes out: through `LockView`, what a device row does not declare left out, as the TypeScript
+  // core's output does; a member named and pictured as the workspace's view says them, this device's short code beside
+  // its key)
+  let view = match store::get_workspace(core.db, LW_WS) {
+    sql::SqlResult::Ok(Some(row)) => row.json
+    _ => "{}"
+  }
+  let named = present::cj_with(shape_parse(view), "members", base_codec::json_arr([shape_parse("{\"sub\":\"u-bob\",\"email\":\"bob@example.com\",\"name\":\"Bob Lee\",\"picture\":\"tok-bob\"}")]))
+  let _ = store::upsert_workspace(core.db, LW_WS, base_codec::json_stringify(named))
+  let wire = match core.handle_wire("{\"id\":12,\"subscribe\":{\"topic\":\"lock\",\"workspace\":\"" + LW_WS + "\"}}") {
+    Some((txt, _)) => txt
+    None => ""
+  }
+  b6b1b2_cloud_must(wire.contains("OPPO Find N5") && !wire.contains("\"signKey\"") && !wire.contains("\"own\"") &&
+    !wire.contains("\"exp\"") && !wire.contains("\"lockCorrupt\""), "the lock as LockView says it: " + wire)
+  b6b1b2_cloud_must(wire.contains("\"name\":\"Bob Lee\"") && wire.contains("\"nameText\":\"Bob Lee\"") && wire.contains("\"picture\":\"tok-bob\"") &&
+    wire.contains("\"name\":\"\"") && wire.contains("\"code\":\"" + lock_short_code(mine) + "\""), "named, pictured and its code: " + wire)
 
   let cloud = LwCloud::new(rt)
   cloud.wire(core)

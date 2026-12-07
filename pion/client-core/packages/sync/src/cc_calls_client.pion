@@ -181,7 +181,7 @@ fn ClientCore::call_client_metric(self : ClientCore, id : Int64, params : base_c
     attrs_now.push(("stillfail.since_core_ms", base_codec::json_int64(self.rt.now() - self.client_reports.started_at)))
     let name = if kind == "first_page" { "app.first_page" } else if kind == "first_page_ready" { "app.first_page_ready" } else { "ui.chat_open" }
     self.client_span(name, attrs_now)
-  } else if count("stalls") > 0.0 || count("hangs") >= 3.0 {
+  } else if count("stalls") > 0.0 || count("hangs") >= 3.0 || count("gpu_dropped") >= 3.0 || count("gpu_over_8") >= 5.0 {
     self.client_span("ui.hang_summary", with_attrs([("stillfail.duration_ms", rounded)]))
   }
   answer
@@ -372,7 +372,7 @@ fn ClientCore::evaluate_connects_topic(self : ClientCore, id : Int64, topic : pr
     let overview = self.overview_part(s.address, "connects")
     // (why its overview could not be read, where none is: told in the person's words)
     let refused = match (overview, self.station_events(s.address)) {
-      (None, Some(ev)) => match ev.overview_refused { Some((status, body)) => Some(station_http_error(self.lang, status, body).message); None => None }
+      (None, Some(ev)) => match ev.overview_refused { Some((status, body)) => Some(station_http_error(self.lang, status, body, origin=self.cloud_origin).message); None => None }
       _ => None
     }
     stations.push(present::ConnectsStation::{ station: s.address, name: s.name, online: s.online, overview, refused })

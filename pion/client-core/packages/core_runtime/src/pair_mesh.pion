@@ -73,7 +73,8 @@ fn pair_mesh_k(sess : RuntimeSession, k : (Result[mesh::Mesh, String]) -> Unit) 
 /// lock moves (`drain.pion`): a device that comes to approve is warmed then. Its id read of its base key alone first
 /// (`identity_k`), so the judgement never needs the mesh it decides on.
 fn keep_pair_mesh(sess : RuntimeSession) -> Unit {
-  if sess.stopped || sess.core.device_kind != "app" || pair_relays(sess, trying=false).length() == 0 {
+  // (the device's one endpoint for it, kept by the primary's slot: `account_slots.pion`)
+  if sess.stopped || !is_primary_slot(sess) || sess.core.device_kind != "app" || pair_relays(sess, trying=false).length() == 0 {
     return
   }
   let sm = station_mesh_of(sess)
@@ -83,19 +84,21 @@ fn keep_pair_mesh(sess : RuntimeSession) -> Unit {
     return
   }
   let gen = sess.session_gen
-  sm.identity_k(fn(ex : effect::Exit[sync::StationIdentity]) -> Unit {
-    if sess.stopped || sess.session_gen != gen {
-      return
-    }
-    match ex {
-      effect::Exit::Succeeded(id) => publish_mesh_device_id(sess, id.device_id)
-      _ => ()
-    }
-    if !sess.core.may_approve_devices() {
-      return
-    }
-    retune_station_mesh(sess)
-    sm.warm()
+  // (asked from the host's turn too, outside any task: wait on `identity_k` in a task of its own)
+  let _ = sess.core.rt.fork_quiet_named("pair-mesh identity", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sm.identity_k(fn(ex : effect::Exit[sync::StationIdentity]) -> Unit {
+      if !sess.stopped && sess.session_gen == gen {
+        match ex {
+          effect::Exit::Succeeded(id) => publish_mesh_device_id(sess, id.device_id)
+          _ => ()
+        }
+        if sess.core.may_approve_devices() {
+          retune_station_mesh(sess)
+          sm.warm()
+        }
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
   })
 }
 

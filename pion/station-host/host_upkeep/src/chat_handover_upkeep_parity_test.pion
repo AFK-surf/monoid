@@ -81,11 +81,8 @@ test "parity(chat-handover-history): MoveSizes::history_of and history_asked thr
   debug_assert(sizes.history_of(db_path, "w1", "w2", ["chat:c-hist"], fresh=true).is_none(), "other workspace must not measure chat:c-hist")
   debug_assert(history_asked(sizes, db_path, "w1", "w2", ["chat:c-hist"], "c-hist", 100.0, true, "", words, fresh=true).is_none(), "other workspace must not leak history size")
 
-  // 4. history="without" fails closed (P1-2: never silently transfers transcripts); history="with" and app press allowed.
-  match history_asked(sizes, db_path, "w1", "w1", ["chat:c-hist"], "c-hist", 100.0, true, "without", words, fresh=true) {
-    Some(msg) => debug_assert(msg.contains("without") && msg.contains("not supported"), "history=without must fail closed: " + msg)
-    None => panic("history=without must fail closed instead of silently carrying transcripts")
-  }
+  // 4. history="without" is now supported (allowed by history_asked and skips transcripts in handover_out); history="with" and app press allowed.
+  debug_assert(history_asked(sizes, db_path, "w1", "w1", ["chat:c-hist"], "c-hist", 100.0, true, "without", words, fresh=true).is_none(), "history=without allowed")
   debug_assert(history_asked(sizes, db_path, "w1", "w1", ["chat:c-hist"], "c-hist", 100.0, true, "with", words, fresh=true).is_none(), "history=with allowed")
   debug_assert(history_asked(sizes, db_path, "w1", "w1", ["chat:c-hist"], "c-hist", 100.0, false, "", words, fresh=true).is_none(), "app press (ask_history=false) allowed")
 

@@ -4,7 +4,7 @@
 // against `stillfail-station-pion`.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
@@ -56,7 +56,10 @@ test("blackbox HTTP: GET /host returns live host sample, STILLFAIL_TEST_HOST=1 f
       return { status: r.status, text, json };
     };
 
-    const liveOwner = await ask(homeOwner, "GET", "/host");
+    const [liveOwner, liveViewer] = await Promise.all([
+      ask(homeOwner, "GET", "/host"),
+      ask(homeViewer, "GET", "/host"),
+    ]);
     assert.equal(liveOwner.status, 200, liveOwner.text);
     assert.equal(typeof liveOwner.json?.hostname, "string", liveOwner.text);
     assert.ok(liveOwner.json.hostname.length > 0);
@@ -64,11 +67,13 @@ test("blackbox HTTP: GET /host returns live host sample, STILLFAIL_TEST_HOST=1 f
     assert.ok(liveOwner.json.stationRssBytes > 0, liveOwner.text);
     assert.equal(liveOwner.json.emberRssBytes, liveOwner.json.stationRssBytes, liveOwner.text);
     assert.ok(liveOwner.json?.disk && typeof liveOwner.json.disk.totalBytes === "number" && liveOwner.json.disk.totalBytes > 0, liveOwner.text);
+    assert.equal(typeof liveOwner.json?.cpuBusy, "number", `live GET /host must compute numeric cpuBusy: ${liveOwner.text}`);
+    assert.ok(liveOwner.json.cpuBusy >= 0 && liveOwner.json.cpuBusy <= 1, `cpuBusy out of [0,1]: ${liveOwner.text}`);
 
     // Viewer and joined workspace owner can also read GET /host; wrong method rejected.
-    const liveViewer = await ask(homeViewer, "GET", "/host");
     assert.equal(liveViewer.status, 200, liveViewer.text);
     assert.equal(liveViewer.json?.hostname, liveOwner.json.hostname);
+    assert.equal(typeof liveViewer.json?.cpuBusy, "number", liveViewer.text);
     const liveJoined = await ask(joinedOwner, "GET", "/host");
     assert.equal(liveJoined.status, 200, liveJoined.text);
     assert.equal((await ask(homeOwner, "POST", "/host")).status, 404);
@@ -77,8 +82,13 @@ test("blackbox HTTP: GET /host returns live host sample, STILLFAIL_TEST_HOST=1 f
     await station.stop();
   }
 
-  // Phase 2: fictional host sample when STILLFAIL_TEST_HOST=1
-  station = await launch(a.data, a.app, { ...baseEnv, STILLFAIL_TEST_HOST: "1" });
+  // Phase 2: fictional host sample when STILLFAIL_TEST_HOST=1 (must not probe machine GPUs)
+  const fakeBin = fresh("fake-gpu-bin");
+  const gpuMarker = join(fakeBin, "gpu-probed");
+  const fakeSmi = join(fakeBin, "nvidia-smi");
+  writeFileSync(fakeSmi, `#!/bin/sh\ntouch "${gpuMarker}"\necho "Private GPU, 8192, 1024, 90"\n`);
+  chmodSync(fakeSmi, 0o755);
+  station = await launch(a.data, a.app, { ...baseEnv, PATH: `${fakeBin}:${baseEnv.PATH}`, STILLFAIL_TEST_HOST: "1" });
   eps = [await bound()];
   try {
     const port = await given("mesh listening (fictional)", () => station.meshPort(), station.err);
@@ -93,6 +103,8 @@ test("blackbox HTTP: GET /host returns live host sample, STILLFAIL_TEST_HOST=1 f
     assert.equal(j.cpuModel, "Test CPU");
     assert.equal(j.disk?.path, "/test-station/data");
     assert.equal(j.cpuBusy, 0.25);
+    assert.deepEqual(j.gpus, [{ name: "Test GPU", cores: 4, busy: 0.25 }]);
+    assert.equal(existsSync(gpuMarker), false, "STILLFAIL_TEST_HOST=1 must not probe real machine GPUs");
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();

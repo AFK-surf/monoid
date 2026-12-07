@@ -162,7 +162,8 @@ enum HeadStart {
 }
 
 fn Mesh::suspect(self : Mesh, place : Place, opening : Opening, link : Link) -> Unit {
-  if self.racing.contains(place.map_key()) {
+  // (on demand with nothing on it, none waits on a new link: DEAD_PINGS lets it go into standby, `idle_on_demand`)
+  if self.racing.contains(place.map_key()) || self.idle_on_demand(place) {
     return
   }
   if link.missed != 1 {
@@ -617,29 +618,7 @@ fn Mesh::switch(self : Mesh, place : Place, opening : Opening, old : Link, next 
   taken.result = Some(Opened::Open(next))
   let _ = taken.done.succeed(next)
   self.links.set(pk, taken)
-  match self.ways_of.get(pk) {
-    Some(ws) => {
-      let kept : Array[Way] = []
-      for i in 0..<ws.all.length() {
-        if ws.all[i].link.uid != old.uid {
-          kept.push(ws.all[i])
-        }
-      }
-      ws.all = kept
-    }
-    None => ()
-  }
+  self.retire(place, old)
   self.changed()
   self.adopt(place, taken, next)
-  let _ = self.fibers.fork_named("mesh retire", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    effect::sleep_later_k(retire_ms, true, fn(ex : effect::Exit[Unit]) -> Unit {
-      match ex {
-        effect::Exit::Succeeded(_) => {
-          old.close()
-          fk(effect::Exit::Succeeded(()))
-        }
-        other => fk(other)
-      }
-    })
-  })
 }

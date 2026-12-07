@@ -217,6 +217,13 @@ fn ClientCore::wire_station_hooks(
     self.sync_viewer_marks_from_payload(station, payload, is_whole, affected, scoped_sessions, scoped_threads)
   })
   events.set_marks_dirty_hook(fn(ev_name : String, payload : base_codec::Json) -> Unit {
+    if ev_name == "chat-changed" {
+      let thread = proto_int(payload, "thread")
+      let session = proto_str(payload, "session")
+      if thread.is_some() || session.is_some() {
+        self.check_restores(station, matching_thread=thread, matching_session=session)
+      }
+    }
     let scoped_sessions : Array[String] = []
     let scoped_threads : Array[Int] = []
     if ev_name == "chat-mark" {
@@ -324,6 +331,15 @@ fn ClientCore::wire_station_hooks(
       None => ()
     }
   }
+  self.ensure_search_chat_observer()
+  let chat_gen_cell = self.station_searches.chat_table_gen
+  events.chat_gen_of = Some(fn() -> Int64 { chat_gen_cell.gen })
+  events.on_search_rows_committed = fn(st : String, rows : Array[RowTold], before_gen : Int64, after_gen : Int64) -> Unit {
+    self.search_chats_committed(st, rows, before_gen, after_gen)
+  }
+  events.on_opened_rows_committed = fn(st : String, rows : Array[RowTold], before_gen : Int64, after_gen : Int64, archived_touched : Bool) -> Unit {
+    self.opened_chats_committed(st, rows, before_gen, after_gen, archived_touched)
+  }
   events.set_on_rows_changed(fn(st : String, rows : Array[RowTold], first : Bool) -> Unit {
     self.chat_moves_rows(st, rows)
     self.local_outbox.retire_renamed_rows(st, rows)
@@ -398,23 +414,46 @@ fn ClientCore::wire_station_hooks(
       self.refresh_deferred_chats_changed(sc)
     })
   })
-  events.set_on_overview_written(fn(st : String, origin_changed : Bool, batch_updates : Array[base_codec::Json]) -> Unit {
+  events.set_on_overview_written(fn(st : String, changed : Array[String], batch_updates : Array[base_codec::Json]) -> Unit {
     let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+    let delta = self.station_overview_delta(st)
+    self.invalidate_overview_cache(st)
     self.forget_drawn_stations(ws)
-    self.choose_overview_came(st)
+    self.choose_overview_came(st, changed=Some(changed), delta=delta)
     self.forms_station_changed(st)
-    if origin_changed {
+    if changed.contains("origin") {
       self.station_origin_noted(st)
     }
     if batch_updates.length() > 0 {
       self.software_batch_updates(st, batch_updates)
     }
-    self.arm_station_updates_stale_wake()
+    if changed.contains("software") || overview_changes_model(changed, delta=delta) {
+      self.arm_station_updates_stale_wake()
+    }
+    if overview_changes_chats(changed) { self.refresh_chats_after_overview(ws) }
     let include = fn(t : protocol::Topic) -> Bool {
-      if t.name == "overview" || t.name == "stationPart" || t.name == "station" {
+      if t.name == "overview" || t.name == "station" {
         let tst = topic_text(t, "station")
         (if tst.length() > 0 { tst } else { self.station }) == st
-      } else if t.name == "profiles" || t.name == "profilesOverview" || t.name == "stationUpdates" || t.name == "usage" || t.name == "fleet" {
+      } else if t.name == "stationPart" {
+        let tst = topic_text(t, "station")
+        (if tst.length() > 0 { tst } else { self.station }) == st && overview_changes_station_part(changed, topic_text(t, "part"), delta=delta)
+      } else if (t.name == "chatRow" || t.name == "chatWatch") && changed.contains("part") {
+        let address = topic_text(t, "station")
+        let source = self.membership.canonicalize(if address.length() > 0 { address } else { self.station }, fallback_ws=self.workspace)
+        if source == st { return true }
+        match store::resolve_chat_now(self.db, source, topic_text(t, "session")) {
+          sql::SqlResult::Ok(Some(to)) => to.station == st
+          _ => false
+        }
+      } else if t.name == "profiles" || t.name == "profile" || t.name == "profilesOverview" || t.name == "usage" {
+        // (an account's page is of the workspace's accounts whole, `views.ts` `#profileOf`)
+        let sc = topic_text(t, "scope")
+        let eff = if sc.length() > 0 { sc } else { self.workspace }
+        (ws.length() == 0 || eff == ws) && (changed.contains("profiles") || overview_changes_profiled(changed, delta=delta))
+      } else if t.name == "stationUpdates" || t.name == "fleet" || t.name == "settings" {
+        // (the workspace's settings count the stations whose overviews say their automatic decisions and archiving,
+        // `views.ts` `settings`)
         let sc = topic_text(t, "scope")
         let eff = if sc.length() > 0 { sc } else { self.workspace }
         ws.length() == 0 || eff == ws
@@ -441,6 +480,7 @@ fn ClientCore::refresh_chat_rows_and_fleet_for_station(
   all_dirty : Bool,
   changed : Array[(String, String)],
 ) -> Unit {
+  self.chat_rows_moved.set(st, self.chat_rows_moved.get(st).unwrap_or(0L) + 1L)
   let deltas = self.refresh_chat_row_topics_for(all_dirty, changed)
   for i in 0..<deltas.length() {
     let (t, ev) = deltas[i]
@@ -1285,17 +1325,7 @@ fn ClientCore::sync_viewer_marks_from_payload(
       }
       if next_selves.length() > 0 && !str_arrays_equal_cc(self.viewer_marks.selves, next_selves) {
         let prev = self.viewer_marks
-        self.viewer_marks = views::ViewerMarks::{
-          me: prev.me,
-          selves: next_selves,
-          reads: prev.reads,
-          pins: prev.pins,
-          kept: prev.kept,
-          hidden: prev.hidden,
-          muted: prev.muted,
-          dismissed: prev.dismissed,
-          quoted_threads: prev.quoted_threads,
-        }
+        self.viewer_marks = views::ViewerMarks::{ ..prev, selves: next_selves }
         self.events.set_viewer_selves(next_selves)
         let eks = self.extra_events.keys()
         for i in 0..<eks.length() {

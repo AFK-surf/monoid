@@ -246,6 +246,13 @@ fn handle_finish_display_open(
   now_ms : Int64,
   reply : Channel[Result[String, String]],
 ) -> Unit {
+  let waiters = match phone_displays.opening_waiters.get(gid) {
+    Some(ws) => {
+      let _ = phone_displays.opening_waiters.remove(gid)
+      ws
+    }
+    None => [reply]
+  }
   let fresh_rec = match validate_display_open_still_current(store, doors, gid, workspace, expected_port, expected_pid, now_ms) {
     Ok(r) => r
     Err(why) => {
@@ -253,7 +260,7 @@ fn handle_finish_display_open(
         Ok(p) => cleanup_opened_payload_async(w, s, actor_token, p)
         Err(_) => ()
       }
-      let _ = reply.send(Err(why))
+      for ch in waiters { let _ = ch.send(Err(why)) }
       return
     }
   }
@@ -264,7 +271,8 @@ fn handle_finish_display_open(
     }
     Err(why) => PhoneDisplayOutcome::Failed(why)
   }
-  let _ = reply.send(Ok(enrich_granted_phone_json(store, fresh_rec, serial, adb_state, expected_port, display_outcome=Some(outcome))))
+  let body = enrich_granted_phone_json(store, fresh_rec, serial, adb_state, expected_port, display_outcome=Some(outcome))
+  for ch in waiters { let _ = ch.send(Ok(body)) }
 }
 
 fn handle_ask_phone_grant_for_mcp(
@@ -412,6 +420,14 @@ fn handle_ask_phone_grant_for_mcp(
                     return
                   }
                   None => {
+                    // Coalesce concurrent display opens for the same grant so only one scrcpy is launched.
+                    match phone_displays.opening_waiters.get(g.id) {
+                      Some(waiters) => {
+                        waiters.push(reply)
+                        return
+                      }
+                      None => phone_displays.opening_waiters.set(g.id, [reply])
+                    }
                     // Run adb/scrcpy display setup OFF the serial DevicesActor thread so
                     // `AdmitGrantDoorConn` on the grant door is processed concurrently (zero deadlock).
                     let adb_bin_off = find_adb_bin(w).unwrap_or("")
@@ -475,7 +491,10 @@ fn handle_ask_phone_grant_for_mcp(
   // P1-1: Reuse existing pending request for `(session, resolved_owner)` instead of duplicating.
   match store.find_pending_phone_request(session, resolved_owner) {
     Ok(Some(existing_pending)) => {
-      let _ = reply.send(Ok(phone_request_shown_json(store, existing_pending)))
+      match store.can_reuse_pending_phone_request(existing_pending, false) {
+        Ok(_) => { let _ = reply.send(Ok(phone_request_shown_json(store, existing_pending))) }
+        Err(e) => { let _ = reply.send(Err(e)) }
+      }
       return
     }
     Err(e) => {

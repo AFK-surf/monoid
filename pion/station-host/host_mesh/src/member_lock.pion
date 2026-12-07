@@ -84,7 +84,7 @@ fn Plane::lock_route(self : Plane, viewer : Viewer, method : String, query : Str
       form::Json::Str("heads"),
     ]
     fields.push(("serves", form::Json::Arr(serves)))
-    fields.push(("builds", self.members.builds.of_lock_devices(store, ws, secs.to_double())))
+    fields.push(("builds", self.members.builds.of_lock_devices(store, ws, secs.to_double(), now_ms=clock_monotonic_us() / 1000L)))
     return lock_said(200, fields)
   }
   if method != "POST" { return lock_said(405, [("error", form::Json::Str("GET or POST"))]) }
@@ -208,7 +208,7 @@ fn Plane::workspaces_route(self : Plane, door : Door, sid : Int64, viewer : View
   if method == "GET" && api == "/workspaces" { return Some((200, base_codec::json_stringify(base_codec::json_obj(self.workspaces_view(viewer, secs))))) }
   if method != "POST" || api != "/workspaces/join" { return Some(json_error(404, "not found")) }
   if !viewer.manages() { return Some(json_error(403, "only the owners and admins of this station's workspaces add it to another workspace")) }
-  let said = match base_codec::json_parse(if body == "" { "{}" } else { body }) { Ok(v) => v; Err(_) => return Some(json_error(400, "invalid JSON")) }
+  let said = match base_codec::json_parse(if body == "" { "{}" } else { body }) { Ok(v) => v; Err(_) => return Some((400, "{\"error\":\"invalid JSON\",\"errorCode\":{\"key\":\"station.refused.badRequest\",\"args\":{\"status\":400}}}")) }
   let token = match base_codec::json_get(said, "token") { Some(Str(t)) if t != "" => t; _ => return Some(json_error(400, "token is required")) }
   let lock = match base_codec::json_get(said, "lock") {
     None | Some(Null) => None

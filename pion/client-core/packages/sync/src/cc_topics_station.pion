@@ -44,7 +44,7 @@ fn ClientCore::station_legacy_lock_wait(self : ClientCore, st : String, cause : 
 
 /// `views.ts` `stations(scope)`: the workspace's stations as its view lists them (`None`: its view not here, or not
 /// one this account may read now).
-fn ClientCore::station_infos(self : ClientCore, ws : String) -> Option[Array[present::StationInfo]] {
+fn ClientCore::station_infos(self : ClientCore, ws : String, is_online : Option[(String) -> Bool] = None) -> Option[Array[present::StationInfo]] {
   let view = match store::get_workspace(self.db, ws) {
     sql::SqlResult::Ok(Some(row)) =>
     match base_codec::json_parse(row.json) {
@@ -64,6 +64,10 @@ fn ClientCore::station_infos(self : ClientCore, ws : String) -> Option[Array[pre
     }
     let address = ws + "/" + id
     let (state, last, cause) = self.station_link_of(address)
+    let online = match is_online {
+      Some(f) => f(address)
+      None => !present::link_down(state, last, cause)
+    }
     let emoji = present::cj_text(s, "emoji")
     let own = present::cj_text(s, "icon")
     // (none given it: its system's, where that is known, `station-os.ts`)
@@ -82,8 +86,9 @@ fn ClientCore::station_infos(self : ClientCore, ws : String) -> Option[Array[pre
       emoji,
       icon: match own { Some(i) => Some(i); None => os },
       os_icon: os.is_some(),
-      online: !present::link_down(state, last, cause),
-      last_seen: self.station_last_seen_with_cloud(address, present::cj_get(s, "last_seen")),
+      online,
+      // (`#stationsOf`'s `lastSeen`: the cloud's where it is up, else the later of the cloud's and this device's last contact)
+      last_seen: if online { present::pt_u64(present::cj_get(s, "last_seen")) } else { self.station_last_seen_with_cloud(address, present::cj_get(s, "last_seen")) },
       version: match present::cj_get(s, "version") { Some(v) => v; None => base_codec::Json::Null },
       joined: present::cj_true(s, "joined"),
     })
@@ -215,7 +220,13 @@ fn ClientCore::evaluate_station_topic(self : ClientCore, id : Int64, topic : pro
         way,
         silent: fn(unreadable : Bool) -> Bool { self.host_silent(address, online, host_none, unreadable, now) },
       }
-      Some(protocol::CoreEvent::Value(id, present::station_page_view(input, self.station_clock()), None))
+      // (its overview's words of the moment it was first decorated in this minute, while it is the same: `views.ts`
+      // `#stationShownOf`'s `full`, through `present.ts` `made`)
+      let overview_clock = match input.overview {
+        Some(o) => Some(self.made_clock("overview", address, base_codec::json_stringify(o)))
+        None => None
+      }
+      Some(protocol::CoreEvent::Value(id, present::station_page_view(input, self.station_clock(), overview_clock~), None))
     }
   }
 }
@@ -223,6 +234,10 @@ fn ClientCore::evaluate_station_topic(self : ClientCore, id : Int64, topic : pro
 /// The `overview` topic: a station's overview decorated as the clients show it (`present::overview_shown`).
 fn ClientCore::evaluate_overview_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let st = topic_text(topic, "station")
+  match retired_station_error(self.lang, st) {
+    Some(e) => return Some(protocol::CoreEvent::Err(id, e))
+    None => ()
+  }
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || st.length() == 0 || !self.can_read_station(st) {
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }
@@ -230,7 +245,10 @@ fn ClientCore::evaluate_overview_topic(self : ClientCore, id : Int64, topic : pr
     return Some(protocol::CoreEvent::Waiting(id))
   }
   match self.station_overview_read(st) {
-    Some(ov) => Some(protocol::CoreEvent::Value(id, present::overview_shown(ov, self.station_clock(), st), None))
+    Some(ov) => {
+      self.overview_cache.overviews_decorated += 1
+      Some(protocol::CoreEvent::Value(id, present::overview_shown(ov, self.station_clock(), st), None))
+    }
     None => Some(protocol::CoreEvent::Waiting(id))
   }
 }
@@ -240,9 +258,53 @@ fn ClientCore::evaluate_station_part_topic(self : ClientCore, id : Int64, topic 
   match self.station_gate(id, topic) {
     StationGate::Said(ev) => Some(ev)
     StationGate::Listed(_, s) => {
-      let part = topic_text(topic, "part")
-      let overview = if part == "archiving" || part == "automaticDecisions" { self.overview_part(s.address, "settings") } else { self.station_overview_read(s.address) }
-      Some(protocol::CoreEvent::Value(id, present::station_part(overview, s.address, part, self.station_clock()), None))
+      self.overview_cache.station_part_runs += 1
+      self.with_overview_read_scope(fn() -> Option[protocol::CoreEvent] {
+        let part = topic_text(topic, "part")
+        let is_settings = part == "archiving" || part == "automaticDecisions"
+        let is_profiled = part == "profiles" || part == "machineLogins"
+        if is_profiled {
+          match self.overview_readable(s.address) {
+            Some(true) => {
+              // (of the moment its profiled slice was first decorated in this minute while it is the same: `views.ts`
+              // `#stationShownOf`'s `profile` through `present.ts` `made`)
+              let (shown, c) = match self.overview_profiled(s.address) {
+                Some(p) => {
+                  let c = self.made_clock("overview.profiled", s.address, base_codec::json_stringify(p))
+                  (self.profiled_overview_shown(s.address, p, c), c)
+                }
+                None => (base_codec::Json::Null, self.station_clock())
+              }
+              return Some(protocol::CoreEvent::Value(id, present::station_part_from_shown(shown, part, c), None))
+            }
+            Some(false) => return Some(protocol::CoreEvent::Value(id, base_codec::Json::Null, None))
+            None => ()
+          }
+        }
+        let fit = if is_settings { self.overview_readable(s.address) } else { None }
+        let overview = match fit {
+          Some(true) => self.overview_part(s.address, "settings")
+          Some(false) => None
+          None => self.station_overview_read(s.address)
+        }
+        if fit.is_none() && overview.is_some() {
+          self.overview_cache.overviews_decorated += 1
+        }
+        // (decorated as its page's overview is, of the part `#stationShownOf` makes it of: its settings, its profiled
+        // slice or the whole, each of the moment it was first decorated in this minute while it is the same)
+        let (kind, fields) = if is_settings {
+          ("overview.settings", OVERVIEW_SETTINGS)
+        } else if is_profiled {
+          ("overview.profiled", OVERVIEW_PROFILED)
+        } else {
+          ("overview", [])
+        }
+        let c = match overview {
+          Some(o) => self.made_clock(kind, s.address, overview_made_of(o, fields))
+          None => self.station_clock()
+        }
+        Some(protocol::CoreEvent::Value(id, present::station_part(overview, s.address, part, c, settings_only=fit == Some(true)), None))
+      })
     }
   }
 }

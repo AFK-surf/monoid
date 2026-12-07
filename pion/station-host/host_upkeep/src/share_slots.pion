@@ -16,6 +16,7 @@ struct PendingSlotClaim {
   profile_id : String
   session : String
   deadline : Int64
+  started_seq : Int64
   mut replied : Bool
   reply : Channel[Result[String, String]]
 }
@@ -46,6 +47,8 @@ pub struct SlotBook {
   unsupported_hosts : Map[String, Bool]
   pending_claims : Map[Int64, PendingSlotClaim]
   mut next_renew_at : Int64
+  mut host_reach_seq : Int64
+  host_last_reached : Map[String, Int64]
 }
 
 fn SlotBook::new() -> SlotBook {
@@ -61,6 +64,8 @@ fn SlotBook::new() -> SlotBook {
     unsupported_hosts: Map::new(),
     pending_claims: Map::new(),
     next_renew_at: -1L,
+    host_reach_seq: 0L,
+    host_last_reached: Map::new(),
   }
 }
 
@@ -561,7 +566,7 @@ fn Sharing::claim_borrowed_slot(self : Sharing, now : Int64, profile_id : String
     }
     _ => { let _ = reply.send(Ok("{\"ok\":true,\"fallback\":true}")); self.wake_sessions(); return }
   }
-  if self.slots.unsupported_hosts.contains(host) {
+  if self.slots.unsupported_hosts.contains(host) || self.is_host_unreachable_now(host) {
     let _ = reply.send(Ok("{\"ok\":true,\"fallback\":true}"))
     self.wake_sessions()
     return
@@ -580,6 +585,7 @@ fn Sharing::claim_borrowed_slot(self : Sharing, now : Int64, profile_id : String
     profile_id: profile_id,
     session: session,
     deadline: now + SLOT_CLAIM_WAIT_MS,
+    started_seq: self.slots.host_reach_seq,
     replied: false,
     reply: reply,
   })
@@ -643,9 +649,13 @@ fn Sharing::slot_claim_answered_ok(self : Sharing, now : Int64, tok : Int64, got
   }
 }
 
-fn Sharing::slot_claim_answered(self : Sharing, w : World, tok : Int64, result : Result[host_mesh::PeerAnswer, String], unreached : Bool) -> Unit {
+fn Sharing::slot_claim_answered(self : Sharing, w : Option[World], tok : Int64, result : Result[host_mesh::PeerAnswer, String], unreached : Bool) -> Unit {
+  match self.slots.pending_claims.get(tok) {
+    Some(x) => self.note_host_reachability_seq(x.host, unreached && result.is_err(), x.started_seq)
+    None => ()
+  }
   match result {
-    Ok(a) => { self.slot_claim_answered_ok(clock_now_ms(w), tok, a.json()); return }
+    Ok(a) => { self.slot_claim_answered_ok(sh_now(w), tok, a.json()); return }
     Err(_) => ()
   }
   let p = match self.slots.pending_claims.get(tok) {
@@ -673,7 +683,7 @@ fn Sharing::slot_claim_answered(self : Sharing, w : World, tok : Int64, result :
     Err(_) => {
       if !late {
         self.slots.borrowed_held.set(p.session, HeldSlot::{ host: p.host, share_id: p.share_id, profile_id: p.profile_id })
-        if self.slots.next_renew_at < 0L { self.slots.next_renew_at = clock_now_ms(w) + SLOT_RENEW_MS }
+        if self.slots.next_renew_at < 0L { self.slots.next_renew_at = sh_now(w) + SLOT_RENEW_MS }
         let _ = p.reply.send(Ok("{\"ok\":true,\"fallback\":true}"))
         self.wake_sessions()
       }

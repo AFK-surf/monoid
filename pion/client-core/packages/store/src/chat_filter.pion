@@ -80,6 +80,24 @@ pub fn sql_chat_window_tag() -> String {
   "      ORDER BY t.pinned_at DESC, t.last_active DESC, instr(?2, char(1) || t.station || char(1)), t.ord, t.id LIMIT ?10"
 }
 
+/// `windowWatched`.
+pub fn sql_chat_window_watched() -> String {
+  window_cols + "INDEXED BY chat_watched\n" +
+  "      WHERE c.archived = 0 AND c.watched = 1 AND coalesce(c.led, 0) = 0 AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) AND (?4 = 0 OR c.watched = 1)\n" +
+  "        AND instr(?1, char(1) || c.station || char(1)) > 0\n" +
+  project_terms_c +
+  "      ORDER BY c.pinned_at DESC, c.last_active DESC, instr(?1, char(1) || c.station || char(1)), c.ord, c.id LIMIT ?9"
+}
+
+/// `windowHidden`.
+pub fn sql_chat_window_hidden() -> String {
+  window_cols + "INDEXED BY chat_hidden\n" +
+  "      WHERE c.archived = 0 AND c.hidden = 1 AND coalesce(c.led, 0) = 0 AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) AND (?4 = 0 OR c.watched = 1)\n" +
+  "        AND instr(?1, char(1) || c.station || char(1)) > 0\n" +
+  project_terms_c +
+  "      ORDER BY c.pinned_at DESC, c.last_active DESC, instr(?1, char(1) || c.station || char(1)), c.ord, c.id LIMIT ?9"
+}
+
 /// `windowUnread`.
 pub fn sql_chat_window_unread_project() -> String {
   window_cols + "INDEXED BY chat_unread\n" +
@@ -139,6 +157,22 @@ pub fn sql_chat_counts_tag(stations : String = "IN (SELECT value FROM json_each(
   counts_tag_head +
   "      WHERE t.station " + stations + " AND t.archived = 0 AND t.tag = ?2 AND (?3 = 0 OR t.mine = 1) AND (?4 = 2 OR t.hidden = ?4) AND t.led = 0 AND (?5 = 0 OR t.watched = 1)\n" +
   project_terms_t
+}
+
+/// `countsWatched`.
+pub fn sql_chat_counts_watched(stations : String = "IN (SELECT value FROM json_each(?1))") -> String {
+  "SELECT count(*),sum(c.state IS 'run')\n      FROM chat AS c INDEXED BY chat_watched\n" +
+  "      WHERE c.archived = 0 AND c.watched = 1 AND c.station " + stations + "\n" +
+  "        AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) AND coalesce(c.led, 0) = 0 AND (?4 = 0 OR c.watched = 1)\n" +
+  project_terms_c
+}
+
+/// `countsHidden`.
+pub fn sql_chat_counts_hidden(stations : String = "IN (SELECT value FROM json_each(?1))") -> String {
+  "SELECT count(*),sum(c.state IS 'run')\n      FROM chat AS c INDEXED BY chat_hidden\n" +
+  "      WHERE c.archived = 0 AND c.hidden = 1 AND c.station " + stations + "\n" +
+  "        AND (?2 = 0 OR c.mine = 1) AND (?3 = 2 OR coalesce(c.hidden, 0) = ?3) AND coalesce(c.led, 0) = 0 AND (?4 = 0 OR c.watched = 1)\n" +
+  project_terms_c
 }
 
 /// `countsUnread`.
@@ -263,6 +297,10 @@ pub fn query_chat_window_filtered(db : sql::Sql, q : ChatWindowQuery, f : ChatLi
     }
     None => if f.unread {
       read_window(db, sql_chat_window_unread_project(), [st, mine, hidden, watching, pm, proj, kt, ks, limit], found)
+    } else if q.watching {
+      read_window(db, sql_chat_window_watched(), [st, mine, hidden, watching, pm, proj, kt, ks, limit], found)
+    } else if q.hidden == 1 {
+      read_window(db, sql_chat_window_hidden(), [st, mine, hidden, watching, pm, proj, kt, ks, limit], found)
     } else if f.project_mode == 1 {
       match read_window(db, sql_chat_window_unclassified(), [st, mine, hidden, watching, kt, ks, limit], found) {
         sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
@@ -354,11 +392,13 @@ fn count_params(q : ChatWindowQuery, f : ChatListFilter, with_project : Bool) ->
 /// The count of the rows `f` filters across the list's stations, without those read separately (`#window`'s
 /// `counts`: `countsTagUnread`, `countsUnread`, `countsTag`, `countsProject` or `counts`).
 pub fn read_chat_counts(db : sql::Sql, q : ChatWindowQuery, f : ChatListFilter, counts : Map[String, (Int, Int)]) -> sql::SqlResult[Unit] {
-  let with_project = f.tag.is_some() || f.unread || f.project_mode != 0
+  let use_watched = f.tag.is_none() && !f.unread && q.watching
+  let use_hidden = f.tag.is_none() && !f.unread && !q.watching && q.hidden == 1
+  let with_project = f.tag.is_some() || f.unread || f.project_mode != 0 || use_watched || use_hidden
   let statement = fn(stations : String) -> String {
     match f.tag {
       Some(_) => if f.unread { sql_chat_counts_tag_unread(stations) } else { sql_chat_counts_tag(stations) }
-      None => if f.unread { sql_chat_counts_unread(stations) } else if with_project { sql_chat_counts_project(stations) } else { sql_chat_counts(stations) }
+      None => if f.unread { sql_chat_counts_unread(stations) } else if use_watched { sql_chat_counts_watched(stations) } else if use_hidden { sql_chat_counts_hidden(stations) } else if with_project { sql_chat_counts_project(stations) } else { sql_chat_counts(stations) }
     }
   }
   // Read each cold station through its own index, in one request to the SQLite host.

@@ -36,6 +36,11 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
     }
     _ => ()
   }
+  let previous_archive_hint = if base_codec::json_get(params, "archiveHint").is_some() {
+    Some(store::device_archive_hint(self.db))
+  } else {
+    None
+  }
   match store::set_device_prefs(self.db, base_codec::json_obj(patch_pairs), fill_flag, self.rt.now()) {
     Err(msg) => {
       let err_code = if msg.starts_with("sql_error:") { "sql_error" } else { "invalid_params" }
@@ -71,6 +76,15 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
       }
       self.device_touch("prefs")
       self.push_topic_changes("prefs")
+      match previous_archive_hint {
+        Some(previous) if previous != store::archive_hint_of(next_prefs) => {
+          for name in ["chats", "chatRow"] {
+            self.device_touch(name)
+            self.push_topic_changes(name)
+          }
+        }
+        _ => ()
+      }
       if base_codec::json_get(params, "badgeKinds").is_some() || base_codec::json_get(params, "badge").is_some() ||
       base_codec::json_get(params, "failsGone").is_some() {
         self.push_topic_changes("workspaceMarks")
@@ -232,6 +246,7 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
       _ => self.device_os
     }
   }
+  self.adb_sync()
   self.device_build = build
   self.build_said.build = build
   self.moved_by_self_soon("")
@@ -262,7 +277,12 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
     }
   }
   self.set_row_language(eff_lang)
-  let brand = if client_name.length() > 0 { client_name } else { "still.fail" }
+  let product = i18n::product_of(self.cloud_origin)
+  let brand = match client_name {
+    "" => brand_name(product, cloud_channel_is_beta(), true)
+    "still.fail mbui" => product.name
+    _ => client_name
+  }
   let more_str = fn(s : String) -> String { if s.length() == 0 { "" } else { " · " + s } }
   // which machine it is where it says (the person's several Macs, their phone as they named it), else what kind
   let dev_name = if app == "android" {
@@ -457,8 +477,16 @@ fn ClientCore::call_notify_set(self : ClientCore, req : protocol::CoreRequest, i
     ("muted", base_codec::json_arr(muted_j)),
   ])
   let _ = store::put_account_doc(self.db, "notify", base_codec::json_stringify(persist_j))
+  match self.save_device_notify {
+    Some(save) => {
+      self.device_notify = Some(persist_j)
+      save(persist_j)
+    }
+    None => ()
+  }
   // (`attend.ts` `set`: turned off, nothing shown; else nothing shown of a workspace not heard of now)
   self.notify_set_shown()
+  self.push_topic_changes("chatWatch")
   // (turned off: the push registration the host keeps let go before it is answered; what it shows changed: given
   // again, not waited on, `attention.ts` `set`)
   let off = match base_codec::json_get(params, "on") {

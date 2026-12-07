@@ -71,12 +71,15 @@ fn ad_setup(
   name : String,
   w2_mode : String = "",
   root_alice : Bool = false,
+  other_owner : Bool = false,
   mine_role : String = "owner",
   own_mode : String = "on",
   origins : Array[String] = ["https://stillfail.test"],
   rp_id : String = "stillfail.test",
   keep_carried_s2 : Bool = false,
   carried_s2_app : Bool = false,
+  carried_s2_role : String = "member",
+  carried_s2_extra : Array[(String, Bytes)] = [],
   view_members_json : String = "",
 ) -> AdWorld {
   let rt = effect::Runtime::new()
@@ -135,6 +138,14 @@ fn ad_setup(
       bodies1.push(bm_me)
     }
   }
+  if other_owner {
+    let also_owner = ad_say(root_log, root_seed, root_sub, LW_WS, "member", [
+      ("sub", lw_s(alice.sub)), ("email", lw_s("owner@example.com")), ("lock", lw_s(alice.genesis)), ("role", lw_s("owner")),
+    ], prev1, sn)
+    bodies1.push(also_owner)
+    prev1 = Some(mv_body_hash(also_owner))
+    sn += 1
+  }
   let bm_bob = ad_say(root_log, root_seed, root_sub, LW_WS, "member", [("sub", lw_s("r2")), ("email", lw_s("bob@example.com")), ("lock", lw_s(bob.genesis)), ("role", lw_s("admin"))], prev1, sn)
   sn += 1
   prev1 = Some(mv_body_hash(bm_bob))
@@ -147,13 +158,17 @@ fn ad_setup(
 
   let g1_members : Array[form::Json] = [
     form::Json::Obj([("sub", lw_s("u-alice")), ("email", lw_s("alice@example.com")), ("role", lw_s("owner"))]),
-    form::Json::Obj([("sub", lw_s("s2")), ("email", lw_s("b@example.com")), ("role", lw_s("member"))]),
+    form::Json::Obj([("sub", lw_s("s2")), ("email", lw_s("b@example.com")), ("role", lw_s(carried_s2_role))]),
   ]
   let g1_devs : Array[form::Json] = [
     form::Json::Obj([("id", lw_s(me_id)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("s1's app")), ("sign_key", lw_s(ed25519_key_id(me_sign)))]),
   ]
   if carried_s2_app {
     g1_devs.push(form::Json::Obj([("id", lw_s(lw_pub_hex(lw_seed(722)))), ("sub", lw_s("s2")), ("kind", lw_s("app")), ("label", lw_s("s2 old app")), ("sign_key", lw_s(ed25519_key_id(lw_seed(723))))]))
+  }
+  for extra in carried_s2_extra {
+    let (id, signer) = extra
+    g1_devs.push(b6b2b_ws_device(id, "s2", signer, "s2's app", None))
   }
   let g1 = lw_entry(me_sign, LW_WS, 0, None, 1000.0, "genesis", form::Json::Obj([
     ("owner", lw_s("u-alice")), ("origins", form::Json::Arr(orig_j)), ("rp_id", lw_s(rp_id)), ("cloud_keys", pt_cloud_keys(pk)),
@@ -164,7 +179,7 @@ fn ad_setup(
   let chain1 = [g1, mv1]
   st1.take_lock(chain1)
   if mine_role != "none" {
-    if root_alice { st1.bring_log(alice.log) }
+    if root_alice || other_owner { st1.bring_log(alice.log) }
     st1.bring_log(bob.log)
     st1.bring_log(xena.log)
     for b in bodies1 { st1.bodies.set(mv_body_hash(b), b) }

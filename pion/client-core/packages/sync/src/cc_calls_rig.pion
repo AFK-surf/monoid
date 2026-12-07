@@ -231,7 +231,7 @@ fn ClientCore::rig_sign_k(
       }
     })
   }
-  self.personal_refresh_k(pf, station, fn(one : Result[Option[LockRead], protocol::CoreError]) -> Unit {
+  self.personal_refresh_with_pin_k(pf, station, fn(one : Result[Option[LockRead], protocol::CoreError]) -> Unit {
     match self.personal_fence_broken(pf) {
       Some(e) => {
         k(Err(e))
@@ -243,7 +243,7 @@ fn ClientCore::rig_sign_k(
     match (one, station) {
       (Ok(_), Some(_)) =>
       if self.personal_standing() != "member" {
-        self.personal_refresh_k(pf, None, fn(_r : Result[Option[LockRead], protocol::CoreError]) -> Unit {
+        self.personal_refresh_with_pin_k(pf, None, fn(_r : Result[Option[LockRead], protocol::CoreError]) -> Unit {
           match self.personal_fence_broken(pf) {
             Some(e) => k(Err(e))
             None => signed()
@@ -393,7 +393,7 @@ fn ClientCore::rig_call_k(
 fn ClientCore::rig_answer_of(self : ClientCore, reply : HttpReply) -> Result[base_codec::Json, (protocol::CoreError, Int)] {
   let status = reply.status
   if status < 200 || status >= 300 {
-    return Err((station_http_error(self.lang, status, reply.body), status))
+    return Err((station_http_error(self.lang, status, reply.body, origin=self.cloud_origin), status))
   }
   let bad = protocol::CoreError::{ code: "bad_response", message: i18n::tr(self.lang, "station.core.invalidReply") }
   if reply.body.length() == 0 {

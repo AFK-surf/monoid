@@ -405,6 +405,7 @@ pub struct MembershipAuthority {
   pending_auth_confirm : Map[String, PendingAuthConfirm]
   mut next_seq : Int64
   mut cloud_me_loaded : Bool
+  mut cloud_beta : Option[(String, Bool)]
   mut cloud_commit_seq : Int64
   ws_commit_seq : Map[String, Int64]
   workspace_event_base : Map[String, (String, Int)]
@@ -440,6 +441,7 @@ pub fn MembershipAuthority::new(account_sub : String = "") -> MembershipAuthorit
     pending_auth_confirm: Map::new(),
     next_seq: 1L,
     cloud_me_loaded: false,
+    cloud_beta: None,
     cloud_commit_seq: 0L,
     ws_commit_seq: Map::new(),
     workspace_event_base: Map::new(),
@@ -492,6 +494,7 @@ pub fn MembershipAuthority::reset_for_db_switch(self : MembershipAuthority) -> U
   self.ws_roles.clear()
   self.pending_auth_confirm.clear()
   self.cloud_me_loaded = false
+  self.cloud_beta = None
   self.cloud_commit_seq = 0L
   self.ws_commit_seq.clear()
   self.workspace_event_base.clear()

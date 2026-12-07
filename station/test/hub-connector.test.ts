@@ -18,7 +18,7 @@ import { HubClient, type HubSocketEvents } from "../src/mesh/hub-client.ts";
 import type { Inbox } from "../src/mesh/bus.ts";
 import { given } from "./hub-fakes.ts";
 import { attachHubInbound } from "../src/mesh/hub-transport.ts";
-import { HUB_CONNECTORS, type FromHub, type ToHub, decodeToHub } from "../src/mesh/hub-protocol.ts";
+import { HUB_CONNECTORS, HUB_PEER, type FromHub, type ToHub, decodeToHub } from "../src/mesh/hub-protocol.ts";
 
 const workspace = "ws-fictional";
 const connectId = "support";
@@ -438,4 +438,201 @@ test("legacy moved, disabled, and messy Station connects normalize cleanly for H
   const ft = new FeishuThreads(join(data, "feishu-threads.json"));
   await ft.importSnapshot("f1", { chats: { oc_1: "om_1" }, topics: {}, seen: { oc_1: 1796490000123.75 } });
   assert.deepEqual(ft.snapshot("f1"), { chats: { oc_1: "om_1" }, topics: {}, seen: { oc_1: 1796490000123 } });
+});
+
+test("hubMigration broadcasts connect.moved Hub alias to peer stations and reverts on abort/import", async (t) => {
+  const f = fixture([STREAMS_V1, HUB_CONNECTORS]);
+  t.after(() => f.client.stop());
+  await f.opened;
+  const srcData = await mkdtemp(join(tmpdir(), "hub-move-src-"));
+  const peerData = await mkdtemp(join(tmpdir(), "hub-move-peer-"));
+  t.after(() => Promise.all([rm(srcData, { recursive: true, force: true }), rm(peerData, { recursive: true, force: true })]));
+
+  const localId = "gemini-monoid@origin-1";
+  const expectedHubId = hubConnectIdFor(localId);
+  const peerId = "peer-gt1";
+  const slack = { appToken: "xapp-1", botToken: "xoxb-1", botName: "Gemini", team: { id: "T1", name: "Acme" } };
+  const raw: { connects: Record<string, any>[] } = {
+    connects: [{ id: localId, enabled: true, mode: "multi-session", slack, bind: { runtime: "claude" } }],
+  };
+
+  let peerMovedHandler: ((peer: string, req: any, ws?: string) => Promise<any>) | undefined;
+  const peerReceived: { connect: string; event: any }[] = [];
+  const peerWc = new WorkspaceConnects({
+    data: peerData,
+    hub: () => ({
+      quietIn: () => false,
+      movedTo: () => null,
+      receive: async (connect: string, event: any) => { peerReceived.push({ connect, event }); },
+      config: () => hubConfig({ connects: [] }, peerData),
+    }) as any,
+    store: { connectLocalThreads: () => [], connectThreads: () => [] } as any,
+    config: { raw: () => ({ connects: [] }), updateSoon: async () => {} },
+    bus: {
+      ask: async () => ({}),
+      on: (method: string, handler: any) => { if (method === "connect.moved") peerMovedHandler = handler; },
+    },
+    here: () => peerId, home: () => workspace, names: () => null,
+    stations: (ws: string) => (ws === workspace ? [{ id: here }, { id: peerId }] : []),
+    connectorHub: () => f.client,
+    reconcileConnect: async () => {},
+  });
+  t.after(() => peerWc.remote.written());
+  peerWc.remote.learn(localId, here, { ...described, workspace, team: "T1", botUserId: "U_BOT" });
+  await peerWc.remote.written();
+
+  const sentMoves: { station: string; request: any }[] = [];
+  const srcWc = new WorkspaceConnects({
+    data: srcData,
+    hub: () => ({ chatOf: () => undefined, config: () => hubConfig(raw, srcData) }) as any,
+    store: {
+      connectLocalThreads: () => [],
+      connectThreads: () => [{ channel: "C1", threadTs: "10.1", station: `${workspace}/${peerId}` }],
+    } as any,
+    config: { raw: () => raw, updateSoon: async (write) => write(raw) },
+    bus: {
+      ask: async (station: string, request: any) => {
+        sentMoves.push({ station, request });
+        if (station === peerId && request.method === "connect.moved") return peerMovedHandler!(here, request, request.workspace);
+        return {};
+      },
+      on: () => {},
+    },
+    here: () => here, home: () => workspace, names: () => null,
+    stations: (ws: string) => (ws === workspace ? [{ id: here }, { id: peerId }] : []),
+    connectorHub: () => f.client,
+    reconcileConnect: async () => {},
+  });
+  t.after(() => srcWc.remote.written());
+
+  // Prepare pushes connect.moved(station="hub", hubConnectId) to peer station.
+  const prepared = await srcWc.hubMigration(workspace, localId, "prepare", {});
+  assert.equal(prepared.id, expectedHubId);
+  await peerWc.remote.written();
+  assert.equal(sentMoves.length, 1);
+  assert.equal(sentMoves[0]!.station, peerId);
+  assert.equal(sentMoves[0]!.request.station, HUB_PEER);
+  assert.equal(sentMoves[0]!.request.hubConnectId, expectedHubId);
+  assert.equal(peerWc.remote.hubAlias(workspace, expectedHubId), localId);
+
+  // Abort reverts peer station back to source station and clears hubAlias.
+  await srcWc.hubMigration(workspace, localId, "abort", { token: prepared.token });
+  await peerWc.remote.written();
+  assert.equal(peerWc.remote.hubAlias(workspace, expectedHubId), null);
+
+  // Cross-workspace or missing hubConnectId connect.moved(station="hub") is refused.
+  await assert.rejects(peerMovedHandler!(here, { method: "connect.moved", connect: { id: "gemini-monoid", origin: "origin-1" }, station: HUB_PEER }, workspace), /no such connect/);
+  await assert.rejects(peerMovedHandler!("outsider", { method: "connect.moved", connect: { id: "gemini-monoid", origin: "origin-1" }, station: HUB_PEER, hubConnectId: expectedHubId }, workspace), /no such connect/);
+});
+
+test("deliverFromHub self-heals legacy peer remote connects without spawning duplicate @hub sessions", async (t) => {
+  const f = fixture([STREAMS_V1, HUB_CONNECTORS]);
+  t.after(() => f.client.stop());
+  await f.opened;
+  const peerData = await mkdtemp(join(tmpdir(), "hub-adopt-peer-"));
+  t.after(() => rm(peerData, { recursive: true, force: true }));
+
+  let eventHandler: ((peer: string, req: any, ws?: string) => Promise<any>) | undefined;
+  const received: { connect: string; channel: string }[] = [];
+  const knownThreads = new Set<string>(["direct-bot@origin-2\u0000C2\u000020.2"]);
+  const peerWc = new WorkspaceConnects({
+    data: peerData,
+    hub: () => ({
+      quietIn: () => false,
+      movedTo: () => null,
+      receive: async (connect: string, event: any) => { received.push({ connect, channel: event.message.channel }); },
+      config: () => hubConfig({ connects: [] }, peerData),
+    }) as any,
+    store: {
+      connectLocalThreads: () => [],
+      connectThreads: () => [],
+      hasConnectThread: (connect: string, _ws: string, _home: boolean, ch: string, ts: string) => knownThreads.has(`${connect}\u0000${ch}\u0000${ts}`),
+    } as any,
+    config: { raw: () => ({ connects: [] }), updateSoon: async () => {} },
+    bus: {
+      ask: async () => ({}),
+      on: (method: string, handler: any) => { if (method === "connect.event") eventHandler = handler; },
+    },
+    here: () => "peer-gt1", home: () => workspace, names: () => null, stations: () => [],
+    connectorHub: () => f.client,
+    reconcileConnect: async () => {},
+  });
+  t.after(() => peerWc.remote.written());
+
+  // Tier 1: moved connect (gemini-monoid@origin-1 -> deterministic hash) on an offline peer.
+  const movedLocal = "gemini-monoid@origin-1";
+  const movedHubId = hubConnectIdFor(movedLocal);
+  peerWc.remote.learn(movedLocal, "src-station", { ...described, workspace, team: "T1", botUserId: "U_BOT1" });
+  // Cross-workspace decoy with identical bot must never be adopted.
+  peerWc.remote.learn("other-ws@origin-x", "src-station", { ...described, workspace: "ws-other", team: "T1", botUserId: "U_BOT1" });
+  // Tier 2: unmoved connect on origin-2 known on peer as direct-bot@origin-2, migrated directly to Hub as direct-bot.
+  const directLocal = "direct-bot@origin-2";
+  peerWc.remote.learn(directLocal, "origin-2", { ...described, workspace, team: "T2", botUserId: "U_BOT2" });
+  await peerWc.remote.written();
+
+  const msg = (channel: string, ts: string) => ({ type: "message", message: { channel, threadTs: ts, ts, user: "U1", text: "hi", addressed: true } });
+
+  // Tier 1 adoption reuses movedLocal and persists Hub alias.
+  await eventHandler!(HUB_PEER, {
+    connect: `${movedHubId}@hub`,
+    described: { ...described, workspace, team: "T1", botUserId: "U_BOT1" },
+    event: msg("C1", "10.1"),
+  }, workspace);
+  assert.equal(received[0]?.connect, movedLocal);
+  assert.equal(peerWc.remote.hubAlias(workspace, movedHubId), movedLocal);
+
+  // Tier 2 adoption reuses directLocal via bot identity / thread match.
+  await eventHandler!(HUB_PEER, {
+    connect: "direct-bot@hub",
+    described: { ...described, workspace, team: "T2", botUserId: "U_BOT2" },
+    event: msg("C2", "20.2"),
+  }, workspace);
+  assert.equal(received[1]?.connect, directLocal);
+  assert.equal(peerWc.remote.hubAlias(workspace, "direct-bot"), directLocal);
+
+  // Contradicting Slack bot identity must NOT adopt a different connector even if local stem matches.
+  peerWc.remote.learn("collide@origin-3", "origin-3", { ...described, workspace, team: "T3", botUserId: "U_OLD" });
+  await peerWc.remote.written();
+  await eventHandler!(HUB_PEER, {
+    connect: "collide@hub",
+    described: { ...described, workspace, team: "T3", botUserId: "U_DIFFERENT" },
+    event: msg("C3", "30.3"),
+  }, workspace);
+  assert.equal(received[2]?.connect, `collide@hub.${workspace}`);
+
+  // Brand-new Hub connector with no legacy remote match keeps standard <id>@hub.<ws>.
+  await eventHandler!(HUB_PEER, {
+    connect: "fresh-hub@hub",
+    described: { ...described, workspace, team: "T9", botUserId: "U_NEW" },
+    event: msg("C4", "40.4"),
+  }, workspace);
+  assert.equal(received[3]?.connect, `fresh-hub@hub.${workspace}`);
+
+  // Original home station whose connect moved away (bare key "origin-home") then migrated to Hub
+  // from the new station (hashed as hubConnectIdFor("origin-home@peer-gt1")).
+  const originHomeHubId = hubConnectIdFor("origin-home@peer-gt1");
+  peerWc.remote.learn("origin-home", "src-station", { ...described, workspace, team: "T5", botUserId: "U_HOME" });
+  await peerWc.remote.written();
+  await eventHandler!(HUB_PEER, {
+    connect: `${originHomeHubId}@hub`,
+    described: { ...described, workspace, team: "T5", botUserId: "U_HOME" },
+    event: msg("C5", "50.5"),
+  }, workspace);
+  assert.equal(received[4]?.connect, "origin-home");
+  assert.equal(peerWc.remote.hubAlias(workspace, originHomeHubId), "origin-home");
+
+  // Mixed-version rolling upgrade: an older station saved { station: "hub" } without connectId;
+  // after upgrading, self-healing still recovers and fills connectId.
+  const mixedLocal = "mixed-ver@origin-6";
+  const mixedHubId = hubConnectIdFor(mixedLocal);
+  peerWc.remote.learn(mixedLocal, HUB_PEER, { ...described, workspace, team: "T6", botUserId: "U_MIX" });
+  await peerWc.remote.written();
+  assert.equal(peerWc.remote.hubAlias(workspace, mixedHubId), null);
+  await eventHandler!(HUB_PEER, {
+    connect: `${mixedHubId}@hub`,
+    described: { ...described, workspace, team: "T6", botUserId: "U_MIX" },
+    event: msg("C6", "60.6"),
+  }, workspace);
+  assert.equal(received[5]?.connect, mixedLocal);
+  assert.equal(peerWc.remote.hubAlias(workspace, mixedHubId), mixedLocal);
 });

@@ -1,4 +1,5 @@
-import "base_codec"
+import "base64"
+import "codec"
 import "cellbuf"
 import "input"
 
@@ -6,7 +7,7 @@ pub enum Graphics { Text; Kitty; ITerm2 }
 
 /// OSC 52 writes only after a local copy action. Its base64 contains no delimiters.
 pub fn osc52(value : String) -> String {
-  "\x1b]52;c;" + base_codec::base64_encode(value.to_bytes()) + "\x1b\\"
+  "\x1b]52;c;" + base64::encode(value.to_bytes()) + "\x1b\\"
 }
 
 pub fn osc8(url : String, label : String) -> String {
@@ -18,14 +19,21 @@ fn png_size(bytes : Bytes) -> Option[(Int, Int)] {
   if bytes.length() < 33 || bytes.length() > 16777216 { return None }
   let sig = [137, 80, 78, 71, 13, 10, 26, 10]
   for i in 0..<8 { if bytes[i].to_int() != sig[i] { return None } }
-  base_codec::media_header_size(bytes)
+  if bytes[12].to_int() != 73 || bytes[13].to_int() != 72 || bytes[14].to_int() != 68 || bytes[15].to_int() != 82 { return None } // IHDR
+  let width = be32(bytes, 16)
+  let height = be32(bytes, 20)
+  if width > 0L && height > 0L && width <= 2147483647L && height <= 2147483647L { Some((width.to_int(), height.to_int())) } else { None }
+}
+
+fn be32(bytes : Bytes, at : Int) -> Int64 {
+  (bytes[at].to_int().to_int64() << 24) | (bytes[at + 1].to_int().to_int64() << 16) | (bytes[at + 2].to_int().to_int64() << 8) | bytes[at + 3].to_int().to_int64()
 }
 
 /// A terminal host calls this after the user asks to show a frame. Each
 /// Kitty frame has at most 4096 base64 bytes and preserves the display cursor.
 pub fn png_graphics(bytes : Bytes, graphics : Graphics, cols : Int, rows : Int) -> Array[Bytes] {
   if !(png_size(bytes) is Some(_)) || graphics is Graphics::Text || cols < 1 || rows < 1 { return [] }
-  let encoded = base_codec::base64_encode(bytes)
+  let encoded = base64::encode(bytes)
   let chunks : Array[Bytes] = []
   match graphics {
     Graphics::Text => ()
@@ -57,14 +65,14 @@ pub struct Handoff {
   url : String
   graphics : Graphics
   app_url : String
-  mut params : base_codec::Json
-  mut info : base_codec::Json
+  mut params : codec::Json
+  mut info : codec::Json
   mut frame : Option[Bytes]
   mut error : String
 }
 
 pub fn Handoff::new(kind : HandoffKind, station : String, id : String, title : String, url : String, graphics : Graphics, app_url? : String) -> Handoff {
-  Handoff::{ kind, station, id, title, url, graphics, app_url: match app_url { Some(value) => value; None => "" }, params: base_codec::Json::Null, info: base_codec::Json::Null, frame: None, error: "" }
+  Handoff::{ kind, station, id, title, url, graphics, app_url: match app_url { Some(value) => value; None => "" }, params: codec::Json::Null, info: codec::Json::Null, frame: None, error: "" }
 }
 
 pub fn Handoff::subscriptions(self : Handoff) -> Array[SurfaceEffect] {
@@ -75,7 +83,7 @@ pub fn Handoff::subscriptions(self : Handoff) -> Array[SurfaceEffect] {
   }
 }
 
-pub fn Handoff::update(self : Handoff, value : base_codec::Json) -> Unit { self.info = value }
+pub fn Handoff::update(self : Handoff, value : codec::Json) -> Unit { self.info = value }
 
 pub fn Handoff::open(self : Handoff) -> Array[SurfaceEffect] {
   let effects = self.subscriptions()
@@ -92,7 +100,7 @@ pub fn Handoff::open(self : Handoff) -> Array[SurfaceEffect] {
       if size > 0L && size <= 16777216L {
         effects.push(SurfaceEffect::Request("drive-frame", "drive.read", obj([
           ("station", str(self.station)), ("root", get(source, "root")), ("path", str(path)),
-          ("offset", num(0)), ("length", base_codec::json_int64(size)),
+          ("offset", num(0)), ("length", num64(size)),
         ])))
       }
     }
@@ -100,10 +108,10 @@ pub fn Handoff::open(self : Handoff) -> Array[SurfaceEffect] {
   effects
 }
 
-pub fn Handoff::receive_png(self : Handoff, answer : base_codec::Json, raw : Option[Bytes]) -> Unit {
+pub fn Handoff::receive_png(self : Handoff, answer : codec::Json, raw : Option[Bytes]) -> Unit {
   let png = match raw {
     Some(_) => raw
-    None => base_codec::base64_decode_strict(field(answer, "png"))
+    None => match base64::decode(field(answer, "png")) { Ok(bytes) => Some(bytes); Err(_) => None }
   }
   if png is Some(bytes) && png_size(bytes) is Some(_) {
     self.frame = Some(bytes)
@@ -122,7 +130,7 @@ pub fn encode_component(value : String) -> String {
     byte == 45 || byte == 46 || byte == 95 || byte == 126 {
       out.write_string(bytes.slice(i, i + 1).to_string())
     } else {
-      out.write_string("%" + base_codec::hex_encode_upper(bytes.slice(i, i + 1)))
+      out.write_string("%" + base64::hex_encode_upper(bytes.slice(i, i + 1)))
     }
   }
   out.to_string()

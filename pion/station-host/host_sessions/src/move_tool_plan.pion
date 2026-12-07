@@ -617,15 +617,21 @@ fn chats_here(data : String, home : String, ws : String) -> Array[String] {
   match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(db) => { let out = chats_in(db, home, ws); db.close(); out }; Err(_) => [] }
 }
 
-// The chats of workspace `ws` in sight here and not handed away (`home`: the one a chat of no workspace is of).
+// The chats of workspace `ws` in sight here and not handed away (`home`: the one a chat of no workspace is of),
+// deduplicated by multi-session conversation group (`handover_together`) so whole-station moves never schedule
+// two members of the same group twice.
 fn chats_in(db : sql_db::Db, home : String, ws : String) -> Array[String] {
   let out : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
   let mut after = ""
   while true {
     let rows = match station_store::live_sessions_page_of_ws(db, home, ws, after, 200) { Ok(r) => r; Err(_) => break }
     for r in rows {
       after = text_column(r, "key")
-      if after != "" { out.push(after) }
+      if after == "" || seen.contains(after) { continue }
+      let group = host_upkeep::handover_together(db, after)
+      for m in group { seen.set(m, true) }
+      out.push(if group.length() > 0 { group[0] } else { after })
     }
     if rows.length() < 200 { break }
   }

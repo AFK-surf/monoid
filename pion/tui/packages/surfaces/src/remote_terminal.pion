@@ -1,4 +1,4 @@
-import "base_codec"
+import "codec"
 import "cellbuf"
 import "input"
 import "vt_core"
@@ -16,7 +16,7 @@ pub struct RemoteTerminal {
   chat_at_open : String
   mut generation : Int
   mut terminal : String
-  mut state : base_codec::Json
+  mut state : codec::Json
   mut vt : vt_core::Terminal
   mut mode : TerminalMode
   mut offset : Int
@@ -37,7 +37,7 @@ pub fn RemoteTerminal::new(station : String, name : String, terminal : String, v
     station, name, terminal, view, read_only, generation: 0,
     cwd_at_open: match cwd { Some(path) => path, None => "" },
     chat_at_open: match chat { Some(key) => key, None => "" },
-    state: base_codec::Json::Null,
+    state: codec::Json::Null,
     vt: vt_core::Terminal::new(clamp(rows, 1, 500), clamp(cols, 2, 1000), 10000, width=cellbuf::width),
     mode: if terminal == "new" && !read_only { Taking } else { Watching }, offset: 0, ready: false, cols: clamp(cols, 2, 1000),
     rows: clamp(rows, 1, 500), confirm_end: false, leader: false, escape: false,
@@ -74,11 +74,11 @@ pub fn RemoteTerminal::take(self : RemoteTerminal) -> Array[SurfaceEffect] {
   self.generation = self.generation + 1
   self.mode = Taking
   self.ready = false
-  self.state = base_codec::Json::Null
+  self.state = codec::Json::Null
   [SurfaceEffect::CancelStream(old), self.open()]
 }
 
-fn ended(state : base_codec::Json) -> Bool { base_codec::json_get(state, "ended") is Some(_) }
+fn ended(state : codec::Json) -> Bool { lookup(state, "ended") is Some(_) }
 
 // CAN and ST first cancel a partial control sequence. Restore public terminal
 // modes the peer could change before the host redraws the full cell buffer.
@@ -111,7 +111,7 @@ fn RemoteTerminal::detach(self : RemoteTerminal, release : Bool) -> Array[Surfac
 /// streams are ignored by the view id check.
 pub fn RemoteTerminal::closed(self : RemoteTerminal, view : String) -> Array[SurfaceEffect] {
   if view != self.view_id() { return [] }
-  self.state = base_codec::Json::Null
+  self.state = codec::Json::Null
   self.detach(false)
 }
 
@@ -137,9 +137,9 @@ pub fn RemoteTerminal::resize(self : RemoteTerminal, cols : Int, rows : Int) -> 
   [SurfaceEffect::Call("terminal.resize", obj([("view", str(self.view_id())), ("cols", num(next_cols)), ("rows", num(next_rows))]))]
 }
 
-pub fn RemoteTerminal::receive(self : RemoteTerminal, view : String, progress : base_codec::Json, bytes : Option[Bytes]) -> Array[SurfaceEffect] {
+pub fn RemoteTerminal::receive(self : RemoteTerminal, view : String, progress : codec::Json, bytes : Option[Bytes]) -> Array[SurfaceEffect] {
   if view != self.view_id() { return [] }
-  if base_codec::json_get(progress, "state") is Some(state) {
+  if lookup(progress, "state") is Some(state) {
     self.state = state
     let term = field(state, "id")
     if term != "" { self.terminal = term }
@@ -315,7 +315,7 @@ fn vt_style(s : vt_core::Style) -> cellbuf::Style {
 
 pub fn RemoteTerminal::dirty_rows(self : RemoteTerminal) -> Array[Int] { self.vt.take_dirty_rows() }
 
-fn RemoteTerminal::render_chrome(self : RemoteTerminal, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false) -> cellbuf::Rect {
+fn RemoteTerminal::render_chrome(self : RemoteTerminal, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false, embedded : Bool = false) -> cellbuf::Rect {
   let rect = clipped(buf, area)
   let typing = field(self.state, "typing")
   let message = field(self.state, "message")
@@ -330,10 +330,10 @@ fn RemoteTerminal::render_chrome(self : RemoteTerminal, buf : cellbuf::ScreenBuf
     "t take over   PgUp/PgDn scroll   y copy directory   x end"
   }
   let view = cellbuf::Rect::new(main.x, main.y + 2, main.w, terminal_viewport_rows(rect.h))
-  buf.fill(cellbuf::Rect::new(rect.x, rect.y, rect.w, min(3, rect.h)), surface_style(cellbuf::Style::plain(), light))
-  if main.h > 0 { buf.fill(cellbuf::Rect::new(main.x, main.bottom() - 1, main.w, 1), surface_style(cellbuf::Style::plain(), light)) }
-  panel(buf, main, field(self.state, "cwd"), help, light=light) |> ignore
-  row(buf, rect, 0, title, heading, light=light)
+  buf.fill(cellbuf::Rect::new(rect.x, rect.y, rect.w, min(3, rect.h)), surface_style(cellbuf::Style::plain(), light, embedded=embedded))
+  if main.h > 0 { buf.fill(cellbuf::Rect::new(main.x, main.bottom() - 1, main.w, 1), surface_style(cellbuf::Style::plain(), light, embedded=embedded)) }
+  panel(buf, main, field(self.state, "cwd"), help, light=light, embedded=embedded) |> ignore
+  row(buf, rect, 0, title, heading, light=light, embedded=embedded)
   view
 }
 
@@ -348,8 +348,8 @@ fn RemoteTerminal::render_line(self : RemoteTerminal, buf : cellbuf::ScreenBuf, 
   }
 }
 
-pub fn RemoteTerminal::render(self : RemoteTerminal, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false) -> Unit {
-  let view = self.render_chrome(buf, area, light=light)
+pub fn RemoteTerminal::render(self : RemoteTerminal, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, light : Bool = false, embedded : Bool = false) -> Unit {
+  let view = self.render_chrome(buf, area, light=light, embedded=embedded)
   buf.fill(view, cellbuf::Style::plain())
   let (rows, cols) = self.vt.dimensions()
   let history = self.vt.scrollback_len()
@@ -358,9 +358,9 @@ pub fn RemoteTerminal::render(self : RemoteTerminal, buf : cellbuf::ScreenBuf, a
 
 /// Paint only changed VT rows into an already-rendered buffer. Repaint
 /// the full area after a move or resize, or while showing scrollback.
-pub fn RemoteTerminal::render_dirty(self : RemoteTerminal, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, dirty : Array[Int], light : Bool = false) -> Unit {
-  if self.offset != 0 { self.render(buf, area, light=light); return }
-  let view = self.render_chrome(buf, area, light=light)
+pub fn RemoteTerminal::render_dirty(self : RemoteTerminal, buf : cellbuf::ScreenBuf, area : cellbuf::Rect, dirty : Array[Int], light : Bool = false, embedded : Bool = false) -> Unit {
+  if self.offset != 0 { self.render(buf, area, light=light, embedded=embedded); return }
+  let view = self.render_chrome(buf, area, light=light, embedded=embedded)
   let (rows, cols) = self.vt.dimensions()
   let history = self.vt.scrollback_len()
   for y in dirty {
@@ -388,7 +388,7 @@ pub fn RemoteResources::subscriptions(self : RemoteResources) -> Array[SurfaceEf
   [SurfaceEffect::Subscribe("screens", params), SurfaceEffect::Subscribe("terminals", params)]
 }
 
-pub fn RemoteResources::receive(self : RemoteResources, source : String, value : base_codec::Json) -> Unit {
+pub fn RemoteResources::receive(self : RemoteResources, source : String, value : codec::Json) -> Unit {
   let rows : Array[DetailRow] = []
   let screen = source == "screens"
   if !screen && source != "terminals" { return }

@@ -229,6 +229,27 @@ test "adopt: a trusted device answering a root's hello says so with its code, an
   pa_must(!pt_any_sent(t_end, "person:u-alice"), "nothing of a person's own lock")
 }
 
+test "adopt: a root's hello waits for the startup signer on its original connection" {
+  let (w, _, root) = pa_world("pa-loading-signer")
+  let trusted_id = lw_pub_hex(w.k.a1_base)
+  let _ = w.trusted.set_device_identity(trusted_id, None)
+  w.trusted.set_device_identity_loading(true)
+  let (_, replies, fresh, trusted) = pt_link(w.rt, 1)
+  w.trusted.pair_serve(lw_pub_hex(w.k.n_base), trusted)
+  fresh.send(base_codec::json_obj([
+    ("t", base_codec::json_str("hello")),
+    ("v", base_codec::json_int(1)),
+    ("workspaces", base_codec::json_arr([])),
+    ("adoptRoot", base_codec::json_obj([("ws", base_codec::json_str(PT_WS)), ("genesis", base_codec::json_str(lw_hash(root)))])),
+  ]))
+  pt_settle(w.rt)
+  pa_must(replies.sent.length() == 0 && pt_pairing(w.trusted).length() == 0, "the root's hello waits for the startup signer")
+  let _ = w.trusted.set_device_identity(trusted_id, Some(ed25519_key_id(w.k.a1_sign)))
+  w.trusted.set_device_identity_loading(false)
+  pt_settle(w.rt)
+  pa_must(pt_any_sent(replies, "\"t\":\"code\"") && pt_any_sent(replies, "\"adoptRoot\":true"), "the original connection gets the root's confirmation code")
+}
+
 test "adopt: a hello asking a root's confirmation and into a person's own lock at once: the root's alone is shown" {
   let (w, _g1, g2) = pa_world("pa-mixed")
   let k = pt_keys()

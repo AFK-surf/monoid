@@ -464,6 +464,7 @@ test "adb: a station's grants read as it is reached; a request allowed and a gra
   let before = h.asked.length()
   let _ = lw_call(core, 5, "adb.decide", "{\"station\":\"" + station + "\",\"request\":\"r1\",\"scope\":\"hour\"}")
   let _ = rt.run_ready()
+  let _ = rg_answer(st, "GET /lock/person", 200, pr_chains([core.personal_pinned()]))
   ad_must(h.asked.length() == before + 1, "the person asked once")
   let decide = ad_last_ask(st)
   ad_must(adb_str(decide, "op") == Some("decide") && adb_str(decide, "scope") == Some("hour"), "decided: " + base_codec::json_stringify(decide))
@@ -591,7 +592,9 @@ test "adb: this core lends nowhere and says so; joining the person's own lock is
   ad_answer(st2, 200, "{\"grants\":[{\"id\":\"r1\",\"status\":\"pending\",\"at\":1}],\"signs\":true}")
   let _ = lw_call(core2, 1, "adb.decide", "{\"station\":\"" + station + "\",\"request\":\"r1\",\"scope\":\"hour\"}")
   let _ = rt2.run_ready()
-  ad_must(lw_err(lw_frame(lw_frames(core2), 1)) == "personal_unknown", "not begun on no read")
+  ad_must(lw_frame(lw_frames(core2), 1).is_none() && h2.asked.length() == 0, "wait for the station without prompting")
+  rt2.advance(LOCK_ASKED_MS)
+  ad_must(lw_err(lw_frame(lw_frames(core2), 1)) == "cloud_transport_required", "no read can start a lock and the Cloud failure is reported")
   ad_must(h2.asked.length() == 0, "nobody asked")
 }
 
@@ -781,6 +784,9 @@ test "adb R2 signing: workspace changes before or during approval fence decision
     let scope_field = if op == "decide" { ",\"scope\":\"hour\"" } else { "" }
     let _ = lw_call(core, id, "adb." + op, prefix + "\"" + op + "\"" + scope_field + "}")
     let _ = rt.run_ready()
+    if op == "decide" {
+      let _ = rg_answer(station, "GET /lock/person", 200, pr_chains([core.personal_pinned()]))
+    }
     ad_must(person.unseal_held.length() == 1, "the user's approval is in flight for " + op)
     let before = person.signs
     let _ = core.auth.bump_workspace(LW_WS)

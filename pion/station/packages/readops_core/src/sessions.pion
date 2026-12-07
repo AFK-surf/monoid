@@ -19,7 +19,7 @@ pub fn session_row(
         base_codec::Json::Str(s) => s
         other => sql_db::stringify_json(other)
       }
-      Err(refused(404, "unknown session " + kstr))
+      Err(refused_coded(404, "unknown session " + kstr, "station.refused.chat.gone"))
     }
     Err(e) => Err(e)
   }

@@ -1,4 +1,4 @@
-import "base_codec"
+import "codec"
 import "cellbuf"
 import "input"
 
@@ -8,14 +8,14 @@ pub struct DriveReader {
   place : DrivePlace
   doc : Document
   size : Int64
-  mtime : base_codec::Json
+  mtime : codec::Json
   mut offset : Int64
   mut length : Int
   mut request : Int
   mut error : String
 }
 
-pub fn DriveReader::new(place : DrivePlace, size : Int64, mtime : base_codec::Json) -> DriveReader {
+pub fn DriveReader::new(place : DrivePlace, size : Int64, mtime : codec::Json) -> DriveReader {
   let doc = Document::new("Read file")
   doc.path = place.path
   DriveReader::{ place, doc, size, mtime, offset: 0L, length: 0, request: 0, error: "" }
@@ -25,17 +25,17 @@ pub fn DriveReader::open(self : DriveReader) -> SurfaceEffect {
   let params = self.place.params()
   let left = self.size - self.offset
   let count = if left <= 0L && self.size >= 0L { 0L } else if self.size < 0L || left > read_page_size { read_page_size } else { left }
-  params.push(("offset", base_codec::json_int64(self.offset)))
-  params.push(("length", base_codec::json_int64(count)))
-  if !(self.mtime is base_codec::Json::Null) { params.push(("mtime", self.mtime)) }
-  if self.size >= 0L && !(self.mtime is base_codec::Json::Null) {
-    params.push(("size", base_codec::json_int64(self.size)))
+  params.push(("offset", num64(self.offset)))
+  params.push(("length", num64(count)))
+  if !(self.mtime is codec::Json::Null) { params.push(("mtime", self.mtime)) }
+  if self.size >= 0L && !(self.mtime is codec::Json::Null) {
+    params.push(("size", num64(self.size)))
     params.push(("keep", str("file")))
   }
   SurfaceEffect::Request("drive-page:" + self.request.to_string(), "drive.read", obj(params))
 }
 
-pub fn DriveReader::answered(self : DriveReader, ticket : String, value : base_codec::Json, bytes : Option[Bytes], failed : String) -> Array[SurfaceEffect] {
+pub fn DriveReader::answered(self : DriveReader, ticket : String, value : codec::Json, bytes : Option[Bytes], failed : String) -> Array[SurfaceEffect] {
   let request = self.request.to_string()
   if ticket == "ink:" + request {
     self.doc.ink = field(value, "ink")

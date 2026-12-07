@@ -178,7 +178,7 @@ fn read_session_ro_file(
       let _ = ro.close()
       match res {
         Ok(b) => (200, session_file_headers(base, kind, total), b.to_string())
-        Err(_) => (500, [("content-type", "application/json")], "{\"error\":\"failed to read file\"}")
+        Err(_) => (500, [("content-type", "application/json")], generic_body(500, "failed to read file"))
       }
     }
     Part(offset, length, _) => {
@@ -192,7 +192,7 @@ fn read_session_ro_file(
       let _ = ro.close()
       match res {
         Ok(b) => (200, session_file_headers(base, kind, total), b.to_string())
-        Err(_) => (500, [("content-type", "application/json")], "{\"error\":\"failed to read file\"}")
+        Err(_) => (500, [("content-type", "application/json")], generic_body(500, "failed to read file"))
       }
     }
   }
@@ -208,7 +208,7 @@ fn read_session_upload_disk(
 ) -> (Int, Array[(String, String)], String) {
   match station_sys::file_open_ro_under_nofollow(dir, file_rel) {
     Ok(ro) => read_session_ro_file(ro, mime_name, kind)
-    Err(_) => (404, [("content-type", "application/json")], "{\"error\":\"station.files.notFound\"}")
+    Err(_) => (404, [("content-type", "application/json")], coded_body("station.files.notFound", "station.files.notFound"))
   }
 }
 
@@ -256,7 +256,7 @@ fn start_member_tar_file_with_lock(
   let archive = room + "/workspace.tar.zst"
   if station_sys::stat_raw(archive).is_none() {
     let _ = lock_h.unlock()
-    ask.answer(404, "application/json", "{\"error\":\"station.files.notFound\"}")
+    ask.answer(404, "application/json", coded_body("station.files.notFound", "station.files.notFound"))
     return
   }
   let id = owner.next_tar_id
@@ -291,7 +291,7 @@ fn start_member_tar_file_with_lock(
           if !found {
             let _ = station_sys::unlink(out_path)
             let _ = lock_h.unlock()
-            ask.answer(404, "application/json", "{\"error\":\"station.files.notFound\"}")
+            ask.answer(404, "application/json", coded_body("station.files.notFound", "station.files.notFound"))
             return
           }
           let job = ArchiveReadAsked(MemberArchiveRead::{
@@ -429,20 +429,20 @@ fn session_file_read(
   let kind = if action == "parts" {
     match parse_parts_range(params) {
       Some((offset, length)) => SessionFileKind::Part(offset, length, params.get("thumb") == Some("2"))
-      None => return Some(said(400, "invalid offset or length"))
+      None => return Some(generic(400, "invalid offset or length"))
     }
   } else {
     SessionFileKind::Whole
   }
   let base = match sanitize_session_upload_name(params.get("name").unwrap_or("")) {
     Some(b) => b
-    None => return Some(said(404, "station.files.notFound"))
+    None => return Some(coded(404, "station.files.notFound", "station.files.notFound"))
   }
   let workspace = match db.first("SELECT workspace FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => text_column(r, "workspace").trim()
     _ => ""
   }
-  if workspace == "" { return Some(said(404, "unknown session " + key)) }
+  if workspace == "" { return Some(coded(404, "unknown session " + key, "station.refused.chat.gone")) }
   // Hot path: if `<workspace>/uploads` is valid and has an entry named `base` (regular file, symlink, or dir),
   // offload to `WaitPool` where `file_open_ro_under_nofollow` enforces `O_NOFOLLOW` + `fstat` regular-file check.
   // Never fall back to archive when a symlink/dir entry exists in hot `uploads/`.
@@ -461,6 +461,6 @@ fn session_file_read(
       read_member_archived_file_async(w, s, owner, pool, room, base, kind, ask)
       None
     }
-    _ => Some(said(404, "station.files.notFound"))
+    _ => Some(coded(404, "station.files.notFound", "station.files.notFound"))
   }
 }

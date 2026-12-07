@@ -1446,9 +1446,19 @@ static int upkeep_rm_dir_fd(int dirfd, dev_t allowed_dev, int depth, int wake_fd
         errno = ELOOP;
         return -1;
     }
+    struct stat dst;
+    mode_t orig_mode = 0;
+    int did_chmod = 0;
+    if (fstat(dirfd, &dst) == 0 && (dst.st_mode & 0700) != 0700) {
+        orig_mode = dst.st_mode & 07777;
+        if (fchmod(dirfd, orig_mode | 0700) == 0) did_chmod = 1;
+    }
     DIR *d = fdopendir(dirfd);
     if (!d) {
+        int saved = errno;
+        if (did_chmod) (void)fchmod(dirfd, orig_mode);
         close(dirfd);
+        errno = saved;
         return -1;
     }
     int err = 0;
@@ -1515,6 +1525,11 @@ static int upkeep_rm_dir_fd(int dirfd, dev_t allowed_dev, int depth, int wake_fd
                 err = -1;
             }
         }
+    }
+    if (err != 0 && did_chmod) {
+        int saved = errno;
+        (void)fchmod(dirfd, orig_mode);
+        errno = saved;
     }
     closedir(d);
     return err;

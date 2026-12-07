@@ -121,4 +121,24 @@ test "parity(x11-h264): H.264 avcC config description, keyframe request packet, 
   debug_assert(written.length() >= 2, "wrote keyframe and picture request")
   debug_assert(written[0].to_bytes()[0].to_int() == 2, "first packet is keyframe request (kind=2)")
   debug_assert(written[1].to_bytes()[0].to_int() == 1, "second packet is frame request (kind=1)")
+
+  // 4. Annex-B -> avcC and length-prefixed NAL boundary validation (x11-h264.test.ts:30,41,44).
+  let sps = Bytes::new(4)
+  sps[0] = (0x67).to_byte(); sps[1] = (0x64).to_byte(); sps[2] = (0x00).to_byte(); sps[3] = (0x1F).to_byte()
+  let pps = Bytes::new(2)
+  pps[0] = (0x68).to_byte(); pps[1] = (0xEE).to_byte()
+  let idr = Bytes::new(3)
+  idr[0] = (0x65).to_byte(); idr[1] = (0x88).to_byte(); idr[2] = (0x84).to_byte()
+  let desc = match avc_sample_description([sps, pps, idr]) { Ok(b) => b; Err(e) => panic("avc_sample_description: " + e) }
+  // avcC: version=1, sps_count=1 at [5]&31, sps_len at [6..8], pps_count=1 at [8+4], pps_len at [13..15].
+  let sps_len = ((desc[6].to_int() & 0xFF) << 8) | (desc[7].to_int() & 0xFF)
+  let pps_at = 8 + sps_len
+  let pps_len = ((desc[pps_at + 1].to_int() & 0xFF) << 8) | (desc[pps_at + 2].to_int() & 0xFF)
+  debug_assert(sps_len == 4 && pps_len == 2 && pps_at + 3 + pps_len == desc.length(), "avcC SPS/PPS length boundaries exact")
+  debug_assert(avc_sample_description([pps]).is_err(), "missing SPS rejected")
+  debug_assert(avc_sample_description([sps]).is_err(), "missing PPS rejected")
+  let sample = avc_screen_sample([sps, pps, idr], 12345L, true)
+  // 9-byte header + 4-byte BE NAL length + 3-byte IDR payload (SPS/PPS stripped from sample).
+  let nal_len = ((sample[9].to_int() & 0xFF) << 24) | ((sample[10].to_int() & 0xFF) << 16) | ((sample[11].to_int() & 0xFF) << 8) | (sample[12].to_int() & 0xFF)
+  debug_assert(sample[0].to_int() == 1 && nal_len == 3 && 9 + 4 + nal_len == sample.length(), "length-prefixed NAL boundary exact")
 }

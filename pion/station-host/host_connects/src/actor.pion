@@ -44,6 +44,7 @@ pub struct ConnectsHandle {
   pub screen_views : ScreenViews
   simulator_debug : Option[SimulatorDebug]
   simulator_types : Mutex[Map[String,SimDeviceType]]
+  simulator_chrome_cache : Mutex[Map[String,String]]
   android_screens : Option[AndroidScreens]
   pub user_screens : UserBrowserScreens
   // The member terminals open now (terminal_hub.pion).
@@ -51,6 +52,7 @@ pub struct ConnectsHandle {
   // The folders members' devices watch (drive_watches.pion), none where its thread could not start.
   pub watches : Option[DriveWatches]
   pub screen_service : Option[ScreenService]
+  desktop_clipboard : Bool
   permission_watch : Mutex[Option[PermissionWatch]]
 }
 
@@ -676,7 +678,8 @@ pub fn with_connects_with_sink(
       let _ = hub_ready.recv()
       started.store(1)
       let watches = match DriveWatches::start(w, s, stop) { Ok(x) => Some(x); Err(e) => { io_eprintln(w, "drive: folders not watched: " + e); None } }
-      run(ConnectsHandle::{ box: box, browser, browser_archives, running_browsers, data_dir: data_dir, next_term_id: AtomicInt::new(1), hub_cmds: hub_cmds, drive: DriveHttpState::open(data_dir, clock_now_ms(w)), screen_views:views, simulator_debug, simulator_types:Mutex::new(Map::new()), android_screens, user_screens:users, open_terminals, screen_service, permission_watch:Mutex::new(None), watches })
+      let desktop_clipboard = desktop_clipboard_available(w, data_dir, app)
+      run(ConnectsHandle::{ box: box, browser, browser_archives, running_browsers, data_dir: data_dir, next_term_id: AtomicInt::new(1), hub_cmds: hub_cmds, drive: DriveHttpState::open(data_dir, clock_now_ms(w)), screen_views:views, simulator_debug, simulator_types:Mutex::new(Map::new()), simulator_chrome_cache:Mutex::new(Map::new()), android_screens, user_screens:users, open_terminals, screen_service, desktop_clipboard, permission_watch:Mutex::new(None), watches })
     }
     host_runtime::cancel(stop)
     if let Some(service) = screen_service { service.commands.close() }

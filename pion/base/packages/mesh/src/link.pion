@@ -333,6 +333,7 @@ pub struct Link {
   answered : effect::Deferred[Unit]
   gone : effect::Deferred[Closed]
   mut close_sent : Bool
+  mut released_idle : Bool
   mut came : Int
   mut missed : Int
   mut pinging : Bool
@@ -360,10 +361,9 @@ pub struct Link {
   opened_at : Int64
   // the endpoint it was dialled from (the main one, or a pinned way's own: `Link.endpoint`)
   pub endpoint : base_codec::Json
-  // its request and duplex streams open now, and whom it tells as they move (its mesh's leases, `lease.pion`; in a
-  // cell its mesh empties as it closes, so no link holds its mesh)
+  // Its mesh owns the stream leases. Closing the mesh clears this shared cell.
   mut streams : Int
-  streamed : Array[Option[(Link) -> Unit]]
+  owner : Array[Option[Mesh]]
 }
 
 pub fn Link::admitted_k(self : Link, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
@@ -1009,6 +1009,7 @@ fn Link::sent_k(
   finish : Bool,
   wrote : Option[(Int) -> Unit],
   media : Int64,
+  may_send : () -> Bool,
   k : (effect::Exit[Reply]) -> Unit,
 ) -> Unit {
   match self.ended_as_told() {
@@ -1103,6 +1104,10 @@ fn Link::sent_k(
           }
         }
         let write_head = fn() -> Unit {
+          if !may_send() {
+            on_fail(effect::Exit::Interrupted)
+            return
+          }
           stream.write_k(head(taking[0]).to_bytes(), fn(hex : effect::Exit[Unit]) -> Unit {
             match hex {
               effect::Exit::Interrupted => on_fail(effect::Exit::Interrupted)
@@ -1164,8 +1169,8 @@ fn Link::stream_began(self : Link) -> () -> Unit {
 }
 
 fn Link::tell_streams(self : Link) -> Unit {
-  match self.streamed[0] {
-    Some(f) => f(self)
+  match self.owner[0] {
+    Some(m) => m.streams_moved(self)
     None => ()
   }
 }
@@ -1178,8 +1183,30 @@ fn Link::begin_k(
   wrote : Option[(Int) -> Unit],
   k : (effect::Exit[Reply]) -> Unit,
   media : Int64 = 0L,
+  may_send : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
-  self.sent_k(head, body, finish, wrote, media, fn(ex : effect::Exit[Reply]) -> Unit {
+  if self.released_idle {
+    guard self.owner[0] is Some(mesh) else {
+      k(effect::Exit::Failed(failed("closed")))
+      return
+    }
+    if !may_send() {
+      k(effect::Exit::Interrupted)
+      return
+    }
+    // Hold the place until the new link takes over the stream lease.
+    mesh.with_hold_k(self.peer, "reopen idle link", fn(done : (effect::Exit[Reply]) -> Unit) -> Unit {
+      mesh.link_k(self.peer, self.credentials, fn(ex : effect::Exit[Link]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(next) => next.begin_k(head, body, finish, wrote, done, media=media, may_send=may_send)
+          effect::Exit::Failed(err) => done(effect::Exit::Failed(err))
+          effect::Exit::Interrupted => done(effect::Exit::Interrupted)
+        }
+      }, link_scope=self.link_scope)
+    }, k, link_scope=self.link_scope)
+    return
+  }
+  self.sent_k(head, body, finish, wrote, media, may_send, fn(ex : effect::Exit[Reply]) -> Unit {
     match ex {
       effect::Exit::Failed(e) =>
       match self.refused {

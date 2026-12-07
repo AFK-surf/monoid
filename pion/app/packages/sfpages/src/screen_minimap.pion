@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "dmath"
+import "motion"
 import "paint"
 import "sf"
 import "signals"
@@ -13,12 +14,12 @@ import "view"
 // floating there. Wherever it is, the picture's foot pans up clear of it (map_reach).
 
 ///|
-/// How far up the stage's foot something floats over it, the keys row's while it is there (followed).
+/// How far up the stage's foot something floats over it, the keys row's while it is there or 按键's tray's (followed).
 fn ScreenUi::foot_over(self : ScreenUi) -> Double {
   if self.keys_over.get() {
     keys_over_clear
   } else {
-    0.0
+    self.tray_over()
   }
 }
 
@@ -100,7 +101,7 @@ fn screen_minimap_node(parent : view::View, pg : ScreenPage, row~ : Bool, under~
   let shown = shown.unwrap_or(fn() { true })
   parent.show(at_once=true, fn() { shown() && minimap_shown(parent, pg) }, fn(place) {
     if !row {
-      sf::style_node(place, fn() { if lifted { minimap_end_lifted } else { minimap_end } }, loc="src/sfpages/screen_minimap.pion:end")
+      sf::style_node(place, fn() { if lifted { minimap_end_lifted() } else { minimap_end() } }, loc="src/sfpages/screen_minimap.pion:end")
     }
     minimap_reaches(place, pg.u, under)
     minimap_node(place, pg)
@@ -113,7 +114,7 @@ fn screen_minimap_node(parent : view::View, pg : ScreenPage, row~ : Bool, under~
 /// the row where it is whether the map shows or not; `sides`: clear of what the system has at the sides.
 fn screen_minimap_corner_node(o : view::View, pg : ScreenPage, sides~ : Bool, beside~ : () -> Bool) -> Unit {
   o.box(fn(corner) {
-    sf::style_node(corner, fn() { if sides { minimap_corner.then(sf::sides_clear(ui::Space::S2.px())) } else { minimap_corner } }, loc="src/sfpages/screen_minimap.pion:corner")
+    sf::style_node(corner, fn() { if sides { minimap_corner().then(sf::sides_clear(ui::Space::S2.px())) } else { minimap_corner() } }, loc="src/sfpages/screen_minimap.pion:corner")
     corner.over(.Is(true), loc="src/sfpages/screen_minimap.pion:corner-over") |> ignore
     screen_minimap_node(corner, pg, row=true, under=ui::Space::S2.px(), shown=beside)
   }, loc="src/sfpages/screen_minimap.pion:corner-box")
@@ -140,12 +141,14 @@ fn minimap_beside_keys(u : ScreenUi, cap : Option[view::View]) -> Option[Bool] {
 }
 
 ///|
-/// The map in `place` told the stage while it shows: its top `under` + its height up from the stage's foot (u.map_reach,
+/// The map in `place` told the stage while it shows: its top `under` (over 按键's tray where it is up) + its height up from
+/// the stage's foot (u.map_reach,
 /// as its frame's size is told), taken back as it goes (unless another took its place).
 fn minimap_reaches(place : view::View, u : ScreenUi, under : Double) -> Unit {
   minimap_made.v += 1
   let me = minimap_made.v
-  place.reacts(fn() { under + minimap_outer(u).1 }, fn(reach) { u.map_reach.set((me, reach)) })
+  // Intentionally tracks settled target outer height so stage avoidance does not re-layout every frame during aspect-ratio tween.
+  place.reacts(fn() { u.tray_over() + under + minimap_outer(u).1 }, fn(reach) { u.map_reach.set((me, reach)) })
   place.owns(fn() {
     if u.map_reach.untracked().0 == me {
       u.map_reach.set((0, 0.0))
@@ -162,32 +165,50 @@ fn minimap_node(parent : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
   let u = pg.u
   parent.box(fn(m) {
-    sf::style_node(m, fn() { minimap_box }, loc="src/sfpages/screen_minimap.pion:box")
+    sf::style_node(m, fn() { minimap_box() }, loc="src/sfpages/screen_minimap.pion:box")
     sf::glass_capsule_node(m, radius=Some(minimap_radius), sharing=false, panel=true) |> ignore
     // (read out with how much of the picture is in sight, across and down)
     m.says(.By(fn() {
       let p = minimap_part(u)
-      let pct = fn(v : Double) { mbt_compat::double_round(v * 100.0).to_int().to_string() + "%" }
+      let pct = fn(v : Double) { dmath::round_half_up(v * 100.0).to_int().to_string() + "%" }
       Some(view::said(view::Role::Image, label=sf::t("android-misc.screen.minimap"), value=pct(p.w) + " × " + pct(p.h)))
     }), loc="src/sfpages/screen_minimap.pion:says")
     |> ignore
+    let init_sz = signals::untracked(fn() { minimap_size(u) })
+    let map_w = motion::Way::new(init_sz.0)
+    let map_h = motion::Way::new(init_sz.1)
+    m.reacts(fn() { minimap_size(u) }, at_start=false, fn(sz) {
+      let at = m.cause_at()
+      let over = sf::dmax((sz.0 - map_w.value_at(at)).abs(), (sz.1 - map_h.value_at(at)).abs())
+      if over > 0.01 {
+        let spec = motion::moved(over=over)
+        map_w.go(sz.0, spec, at=at)
+        map_h.go(sz.1, spec, at=at)
+      } else {
+        map_w.put(sz.0)
+        map_h.put(sz.1)
+      }
+    }) |> ignore
     // (a finger on it: the view taken where it is on the map, its own press whole, nothing of it the stage's)
     m.on_drag(captures=true, fn(d) {
       match d.kind {
         view::DragIs::Up | view::DragIs::Off => ()
         _ => {
-          let (tw, th) = signals::untracked(fn() { minimap_size(u) })
-          minimap_go(u, (d.x - minimap_pad - minimap_inset) / tw, (d.y - minimap_pad - minimap_inset) / th, d.at)
+          let tw = map_w.value_at(d.at)
+          let th = map_h.value_at(d.at)
+          if tw > 0.0 && th > 0.0 {
+            minimap_go(u, (d.x - minimap_pad - minimap_inset) / tw, (d.y - minimap_pad - minimap_inset) / th, d.at)
+          }
         }
       }
     })
     |> ignore
     m.box(fn(pic) {
-      sf::style_node(pic, fn() { minimap_pic }, loc="src/sfpages/screen_minimap.pion:pic")
+      sf::style_node(pic, fn() { minimap_pic() }, loc="src/sfpages/screen_minimap.pion:pic")
       pic
       .radius(.Is(minimap_pic_radius), loc="src/sfpages/screen_minimap.pion:pic-radius")
-      .width(.By(fn() { Some(minimap_size(u).0 + 2.0 * minimap_inset) }), loc="src/sfpages/screen_minimap.pion:pic-w")
-      .height(.By(fn() { Some(minimap_size(u).1 + 2.0 * minimap_inset) }), loc="src/sfpages/screen_minimap.pion:pic-h")
+      .width(.By(fn() { Some(map_w.shown_on(pic) + 2.0 * minimap_inset) }), loc="src/sfpages/screen_minimap.pion:pic-w")
+      .height(.By(fn() { Some(map_h.shown_on(pic) + 2.0 * minimap_inset) }), loc="src/sfpages/screen_minimap.pion:pic-h")
       .ground(.By(fn() { sf::alpha(ui::tree_theme().color(.Fg), 0.1) }), loc="src/sfpages/screen_minimap.pion:pic-ground")
       |> ignore
       // the part in sight, where the zoom comes to rest, and the pointer, drawn on the picture (what it shows of the
@@ -197,7 +218,7 @@ fn minimap_node(parent : view::View, pg : ScreenPage) -> Unit {
       // the page's ground
       pic.rects(.By(fn() {
         let th = ui::tree_theme()
-        let (tw, tt) = minimap_size(u)
+        let (tw, tt) = (map_w.shown_on(pic), map_h.shown_on(pic))
         let p = minimap_part(u)
         let (x, y, w, h) = (minimap_inset + p.x * tw, minimap_inset + p.y * tt, p.w * tw, p.h * tt)
         let r = sf::dmin(minimap_pic_radius - minimap_inset, sf::dmin(w, h) * 0.35)

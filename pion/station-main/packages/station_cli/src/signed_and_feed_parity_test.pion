@@ -289,6 +289,25 @@ test "parity(release-feed-again): feed retries, 3-retry exhaustion, 403/404/500 
     assert_eq(waited_ref.length(), 0)
   }
 
+  // 3b. Without a way to wait (retry=false), a broken feed read fails at once (release-feed-again.test.ts:55-59).
+  let asked_nw : Array[String] = []
+  let waited_nw : Array[Int64] = []
+  let ports_nw = make_test_ports(
+    mem,
+    fn(req : CliHttpRequest) -> Result[CliHttpResponse, String] {
+      asked_nw.push(req.url)
+      Err("fetch failed")
+    },
+    fn() -> Int64 { 1800000000000L },
+    sleep_ms_fn=fn(ms : Int64) -> Unit { waited_nw.push(ms) },
+  )
+  match fetch_feed_json("beta", "https://releases.test", ports_nw, retry=false) {
+    Err(e) => assert_true(e.contains("fetch failed"))
+    Ok(_) => panic("expected immediate failure without wait")
+  }
+  assert_eq(asked_nw.length(), 1)
+  assert_eq(waited_nw.length(), 0)
+
   // 4. Delta download retries on broken / 503 / short truncation and succeeds cleanly.
   let old_bytes = "hello world!".to_bytes()
   let new_bytes = "hello pion!!".to_bytes()
@@ -396,4 +415,136 @@ test "parity(release-feed-again): feed retries, 3-retry exhaustion, 403/404/500 
     if e.path.starts_with(p3.tmpdir + "/") { leftover = leftover + 1 }
   }
   assert_eq(leftover, 0)
+
+  // 7. Expired caller deadline and no-wait single-try mode (release-feed-again.test.ts:172-184).
+  let m4 = MemFs::new()
+  let _ = m4.put_file("/app/bin.txt", old_bytes)
+  let a4 : Array[String] = []
+  let w4 : Array[Int64] = []
+  let p4 = make_test_ports(
+    m4,
+    fn(req : CliHttpRequest) -> Result[CliHttpResponse, String] {
+      a4.push(req.url)
+      Err("fetch failed")
+    },
+    fn() -> Int64 { 1800000000000L },
+    sleep_ms_fn=fn(ms : Int64) -> Unit { w4.push(ms) },
+  )
+  let out4 = take_delta(plan, "/app", p4, deadline_ms=Some(1800000000000L))
+  assert_eq(out4.length(), 0)
+  assert_eq(a4.length(), 1)
+  assert_eq(w4.length(), 0)
+  let a5 : Array[String] = []
+  let w5 : Array[Int64] = []
+  let p5 = make_test_ports(
+    m4,
+    fn(req : CliHttpRequest) -> Result[CliHttpResponse, String] {
+      a5.push(req.url)
+      Err("fetch failed")
+    },
+    fn() -> Int64 { 1800000000000L },
+    sleep_ms_fn=fn(ms : Int64) -> Unit { w5.push(ms) },
+  )
+  let out5 = take_delta(plan, "/app", p5, retry=false)
+  assert_eq(out5.length(), 0)
+  assert_eq(a5.length(), 1)
+  assert_eq(w5.length(), 0)
+  let mut leftover4 = 0
+  for e in m4.entries {
+    if e.path.starts_with(p4.tmpdir + "/") { leftover4 = leftover4 + 1 }
+  }
+  assert_eq(leftover4, 0)
+
+  // 8. 500ms remaining budget + 1s backoff: HTTP timeout capped to 500ms, 1 attempt, 0 waits, 0 leftovers.
+  let m6 = MemFs::new()
+  let _ = m6.put_file("/app/bin.txt", old_bytes)
+  let a6 : Array[Option[Int64]] = []
+  let w6 : Array[Int64] = []
+  let mut clock6 = 1800000000000L
+  let p6 = make_test_ports(
+    m6,
+    fn(req : CliHttpRequest) -> Result[CliHttpResponse, String] {
+      a6.push(req.timeout_ms)
+      Err("fetch failed")
+    },
+    fn() -> Int64 { clock6 },
+    sleep_ms_fn=fn(ms : Int64) -> Unit { clock6 = clock6 + ms; w6.push(ms) },
+  )
+  let out6 = take_delta(plan, "/app", p6, deadline_ms=Some(clock6 + 500L))
+  assert_eq(out6.length(), 0)
+  assert_eq(a6.length(), 1)
+  assert_true(a6[0] == Some(500L))
+  assert_eq(w6.length(), 0)
+  let mut leftover6 = 0
+  for e in m6.entries {
+    if e.path.starts_with(p6.tmpdir + "/") { leftover6 = leftover6 + 1 }
+  }
+  assert_eq(leftover6, 0)
+
+  // 9. Deadline expiring during HTTP download aborts before apply_delta_file and cleans up tmpdir.
+  let m7 = MemFs::new()
+  let _ = m7.put_file("/app/bin.txt", old_bytes)
+  let mut clock7 = 1800000000000L
+  let p7 = make_test_ports(
+    m7,
+    fn(_req : CliHttpRequest) -> Result[CliHttpResponse, String] {
+      clock7 = clock7 + 2000L
+      Ok(CliHttpResponse::{ status: 200, headers: [("content-length", delta_bytes.length().to_string())], body: delta_bytes })
+    },
+    fn() -> Int64 { clock7 },
+    sleep_ms_fn=fn(_ms : Int64) -> Unit { () },
+  )
+  let out7 = take_delta(plan, "/app", p7, deadline_ms=Some(clock7 + 1000L))
+  assert_eq(out7.length(), 0)
+  let mut leftover7 = 0
+  for e in m7.entries {
+    if e.path.starts_with(p7.tmpdir + "/") { leftover7 = leftover7 + 1 }
+  }
+  assert_eq(leftover7, 0)
+
+  // 10. Deadline expiring mid-apply_delta_file (while reading old file) skips archive write and cleans tmpdir.
+  let m8 = MemFs::new()
+  let _ = m8.put_file("/app/bin.txt", old_bytes)
+  let mut clock8 = 1800000000000L
+  let mut archive_writes8 = 0
+  let p8_base = make_test_ports(
+    m8,
+    fn(_req : CliHttpRequest) -> Result[CliHttpResponse, String] {
+      Ok(CliHttpResponse::{ status: 200, headers: [("content-length", delta_bytes.length().to_string())], body: delta_bytes })
+    },
+    fn() -> Int64 { clock8 },
+    sleep_ms_fn=fn(_ms : Int64) -> Unit { () },
+  )
+  let base_fs8 = p8_base.fs
+  let wrapped_fs8 = station_ops::OpsFs::{
+    read_bytes: fn(path : String) -> Result[Bytes, station_ops::FsErr] {
+      if path == "/app/bin.txt" { clock8 = clock8 + 2000L }
+      (base_fs8.read_bytes)(path)
+    },
+    write_bytes: fn(path : String, data : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] {
+      if path.ends_with("stillfail.tar.gz") || path.ends_with("stillfail.zip") {
+        archive_writes8 = archive_writes8 + 1
+      }
+      (base_fs8.write_bytes)(path, data, mode)
+    },
+    stat: base_fs8.stat,
+    lstat: base_fs8.lstat,
+    readlink: base_fs8.readlink,
+    realpath: base_fs8.realpath,
+    mkdir_p: base_fs8.mkdir_p,
+    rename: base_fs8.rename,
+    remove: base_fs8.remove,
+    truncate: base_fs8.truncate,
+    readdir: base_fs8.readdir,
+    rotate_in_place_native: base_fs8.rotate_in_place_native,
+  }
+  let p8 = CliPorts::{ ..p8_base, fs: wrapped_fs8 }
+  let out8 = take_delta(plan, "/app", p8, deadline_ms=Some(clock8 + 1000L))
+  assert_eq(out8.length(), 0)
+  assert_eq(archive_writes8, 0)
+  let mut leftover8 = 0
+  for e in m8.entries {
+    if e.path.starts_with(p8.tmpdir + "/") { leftover8 = leftover8 + 1 }
+  }
+  assert_eq(leftover8, 0)
 }

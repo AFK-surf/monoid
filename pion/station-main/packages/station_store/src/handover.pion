@@ -35,7 +35,7 @@ pub fn usage_columns() -> Array[String] {
 
 /// Map a connect id from a source station to this station (`handover.ts` `connectHere`).
 pub fn connect_here(connect : String, connects : Map[String, String]) -> String {
-  if connect == "ember" || connect == "stillfail" {
+  if connect == STILLFAIL_CONNECT || connect == "ember" || connect == "stillfail" {
     return STILLFAIL_CONNECT
   }
   connects.get(connect).unwrap_or(connect)

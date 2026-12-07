@@ -52,3 +52,19 @@ pub fn ClientCore::hub_workspace_allowed(self : ClientCore, ws : String) -> Bool
   ws != "" && self.can_read_workspace(ws) && !self.membership.has_pending_auth_confirm(ws)
   && !self.vault_safe(ws) && !self.lock_head_unheld(ws)
 }
+
+/// Whether the Hub carries station `addr` (`<workspace>/<station>`): its way now is the Hub's, or its workspace is
+/// routed to one (`hub_routes`: safe mode keeps it off) (`hub-wire.ts` `coldP2p`'s `carried`).
+pub fn ClientCore::hub_carried(self : ClientCore, addr : String) -> Bool {
+  self.station_way_path(addr) == Some("hub") || self.hub_routes().contains(station_workspace_prefix(addr))
+}
+
+/// Whether a request that goes on P2P alone would dial a new P2P link to station `addr` the Hub carries: none is up
+/// to carry it (`set_station_p2p_reader`; a station with none read has one up as far as this goes; `wire.coldP2p`).
+pub fn ClientCore::station_cold_p2p(self : ClientCore, addr : String) -> Bool {
+  let up = match self.station_cards.p2p_readers.get(addr) {
+    Some(f) => f()
+    None => true
+  }
+  !up && self.hub_carried(addr)
+}

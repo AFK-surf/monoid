@@ -345,6 +345,38 @@ fn run_copilot_door_request(
   finish_plain(502, "Bad Gateway", "Copilot API unavailable")
 }
 
+fn stream_copilot_once(
+  fd : Int,
+  cfd : Int,
+  method : String,
+  parsed : CopilotDoorRoute,
+  headers : Array[(String, String)],
+  lease : host_upkeep::CopilotLease,
+  body_bytes : Bytes,
+  stop_on_401 : Int,
+) -> Int {
+  let sb = StringBuilder()
+  sb.write_string("authorization: Bearer " + lease.token + "\n")
+  sb.write_string("content-length: " + body_bytes.length().to_string() + "\n")
+  for kv in headers {
+    let lower = station_common::ascii_lower(kv.0)
+    if copilot_hop_header(lower) { continue }
+    if kv.1.contains("\r") || kv.1.contains("\n") { continue }
+    sb.write_string(kv.0 + ": " + kv.1 + "\n")
+  }
+  let url = lease.api + parsed.rest
+  hn_http_stream_to_fd(
+    method.as_cstr(),
+    url.as_cstr(),
+    sb.to_string().as_cstr(),
+    bytes_data_ptr(body_bytes),
+    body_bytes.length(),
+    cfd,
+    fd,
+    stop_on_401,
+  )
+}
+
 fn handle_copilot_hijack(
   w : World,
   fd : Int,
@@ -369,25 +401,7 @@ fn handle_copilot_hijack(
   }
   let stream_once = fn(lease : host_upkeep::CopilotLease, body_bytes : Bytes, stop_on_401 : Int) -> Int {
     if host_runtime::cancelled(stop) { return -1 }
-    let sb = StringBuilder()
-    sb.write_string("authorization: Bearer " + lease.token + "\n")
-    for kv in headers {
-      let lower = station_common::ascii_lower(kv.0)
-      if copilot_hop_header(lower) { continue }
-      if kv.1.contains("\r") || kv.1.contains("\n") { continue }
-      sb.write_string(kv.0 + ": " + kv.1 + "\n")
-    }
-    let url = lease.api + parsed.rest
-    hn_http_stream_to_fd(
-      method.as_cstr(),
-      url.as_cstr(),
-      sb.to_string().as_cstr(),
-      bytes_data_ptr(body_bytes),
-      body_bytes.length(),
-      cfd,
-      fd,
-      stop_on_401,
-    )
+    stream_copilot_once(fd, cfd, method, parsed, headers, lease, body_bytes, stop_on_401)
   }
   run_copilot_door_request(fd, leftover, cfd, data, method, parsed, bearer, content_length, chunked, ask_lease, stream_once)
   if cfd >= 0 { host_runtime::unsubscribe(w, stop, cfd) }

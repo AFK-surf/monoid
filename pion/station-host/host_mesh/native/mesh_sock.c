@@ -280,6 +280,60 @@ void mesh_wait_writable(int fd, int ms) {
 int mesh_io_thread_self(void) { return 0; }
 void mesh_io_cancel(int thread) { (void)thread; }
 void mesh_io_thread_close(int thread) { (void)thread; }
+
+// Non-blocking fd-verified regular-file write (zero stat->open TOCTOU on FIFOs/special files).
+// Returns 0 on success (*out_size set), -2 ENOENT, -3 EACCES/EPERM, -5 non-regular/FIFO, -1 other IO error.
+int mesh_write_regular_file(
+    const char *path,
+    const char *data,
+    int64_t len,
+    int mode,
+    int append,
+    int64_t *out_size) {
+  if (out_size) *out_size = 0;
+  if (!path || len < 0) return -1;
+  int flags = O_WRONLY | O_CREAT | O_NONBLOCK | (append ? O_APPEND : 0);
+  int fd = open(path, flags, (mode_t)mode);
+  if (fd < 0) {
+    int e = errno;
+    if (e == ENOENT) return -2;
+    if (e == EACCES || e == EPERM) return -3;
+    if (e == ENXIO || e == EISDIR) return -5;
+    return -1;
+  }
+  struct stat st;
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+    close(fd);
+    return -5;
+  }
+  if (!append) {
+    if (ftruncate(fd, 0) != 0) {
+      close(fd);
+      return -1;
+    }
+  }
+  int64_t off = 0;
+  while (off < len) {
+    ssize_t n = write(fd, data + off, (size_t)(len - off));
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      close(fd);
+      return -1;
+    }
+    if (n == 0) {
+      close(fd);
+      return -1;
+    }
+    off += (int64_t)n;
+  }
+  if (fstat(fd, &st) != 0) {
+    close(fd);
+    return -1;
+  }
+  if (out_size) *out_size = (int64_t)st.st_size;
+  close(fd);
+  return 0;
+}
 #else
 // Windows: sockets are Winsock's (pion_rt.c's descriptors are SOCKETs); files are CRT descriptors over handles opened
 // here (_open_osfhandle), each step of a relative path walked from the trusted base with every directory on the way
@@ -619,5 +673,63 @@ void mesh_io_cancel(int thread) {
 
 void mesh_io_thread_close(int thread) {
   if (thread != 0) CloseHandle((HANDLE)(intptr_t)thread);
+}
+
+int mesh_write_regular_file(
+    const char *path,
+    const char *data,
+    int64_t len,
+    int mode,
+    int append,
+    int64_t *out_size) {
+  (void)mode;
+  if (out_size) *out_size = 0;
+  if (!path || len < 0) return -1;
+  wchar_t *w = mesh_wide(path, strlen(path));
+  if (!w) return -1;
+  DWORD access = append ? FILE_APPEND_DATA : GENERIC_WRITE;
+  HANDLE h = CreateFileW(
+      w,
+      access,
+      FILE_SHARE_READ | FILE_SHARE_WRITE,
+      NULL,
+      OPEN_ALWAYS,
+      FILE_ATTRIBUTE_NORMAL,
+      NULL);
+  free(w);
+  if (h == INVALID_HANDLE_VALUE) {
+    DWORD e = GetLastError();
+    if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) return -2;
+    if (e == ERROR_ACCESS_DENIED) return -3;
+    return -1;
+  }
+  if (GetFileType(h) != FILE_TYPE_DISK) {
+    CloseHandle(h);
+    return -5;
+  }
+  if (!append) {
+    if (!SetEndOfFile(h)) {
+      CloseHandle(h);
+      return -1;
+    }
+  }
+  int64_t off = 0;
+  while (off < len) {
+    DWORD chunk = (len - off > 0x7fffffff) ? 0x7fffffff : (DWORD)(len - off);
+    DWORD written = 0;
+    if (!WriteFile(h, data + off, chunk, &written, NULL) || written == 0) {
+      CloseHandle(h);
+      return -1;
+    }
+    off += (int64_t)written;
+  }
+  LARGE_INTEGER sz;
+  if (!GetFileSizeEx(h, &sz)) {
+    CloseHandle(h);
+    return -1;
+  }
+  if (out_size) *out_size = (int64_t)sz.QuadPart;
+  CloseHandle(h);
+  return 0;
 }
 #endif

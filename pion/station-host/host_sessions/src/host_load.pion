@@ -42,7 +42,7 @@ fn configured_sandboxes(cfg : base_codec::Json) -> Array[station_drivers::Sandbo
   boxes
 }
 
-fn usable_colab_profiles(w : World, data : String, cfg : base_codec::Json) -> Array[(base_codec::Json,String)] {
+fn usable_colab_profiles(data : String, cfg : base_codec::Json) -> Array[(base_codec::Json,String)] {
   let usable : Array[(base_codec::Json,String)] = []
   match prop(cfg,"profiles") {
     Arr(profiles) => { for p in profiles {
@@ -53,15 +53,15 @@ fn usable_colab_profiles(w : World, data : String, cfg : base_codec::Json) -> Ar
       let given = field(p,"home")
       let home = if given == "" { nodepath::join(sep,[data,"homes",id]) } else if nodepath::is_absolute(sep,given) { given } else { nodepath::join(sep,[data,given]) }
       let auth = nodepath::join(sep,[home,station_drivers::COLAB_AUTH_FILE])
-      if fs_exists(w,auth) { usable.push((p,auth)) }
+      if station_sys::stat_raw(auth).is_some() { usable.push((p,auth)) }
     } }
     _ => ()
   }
   usable
 }
 
-fn colab_advertisements(w : World, data : String, cfg : base_codec::Json, cloud : base_codec::Json) -> base_codec::Json {
-  let profiles = usable_colab_profiles(w,data,cfg)
+fn colab_advertisements(data : String, cfg : base_codec::Json, cloud : base_codec::Json) -> base_codec::Json {
+  let profiles = usable_colab_profiles(data,cfg)
   let configured = configured_sandboxes(cfg)
   let home = field(cloud,"workspace")
   let workspaces = [home]
@@ -153,6 +153,7 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
       (Some(free),Some(total)) => disk_low = station_ops::next_disk_low_paused(disk_low,station_ops::disk_tier(free,total))
       _ => ()
     }
+    let read_at = plane.scheduling_read_at()
     let cfg = disk_json(w,data+"/config.json").unwrap_or(base_codec::json_null())
     let cloud = disk_json(w,data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
     let pressure = if sample.os == "linux" {
@@ -167,15 +168,20 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
       }
     }
     let accepts = prop(cfg,"acceptAutoChats") is Bool(true)
-    let boxes = colab_advertisements(w,data,cfg,cloud)
+    let boxes = colab_advertisements(data,cfg,cloud)
+    let scheduling = station_scheduling_of(cfg)
     let models = if plane.has_hub_connectors() {
       let statuses = match db { Some(d) => statuses_kept(d); None => Map::new() }
       connector_models(cfg, cloud, statuses)
     } else { base_codec::json_null() }
-    plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models)
+    plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=scheduling,read_at=read_at)
     gpus = host_upkeep::probe_host_gpus(w,stop)
     match info { Obj(fields) => base_codec::json_obj_set(fields,"gpus",gpus); _ => () }
-    plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models)
+    // (read again after the probe, which takes its time; one said meanwhile by PUT /scheduling/station is never said over,
+    // `read_at`)
+    let read_at = plane.scheduling_read_at()
+    let scheduling = station_scheduling_of(disk_json(w,data+"/config.json").unwrap_or(base_codec::json_null()))
+    plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=scheduling,read_at=read_at)
     // timer: sample changes to the local machine at the same cadence as the Node host.
     match poll.wait(w,sample_ms) { Ok(_) => (); Err(_) => break }
   }

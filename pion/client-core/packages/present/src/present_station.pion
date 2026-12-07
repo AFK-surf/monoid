@@ -445,7 +445,7 @@ pub fn station_problems(
 ) -> base_codec::Json {
   let name = [("name", i18n::product_of(c.origin).name)]
   if online && unreadable {
-    return ps_problem("incompatible", "amber", i18n::tr(c.lang, "core-views.station.incompatible", args=name))
+    return base_codec::json_arr([views::incompatible_station_problem(c.lang, c.origin)])
   }
   if online && silent {
     return ps_problem("silent", "amber", i18n::tr(c.lang, "core-views.station.silent", args=name))

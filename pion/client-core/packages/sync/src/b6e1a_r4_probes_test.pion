@@ -339,10 +339,21 @@ test "r4_probe 6/6: chatSearch async message callback reuses computed chat hits 
   let with_msgs = b6e1a_ct_last_for(core, 91, "")
   b6e1a_cc_must(with_msgs.contains("z-last-2565") && with_msgs.contains("équipe2565 message hit"), "both chat hit and async message hit preserved: " + with_msgs)
 
-  // Any DB write bumps `db.write_generation()` and immediately invalidates the reused hits on refresh:
+  // Committed chat-shared upsert updates active ranked hits incrementally with 0 full scans:
   let _ = core.events.apply_sse_batch([
     wire::Event::{ id: Some("p-inv-1"), name: "chat-shared", data: "{\"id\":\"a-top\",\"session\":\"a-top\",\"thread\":9999,\"title\":\"Newest Équipe2565 Top\",\"unread\":false,\"mine\":true,\"lastActiveAt\":999999,\"lastActive\":999999,\"agents\":[],\"said\":null}" },
   ])
   let refreshed = b6e1a_ct_last_for(core, 91, "")
-  b6e1a_cc_must(refreshed.contains("a-top") && pages() >= 21, "DB write invalidates cached hits and finds newest match a-top: " + refreshed)
+  b6e1a_cc_must(refreshed.contains("a-top") && pages() == 0, "committed chat-shared updates ranked hits incrementally (0 scans), got pages=" + pages().to_string() + ": " + refreshed)
+
+  // Unknown direct SQL write to `chat` falls back cleanly to a full scan:
+  sim.ran.clear()
+  let _ = core.db.run("UPDATE chat SET json = ? WHERE station = ? AND archived = 0 AND id = ?", params=[
+    base_codec::json_str("{\"id\":\"z-last-2565\",\"session\":\"z-last-2565\",\"thread\":2565,\"title\":\"Direct Équipe2565 Override\",\"lastActiveAt\":1999999,\"agents\":[]}"),
+    base_codec::json_str(station),
+    base_codec::json_str("z-last-2565"),
+  ])
+  core.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chatSearch" })
+  let after_unknown = b6e1a_ct_last_for(core, 91, "")
+  b6e1a_cc_must(after_unknown.contains("z-last-2565") && pages() >= 21, "unknown direct chat write falls back to full scan, got pages=" + pages().to_string() + ": " + after_unknown)
 }

@@ -15,6 +15,8 @@ fn size_for(inline : Bool, cols : Int, rows : Int) -> cellbuf::ScreenBuf {
 }
 
 fn render(host : Host, screen : cellbuf::ScreenBuf, parser : input::Parser, rows : Int) -> Bool {
+  host.sync_mouse()
+  if host.failed { return false }
   host.app.background(parser.bg_rgb)
   let colors = if parser.colors > 0 { parser.colors } else { tty::color_hint() }
   if host.app.options.inline && !host.app.has_surface() && !write_scrollback(host, screen, colors, rows) { return false }

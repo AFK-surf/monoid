@@ -40,7 +40,7 @@ test "CMFT R2 P1-4: drop and stop_all synchronously cancel live MCP connections 
   debug_assert(host_runtime::cancelled(c3.stop), "new conn inherits cancelled station_stop")
 }
 
-test "CMFT R2 P1-5: legacy sse transport is rejected during dispatch validation before persistence" {
+test "CMFT R2 P1-5: legacy sse transport is accepted on same origin while unsupported types are rejected" {
   let servers = base_codec::json_obj([
     (
       "legacy",
@@ -53,8 +53,25 @@ test "CMFT R2 P1-5: legacy sse transport is rejected during dispatch validation 
     ),
   ])
   match cmft_validate_session_mcp(servers, "https://cue.example") {
-    Err(e) => debug_assert(e.contains("SSE") && e.contains("http"), "explicit SSE rejection: " + e)
-    Ok(_) => panic("legacy sse transport must be rejected before dispatch ACK")
+    Ok(specs) => {
+      debug_assert(specs.length() == 1, "one sse spec")
+      debug_assert(specs[0].name == "legacy" && specs[0].kind == "sse" && specs[0].url == "https://cue.example/sse", "sse spec preserved")
+      debug_assert(specs[0].headers == [("Authorization", "Bearer tok")], "bearer header injected")
+    }
+    Err(e) => panic("legacy sse transport on same origin must be accepted: " + e)
+  }
+  let bad = base_codec::json_obj([
+    (
+      "bad",
+      base_codec::json_obj([
+        ("type", base_codec::json_str("stdio")),
+        ("url", base_codec::json_str("https://cue.example/sse")),
+      ]),
+    ),
+  ])
+  match cmft_validate_session_mcp(bad, "https://cue.example") {
+    Err(e) => debug_assert(e.contains("\"http\" or \"sse\""), "non-http/sse rejected: " + e)
+    Ok(_) => panic("stdio transport must be rejected in session_mcp")
   }
 }
 

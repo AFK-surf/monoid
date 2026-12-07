@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
@@ -70,12 +71,81 @@ test("blackbox HTTP: /vault/plain/{saves,grants,denials,described,removed} & loc
     assert.equal(badTimeout.status, 409, badTimeout.text);
     assert.equal(badTimeout.json?.code, "vault_refused");
 
-    // 3. Locked decision routes enforce 409 vault_needs_lock in unlocked workspace.
+    // 3. Locked decision routes under personalVaultLock refuse unsigned/unknown decisions with 409 vault_refused.
     for (const ep of ["/vault/grants", "/vault/denials", "/vault/saves", "/vault/described", "/vault/removed"]) {
       const r = await ask(owner, "POST", ep, { request: "r1" });
       assert.equal(r.status, 409, `${ep}: ${r.text}`);
-      assert.equal(r.json?.code, "vault_needs_lock");
+      assert.equal(r.json?.code, "vault_refused");
     }
+
+    // 4. End-to-end unlocked MCP secret_save -> POST /vault/plain/saves -> secret_describe -> POST /vault/plain/described -> secret_delete -> POST /vault/plain/removed.
+    const mcpInfo = await given("mcp.json written", () => readJson(join(a.data, "run", "mcp.json")), station.err);
+    const mcpUrl = `http://127.0.0.1:${mcpInfo.port}/mcp`;
+    const sess = await ask(owner, "POST", "/sessions", { runtime: "claude", profile: "cc", model: "claude-opus-5-5", title: "Vault Save Chat" });
+    assert.equal(sess.status, 200, sess.text);
+    const sKey = sess.json.key as string;
+    const db = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
+    let token = "";
+    try {
+      token = (db.prepare("SELECT token FROM sessions WHERE key = ?").get(sKey) as { token: string }).token;
+    } finally {
+      db.close();
+    }
+    const callMcp = async (name: string, args: Record<string, unknown>) => {
+      const res = await fetch(mcpUrl, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      });
+      assert.equal(res.status, 200, `${name} HTTP ${res.status}`);
+      const json: any = await res.json();
+      assert.ok(!json.error, `${name} JSON-RPC error: ${JSON.stringify(json)}`);
+      return String(json.result?.content?.[0]?.text ?? "");
+    };
+
+    const saveOut = await callMcp("secret_save", {
+      name: "Staging Token",
+      about: "Staging API token for tests",
+      reason: "Store staging token for deployment",
+      kind: "token",
+      owner: "o@example.com",
+      value: "tok_fixture_secret_999",
+      notes: "initial note",
+    });
+    assert.ok(saveOut.length > 0 && !saveOut.toLowerCase().includes("error"), `secret_save failed: ${saveOut}`);
+
+    const saveReqId = /\(request (r_[A-Z0-9]+)\)/.exec(saveOut)?.[1];
+    assert.ok(saveReqId, `expected request id in secret_save reply: ${saveOut}`);
+
+    const approveSave = await ask(owner, "POST", "/vault/plain/saves", { request: saveReqId });
+    assert.equal(approveSave.status, 200, approveSave.text);
+
+    const listPlain = await ask(owner, "GET", "/vault/plain");
+    assert.equal(listPlain.status, 200, listPlain.text);
+    const savedItem = (listPlain.json?.items ?? []).find((x: any) => x.name === "Staging Token");
+    assert.ok(savedItem?.id, `expected saved plain item: ${listPlain.text}`);
+
+    // secret_describe -> POST /vault/plain/described
+    const descOut = await callMcp("secret_describe", { item: savedItem.id, owner: "o@example.com", name: "Staging Token v2", about: "Updated token description", reason: "Clarify token scope", notes: "updated note" });
+    const descReqId = /\(request (r_[A-Z0-9]+)\)/.exec(descOut)?.[1];
+    assert.ok(descReqId, `expected request id in secret_describe reply: ${descOut}`);
+    const approveDesc = await ask(owner, "POST", "/vault/plain/described", { request: descReqId });
+    assert.equal(approveDesc.status, 200, approveDesc.text);
+
+    const listAfterDesc = await ask(owner, "GET", "/vault/plain");
+    const updatedItem = (listAfterDesc.json?.items ?? []).find((x: any) => x.id === savedItem.id);
+    assert.equal(updatedItem?.name, "Staging Token v2", listAfterDesc.text);
+
+    // secret_delete -> POST /vault/plain/removed
+    const delOut = await callMcp("secret_delete", { item: savedItem.id, owner: "o@example.com", reason: "no longer needed" });
+    const delReqId = /\(request (r_[A-Z0-9]+)\)/.exec(delOut)?.[1];
+    assert.ok(delReqId, `expected request id in secret_delete reply: ${delOut}`);
+    const approveDel = await ask(owner, "POST", "/vault/plain/removed", { request: delReqId });
+    assert.equal(approveDel.status, 200, approveDel.text);
+
+    const listAfterDel = await ask(owner, "GET", "/vault/plain");
+    const tombItem = (listAfterDel.json?.items ?? []).find((x: any) => x.id === savedItem.id);
+    assert.equal(tombItem?.deleted, true, listAfterDel.text);
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();

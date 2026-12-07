@@ -35,7 +35,7 @@ fn s3_pace_sleep(w : World, stop : host_runtime::CancelToken, ms : Double) -> Bo
 }
 
 pub fn s3_pace(
-  w : World,
+  w : Option[World],
   stop : host_runtime::CancelToken,
   pace : station_replica::Pace,
   mbps : Double,
@@ -46,7 +46,12 @@ pub fn s3_pace(
     rate: fn() -> Double { station_replica::bytes_per_second(mbps) },
     now_ms: fn() -> Double { (clock_monotonic_us() / 1000L).to_double() },
     rtts: rtts,
-    sleep: fn(ms : Double) -> Bool { s3_pace_sleep(w, stop, ms) },
+    sleep: fn(ms : Double) -> Bool {
+      match w {
+        Some(ww) => s3_pace_sleep(ww, stop, ms)
+        None => !host_runtime::cancelled(stop)
+      }
+    },
   }
 }
 

@@ -6,12 +6,18 @@ let vault_keys_shown_storage : String = "device/keys"
 
 // Keep the presentational values in the same device table as the TypeScript core.
 // A read error neither supplies a value nor permits a write over the file.
-fn wire_vault_keys_shown(core : sync::ClientCore, sh : shell::Shell, tables : DeviceWrites) -> Unit {
-  let fields : Array[(String, base_codec::Json)] = match read_storage_json_state(sh, vault_keys_shown_storage) {
+// Every account's core signed in here keeps them in the one table read (`account_slots.pion`): the fields read, returned.
+fn wire_vault_keys_shown(core : sync::ClientCore, sh : shell::Shell, tables : DeviceWrites, read : StorageRead) -> Option[Array[(String, base_codec::Json)]] {
+  let fields : Array[(String, base_codec::Json)] = match read {
     StorageRead::Found(base_codec::Json::Obj(fields)) => fields.copy()
     StorageRead::Absent => []
-    _ => return
+    _ => return None
   }
+  wire_vault_keys_fields(core, sh, tables, fields)
+  Some(fields)
+}
+
+fn wire_vault_keys_fields(core : sync::ClientCore, sh : shell::Shell, tables : DeviceWrites, fields : Array[(String, base_codec::Json)]) -> Unit {
   let current = base_codec::json_obj(fields)
   let signer = match base_codec::json_get(current, "signer") {
     Some(base_codec::Json::Str(key)) => Some(key)

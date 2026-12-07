@@ -196,7 +196,7 @@ test "4. P0 real Node personFold chain (person:sub, device, device.remove), mono
     rig_proto::StationMode::Tasks,
     false,
   )
-  rig.attach_device(rig_proto::RigDeviceSpec::{ id: "0123456789abcdef", name: "dev", kind: "tcp", target: "127.0.0.1:9999", open: false, settings: 0L, baud: None })
+  rig.attach_device(rig_proto::RigDeviceSpec::{ id: "0123456789abcdef", name: "dev", kind: "tcp", target: "127.0.0.1:9999", open: false, settings: 0L, baud: None, model: None, protocols: None, paired: None })
   // 1. Advance authoritative genesis-keyed chain to chain2 & accept grant_b at t=1700000350:
   let vc2 = match store.advance_person_chain(genesis, "user-lin", chain2, 1700000350L) {
     Ok(v) => v
@@ -275,7 +275,7 @@ test "5. Node rig_requests DB JSON with chain, RigDialer target parsing, and adb
   debug_assert(parse_rig_target("airplay", "127.0.0.1:7000").is_err(), "airplay returns control server unavailable")
   debug_assert(parse_rig_target("android_tv", "127.0.0.1:6466").is_err(), "android_tv returns control server unavailable")
   let ap_rig = RigState::new("rig-ap", "ws-a", "user-lin", "gen", rig_proto::StationMode::Tasks, false)
-  ap_rig.attach_device(rig_proto::RigDeviceSpec::{ id: "1111222233334444", name: "Apple TV", kind: "airplay", target: "127.0.0.1:7000", open: true, settings: 0L, baud: None })
+  ap_rig.attach_device(rig_proto::RigDeviceSpec::{ id: "1111222233334444", name: "Apple TV", kind: "airplay", target: "127.0.0.1:7000", open: true, settings: 0L, baud: None, model: None, protocols: None, paired: None })
   match rig_check_device_access(ap_rig, "ws-a", "st-1", "s-1", "1111222233334444", 1000L, false, for_dial=true) {
     Err(e) => debug_assert(e.status == 502, "airplay dial unavailable returns 502")
     Ok(_) => debug_assert(false, "airplay dial must fail")

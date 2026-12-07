@@ -1,0 +1,18 @@
+alloc(0) = 0
+handle -> e2e-v3|count|mode=fast|a=3;b=2;c=1;|sha=eb75a8e67b72b0e6340f0f8f9180fd8723365a12681a34ce68d923e2f1b9a194
+handle -> e2e-v3|echo|mode=fast|x=1;|sha=0433f77faa8e52da00fa67630f740dda2cd1daf28371e58f7a9c31dae7076fe5
+handle -> e2e-v3|count|mode=fast|w0=9;w1=9;w2=9;w3=9;w4=8;w5=8;w6=8;w7=8;w8=8;w9=8;w10=8;w11=8;w12=8;w13=8;w14=8;w15=8;w16=8;w17=8;w18=8;w19=8;w20=8;w21=8;w22=8;w23=8;w24=8;w25=8;w26=8;w27=8;w28=8;w29=8;w30=8;w31=8;w32=8;w33=8;w34=8;w35=8;w36=8;=1;|sha=cf4d5ded9035aa2e967b9c0a813858df73a554cc20bfc97fbd417084c93c2557
+log: handled count eb75a8e6
+log: handled echo 0433f77f
+log: handled count cf4d5ded
+add_via_host(40, 2) = 85
+trigger_oob(1) = 20
+trigger_oob(5) -> trap
+trigger_oob(2) = 30
+trigger_panic -> trap
+spin(1000) = 3500
+spin(-1) -> out of fuel
+recurse(100) = -1801700039
+recurse(100000000) -> stack exhausted
+mix(12345) = -1068424553350879993
+handle -> e2e-v3|after|mode=fast|trap=2;|sha=a25cdfbc3b465f72bba0e51d299cf57ac769cfdb14fa754317b7285aef035f6c

@@ -1,5 +1,5 @@
 import "cellbuf"
-import "mbt_compat"
+import "codec"
 import "richtext"
 import "widgets"
 
@@ -13,7 +13,20 @@ pub fn Workbench::thread_id(self : Workbench) -> Int64 {
   else if self.target is Some(target) { target.thread }
   else { 0L }
 }
-pub fn Workbench::status(self : Workbench, message : String) -> Unit { self.result = message }
+pub fn Workbench::status(self : Workbench, message : String) -> Unit {
+  self.result = message
+  self.result_error = true
+}
+
+pub fn Workbench::notice(self : Workbench, message : String) -> Unit {
+  self.result = message
+  self.result_error = false
+}
+
+pub fn Workbench::auth_link_visible(self : Workbench) -> Bool {
+  self.mode is Mode::Auth && self.auth_url != ""
+}
+
 pub fn Workbench::run_command(self : Workbench, id : String) -> Array[Action] { self.command(id) }
 
 pub fn Workbench::copies_login_code(self : Workbench) -> Bool {
@@ -41,7 +54,7 @@ pub fn Workbench::interrupt(self : Workbench) -> Array[Action] {
   [Action::Quit]
 }
 
-pub fn Workbench::station_rows(self : Workbench) -> Array[mbt_compat::MbtJson] { station_items(self.stations) }
+pub fn Workbench::station_rows(self : Workbench) -> Array[codec::Json] { station_items(self.stations) }
 
 pub fn Workbench::new_on(self : Workbench, station : String) -> Array[Action] {
   let actions = self.begin_new_chat()
@@ -61,9 +74,15 @@ pub fn Workbench::set_appearance(self : Workbench, appearance : String) -> Unit 
   self.refresh_theme()
 }
 
+pub fn Workbench::inspector_area(self : Workbench, cols : Int, rows : Int) -> cellbuf::Rect {
+  let insp = self.layout.layout(cols, rows).inspector
+  if insp.empty() || insp.w <= 3 || insp.h <= 1 { return cellbuf::Rect::new(0, 0, 0, 0) }
+  cellbuf::Rect::new(insp.x + 2, insp.y + 1, insp.w - 3, insp.h - 1)
+}
+
 pub fn Workbench::inspector_rect(self : Workbench, screen : cellbuf::ScreenBuf) -> cellbuf::Rect {
   if self.ready() && self.overlay is Overlay::None {
-    self.layout.layout(screen.cols, screen.rows).inspector.inset(1, 0)
+    self.inspector_area(screen.cols, screen.rows)
   } else { cellbuf::Rect::new(0, 0, 0, 0) }
 }
 

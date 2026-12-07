@@ -156,36 +156,79 @@ fn get_job_store_row(
   }
 }
 
-fn Remoting::jobs_store(self : Remoting, op : String, args : Array[base_codec::Json], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
+fn jobs_store_dispatch_op(
+  op : String,
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  job_sandboxes : Map[String, base_codec::Json],
+  args : Array[base_codec::Json],
+) -> Option[Result[base_codec::Json, String]] {
   match op {
-    "now" => reply(Ok(base_codec::json_int64(remote_now())))
     "getJob" => {
       let id = arg_str(args, 0)
-      reply(Ok(get_job_store_row(self.db, self.jobs.get(id), self.job_sandboxes, id)))
+      Some(Ok(get_job_store_row(db, jobs.get(id), job_sandboxes, id)))
     }
-    "jobsUp" => reply(Ok(self.jobs_up()))
     "jobEnded" => {
-      let id = arg_str(args,0)
-      let _ = self.jobs.unfollow(id)
-      match self.jobs.get(id) {
+      let id = arg_str(args, 0)
+      let _ = jobs.unfollow(id)
+      let next_state = match arg_str(args, 1) { "" => "exited"; s => s }
+      let exit_code = match arg(args, 2) { Num(n, _) => Some(n.to_int()); _ => None }
+      let ended_at = remote_now()
+      match jobs.get(id) {
         Some(j) => {
-          j.state = state_of(match arg_str(args,1) { "" => "exited"; s => s })
+          j.state = state_of(next_state)
           j.pgid = None
-          j.exit_code = match arg(args,2) { Num(n,_) => Some(n.to_int()); _ => None }
-          j.ended_at = Some(remote_now())
+          j.exit_code = exit_code
+          j.ended_at = Some(ended_at)
           j.queued = false
-          self.persist(j)
-          if job_is_over(j) {
-            match self.plane {
-              Some(p) => { let _ = p.forward_to(base_codec::json_obj([("job_ended",base_codec::json_str(id))]),self.pending(fn(_ : Result[host_mesh::PeerAnswer,String]) -> Unit { () })) }
-              None => ()
-            }
+          (jobs.on_job_changed)(j)
+          Some(Ok(base_codec::json_null()))
+        }
+        None => {
+          match station_store::update_job_state(
+            db,
+            id,
+            next_state,
+            None,
+            match exit_code { Some(c) => Some(c.to_int64()); None => None },
+            Some(ended_at),
+            queued=Some(0L),
+          ) {
+            Ok(_) => Some(Ok(base_codec::json_null()))
+            Err(e) => Some(Err(e.message))
           }
         }
-        None => ()
       }
-      reply(Ok(base_codec::json_null()))
     }
+    _ => None
+  }
+}
+
+fn Remoting::jobs_store(self : Remoting, op : String, args : Array[base_codec::Json], reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
+  match jobs_store_dispatch_op(op, self.db, self.jobs, self.job_sandboxes, args) {
+    Some(Ok(v)) => {
+      if op == "jobEnded" {
+        let id = arg_str(args, 0)
+        match self.jobs.get(id) {
+          Some(j) if job_is_over(j) => match self.plane {
+            Some(p) => { let _ = p.forward_to(base_codec::json_obj([("job_ended",base_codec::json_str(id))]),self.pending(fn(_ : Result[host_mesh::PeerAnswer,String]) -> Unit { () })) }
+            None => ()
+          }
+          _ => ()
+        }
+      }
+      reply(Ok(v))
+      return
+    }
+    Some(Err(msg)) => {
+      reply(Err(rpc_err(msg)))
+      return
+    }
+    None => ()
+  }
+  match op {
+    "now" => reply(Ok(base_codec::json_int64(remote_now())))
+    "jobsUp" => reply(Ok(self.jobs_up()))
     "remoteQueueJobs" => reply(remote_queue_jobs_json(self.db))
     "runningJobsAtLeast" => {
       let session = arg_str(args,0)
@@ -524,7 +567,8 @@ fn resolve_job_spawn_command(
 }
 
 // `node.spawn(id, restarted, extra)`: the job's command under its shell, which appends to its log and writes
-// its exit file; its process group's id.
+// its exit file; its process group's id. On this machine (not a sandbox's), fenced in a memory-capped cgroup scope
+// where the station can (job_fence_probe.pion), as jobs.ts `spawn` does.
 fn Remoting::spawn_job(self : Remoting, id : String, restarted : Bool, extra : base_codec::Json, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
   let j = match self.jobs.get(id) { Some(j) => j; None => { reply(Err(rpc_err("job not found: "+id))); return } }
   let sandbox_place = match load_job_sandbox(self.db, self.job_sandboxes, id) {
@@ -535,7 +579,7 @@ fn Remoting::spawn_job(self : Remoting, id : String, restarted : Bool, extra : b
   let sb = sandbox_place.unwrap_or(base_codec::json_null())
   let use_colab = colab_name(self.colab_boxes(field(sb,"workspace")),field(sb,"sandbox")).is_some()
   let command = if use_colab {
-    colab_command(self.w,self.data,self.assets,sb,j.command,j.cwd,if self.door > 0 { [self.door] } else { [] },exit+".lost")
+    colab_command(self.data,self.assets,sb,j.command,j.cwd,if self.door > 0 { [self.door] } else { [] },exit+".lost")
   } else {
     resolve_job_spawn_command(self.data,self.exe,self.assets+"/sandbox-bridge.mjs",self.door,exit,j,sandbox_place)
   }
@@ -547,7 +591,8 @@ fn Remoting::spawn_job(self : Remoting, id : String, restarted : Bool, extra : b
   match extra { Obj(items) => { for kv in items { let (k,v) = kv; match v { Str(s) => env.push(k+"="+s); _ => () } } }; _ => () }
   self.next_proc += 1L
   let event = PROC_BASE+self.next_proc
-  let opts = station_sys::SpawnOptions::{program:"/bin/sh",args:station_jobs::lasting_job_args(cmd,exit,j.log_path),env:Some(env),cwd:j.cwd,new_pgid:true,strip_malloc_space_efficient:true,pipe_stdin:false,pipe_stdout:false,pipe_stderr:false}
+  let fence = if sandbox_place.is_none() && !use_colab { self.jobs.fence } else { None }
+  let opts = station_sys::SpawnOptions::{program:"/bin/sh",args:station_jobs::lasting_job_args_under(fence,cmd,exit,j.log_path),env:Some(env),cwd:j.cwd,new_pgid:true,strip_malloc_space_efficient:true,pipe_stdin:false,pipe_stdout:false,pipe_stderr:false}
   match station_sys::proc_spawn(event,opts) {
     Err(e) => reply(Err(rpc_err("spawn job failed: "+e)))
     Ok(child) => {

@@ -9,14 +9,16 @@ fn release_archived_passwords(passwords : Option[host_passwords::PasswordsServic
   match passwords { Some(service) => service.archive(key,now_ms=now); None => () }
 }
 
-fn drain_archived(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting, passwords : Option[host_passwords::PasswordsService], connects : Option[host_connects::ConnectsHandle]) -> Unit {
+fn drain_archived(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting, passwords : Option[host_passwords::PasswordsService], connects : Option[host_connects::ConnectsHandle], devices : Option[host_devices::DevicesService] = None) -> Unit {
   for key in owner.archived {
     cancel_waiting(owner,key)
     owner.cmft.drop(key)
+    let _ = owner.projects_told.remove(key)
     end_archived_site_signins(w,db,owner,key)
     if let Some(browser) = connects { browser.archive_browser(key) }
     remoting.archived(key)
     release_archived_passwords(passwords,key,clock_now_ms(w))
+    match devices { Some(d) => d.notify_session_archived(key); None => () }
   }
   owner.archived.clear()
 }
@@ -41,5 +43,13 @@ fn refuse_stopping(req : Request) -> Unit {
     TarLockAcquired(_, Ok(fh)) => { let _ = fh.unlock() }
     GoingOn(_, BroughtHere(_, _, _, _, _, Some(staged))) => { let _ = agy_import_discard(staged) }
     _ => ()
+  }
+}
+
+fn drain_stopping_request(owner : TurnOwner, req : Request) -> Unit {
+  match req {
+    Release(k) => owner.rooms.end(k)
+    ReleaseStopped(k) => owner.rooms.end_stopped(k)
+    _ => refuse_stopping(req)
   }
 }

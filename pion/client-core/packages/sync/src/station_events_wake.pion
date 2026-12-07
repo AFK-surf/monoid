@@ -823,6 +823,7 @@ pub fn StationEvents::start(self : StationEvents, rt : effect::Runtime) -> Unit 
 pub fn StationEvents::reset_state(self : StationEvents) -> Unit {
   self.stream_epoch += 1L
   self.overview_refused = None
+  self.clear_overview_baselines()
   self.clear_handover()
   self.heard_at = -1L
   self.heard_wall_at = -1L

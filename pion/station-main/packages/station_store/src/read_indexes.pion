@@ -447,3 +447,15 @@ pub fn install_decision_check_indexes(db : sql_db::Db) -> Result[Unit, sql_db::S
     apply(db)
   }
 }
+
+/// Latest `decision_checks` row per session since `?1`, matching `LATEST_DECISIONS` in `station/src/store/store.ts`.
+/// Uses `COVERING INDEX decision_checks_lately (created_at, session)`.
+pub let LATEST_DECISIONS_SQL : String = "SELECT id, session, created_at, result FROM decision_checks WHERE id IN (SELECT MAX(id) FROM decision_checks WHERE created_at >= ?1 GROUP BY +session) ORDER BY created_at, id"
+
+/// Production helper matching `Store.latestDecisionsSince(since)` in `station/src/store/store.ts`.
+pub fn latest_decisions_since(
+  db : sql_db::Db,
+  since : Int64,
+) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+  db.all(LATEST_DECISIONS_SQL, [sql_db::int64_to_json(since)])
+}

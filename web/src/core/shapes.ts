@@ -960,6 +960,12 @@ export interface Profile {
 	 * its sign-in, as the CLI would; absent on other profiles and from a station of before the setting.
 	 */
 	directQuota?: boolean;
+	/**
+	 * An Antigravity CLI subscription's: whether a local transparent proxy cuts silent Google upstream stalls early and
+	 * the 4-minute silent-turn watchdog with auto-reopen is enabled (off by default: direct connection, 15-minute
+	 * timeout, no auto-reopen); absent on other profiles and from a station of before the setting.
+	 */
+	agyFastReset?: boolean;
 	/** Whether this profile may be used; absent on stations from before disabling profiles. */
 	enabled?: boolean;
 	fast?: boolean;
@@ -2153,6 +2159,11 @@ export interface PrefsView {
 	/** Workspace IDs in the order chosen on this device. New memberships follow them. */
 	workspaceOrder?: string[];
 	/**
+	 * Workspace IDs shown each in a window of its own on this desktop (Open in New Window on the rail), opened
+	 * again as the app starts; one no longer a membership is left out.
+	 */
+	workspaceWindows?: string[];
+	/**
 	 * Formerly pinned folders the person removed from their shortcuts on this device, by workspace (JSON places).
 	 * This leaves the station's existing pinned folders and access rules unchanged.
 	 */
@@ -2211,6 +2222,16 @@ export interface PrefsView {
 	 * controller passthrough: `on`, or (none) native controller only.
 	 */
 	screenGamepadMouse?: string;
+	/**
+	 * Whether a driven desktop's display is fitted to this device's screen (its shape, or on a Mac its size) as it
+	 * is driven and turned: `on`, or (none) left as it is.
+	 */
+	screenAutoFit?: string;
+	/**
+	 * What a finger held still does on a station's screen driven as a trackpad: `on`, let go there it right-clicks and
+	 * held on it opens the menu there (moved, it drags); or (none) the left button pressed at once, as a drag.
+	 */
+	screenHoldMenu?: string;
 	/**
 	 * The most frames a second a station's screen is asked to send this device: 120, 90, 60, 30 or 15, or
 	 * (none) as many as the station and the link give.

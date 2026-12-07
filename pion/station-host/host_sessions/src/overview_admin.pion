@@ -301,10 +301,16 @@ fn build_overview_fields(
     ("drive", host_connects::drive_overview_json(w, data, match viewer {
       Some(v) => host_connects::DriveViewer::member(v.workspace, v.home, !v.read_only(), v.manages(), v.email, "")
       None => host_connects::DriveViewer::local_home()
-    })),
+    }, drive_state=match connects { Some(c) => Some(c.drive); None => None })),
     ("search", base_codec::json_obj([("ready", base_codec::json_bool(true)), ("files", base_codec::json_str("walk")), ("personal", base_codec::json_bool(prop(prop(cfg, "search"), "personal") is Bool(true)))])),
     ("move", base_codec::json_obj([("offered", base_codec::json_bool(true))])),
   ]
+  // (what the station says of itself to the scheduler, config.json `scheduling`, only where it is set; its home
+  // workspace's managers change it: PUT /scheduling/station)
+  match station_scheduling_of(cfg) {
+    Obj(sched) => overview.push(("scheduling", base_codec::json_obj([("station", base_codec::json_obj(sched)), ("canEdit", base_codec::json_bool(match viewer { Some(v) => sched_station_editor(v); None => true }))])))
+    _ => ()
+  }
   let can_request_permission = match viewer { Some(v) => !v.read_only(); None => true }
   OverviewBuild::Ready(finalize_overview_json(overview, connects, elevation, manages, owner.assets, can_request_permission=can_request_permission))
 }
@@ -323,6 +329,7 @@ fn publish_overview(
   elevation : Option[host_upkeep::ElevationDoor] = None,
 ) -> Unit {
   if is_rig_station(w, data) { return }
+  refresh_connect_bots(owner, data, connects)
   let ov = match build_overview_json(w, db, data, None, connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, elevation=elevation) {
     Ready(j) => j
     NotReady | Err(_) => return

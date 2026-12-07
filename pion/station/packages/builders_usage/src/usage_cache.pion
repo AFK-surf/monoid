@@ -361,38 +361,70 @@ pub fn usage_cache_step_in(t : sql_db::Db, now_ms : Int64, limit : Int) -> Resul
 /// Recompute and commit one dirty session without holding `BEGIN IMMEDIATE` across its call scan:
 /// 1. Compute `rows` inside a deferred read snapshot (`read_snapshot_err`) and record `PRAGMA main.data_version`.
 /// 2. Acquire `BEGIN IMMEDIATE` and re-check `PRAGMA main.data_version`. When unchanged, commit `rows` directly.
-/// 3. If another connection committed during the read, check whether the session is still dirty and recompute this
-///    single session inside `BEGIN IMMEDIATE` so at most one session ever runs under the write lock without livelock.
-fn uc_step_session(db : sql_db::Db, session : String, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
+/// 3. `PRAGMA main.data_version` ticks on any table write (`jobs`, `processes`, `sessions`, etc.). On the first
+///    mismatch, release the zero-write transaction immediately and retry the lockless snapshot once while the session's
+///    B-tree pages are warm in cache; only if the warm retry also collides, recompute this single session inside
+///    `BEGIN IMMEDIATE` so progress is guaranteed without livelock.
+/// Returns `(attempts, fell_back)` for deterministic concurrency testing (`on_after_snapshot` runs inside each lockless
+/// snapshot right after reading `data_version`, before `BEGIN IMMEDIATE`).
+pub fn uc_step_session_observed(
+  db : sql_db::Db,
+  session : String,
+  now_ms : Int64,
+  on_after_snapshot : (Int) -> Unit,
+) -> Result[(Int, Bool), sql_db::SqlError] {
   let from_ms = usage_cache_kept_from(now_ms) * USAGE_CACHE_QUARTER_MS
-  let snap = db.read_snapshot_err(
-    fn(e : sql_db::SqlError) { e },
-    fn() -> Result[Option[(Int64, Array[UsageCacheRow])], sql_db::SqlError] {
-      if !uc_is_dirty(db, session)? {
-        return Ok(None)
-      }
-      let rows = usage_cache_of_session(db, session, from_ms)?
-      let ver = uc_data_version(db)?
-      Ok(Some((ver, rows)))
-    },
-  )?
-  let (read_ver, rows) = match snap {
-    Some(pair) => pair
-    None => return Ok(())
+  let mut attempt = 0
+  while attempt < 2 {
+    let snap = db.read_snapshot_err(
+      fn(e : sql_db::SqlError) { e },
+      fn() -> Result[Option[(Int64, Array[UsageCacheRow])], sql_db::SqlError] {
+        if !uc_is_dirty(db, session)? {
+          return Ok(None)
+        }
+        let rows = usage_cache_of_session(db, session, from_ms)?
+        let ver = uc_data_version(db)?
+        on_after_snapshot(attempt)
+        Ok(Some((ver, rows)))
+      },
+    )?
+    let (read_ver, rows) = match snap {
+      Some(pair) => pair
+      None => return Ok((attempt, false))
+    }
+    let last_attempt = attempt == 1
+    let outcome = db.tx_err(
+      fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+        let cur_ver = uc_data_version(t)?
+        if cur_ver == read_ver {
+          uc_write_precomputed_in(t, session, rows)?
+          return Ok(1)
+        }
+        if !uc_is_dirty(t, session)? {
+          return Ok(1)
+        }
+        if !last_attempt {
+          return Ok(0)
+        }
+        usage_cache_write_session(t, session, now_ms)?
+        Ok(2)
+      },
+      fn(e : sql_db::SqlError) { e },
+    )?
+    if outcome == 1 {
+      return Ok((attempt + 1, false))
+    }
+    if outcome == 2 {
+      return Ok((attempt + 1, true))
+    }
+    attempt = attempt + 1
   }
-  db.tx_err(
-    fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      let cur_ver = uc_data_version(t)?
-      if cur_ver == read_ver {
-        return uc_write_precomputed_in(t, session, rows)
-      }
-      if !uc_is_dirty(t, session)? {
-        return Ok(())
-      }
-      usage_cache_write_session(t, session, now_ms)
-    },
-    fn(e : sql_db::SqlError) { e },
-  )
+  Ok((2, false))
+}
+
+fn uc_step_session(db : sql_db::Db, session : String, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
+  let _ = uc_step_session_observed(db, session, now_ms, fn(_) { () })?
+  Ok(())
 }
 
 /// `usage-cache.ts` `STEP_OWED`: whether a step has anything to do. None: no step takes the writer's lock for nothing

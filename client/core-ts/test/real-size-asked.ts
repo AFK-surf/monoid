@@ -27,14 +27,14 @@ import { Notices } from "../src/notices.ts";
 import { screensView } from "../src/screens.ts";
 import { terminalsView } from "../src/terminals.ts";
 import { sharedPlace } from "../src/station/rows-made.ts";
-import type { Store } from "../src/store.ts";
+import type { Store, Value } from "../src/store.ts";
 import { type FakeHost, flush } from "../src/testing.ts";
 import { lockView, signerKnown } from "../src/views/lock.ts";
 import { joinable, memberships } from "../src/views/memberships.ts";
 import { boxKeyKnown, itemsView, usesView, vaultsView } from "../src/views/vault.ts";
 import { PresetViews } from "../src/views/presets.ts";
 import { BoardDraftViews } from "../src/views/board-drafts.ts";
-import type { Views } from "../src/views/views.ts";
+import type { Views, ViewsEnv } from "../src/views/views.ts";
 import { waysView } from "../src/views/ways.ts";
 import * as xshare from "../src/views/xshare.ts";
 import { Workspaces } from "../src/workspace.ts";
@@ -330,7 +330,15 @@ function told(t: Rig, base: number, said: [Topic, unknown][]): void {
 /// `cold`: instead a core started anew on `host`, whose database holds the workspace already (a rig `held` made on it
 /// and shut down): what the device holds is not put again and nothing is subscribed; `setLive` (on the returned value)
 /// puts what comes of the network as the sync would (the topics no table holds), for what is subscribed then to watch.
-export async function held(long = false, on: { host?: FakeHost; cold?: boolean } = {}) {
+/// What a rig `held` makes may be given beyond its own (a refresh of `pion/client-core/scripts/real-size-corpus.mjs`, wiring
+/// the core's own code the rig leaves out): `env`, more of what core.ts gives the views; `after`, what core.ts's router
+/// does with a topic's value once made (`router.after`).
+export type HeldWith = {
+  env?: (parts: { host: FakeHost; store: Store; data: Data; inner: Inner }) => Partial<ViewsEnv>;
+  after?: (parts: { host: FakeHost; store: Store; data: Data; inner: Inner }) => (topic: Topic, value: Value | undefined) => Value | undefined;
+};
+
+export async function held(long = false, on: { host?: FakeHost; cold?: boolean } & HeldWith = {}) {
   const chat = long ? CHAT_MESSAGES : OPENS;
   // (the workspace's devices as core.ts makes them: what each up station says, the rigs' none here)
   let devices: Devices | null = null;
@@ -354,6 +362,7 @@ export async function held(long = false, on: { host?: FakeHost; cold?: boolean }
         const w = (me?.workspaces ?? []).find((x: J) => x.id === ws);
         return me === undefined ? undefined : waysView(me.relay_urls, me.relay_names, w?.relays ?? [], w?.ways_off ?? []);
       },
+      ...on.env?.({ ...parts, inner: innerFor(parts) }),
     }),
     owners: ({ host, store, data, views }) => {
       const inner = innerFor({ host, store, data });
@@ -381,6 +390,11 @@ export async function held(long = false, on: { host?: FakeHost; cold?: boolean }
       ];
     },
   });
+  if (on.after !== undefined) {
+    const after = on.after({ host: t.host, store: t.store, data: t.data, inner: innerFor(t) });
+    const compute = t.router.compute.bind(t.router);
+    t.router.compute = (topic) => after(topic, compute(topic));
+  }
   const base = on.cold ? lastBase : t.host.nowMs();
   lastBase = base;
   screens = screensOf(base);

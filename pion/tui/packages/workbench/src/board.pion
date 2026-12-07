@@ -1,9 +1,9 @@
 import "cellbuf"
 import "widgets"
-import "mbt_compat"
+import "codec"
 import "richtext"
 
-fn Workbench::board(self : Workbench) -> Array[Array[mbt_compat::MbtJson]] {
+fn Workbench::board(self : Workbench) -> Array[Array[codec::Json]] {
   let lanes = [list(self.drafts, "drafts"), [], [], []]
   for row in self.rows() {
     let col = match words(row, "stage") { "run" | "watch" => 1; "wait" => 2; _ => 3 }
@@ -58,7 +58,7 @@ fn Workbench::board_key(self : Workbench, key : Int) -> Array[Action] {
   } else if key == 106 || key == 57353 || key == 107 || key == 57352 {
     self.board_row = widgets::clamp(self.board_row + (if key == 106 || key == 57353 { 1 } else { -1 }), 0, widgets::clamp(lanes[self.board_col].length() - 1, 0, 0x7fffffff))
   } else if key == 110 {
-    self.open_draft(mbt_compat::MbtJson::Null)
+    self.open_draft(codec::Json::Null)
   } else if key == 13 && self.board_row < lanes[self.board_col].length() {
     let item = lanes[self.board_col][self.board_row]
     if self.board_col == 0 { self.open_draft(item) }
@@ -67,7 +67,7 @@ fn Workbench::board_key(self : Workbench, key : Int) -> Array[Action] {
   []
 }
 
-fn Workbench::open_draft(self : Workbench, row : mbt_compat::MbtJson) -> Unit {
+fn Workbench::open_draft(self : Workbench, row : codec::Json) -> Unit {
   self.overlay = Overlay::Draft
   self.menu_row = row
   self.reset_input("输入草稿标题", false)
@@ -98,5 +98,5 @@ fn Workbench::save_board_draft(self : Workbench) -> Array[Action] {
   for draft in list(self.drafts, "drafts") { if words(draft, "id") != id { drafts.push(draft) } }
   self.overlay = Overlay::None
   self.field.text = ""
-  [call("board.drafts", [("workspace", str(self.workspace)), ("drafts", mbt_compat::MbtJson::Array(drafts))])]
+  [call("board.drafts", [("workspace", str(self.workspace)), ("drafts", codec::Json::Array(drafts))])]
 }

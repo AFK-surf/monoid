@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "collections"
 import "settings"
 import "sf"
 import "sfbase"
@@ -43,10 +43,10 @@ pub fn general_node(
             sf::setting_choice_node(
               r,
               fn() { sf::t("web-pages.general.openLinks.title") },
-              fn() { mbt_compat::arr_map(options, fn(o) { sf::t(o.1) }) },
+              fn() { collections::arr_map(options, fn(o) { sf::t(o.1) }) },
               fn() {
                 let cur = settings::pref(core, "openLinks")
-                mbt_compat::arr_search_by(options, fn(o) { o.0 == cur }).unwrap_or(0)
+                collections::arr_search_by(options, fn(o) { o.0 == cur }).unwrap_or(0)
               },
               fn(i) { settings::set_pref(core, "openLinks", options[i].0) },
               note=fn() { sf::t("web-pages.general.openLinks.description") },

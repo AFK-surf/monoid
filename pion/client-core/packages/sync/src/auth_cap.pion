@@ -71,6 +71,9 @@ struct BoundaryListener {
 pub struct AuthGenTracker {
   pub owner_id : Int64
   conn_seq : Int64
+  // (the connection's protected writes held to what they say they were asked under: `store.ts` `setAuthEnforced`,
+  // one for the connection whichever account's core a call reaches)
+  mut call_auth_enforced : Bool
   mut global_gen : Int
   mut aggregate_auth_gen : Int
   mut vault_global_gen : Int
@@ -90,6 +93,7 @@ pub fn AuthGenTracker::new(conn_seq : Int64 = 1L) -> AuthGenTracker {
   AuthGenTracker::{
     owner_id: alloc_tracker_owner_id(),
     conn_seq: eff_conn,
+    call_auth_enforced: false,
     global_gen: 1,
     aggregate_auth_gen: 1,
     vault_global_gen: 1,
@@ -124,7 +128,7 @@ pub fn AuthGenTracker::set_default_workspace_resolver(
   self.default_workspace_resolver = Some(resolver)
 }
 
-fn is_default_workspace_scoped_topic(name : String) -> Bool {
+pub fn is_default_workspace_scoped_topic(name : String) -> Bool {
   name == "chats" || name == "chat" || name == "chatRow" || name == "chatWatch" || name == "chatJobs" ||
   name == "stations" || name == "profiles" || name == "profilesOverview" || name == "modelCache" ||
   name == "settings" || name == "stationUpdates" ||

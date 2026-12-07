@@ -366,12 +366,27 @@ test "parity(vault-pending-bounded): production GET /requests auto-enqueues Vaul
   let opened_box : Result[host_runtime::Mailbox[Read], String] = host_runtime::Mailbox::new(8)
   let reads = match opened_box { Ok(b) => b; Err(e) => panic(e) }
   let stop = host_runtime::CancelToken::new()
-  let actor = VaultActor::{ reads: reads, path: path, stop: stop, held: Mutex::new(Map::new()), unsaved: Mutex::new(Map::new()), browser_changes: Mutex::new(Map::new()) }
+  let actor = VaultActor::{ reads: reads, path: path, stop: stop, held: Mutex::new(Map::new()), unsaved: Mutex::new(Map::new()), browser_changes: Mutex::new(Map::new()), handover: VaultHandover::new() }
   let door = VaultDoor::{ actor: actor, data: dir, stop: stop, station: "st1" }
   let alice = vp_member("w_auto", "sub_alice", "alice@x")
 
   // 1. First production route_with GET /requests on unprepared ws returns r_alice AND auto-enqueues pending prep!
-  let (code1, body1) = door.route_with(db, alice, "GET", "/requests", [], "", 60000000L, "w_auto", fn() -> Bool { true }, fn(_ : String) -> Option[lock::LockState] { None })
+  let (code1, body1) = door.route_with(
+    db,
+    alice,
+    "GET",
+    "/requests",
+    [],
+    "",
+    60000000L,
+    "w_auto",
+    fn() -> Bool { true },
+    fn(_ : String) -> Option[lock::LockState] { None },
+    prepare_pending_fn=Some(fn(ws : String, locked : Bool, _tok : host_runtime::CancelToken) -> Result[Unit, String] {
+      actor.prepare_pending(ws, locked)
+      Ok(())
+    }),
+  )
   debug_assert(code1 == 200 && body1.contains("r_alice"), "first GET /requests returns r_alice")
 
   // 2. Drain the enqueued message through the exact production VaultReader + write_indexes worker logic (zero manual backfill calls!).

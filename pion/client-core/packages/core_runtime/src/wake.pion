@@ -128,17 +128,21 @@ fn wake_stations(sess : RuntimeSession) -> Array[String] {
 }
 
 /// Tells every station of a wake, its mesh and its stream the same wake (`sess.wakes`, its count).
-pub fn runtime_wake(sess : RuntimeSession, wake : Wake) -> Unit {
+/// `device`: the shell's connections and the stations' one mesh told too (once a wake, by the primary's slot; another
+/// account's slot tells its own cloud and stations alone, `tell_other_slots`).
+pub fn runtime_wake(sess : RuntimeSession, wake : Wake, device : Bool = true) -> Unit {
   sess.wakes += 1
   let id = sess.wakes
   let checks = wake.checks_connections()
   let counts = checks || wake.suspects_connections()
   // (what is asked again as the wake fails what was under way goes on new connections: `resetConnections`)
-  if wake.suspects_connections() {
+  if device && wake.suspects_connections() {
     sess.sh.tell("reset", base_codec::json_obj([]))
   }
   if wake.station.length() == 0 {
-    sess.sh.wake_requests(wake.request_wake())
+    if device {
+      sess.sh.wake_requests(wake.request_wake())
+    }
     match sess.cloud {
       Some(cs) => cs.note_wake(wake.suspects_connections())
       None => ()
@@ -146,8 +150,8 @@ pub fn runtime_wake(sess : RuntimeSession, wake : Wake) -> Unit {
   }
   // (the stations' one mesh told once, whatever the stations on it: `mesh.ts` `#watch`; a wake that neither checks nor
   // suspects them leaves the links be)
-  if counts {
-    match sess.station_mesh {
+  if device && counts {
+    match sess.slots.station_mesh {
       Some(sm) => {
         let _ = sm.wake(wake.network, wake.retry, wake.away, checks, target=wake.station)
       }

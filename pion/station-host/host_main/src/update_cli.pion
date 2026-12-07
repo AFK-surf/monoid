@@ -257,7 +257,12 @@ fn host_wait_for_file(w : World, ops_fs : station_ops::OpsFs, path : String, wai
 
 fn build_host_cli_ports(w : World, data : String, default_app : String, process_start_ms : Int64 = 0L, create_identity : Bool = false, stop : Option[host_runtime::CancelToken] = None) -> station_cli::CliPorts {
   let ops_fs = build_host_ops_fs(w)
-  let cloud_fs = station_cli::cloud_fs_from_ops(ops_fs)
+  let cloud_fs = station_cli::cloud_fs_from_ops(
+    ops_fs,
+    with_lock=Some(fn(path : String, f : () -> Result[Unit, String]) -> Result[Unit, String] {
+      station_ops::with_file_lock(path, f)
+    }),
+  )
   let base_key_fs = station_cli::key_fs_from_ops(ops_fs, fn(n : Int) -> Result[Bytes, String] { station_sys::random_bytes(n) })
   let key_fs = station_cloud::KeyFs::{
     read_bytes: fn(p : String) -> Result[Option[Bytes], String] {

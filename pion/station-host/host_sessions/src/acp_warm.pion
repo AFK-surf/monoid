@@ -74,6 +74,8 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
     ("signInOpenedAt",base_codec::json_null()),
   ]
   if self.state.leaf != "" { fields.push(("stateDir",base_codec::json_str(self.state.root + "/" + self.state.leaf))) }
+  if self.proxied { fields.push(("proxied",base_codec::json_bool(true))) }
+  match self.fast_reset { Some(v) => fields.push(("fastReset",base_codec::json_bool(v))); None => () }
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
@@ -81,11 +83,29 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
 // that kept no driver state), else as the store and its environment say: its session, the request its turn under way
 // answers, its models, and the station's tools it was opened with (where not said, unchanged only if it reaches the
 // station's peers where this one's would: `STILLFAIL_PEER_HTTP`).
-fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String, tools : String, same_peers : Bool) -> Unit {
+// `runner_proxied` is the actual transport read from the runner's `<id>.json` (`program`/`args`), overriding the new
+// plan's `spec` so a still-proxied or unknown-transport process never receives HTTP MCP credentials on reopen and a
+// direct process never honors `_proxy_reset.json`.
+fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String, tools : String, same_peers : Bool, runner_proxied~ : Option[Bool] = None) -> Unit {
   let id = field(snap,"id")
   self.session = if id != "" { id } else { resume }
   self.owner = field(snap,"owner")
   self.default_model = field(snap,"defaultModelId")
+  match prop(snap,"fastReset") { Bool(v) => self.fast_reset = Some(v); _ => () }
+  match runner_proxied {
+    Some(true) => {
+      self.proxied = true
+      self.transport_unknown = false
+    }
+    Some(false) => {
+      self.proxied = false
+      self.transport_unknown = false
+    }
+    None => {
+      self.proxied = prop(snap,"proxied") is Bool(true)
+      self.transport_unknown = !self.proxied
+    }
+  }
   match prop(snap,"availableModels") {
     Arr(xs) => {
       let offered : Array[base_codec::Json] = []

@@ -213,6 +213,7 @@ fn restore_plain(w : World, db : sql_db::Db, stop : host_runtime::CancelToken) -
 // if backfill has not finished yet so large history never delays recovery), then backfills
 // vault_rebox_lookup in bounded batches for subsequent restarts.
 fn recover_grants(w : World, actor : VaultActor, stop : host_runtime::CancelToken) -> Unit {
+  if !actor.wait_previous_gone(stop) { return }
   match sql_db::Db::create(actor.path, wait_ms=250) {
     Err(e) => io_eprintln(w, "vault grant recovery: " + e.message)
     Ok(db) => {

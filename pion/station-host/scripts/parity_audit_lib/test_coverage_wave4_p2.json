@@ -59,13 +59,17 @@
         {
           "file": "pion/station-main/packages/station_drivers/src/pool_model_week_parity_test.pion",
           "test": "parity(pool-repick): spent/expired-window recovery and paid-over-api preference"
+        },
+        {
+          "file": "pion/station-main/packages/station_drivers/src/pool_model_week_parity_test.pion",
+          "test": "parity(pool-repick): unreachable account fallback, healthy over quota-unavailable, and load balancing"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "station/test/pool-repick.test.ts:8-342 (full Hub turn repick on rate-limit, cheapToLeave compaction threshold, and multi-session load balancing)"
+        "station/test/pool-repick.test.ts:41-61,105-342 (session profilePinned, runOn, warm process reuse, Hub auth_retry recheck, and pool borrow/return orchestration)"
       ],
-      "notes": "Core pick_profile spent-fallback and expired-reset recovery verified; full Hub turn repick orchestration remains partial."
+      "notes": "Core pick_profile spent-fallback, expired-reset recovery, unreachable-account fallback, healthy-over-unavailable preference, and multi-session load balancing verified; Hub auth_retry and pool borrow/return orchestration remain partial."
     },
     {
       "ts_file": "station/test/pool-shared-account.test.ts",
@@ -341,9 +345,9 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "station/test/preview.test.ts:61-249 (live WebSocket upgrade/framing proxy and client-close propagation to upstream service)"
+        "station/test/preview.test.ts:87-249 (live WebSocket upgrade/framing proxy openSocket/pumpSocket/FrameReader and client-close propagation to upstream service)"
       ],
-      "notes": "Header stripping, body validation, cancellable fd pump and TCP connect verified in preview_test.pion."
+      "notes": "HTTP preview proxy, header stripping, body validation, cancellable fd pump and TCP connect verified in preview_test.pion and blackbox-http-preview-ops.test.ts; live WebSocket upgrade/framing proxy remains partial."
     },
     {
       "ts_file": "station/test/private-write-race.test.ts",
@@ -394,11 +398,13 @@
           "test": "parity(process-jobs-index): 400-op PRNG tie oracle, rowid aliases, concurrent WAL writes, zero-write unrelated update, and NULL id"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/process-jobs-index.test.ts:110-141,209-261 (readiness-check single-snapshot proxy and Node ProcessJobsBuilder handover/worker-restart lifecycle)"
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/read_index_legacy.pion & read_index_builder.pion: wired ProcessJobs into ReadIndexBuilder with handover gate and restart resume."
       ],
-      "notes": "400-op PRNG index-vs-raw tie oracle, rowid/_rowid_/oid aliases, concurrent two-connection WAL writes during preparation, unrelated-update zero-write trigger check, >2^53 rowids, VACUUM mid-backfill, and atomic failed batch rollback verified; ProcessJobsBuilder handover/worker-restart remains partial."
+      "missing_assertions": [
+        "Production memory-check entrypoint triggering process_jobs backfill on demand with immediate answer, small-queue bypass, and retry on next check after failure"
+      ],
+      "notes": "400-op PRNG index-vs-raw tie oracle, rowid/_rowid_/oid aliases, concurrent two-connection WAL writes during preparation, single-snapshot readiness+read verification via set_query_observer, unrelated-update zero-write trigger check, >2^53 rowids, VACUUM mid-backfill, and atomic failed batch rollback verified; ProcessJobsBuilder handover/worker-restart remains partial."
     },
     {
       "ts_file": "station/test/process-lines.test.ts",
@@ -470,13 +476,19 @@
         {
           "file": "pion/station-host/host_sessions/src/bounded_pages_policy_parity_test.pion",
           "test": "parity(profiles-service): runtime_compatible_reply filters service profiles and backfills runtime for legacy clients"
+        },
+        {
+          "file": "pion/station-host/host_main/src/admin_ops_parity_test.pion",
+          "test": "parity(profiles-service): validate_config_put validates service registry, service id, and forbids runtime"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/profiles-service.test.ts:29-47 (checkConfig service registry and runtime-forbid validation)"
+      "bugs_fixed": [
+        "pion/station-host/host_main/src/admin_parts.pion: wired service-profile validation (registry membership, valid service id, runtime prohibition) into handle_config_put_request / validate_config_put for POST /parts/ask/config.put"
       ],
-      "notes": "Service profile share refusal, sign_in_files adapter dispatch without claude fallback, runtime_compatible_reply legacy filtering & runtime backfill, and real-binary HTTP GET /overview + POST /profiles/:id/check & /quota verified; checkConfig validation remains partial."
+      "missing_assertions": [
+        "station/test/profiles-service.test.ts:54,65-68,109-113 (Jev non-runtime profile hubConfig parsing and unmatched runtime-less subscription quota returning unsupported)"
+      ],
+      "notes": "Service profile config validation (registry, idOk, runtime prohibition) wired into production POST /parts/ask/config.put handle_config_put_request, plus share refusal, sign_in_files adapter dispatch without claude fallback, runtime_compatible_reply legacy filtering & runtime backfill, and real-binary HTTP GET /overview + POST /profiles/:id/check & /quota verified; Jev hubConfig parsing and unmatched runtime-less subscription unsupported quota remain partial."
     },
     {
       "ts_file": "station/test/progress-prefs.test.ts",
@@ -537,15 +549,19 @@
         {
           "file": "pion/station-host/host_sessions/src/policy_process_projects_parity_test.pion",
           "test": "parity(projects-classification): need_human about pointing to a proposal entry is refused"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/policy_process_projects_parity_test.pion",
+          "test": "parity(projects-classification): reader project/projectLocked/tags/proposal, R4/R5 origin isolation, and dismiss markCross on locked chat"
         }
       ],
       "bugs_fixed": [
         "pion/station-host/host_sessions/src/post.pion: refuse chat_state kind=need_human when about points to a project proposal entry"
       ],
       "missing_assertions": [
-        "handover project_locked=1 priority and full 1019L classification API matrix (station/test/projects-classification.test.ts:620-1019)"
+        "station/test/projects-classification.test.ts:620-665,693-729,762-964,979-1019 (workspace-projects header truncation, changed/thread/entries/stateQuestion reader ops, chat_list project/offset/compact pagination, and multi-station peer reclassify/merge batching)"
       ],
-      "notes": "Core classification lock, project registration, and proposal resolution verified in projects_info_test.pion and project_manage_test.pion."
+      "notes": "Core classification lock, project registration, proposal resolution, reader project/projectLocked/tags/proposal R4/R5 origin-lock isolation, and markCross dismiss lock preservation verified."
     },
     {
       "ts_file": "station/test/projects-jsonl-and-sync.test.ts",

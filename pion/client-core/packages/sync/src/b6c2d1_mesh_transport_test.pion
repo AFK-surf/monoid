@@ -31,7 +31,7 @@ test "bulk transport: real mesh opens different connections and takes the first 
   let ask = fn(at : Int, lane : Int) -> Unit {
     let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
       (streams.read_k)("GET", "/sessions/k1/parts?offset=" + at.to_string(),
-        [(BULK_HEADER, "1"), (BULK_LANE_HEADER, lane.to_string())], Bytes::new(0),
+        [(BULK_HEADER, "1"), (BULK_LANE_HEADER, lane.to_string()), ("Stillfail-Wake", "1")], Bytes::new(0),
         fn(_status : Int, _headers : Array[(String, String)]) -> Unit {},
         fn(piece : Bytes) -> Unit { seen.push(bytes_to_str(piece)) },
         fn(ex : effect::Exit[Unit]) -> Unit { done.push(ex); k(effect::Exit::Succeeded(())) })
@@ -46,7 +46,7 @@ test "bulk transport: real mesh opens different connections and takes the first 
   let second_conn = net.conn_of.get(initial[1].sid)
   lf_must(first_conn.is_some() && second_conn.is_some() && first_conn != second_conn, "parts opened on different mesh connections")
   for req in initial {
-    lf_must(!req.head.contains("stillfail-bulk"), "internal lane marks never reach the station")
+    lf_must(!se_ascii_lower(req.head).contains(BULK_HEADER) && !se_ascii_lower(req.head).contains(WAKE_HEADER), "routing marks never reach the station")
   }
   net.answer(initial[1], 200, "second")
   net.settle(ms=1200)
@@ -143,6 +143,44 @@ test "R2 bulk transport: a request whose link dies reopens the request on a new 
   net.answer(requests[1], 200, "reconnected")
   let _ = net.rt.run_ready()
   lf_must(f.poll().is_some() && seen.join(",") == "reconnected", "new connection supplied the response")
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.close_k(k) })
+  net.settle()
+}
+
+test "bulk transport keeps an on-demand link through the response body and reopens after EOF" {
+  let (net, ctrl, m, old) = bulk_fixture(["https://only.example.test/"])
+  ctrl.set_on_demand(true)
+  let seen : Array[String] = []
+  let first = bulk_fetch(net, ctrl, seen)
+  net.settle()
+  let request = bulk_mesh_requests(net)[0]
+  net.answer(request, 200, "first part", hold=true)
+  net.settle(ms=mesh::on_demand_idle_fg_ms * 2)
+  lf_must(seen == ["first part"] && first.poll().is_none(), "bulk body remains open after the response head")
+  lf_must(ctrl.link().is_some() && m.active_streams(LF_B, link_scope=LF_WS) == 1, "the body holds one mesh lease")
+  net.give(request.sid, " and the rest".to_bytes())
+  net.end(request.sid)
+  net.settle()
+  lf_must(first.poll() is Some(effect::Exit::Succeeded(_)) && seen.join("") == "first part and the rest", "the full response arrived")
+  lf_must(m.active_streams(LF_B, link_scope=LF_WS) == 0, "EOF gives the lease back")
+  let replaced = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    ctrl.link_replaced_k(old, k)
+  })
+  net.settle(ms=mesh::on_demand_idle_fg_ms)
+  lf_must(ctrl.standby() && m.current(LF_B, link_scope=LF_WS).is_none() && ctrl.net().is_none(), "idle after EOF releases the link")
+  lf_must(replaced.poll().is_none(), "idle release leaves the replacement observer waiting")
+
+  let again = bulk_fetch(net, ctrl, seen)
+  net.settle()
+  let requests = bulk_mesh_requests(net)
+  lf_must(requests.length() == 2 && net.conn_of.get(requests[1].sid) != net.conn_of.get(request.sid),
+    "the next bulk read dials a new connection")
+  net.answer(requests[1], 200, "reopened")
+  net.settle()
+  lf_must(again.poll() is Some(effect::Exit::Succeeded(_)) && seen[seen.length() - 1] == "reopened" &&
+    !old.usable() && !ctrl.standby(), "the replacement completes the next read")
+  lf_must(replaced.poll().is_none(), "redial does not report the idle link as replaced")
+  replaced.interrupt()
   let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.close_k(k) })
   net.settle()
 }

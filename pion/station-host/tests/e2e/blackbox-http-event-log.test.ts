@@ -94,7 +94,9 @@ async function openSse(conn: any, path: string, headers: Record<string, string> 
   const reader = new LineReader(stream);
   const head = await reader.line();
   assert.equal(head.status, 200, `expected 200 for ${path}, got ${JSON.stringify(head)}`);
-  return new SingleReaderSse(stream, reader);
+  const sse = new SingleReaderSse(stream, reader);
+  (sse as any).headers = head.headers ?? {};
+  return sse;
 }
 
 test("blackbox HTTP: GET /events SSE stream & ?since= cursor replay deliver workspace-scoped events", { skip, timeout: 60000 }, async () => {
@@ -171,17 +173,58 @@ test("blackbox HTTP: GET /events SSE stream & ?since= cursor replay deliver work
     const leaked = sseW2.events.filter((e) => e.data && (e.data === JSON.stringify({ thread: w1Tid }) || e.data.includes(`"id":${w1Tid}`) || e.data.includes(w1Sess.key) || e.data.includes("EventLogW1")));
     assert.equal(leaked.length, 0, `w2 SSE leaked w1 event(s): ${JSON.stringify(leaked)}`);
 
-    // 4. Reconnect w1 with ?since=lastId (query cursor only): verify cursor replay delivers the post-cursor w1 chat-changed event (not just handshake).
+    // 4. Reconnect w1 with ?since=lastId (query cursor): verify stillfail-resumed=1, stillfail-head, and exact delta replay.
     const sseReplay = await openSse(homeOwner.conn, `/events?since=${encodeURIComponent(lastId)}`);
     streams.push(sseReplay);
+    assert.equal((sseReplay as any).headers?.["stillfail-resumed"], "1", `expected stillfail-resumed=1: ${JSON.stringify((sseReplay as any).headers)}`);
+    assert.ok(typeof (sseReplay as any).headers?.["stillfail-head"] === "string", `expected stillfail-head: ${JSON.stringify((sseReplay as any).headers)}`);
     const replayedDelta = await sseReplay.waitFor(
       (e) => e.event === "chat-changed" && e.data === JSON.stringify({ thread: w1Tid }),
       "w1 ?since= replayed chat-changed delta",
     );
     assert.equal(replayedDelta.id, w1Delta.id, `replayed event id should match original delta: ${JSON.stringify(replayedDelta)}`);
+
+    // 5. Unknown/evicted cursor (another run id) cannot be resumed: stillfail-resumed is absent and station emits a fresh initial snapshot.
+    const sseReset = await openSse(homeOwner.conn, "/events?since=0a0a0a0a.2");
+    streams.push(sseReset);
+    assert.equal((sseReset as any).headers?.["stillfail-resumed"], undefined, `foreign cursor must not resume: ${JSON.stringify((sseReset as any).headers)}`);
+    const resetEv = await sseReset.waitFor(
+      (e) => typeof e.id === "string" && e.id.includes("."),
+      "w1 evicted/foreign cursor fresh cursor id",
+    );
+    assert.ok(resetEv.id && !resetEv.id.startsWith("0a0a0a0a."), `expected current run id on reset, got ${JSON.stringify(resetEv)}`);
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();
     await Promise.all(streams.map((s) => s.close()));
+  }
+
+  // 6. Handover events.json persistence & replay across restart:
+  // Clean stop writes <data>/run/events.json with { log: { run, seq, events } }; re-launching continues the same run and replays from pre-stop cursor!
+  const eventsPath = join(a.data, "run", "events.json");
+  const keptOnDisk = readJson(eventsPath);
+  assert.ok(keptOnDisk && typeof keptOnDisk.log?.run === "string" && Array.isArray(keptOnDisk.log?.events), `expected run/events.json with log on clean stop: ${JSON.stringify(keptOnDisk)}`);
+  const handedRun = keptOnDisk.log.run as string;
+  const station2 = await launch(a.data, a.app, env);
+  const ep2 = await bound();
+  const streams2: SingleReaderSse[] = [];
+  try {
+    const port2 = await given("mesh listening (restart)", () => station2.meshPort(), station2.err);
+    await given("online (restart)", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station2.err);
+    const at2 = `127.0.0.1:${port2}`;
+    const homeOwner2 = await openAdminConn(ep2, a.id, at2, signMemberJwt("w1", ep2.id(), "owner", { sub: "u-w1", email: "w1@example.com" }));
+    assert.ok(homeOwner2.helloReply.ok);
+    const sseAfterRestart = await openSse(homeOwner2.conn, `/events?since=${encodeURIComponent(`${handedRun}.0`)}`);
+    streams2.push(sseAfterRestart);
+    assert.equal((sseAfterRestart as any).headers?.["stillfail-resumed"], "1", `expected resumed after handover: ${JSON.stringify((sseAfterRestart as any).headers)}`);
+    const postRestartEv = await sseAfterRestart.waitFor(
+      (e) => typeof e.id === "string" && e.id.startsWith(`${handedRun}.`),
+      "post-restart events.json run continuity",
+    );
+    assert.ok(postRestartEv.id!.startsWith(`${handedRun}.`), `expected same run id ${handedRun}, got ${postRestartEv.id}`);
+  } finally {
+    await ep2.close();
+    await station2.stop();
+    await Promise.all(streams2.map((s) => s.close()));
   }
 });

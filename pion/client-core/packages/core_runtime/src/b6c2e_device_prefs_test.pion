@@ -7,7 +7,7 @@ test "B6c-2e device preferences persist, merge per workspace and reject malforme
   let patches = [
     "{\"driveFavoritesHidden\":{\"w1\":\"[]\",\"w2\":\"[]\"},\"previewSizes\":{\"a\":\"390x844\",\"b\":\"1280\"},\"sidebars\":{\"a\":\"closed\"}}",
     "{\"driveFavoritesHidden\":{\"w2\":null},\"previewSizes\":{\"b\":null},\"jobsSeen\":{\"w1\":[\"w1/s/job\"]},\"badgeKinds\":{\"services\":false}}",
-    "{\"failsGone\":{\"w1\":[\"w1/s/a@1\"]},\"workspaceOrder\":[\"w2\",\"w1\"],\"appearance\":\"dark\"}",
+    "{\"failsGone\":{\"w1\":[\"w1/s/a@1\"]},\"workspaceOrder\":[\"w2\",\"w1\"],\"workspaceWindows\":[\"w2\"],\"appearance\":\"dark\"}",
     "{\"failsGone\":{\"w1\":[\"w1/s/b@2\",\"w1/s/a@1\"]},\"screenQuality\":\"original\",\"screenBitrate\":35,\"screenFps\":30,\"screenCodec\":\"h264\"," +
     "\"screenChroma444\":\"on\",\"screenGamepadMouse\":\"on\",\"screenMouse\":\"off\",\"screenKeyMap\":\"off\",\"screenKeepCtrl\":\"off\"}",
     "{\"screenQuality\":\"qhd\"}",
@@ -23,6 +23,7 @@ test "B6c-2e device preferences persist, merge per workspace and reject malforme
     "{\"failsGone\":{\"w1\":[1]}}",
     "{\"previewSizes\":{\"a\":\"wide\"}}",
     "{\"workspaceOrder\":[1]}",
+    "{\"workspaceWindows\":\"w1\"}",
     "{\"screenQuality\":\"8k\"}",
     "{\"screenBitrate\":42}",
     "{\"screenFps\":45}",
@@ -50,12 +51,17 @@ test "B6c-2e device preferences persist, merge per workspace and reject malforme
   }
   let h2 = Harness::new()
   let next = signed_in_session(h2)
-  if prefs is base_codec::Json::Obj(fields) {
-    for field in fields { next.prefs.set(field.0, field.1) }
-  }
+  let persisted = device_prefs_map(Some(prefs))
+  for key in persisted.keys() { next.prefs.set(key, persisted[key]) }
   let _ = seed_core_prefs(next.db, next.prefs, next.core)
   pion_rt_test_emitted_clear()
   send(h2, next, "{\"id\":95,\"subscribe\":{\"topic\":\"prefs\"}}")
+  let windows = base_codec::json_get(emitted_view(95L), "workspaceWindows")
+  match windows {
+    Some(base_codec::Json::Arr(items)) =>
+      rat_must(items.length() == 1 && items[0] is base_codec::Json::Str("w2"), "fresh prefs subscription restores workspaceWindows")
+    _ => panic("fresh prefs subscription is missing the workspaceWindows array")
+  }
   let restored = emitted_text()
   for fragment in [
     "\"driveFavoritesHidden\":{\"w1\":\"[]\"}", "\"previewSizes\":{\"a\":\"390x844\"}", "\"sidebars\":{\"a\":\"closed\"}",

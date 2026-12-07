@@ -95,6 +95,15 @@ fn archive_path(given_data : String,given : String) -> String {
   path
 }
 
+fn measure_archive_workspace(t : host_runtime::CancelToken, ws : String, ready : () -> Bool) -> Result[Unit,String] {
+  if !ready() || host_runtime::cancelled(t) { return Err("archive cancelled") }
+  let ask = FootprintAsk::{path:ws,stop_after:2147483648L,max_entries:1000000,max_duration_ms:60000}
+  let measure = footprint::answer_cancel(ask.to_json(),"/",fn() -> Bool { !ready() || host_runtime::cancelled(t) })
+  match base_codec::json_get(measure,"code") { Some(Str("ABORT_ERR")) => return Err("archive cancelled"); _ => () }
+  if !station_common::json_bool_field(measure,"complete").unwrap_or(false) || station_common::json_int64_field(measure,"size").unwrap_or(2147483649L) > 2147483648L { return Err("workspace exceeds the archive budget") }
+  Ok(())
+}
+
 // The session owner holds its archive lease for the entire call. Recheck the
 // lease after slow disk operations. Only canonical station rooms qualify.
 pub fn pack_workspace(w : World,t : host_runtime::CancelToken,data : String,workspace : String,ready : () -> Bool) -> Result[Unit,String] {
@@ -107,9 +116,7 @@ pub fn pack_workspace(w : World,t : host_runtime::CancelToken,data : String,work
   let archive = room + "/workspace.tar.zst"
   let retiring = room + "/workspace.retiring"
   if stat(archive).kind != 0 || stat(retiring).kind != 0 { return Err("inspect the existing workspace archive before packing") }
-  let ask = FootprintAsk::{path:ws,stop_after:2147483648L,max_entries:1000000,max_duration_ms:60000}
-  let measure = footprint::answer(ask.to_json(),"/")
-  if !station_common::json_bool_field(measure,"complete").unwrap_or(false) || station_common::json_int64_field(measure,"size").unwrap_or(2147483649L) > 2147483648L { return Err("workspace exceeds the archive budget") }
+  measure_archive_workspace(t,ws,ready)?
   let locks : Array[String] = []
   let temp = room + "/workspace.tar.zst.writing"
   if stat(temp).kind != 0 { return Err("unfinished archive staging file exists") }

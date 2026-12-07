@@ -43,17 +43,21 @@ fn tier_evidence(text : String) -> base_codec::Json {
 /// Several questions of the same evidence (decision.ts `decideMany`): Jev's in one request, a chat model's one
 /// request each; each answer by its question's name, one that does not come or read left out and the others kept
 /// (none: it fails).
-fn decide_many_http(w : World, stop : host_runtime::CancelToken, config : DecisionConfig, questions : Array[(String, ChoiceQuestion)], state : base_codec::Json, timeout_ms : Int) -> Result[Map[String, ChoiceResult], String] {
+fn decide_many_with(config : DecisionConfig, questions : Array[(String, ChoiceQuestion)], state : base_codec::Json, post_fn : (base_codec::Json) -> Result[base_codec::Json, String]) -> Result[Map[String, ChoiceResult], String] {
   validate_decision_config(config)?
   if config.provider == "jev" {
-    let raw = decision_post(w, stop, config, decision_many_request_json(config, questions, state)?, timeout_ms)?
+    let raw = post_fn(decision_many_request_json(config, questions, state)?)?
     return parse_decision_many(config, questions, raw)
   }
   let out : Map[String, ChoiceResult] = Map::new()
   let mut first = ""
   for q in questions {
-    match decide_http(w, stop, config, q.1, state, timeout_ms=timeout_ms) {
-      Ok(r) => out.set(q.0, r)
+    let body = decision_request_json(config, q.1, state)?
+    match post_fn(body) {
+      Ok(raw) => match parse_decision_response(config, q.1, raw) {
+        Ok(r) => out.set(q.0, r)
+        Err(e) => if first == "" { first = e }
+      }
       Err(e) => if first == "" { first = e }
     }
   }
@@ -88,13 +92,13 @@ fn parse_decision_many(config : DecisionConfig, questions : Array[(String, Choic
 /// A first message's tier (`tier`: its connect runs by tiers) and listing (`listed`: its visibility is `auto`) in one
 /// request (visibility.ts `chooseNew`): (tier, whether the model chose it, why not, whether it is kept out of the
 /// lists). Each fails open: `medium`, and shown.
-fn choose_new(w : World, stop : host_runtime::CancelToken, config : Option[DecisionConfig], text : String, tier : Bool, listed : Bool, timeout_ms : Int = TIER_DECISION_MS) -> (String, Bool, String, Bool) {
+fn choose_new_with(config : Option[DecisionConfig], text : String, tier : Bool, listed : Bool, post_fn : (base_codec::Json) -> Result[base_codec::Json, String]) -> (String, Bool, String, Bool) {
   let c = match config { Some(c) => c; None => return ("medium", false, "no decision model", false) }
   let questions : Array[(String, ChoiceQuestion)] = []
   if tier { questions.push((TIER_QUESTION, tier_question())) }
   if listed { questions.push((LISTED_QUESTION, listed_question())) }
   if questions.length() == 0 { return ("medium", false, "not asked", false) }
-  match decide_many_http(w, stop, c, questions, tier_evidence(text), timeout_ms) {
+  match decide_many_with(c, questions, tier_evidence(text), post_fn) {
     Ok(answers) => {
       let hidden = listed && (match answers.get(LISTED_QUESTION) { Some(r) => r.selected == "hide"; None => false })
       if !tier { return ("medium", false, "not asked", hidden) }
@@ -105,6 +109,15 @@ fn choose_new(w : World, stop : host_runtime::CancelToken, config : Option[Decis
     }
     Err(e) => ("medium", false, e, false)
   }
+}
+
+fn choose_new(w : World, stop : host_runtime::CancelToken, config : Option[DecisionConfig], text : String, tier : Bool, listed : Bool, timeout_ms : Int = TIER_DECISION_MS) -> (String, Bool, String, Bool) {
+  choose_new_with(config, text, tier, listed, fn(body : base_codec::Json) -> Result[base_codec::Json, String] {
+    match config {
+      Some(c) => decision_post(w, stop, c, body, timeout_ms)
+      None => Err("no decision model")
+    }
+  })
 }
 
 /// A bind's automatic run as config.json has it (config.ts `autoBindOf`): none unless it names its decision model and
@@ -164,11 +177,96 @@ fn inbound_run(data : String, ev : host_connects::ConnectInboundEvent, hub_bind 
   match auto {
     Some(a) => tier_run(data, a.tiers.get("medium").unwrap_or(base_codec::json_null()))
     None => {
-      let (rt, prof, model_opt) = resolve_connect_profile(data, ev.bind_runtime, ev.bind_profile)
+      let listed = bound_of(hub_bind)
+      let want_prof = if ev.bind_profile != "" { ev.bind_profile } else if listed.length() > 0 { listed[0] } else { "" }
+      let (rt, prof, model_opt) = resolve_connect_profile(data, ev.bind_runtime, want_prof)
       let model = match optional(field(hub_bind, "model")) { Some(m) => Some(m); None => model_opt }
-      InboundRun::{ runtime: rt, profile: prof, profiles: base_codec::json_null(), pinned: false, model, effort: prop(hub_bind, "effort") }
+      InboundRun::{ runtime: rt, profile: prof, profiles: cmft_profiles_json(if listed.length() > 0 { Some(listed) } else { None }), pinned: listed.length() == 1, model, effort: prop(hub_bind, "effort") }
     }
   }
+}
+
+/// Read the local `connect.bind` object for `connect_id` from `config.json` (`hub.ts:3046-3057`).
+fn local_connect_bind(cfg : base_codec::Json, connect_id : String) -> Option[base_codec::Json] {
+  if connect_id == "" { return None }
+  match prop(cfg, "connects") {
+    Arr(items) => {
+      for item in items {
+        if field(item, "id") == connect_id {
+          let bind = prop(item, "bind")
+          if !(bind is Null) { return Some(bind) }
+        }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+/// Pick the runtime, account, allowed subset (`savedProfiles`), and pin flag for an ordinary local connect bind
+/// (`station/src/sessions/hub.ts:3043-3056,3076`): honors the already-normalized `fallback_runtime` when `bind.runtime`
+/// is omitted, filters `boundIds` against enabled/allowed accounts for that runtime (`boundFits`), pins only when
+/// `boundFits.length() == 1`, and clears `profiles` when no bound account is currently enabled/usable.
+fn local_bind_pick(
+  w : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  cfg : base_codec::Json,
+  ws : Option[String],
+  home : Option[String],
+  bind : base_codec::Json,
+  fallback_runtime : String,
+) -> Option[InboundRun] {
+  let bound_ids = bound_of(bind)
+  let raw_rt = field(bind, "runtime")
+  let runtime = if station_drivers::runtime_kind_from_str(raw_rt).is_some() {
+    raw_rt
+  } else if station_drivers::runtime_kind_from_str(fallback_runtime).is_some() {
+    fallback_runtime
+  } else {
+    "claude"
+  }
+  let model = optional(field(bind, "model"))
+  let fits : Array[CmftAccount] = []
+  for raw in values(prop(cfg, "profiles")) {
+    let id = field(raw, "id")
+    if id == "" || prop(raw, "enabled") is Bool(false) || !profile_serves_ws(raw, ws, home) || !copy_serves(raw, ws, home) { continue }
+    let runtimes = string_items(prop(raw, "runtimes"))
+    if runtimes.length() == 0 && field(raw, "runtime") != "" { runtimes.push(field(raw, "runtime")) }
+    if !runtimes.contains(runtime) { continue }
+    fits.push(CmftAccount::{ id, runtimes })
+  }
+  if fits.length() == 0 { return None }
+  let bound_fits : Array[String] = []
+  for a in fits {
+    if bound_ids.contains(a.id) && cmft_serves(cfg, owner.data, a, runtime, model) {
+      bound_fits.push(a.id)
+    }
+  }
+  let pool : Array[String] = if bound_fits.length() > 0 {
+    bound_fits
+  } else {
+    let all : Array[String] = []
+    for a in fits { all.push(a.id) }
+    all
+  }
+  let profile = if bound_fits.length() == 1 {
+    bound_fits[0]
+  } else {
+    match w {
+      Some(world) => match select_profile(world, db, owner, runtime, model, ws, pool, [], false) { Ok(p) => p.id; Err(_) => pool[0] }
+      None => pool[0]
+    }
+  }
+  let saved_profiles : Option[Array[String]] = if bound_fits.length() > 0 { Some(bound_fits) } else { None }
+  Some(InboundRun::{
+    runtime,
+    profile,
+    profiles: cmft_profiles_json(saved_profiles),
+    pinned: bound_fits.length() == 1,
+    model,
+    effort: prop(bind, "effort"),
+  })
 }
 
 /// A tier's run with no pick of the actor's (a test's store, a pool unread): its accounts kept whole, the first of

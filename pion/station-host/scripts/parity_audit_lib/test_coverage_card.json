@@ -186,20 +186,26 @@
     },
     {
       "ts_file": "station/test/card-outcomes-no-history.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/card_parity_before_place_test.pion",
           "test": "parity(card-outcomes-no-history): v13 upgrade non-blocking install, zero entries column scan, incomplete persistence & usage_page"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/store_v12_compat_parity_test.pion",
+          "test": "parity(card-outcomes-no-history): v12 compressed zstd archive restore preserves triggers, marks incomplete, and aggregates new card outcomes without turns"
+        },
+        {
+          "file": "pion/station-host/host_main/src/schema_v12_test.pion",
+          "test": "parity(card-outcomes-no-history): host_main::open_schema_db handles with-cards, without-cards, and existing-outcome v12 archives"
         }
       ],
       "bugs_fixed": [
         "pion/station-main/packages/station_store/src/card_outcomes.pion, host_main/src/schema.pion, host_sessions/src/actor.pion: implemented idempotent non-blocking v13 add_card_outcomes_nonblocking (0-column-read existence check + card_outcomes_incomplete + INDEXED BY entries_people_by_n trigger) wired into open_schema_db and actor_card_tick"
       ],
-      "missing_assertions": [
-        "station/test/card-outcomes-no-history.test.ts:71-148: compressed v12 archive restore (fileAway) with pre-card_outcomes entries remains Node-only because Pion station_store explicitly rejects legacy v12 databases"
-      ],
-      "notes": "Verifies existing v13 DB non-blocking install under write lock, zero entries column reads via Db::set_query_observer, card_outcomes_incomplete persistence across reopen, builders_requested::usage_chats_ready refusal, and Host answer_read_at(usage) cardsIncomplete reporting."
+      "missing_assertions": [],
+      "notes": "Verified through real host_main::open_schema_db + Store::open: old-DB add_card_outcomes without entries scan, archived thread with options card (marks incomplete, preserves triggers for new cards), archived thread without options card (leaves card_outcomes complete), and archived answer not mutating existing card_outcomes row."
     },
     {
       "ts_file": "station/test/card-pending-legacy-edit.test.ts",
@@ -271,15 +277,19 @@
         {
           "file": "pion/station-host/host_sessions/src/card_posts_builder_parity_test.pion",
           "test": "parity(card-posts-builder): 64-bit thread IDs above 2^53 preserve exact precision without key collision"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/card_posts_builder_parity_test.pion",
+          "test": "parity(card-posts-builder): chats and chatMarks batch old card threads in one request and route through ReadIndexBuilder"
         }
       ],
       "bugs_fixed": [
         "host_sessions/src/read_index_builder.pion, read_index_search_cards.pion, member_reads.pion: wired CARD_POSTS_PENDING into ReadIndexBuilder with exact 64-bit Int64 thread-ID parsing, handover gating, short-before-long round-robin scheduling, per-waiter cancellation, and SQLITE_BUSY recovery."
       ],
       "missing_assertions": [
-        "station/test/card-posts-builder.test.ts:71-83,106-135: Node worker_threads crash/respawn (endsOnce) and async multi-thread chats/chatMarks builder batching"
+        "station/test/card-posts-builder.test.ts:71-83,106-135: Node worker_threads crash/respawn (endsOnce) and live multi-threaded ReadIndexBuilder chats/chatMarks batching"
       ],
-      "notes": "Verified answers_since 503 pending, multi-thread card_posts_step, single-snapshot isolation, exact 64-bit thread ID parsing (>2^53), ReadIndexBuilder handover gating, short-before-long scheduling, per-waiter cancel, SQLITE_BUSY retry recovery, cardless zero card_post_* lookup count via real Db::set_query_observer with legacy-card negative control; Node worker respawn and async chats/chatMarks builder batching remain partial."
+      "notes": "Verified answers_since 503 pending, multi-thread card_posts_step, single-snapshot isolation, exact 64-bit thread ID parsing (>2^53), ReadIndexBuilder handover gating, short-before-long scheduling, per-waiter cancel, SQLITE_BUSY retry recovery, cardless zero card_post_* lookup count, and active ReadIndexBuilder routing/stepping for chats & chatMarks; Node worker respawn and live background-thread chats/chatMarks batching remain partial."
     }
   ]
 }

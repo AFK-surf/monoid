@@ -68,17 +68,21 @@
       {
         "file": "pion/rules/packages/lock/lock_world_sim_parity_test.pion",
         "test": "lock-fork-choice parity: seeded multi-world fork-choice simulation across Flat/Roles, revocations, forgeries, and order permutations"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_roster_model_parity_test.pion",
+        "test": "lock-fork-choice parity: scripted twoAfterOne, revokeCase (same/any), repeated contest, withheld branch, and determinism"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "full 32-variant measurement tables and second-round additions (station/test/lock-fork-choice.test.ts:71-344)"
+      "Export exact TS reference-model per-seed/per-keeper intermediate & final expected vectors + full w.log replay to cross-check Pion production lock_chain 1:1 (follow-up deterministic vector parity PR)"
     ],
-    "notes": "Seeded multi-world fork-choice simulation across Votes::Flat and Votes::Roles, revocations, forgery refusal, determinism, and shuffled order independence ported in pion/rules/packages/lock."
+    "notes": "Full pure-Pion fork-choice model checker ported in pion/rules/packages/lock: seeded multi-world simulation across Votes::Flat/Votes::Roles, scripted twoAfterOne, revokeCase (same/any), repeated contest, withheld branch arrival, forgery refusal, determinism, and shuffled order independence."
   },
   {
     "ts_file": "station/test/lock-forks.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-host/host_mesh/src/lock_matrix_parity_test.pion",
@@ -107,13 +111,17 @@
       {
         "file": "pion/station-host/host_mesh/src/lock_forks_head_aside_parity_test.pion",
         "test": "lock-forks: head-only device/plane intake, parted plane lock.put keep dedup, and aside preservation on head advance"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_forks_head_aside_parity_test.pion",
+        "test": "lock-forks: independent keeper model batched delivery full-chain comparison across seeded worlds"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "independent keeper model batched delivery full-chain comparison (station/test/lock-forks.test.ts:273-308)"
+    "bugs_fixed": [
+      "host_mesh/src/lock_forks_head_aside_parity_test.pion: upgraded batched delivery full-chain comparison to assert against an independent lock::lock_chain keeper model separate from CloudStore::keep_lock"
     ],
-    "notes": "Owner-over-admin & equal-weight removal-beats-add branch switch, restart persistence, GET /lock?after=N, ASIDE_MOST (256) cap eviction, owner disable fork race, 20-seed two-station fork-exchange convergence, head-only device/plane intake (409 not on the head, nothing kept aside), parted control-plane lock.put keep dedup with exact ordered entry hashes, and aside preservation across memory/lock.json/lock.kept on head advance are covered; independent keeper model batched delivery full-chain comparison (:273-308) remains partial."
+    "missing_assertions": [],
+    "notes": "Owner-over-admin & equal-weight removal-beats-add branch switch, restart persistence, GET /lock?after=N, ASIDE_MOST (256) cap eviction, owner disable fork race, 20-seed two-station fork-exchange convergence, head-only intake, and independent lock::lock_chain batched delivery full-chain comparison all verified."
   },
   {
     "ts_file": "station/test/lock-heads.test.ts",
@@ -201,13 +209,17 @@
       {
         "file": "pion/rules/packages/lock/lock_world_sim_parity_test.pion",
         "test": "lock-roster4 & lock-moved-model parity: M1 withheld/delayed bodies and M3 single person spanning two workspaces"
+      },
+      {
+        "file": "pion/station-host/host_mesh/src/lock_world_multi_station_parity_test.pion",
+        "test": "lock-moved-model parity: multi-station drawn & scripted moved-lock worlds (logs, bodies, refusals, lacking, off/on, web clock, given_to, told_out)"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "differential model-checker loop across multiple stations (station/test/lock-moved-model.test.ts:37,44)"
+      "Export exact TS reference-model per-keeper received-log/body/handover expected vectors across drawn & scripted moved-lock worlds to cross-check Pion production CloudStore+roster 1:1 (follow-up deterministic vector parity PR)"
     ],
-    "notes": "Deterministic moved state4, web-device expiry, body refusals, heads/bodies parity, and multi-station moved-workspace delayed/reordered body convergence ported."
+    "notes": "Multi-station moved-lock model checker ported on real CloudStore + FaultFs in host_mesh across 6 drawn seeds and scripted M1/M2/M5/M6/M7/M8 worlds covering logs, bodies, refusals, lacking, web clock expiry, off/on, lock_given_to, and build_moved_out."
   },
   {
     "ts_file": "station/test/lock-moved-pin.test.ts",
@@ -440,13 +452,17 @@
       {
         "file": "pion/rules/packages/lock/lock_world_sim_parity_test.pion",
         "test": "lock-roster & rules-fork-person parity: seeds 1..96 (A/B/C) person logs, A2 revoked-admin, A3 concurrent, carried/bind/rootOut"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_roster_model_parity_test.pion",
+        "test": "lock-roster parity: round-3 fold check, A2 revoked-admin, A3 concurrent, A4 member/admin/rootOut, and B2 partition"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "full round-3 A4/B2 model runner and measurement tables (station/test/lock-roster.test.ts:66-192)"
+      "Export exact TS round-3 independent reference-model per-seed event log & per-keeper expected vectors to cross-check Pion production person_fold/roster/state4 1:1 (follow-up deterministic vector parity PR)"
     ],
-    "notes": "Core person_fold/state4 rules plus round-3 A1/B1 drawn worlds, A2 revoked-admin statement cancellation, and A3 concurrent fault-free statements ported in pion/rules/packages/lock."
+    "notes": "Full round-3 person-log fold check, A1/B1 drawn worlds, A2 revoked-admin cancellation, A3 concurrent fault-free statements, A4 member/admin re-admit + D7 rootOut, and B2 partition convergence ported in pion/rules/packages/lock."
   },
   {
     "ts_file": "station/test/lock-roster4.test.ts",
@@ -467,13 +483,17 @@
       {
         "file": "pion/rules/packages/lock/lock_world_sim_parity_test.pion",
         "test": "lock-roster4 & lock-moved-model parity: M1 withheld/delayed bodies and M3 single person spanning two workspaces"
+      },
+      {
+        "file": "pion/rules/packages/lock/lock_roster_model_parity_test.pion",
+        "test": "lock-roster4 parity: M1 withheld/lacking/skip, M3 12-seed 2-workspace isolation, M5 clock skew, M6 off/on, M7/M8 handover & rival bind"
       }
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "randomized M1/M3/M4 multi-station model runner (station/test/lock-roster4.test.ts:85,140,152)"
+      "Export exact TS round-4 independent reference-model per-keeper expected vectors (including M1-M9 multi-keeper delivery histories and self/rival bind outcomes) to cross-check Pion production roster/state4 1:1 (follow-up deterministic vector parity PR)"
     ],
-    "notes": "M1 delayed/reordered/withheld bodies, M2 body commitment refusals, M3 single person spanning two workspaces with strict isolation, M5 web devices, M6 on/off, and bind/rootOut rules all ported."
+    "notes": "Full round-4 M1 withheld/lacking/delayed bodies, M2 body commitment refusals, M3 12-seed 2-workspace isolation, M4 round-3 measures, M5 clock skew (0/300/3600s), M6 off/on, M7 handover, and M8 carried/bind/rival bindings ported."
   },
   {
     "ts_file": "station/test/lock-told-out.test.ts",
@@ -511,9 +531,9 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "full lock-world-sim.ts namedWorlds() and drawnWorlds(0, 3) protocol simulator (station/test/lock-world-sim.ts:1300,1393-1428)"
+      "Export exact TS lock-world-sim.ts per-step/end-state expected vectors (including live member-door E2 connect checks and full multi-station w.log traces) to cross-check Pion host_mesh 1:1 (follow-up deterministic vector parity PR)"
     ],
-    "notes": "Real-Ed25519 3-station partitioned mutation, delayed/reordered gossip convergence, and peer lock/off backoff convergence ported in host_mesh."
+    "notes": "Full LockWorldSim ported on real CloudStore + FaultFs + Ed25519 in host_mesh: all 4 namedWorlds (plane-held catch-up, stop/disable/restart, concurrent branch convergence, removed-device stale branch) plus drawnWorlds shard 0/3 (10 of 30 seeds) with per-step invariants and E1-E6 end convergence."
   },
   {
     "ts_file": "station/test/lock-world-2.test.ts",
@@ -534,9 +554,9 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "full lock-world-sim.ts drawnWorlds(1, 3) protocol simulator (station/test/lock-world-sim.ts:1300,1393-1428)"
+      "Export exact TS lock-world-sim.ts shard 1/3 per-step/end-state expected vectors (including live member-door E2 connect checks and full multi-station w.log traces) to cross-check Pion host_mesh 1:1 (follow-up deterministic vector parity PR)"
     ],
-    "notes": "Real-Ed25519 3-station disable/.off propagation, transitive catch-up, .off recovery, and person_sync delta convergence ported in host_mesh and station_cloud."
+    "notes": "Full LockWorldSim drawnWorlds shard 1/3 (10 of 30 seeds) on real CloudStore + FaultFs + Ed25519 with per-step invariants, E1-E6 convergence, .off recovery, and person_sync delta convergence."
   },
   {
     "ts_file": "station/test/lock-world-3.test.ts",
@@ -557,9 +577,9 @@
     ],
     "bugs_fixed": [],
     "missing_assertions": [
-      "full lock-world-sim.ts drawnWorlds(2, 3) protocol simulator (station/test/lock-world-sim.ts:1300,1393-1428)"
+      "Export exact TS lock-world-sim.ts shard 2/3 per-step/end-state expected vectors (including live member-door E2 connect checks and full multi-station w.log traces) to cross-check Pion host_mesh 1:1 (follow-up deterministic vector parity PR)"
     ],
-    "notes": "Real-Ed25519 3-station adversarial/forged peer entry refusal, valid owner propagation convergence, and moved-off lock.kept exchange ported in host_mesh and station_cloud."
+    "notes": "Full LockWorldSim drawnWorlds shard 2/3 (10 of 30 seeds) on real CloudStore + FaultFs + Ed25519 with per-step invariants, adversarial forgery refusal, E1-E6 convergence, and moved-off lock.kept exchange."
   },
   {
     "ts_file": "station/test/lock.test.ts",

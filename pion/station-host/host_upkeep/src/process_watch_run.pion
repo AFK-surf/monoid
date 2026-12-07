@@ -86,8 +86,9 @@ fn process_oom_kills(
 }
 
 // Named production startup hook: immediately resumes paused commands from `<data>/run/paused-commands.json`.
-fn production_on_start(paused_file : String, signal : (Int, Int) -> Unit, on_warn : (String) -> Unit) -> Unit {
-  match resume_paused_before(paused_file, signal) {
+// Where signals pause nothing (Windows), `pause` lets them go on, all at once (`production_pause`).
+fn production_on_start(paused_file : String, signal : (Int, Int) -> Unit, on_warn : (String) -> Unit, pause : Option[(Array[Int], Bool) -> Unit] = None) -> Unit {
+  match resume_paused_before(paused_file, signal, pause=pause) {
     Ok(_) => ()
     Err(e) => on_warn("memory: what was paused not read: " + e)
   }
@@ -120,8 +121,9 @@ pub fn ProcessWatchHandle::start(w : World, s : Scope, data : String, token : ho
     let lp = WatchLoop::new()
     let paused_file = data + "/run/paused-commands.json"
     let warn = fn(msg : String) -> Unit { io_eprintln(w, msg) }
+    let pause = production_pause(w, token, warn)
     let on_start = fn() -> Unit {
-      production_on_start(paused_file, fn(pid : Int, sig : Int) -> Unit { let _ = station_sys::proc_kill(pid, sig, false) }, warn)
+      production_on_start(paused_file, fn(pid : Int, sig : Int) -> Unit { let _ = station_sys::proc_kill(pid, sig, false) }, warn, pause=pause)
     }
     let chores = fn() -> Unit {
       let now = clock_now_ms(w)
@@ -589,14 +591,127 @@ fn read_mem_free_total() -> (Option[Int64], Int64) {
   (free_b, total_b)
 }
 
+let ARCHIVED_DIR_CACHE_CAP : Int = 4096
+
+struct ArchivedDirCache {
+  entries : Map[String, Option[String]]
+  order : Array[String]
+}
+
+fn ArchivedDirCache::new() -> ArchivedDirCache {
+  ArchivedDirCache::{ entries: Map::new(), order: [] }
+}
+
+fn dir_matches_prefix(dir : String, root : String) -> Bool {
+  if root == "" { return false }
+  if dir == root { return true }
+  let sep_root = if root.ends_with("/") { root } else { root + "/" }
+  dir.starts_with(sep_root)
+}
+
+fn fallback_session_in_rows(rows : Array[Map[String, base_codec::Json]], dir : String) -> Option[String] {
+  let mut best_key : Option[String] = None
+  let mut best_len = -1
+  for r in rows {
+    let k = match sql_db::row_val(r, "key") { Str(s) => s; _ => "" }
+    if k == "" { continue }
+    let ws = match sql_db::row_val(r, "workspace") { Str(s) => s; _ => "" }
+    let cwd = match sql_db::row_val(r, "cwd") { Str(s) => s; _ => "" }
+    if dir_matches_prefix(dir, ws) && ws.length() > best_len {
+      best_len = ws.length()
+      best_key = Some(k)
+    }
+    if dir_matches_prefix(dir, cwd) && cwd.length() > best_len {
+      best_len = cwd.length()
+      best_key = Some(k)
+    }
+  }
+  best_key
+}
+
+fn archived_cache_put(cache : ArchivedDirCache, dir : String, found_key : Option[String]) -> Unit {
+  if cache.entries.length() >= ARCHIVED_DIR_CACHE_CAP && cache.order.length() > 0 {
+    let oldest = cache.order[0]
+    let next : Array[String] = []
+    for i in 1..<cache.order.length() { next.push(cache.order[i]) }
+    cache.order.clear()
+    for k in next { cache.order.push(k) }
+    let _ = cache.entries.remove(oldest)
+  }
+  cache.order.push(dir)
+  cache.entries.set(dir, found_key)
+}
+
+/// Resolves the session owning `dir` (`jobs/memory.ts` `sessionAt`):
+/// a live directory match always wins over any cached archived answer, while a non-live (archived/none)
+/// answer is retained in `cache` across subsequent delete/reinsert of archived sessions.
+/// When the directory index is unready or dirty (> 64 rows), falls back to scanning live sessions first
+/// and then cached/archived sessions (matching `sessionIn(store.liveSessions(), dir) ?? elsewhere(dir)`).
+fn session_at_dir(db : sql_db::Db, dir : String, cache : ArchivedDirCache) -> Option[String] {
+  match station_store::session_directory_lookup(db, dir) {
+    Ok(Some(res)) => {
+      if res.live {
+        return match res.key { Some(k) if k != "" => Some(k); _ => None }
+      }
+      match cache.entries.get(dir) {
+        Some(cached) => cached
+        None => {
+          let found_key : Option[String] = match res.key { Some(k) if k != "" => Some(k); _ => None }
+          archived_cache_put(cache, dir, found_key)
+          found_key
+        }
+      }
+    }
+    Ok(None) => {
+      // Index unready or dirty > 64: live sessions take precedence, else cached/archived fallback.
+      let live_rows = match db.all("SELECT key, workspace, cwd FROM sessions WHERE archived_at IS NULL ORDER BY last_active_at DESC, key DESC", []) {
+        Ok(rs) => rs
+        Err(_) => []
+      }
+      match fallback_session_in_rows(live_rows, dir) {
+        Some(k) => return Some(k)
+        None => ()
+      }
+      match cache.entries.get(dir) {
+        Some(cached) => cached
+        None => {
+          let arch_rows = match db.all("SELECT key, workspace, cwd FROM sessions WHERE archived_at IS NOT NULL ORDER BY last_active_at DESC, key DESC", []) {
+            Ok(rs) => rs
+            Err(_) => []
+          }
+          let found_key = fallback_session_in_rows(arch_rows, dir)
+          archived_cache_put(cache, dir, found_key)
+          found_key
+        }
+      }
+    }
+    Err(_) => None
+  }
+}
+
+let PROC_CWD_ARCHIVED_CACHE : Mutex[Map[String, ArchivedDirCache]] = Mutex::new(Map::new())
+
 fn resolve_session_by_proc_cwd(data : String, alive_pids : Array[Int]) -> Option[String] {
   if alive_pids.length() == 0 { return None }
   let db = match sql_db::Db::attach(data + "/stillfail.db") { Ok(d) => d; Err(_) => return None }
+  let cache = {
+    let m = PROC_CWD_ARCHIVED_CACHE.lock()
+    let c = match m.get(data) {
+      Some(existing) => existing
+      None => {
+        let created = ArchivedDirCache::new()
+        m.set(data, created)
+        created
+      }
+    }
+    PROC_CWD_ARCHIVED_CACHE.unlock()
+    c
+  }
   let mut found : Option[String] = None
   for pid in alive_pids {
     let dir = match station_sys::readlink("/proc/" + pid.to_string() + "/cwd") { Some(d) if d != "" => d; _ => continue }
-    match station_store::session_directory_lookup(db, dir) {
-      Ok(Some(res)) => match res.key { Some(k) if k != "" => { found = Some(k); break }; _ => () }
+    match session_at_dir(db, dir, cache) {
+      Some(k) if k != "" => { found = Some(k); break }
       _ => ()
     }
   }
@@ -726,11 +841,11 @@ fn load_running_jobs(db : sql_db::Db) -> Result[(Array[(String, Int)], Map[Int, 
 }
 
 // What the machine runs now and whose each process is (watch.ts `whoseOf` over `table`, the runners and the store's
-// running jobs and live chats); None where there is no table (Windows has no ps, as Node's windows.ts gives none).
+// running jobs and live chats); None where there is no table (no ps, or on Windows no runner to list it).
 struct Seen { at : Int64; table : Array[WatchedProc]; whose : Map[Int, Whose]; own : Map[Int, Bool]; jobs_info : Map[Int, (String, String)] }
 
 fn ps_table(w : World, token : host_runtime::CancelToken) -> Option[Array[WatchedProc]] {
-  if station_sys::os_name() == "win32" { return None }
+  if station_sys::os_name() == "win32" { return win_ps_table(w, token) }
   match command(w, token, ["/bin/ps", "-axo", "pid=,ppid=,pgid=,rss=,comm="], 5000) { Ok(t) => Some(parse_ps_table(t)); Err(_) => None }
 }
 
@@ -778,7 +893,8 @@ fn seen_now(w : World, data : String, token : host_runtime::CancelToken, on_need
         Ok(Some(_)) => true
         _ => false
       }
-      if has_ws {
+      // (Windows has no ps to say each process's command line: windows.ts `cwds` gives none either)
+      if has_ws && station_sys::os_name() != "win32" {
         args = match command(w, token, ["/bin/ps", "-axo", "pid=,args="], 5000) { Ok(t) => parse_ps_args(t); Err(_) => none }
         if args.length() > 0 {
           let lines : Array[String] = []
@@ -859,6 +975,8 @@ pub fn parse_linux_proc_starttime(stat : String) -> Option[String] {
 }
 
 fn proc_start_id(w : World, token : host_runtime::CancelToken, pid : Int) -> Option[String] {
+  // (Windows has no ps: no start identity, so no SIGKILL after the grace, as before)
+  if station_sys::os_name() == "win32" { return None }
   if station_sys::os_name() == "linux" {
     match fs_read(w, "/proc/" + pid.to_string() + "/stat") {
       Ok(text) => return parse_linux_proc_starttime(text)

@@ -221,13 +221,13 @@ fn ClientCore::call_draft_put(self : ClientCore, req : protocol::CoreRequest, id
     let canon = self.membership.canonicalize(raw_st, fallback_ws=self.workspace)
     if canon.length() > 0 { canon } else { raw_st }
   }
-  let draft_val = match base_codec::json_get(params, "value") {
-    Some(v) => v
-    None => params
+  let (draft_val, defer) = match base_codec::json_get(params, "value") {
+    Some(v) => (v, None)
+    None => (params, Some(self.rt))
   }
   // (what the draft held let go of as another takes its place: `putDraft`'s `release`)
   let was = self.composer_file_ids(draft_key_for(target_st, chat))
-  let put = self.composers.put_draft(target_st, chat, draft_val)
+  let put = self.composers.put_draft(target_st, chat, draft_val, defer=defer)
   self.composer_release(was)
   return Some(protocol::CoreEvent::Ok(id, put, None))
   self.router.handle(req)

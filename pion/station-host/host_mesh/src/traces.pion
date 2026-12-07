@@ -494,7 +494,17 @@ fn post_cloud_traces_with(
   let body = otlp_body(station, batch, [("service.version", version), ("os.type", station_sys::os_name())])
   let ts = now_ms / 1000L
   let prefix = if tele.prefixes.length() > 0 { tele.prefixes[0] } else { "stillfail" }
-  let hdrs = match station_cloud::signed_post_headers(origin, station, prefix + "-station-telemetry-v1", body, ts, key) {
+  let target_origin = match spec.provider {
+    station_cloud::Provider::Stillfail => station_cloud::telemetry_origin(origin)
+    _ => {
+      let mut trimmed = origin
+      while trimmed.length() > 0 && trimmed[trimmed.length() - 1] == 47 {
+        trimmed = trimmed.slice(0, trimmed.length() - 1)
+      }
+      trimmed
+    }
+  }
+  let hdrs = match station_cloud::signed_post_headers(target_origin, station, prefix + "-station-telemetry-v1", body, ts, key) {
     Ok(h) => h
     Err(e) => return Err(e)
   }
@@ -502,9 +512,7 @@ fn post_cloud_traces_with(
   for kv in hdrs {
     sb.write_string(kv.0 + ": " + kv.1 + "\n")
   }
-  let mut base = origin
-  while base.length() > 0 && base[base.length() - 1] == 47 { base = base.slice(0, base.length() - 1) }
-  let url = base + tele.path
+  let url = target_origin + tele.path
   match send(url, sb.to_string(), body) {
     Ok(status) if status >= 200 && status < 300 => Ok(())
     Ok(status) => Err(spec.name + " answered " + status.to_string())

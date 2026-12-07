@@ -1,4 +1,4 @@
-import "mbt_compat"
+import "codec"
 import "richtext"
 import "widgets"
 
@@ -8,7 +8,7 @@ fn Workbench::transcript_at(self : Workbench, i : Int) -> TranscriptRow {
   if i < self.transcript.length() { self.transcript[i] } else { self.tail[i - self.transcript.length()] }
 }
 
-fn Workbench::latest_group(self : Workbench) -> mbt_compat::MbtJson {
+fn Workbench::latest_group(self : Workbench) -> codec::Json {
   let items = list(self.history, "items")
   for i in 0..<items.length() {
     let item = items[items.length() - i - 1]
@@ -16,7 +16,7 @@ fn Workbench::latest_group(self : Workbench) -> mbt_compat::MbtJson {
     if words(body, "kind") == "group" { return item }
     if words(body, "kind") == "received" { break }
   }
-  mbt_compat::MbtJson::Null
+  codec::Json::Null
 }
 
 fn Workbench::activity_key(self : Workbench) -> String {

@@ -10,7 +10,7 @@ emits `key=true|false` lines for `GITHUB_OUTPUT`:
   host                 pion-app-host-build (Linux sffilm + stillfail_host + stillfail_host_ts + Android arm64)
   host_win             pion-app-host-windows + pion-app-host-windows-arm64 (stillfail_host + x64 TS UI link)
   ui_win               pion-app-ui-windows-arm64 (STILLFAIL_CORE=ts ARM64 UI link; no client-core/base/rules)
-  client_core_test     pion-client-core-test (pion/client-core, pion/rules, schema/perf/math-font parity)
+  client_core_test     pion-client-core-test (pion/client-core, pion/rules, pion/sched + what sched_plugin links, schema/perf/math-font parity)
   client_core_contract pion-client-core-contract (live contract against cloud/src and station/src)
 
 Fail-open: `--all` sets every output to `true`. On branch pushes, any change to
@@ -41,11 +41,22 @@ ALL_TRIGGER_EXACT = frozenset({
     "pion/app/scripts/ci_plan_pion_ui.py",
 })
 
+SCHED_INPUTS = (
+    "pion/sched/",
+    "pion/plugin_sdk/packages/plugin_proto/",
+)
+
 CONTRACT_PREFIXES = (
     "cloud/src/",
     "station/src/api/",
     "client/core-ts/src/station/",
 )
+
+CONTRACT_EXACT = frozenset({
+    "station/src/agents/runtime.ts",
+    "station/src/read/runtime-view.ts",
+    "pion/station-host/host_sessions/src/runtime_compat.pion",
+})
 
 
 def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
@@ -75,18 +86,27 @@ def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
             out["host"] = True
         elif p == "pion/app/scripts/test_check_android_java.py":
             out["ui_check"] = True
-        elif p.startswith(("pion/ui/", "pion/app/")):
+        elif p.startswith(("pion/ui/", "pion/app/", "pion/wasm_vm/packages/wasm_vm/")):
+            # (pion/wasm_vm's package is sfbase's path dependency: the app runs mini-programs on it; the rest of
+            # that workspace, its spec runner, benches and fixtures, is pion-wasm-vm.yml's alone)
             out["ui_check"] = True
             out["ui_suites"] = True
             out["host"] = True
             out["host_win"] = True
             out["ui_win"] = True
+            if p.startswith("pion/wasm_vm/"):
+                # (pion/sched's sched_plugin links it too)
+                out["client_core_test"] = True
         elif p.startswith(("pion/client-core/", "pion/base/", "pion/rules/")):
             out["ui_check"] = True
             out["host"] = True
             out["host_win"] = True
             out["client_core_test"] = True
             out["client_core_contract"] = True
+        elif p.startswith(SCHED_INPUTS) or p == "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json":
+            # (the scheduler's own workspace, and what its sched_plugin links and loads beside pion/wasm_vm, above:
+            # no UI, host or contract depends on them)
+            out["client_core_test"] = True
         elif p.startswith("client/hermes-host/"):
             out["ui_check"] = True
             out["host"] = True
@@ -112,7 +132,7 @@ def plan_paths(paths: list[str], force_all: bool = False) -> dict[str, bool]:
         if p == ".node-version":
             out["client_core_test"] = True
             out["client_core_contract"] = True
-        elif p.startswith(CONTRACT_PREFIXES):
+        elif p.startswith(CONTRACT_PREFIXES) or p in CONTRACT_EXACT:
             out["client_core_contract"] = True
 
     return out

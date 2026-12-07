@@ -250,6 +250,8 @@ test "auth_cap 2: WireOutGen stamps all sub frames, on_boundary clears kept & re
   }
 
   // Workspace topic kept (`stations`; `settings` is `live`): `conn` + `authGen` (no `vaultGen`), also test `kept` cleared on boundary
+  // (its stations as its view lists them; with no view held the topic waits, `#stationsOr`)
+  let _ = store::upsert_workspace(core.db, "ws-wire", "{\"id\":\"ws-wire\",\"stations\":[{\"id\":\"st-1\",\"online\":true}]}", confirmed=Some(1000L))
   match core.handle_wire("{\"id\":19,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"ws-wire\"},\"keyed\":true}") {
     Some((txt, _)) => {
       auth_cap_must(cap_json_int_eq(txt, "conn", 42) && cap_json_int_eq(txt, "authGen", 1) && !cap_json_has_field(txt, "vaultGen"), "settings Value stamped")
@@ -331,11 +333,12 @@ test "auth_cap 2: WireOutGen stamps all sub frames, on_boundary clears kept & re
     None => auth_cap_must(false, "expected fresh settings value")
   }
 
-  // Active sub #20 continues receiving live updates after boundary (never frozen)
+  // Active sub #20 continues receiving live updates after boundary (never frozen): its station's automatic decisions
+  // reviewing completions, what the page counts
   let _ = env.db.run(store::sql_station_doc_put(), params=[
     base_codec::json_str("ws-wire/st-1"),
     base_codec::json_str("overview"),
-    base_codec::json_str("{\"id\":\"st-1\",\"name\":\"St1\",\"automaticDecisions\":{\"enabled\":true}}"),
+    base_codec::json_str("{\"id\":\"st-1\",\"name\":\"St1\",\"automaticDecisions\":{\"enabled\":true,\"settings\":{\"completion\":{\"enabled\":true}}}}"),
     base_codec::json_int64(2000L),
   ])
   let live_wire = core.refresh_topic_wire("settings")
@@ -682,7 +685,7 @@ test "auth_cap 5: StationEvents SSE WorkspaceCapability guard allows event:lock,
 
   core.events.start(env.rt)
   env.rt.advance(10)
-  auth_cap_must(sse_paths().length() == 1 && sse_paths()[0] == "SSE /events?overviewPatch=1&spare=1", "initial SSE stream opened")
+  auth_cap_must(sse_paths().length() == 1 && sse_paths()[0] == "SSE /events?running=1&views=1&rows=1&shared=1&overviewPatch=1&spare=1", "initial SSE stream opened")
 
   // 1. Valid event under authGen=1 commits to SQLite and advances resume cursor to "ev-1"
   station.push_sse("id: ev-1\nevent: thread\ndata: {\"workspace\":\"ws-sse-cap\",\"id\":7,\"entries\":[{\"n\":1,\"thread\":7,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"alice\",\"text\":\"ok-g1\",\"at\":100}]}\n\n")
@@ -715,7 +718,7 @@ test "auth_cap 5: StationEvents SSE WorkspaceCapability guard allows event:lock,
   env.rt.advance(10)
   let paths_after = sse_paths()
   auth_cap_must(paths_after.length() == 2, "SSE stream reconnected after stale data drop")
-  auth_cap_must(paths_after[1] == "SSE /events?overviewPatch=1&spare=1&since=ev-1", "reconnected stream resumes from unadvanced cursor ev-1")
+  auth_cap_must(paths_after[1] == "SSE /events?running=1&views=1&rows=1&shared=1&overviewPatch=1&spare=1&since=ev-1", "reconnected stream resumes from unadvanced cursor ev-1")
 
   // 6. Push fresh data event under new stream_cap (authGen=2) -> commits cleanly & advances cursor to "ev-2"
   station.push_sse("id: ev-2\nevent: thread\ndata: {\"workspace\":\"ws-sse-cap\",\"id\":7,\"entries\":[{\"n\":2,\"thread\":7,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"alice\",\"text\":\"fresh-g2\",\"at\":300}]}\n\n")
@@ -1074,6 +1077,10 @@ test "auth_cap 9: cross-ws identical-payload kept isolation, CompositeCapability
   // 9a. Cross-workspace identical-payload kept isolation on Slice1Router:
   //     ws-x and ws-y both have empty `stations` with their own value tokens.
   //     Bumping ws-x purges its kept value. Supplying ws-y's token still cannot reuse that value across workspaces.
+  // (each with its view, listing no station: with none held the topic waits, `#stationsOr`)
+  for w in ["ws-x", "ws-y"] {
+    let _ = store::upsert_workspace(core.db, w, "{\"id\":\"" + w + "\",\"stations\":[]}", confirmed=Some(1000L))
+  }
   let _ = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"ws-x\"},\"keyed\":true}")
   let tok_x = match core.handle_wire("{\"id\":1,\"unsubscribe\":true,\"keep\":true}") {
     Some((txt, _)) => match base_codec::json_parse(txt) {
@@ -1291,7 +1298,7 @@ test "auth_cap 10: real SSE event:lock {workspace, head} triggers ungated GET /l
   env2.rt.advance(10)
   let mut saw_reconn = false
   for i in 0..<st2.requests_seen.length() {
-    if st2.requests_seen[i] == "SSE /events?overviewPatch=1&spare=1&since=ev-before" {
+    if st2.requests_seen[i] == "SSE /events?running=1&views=1&rows=1&shared=1&overviewPatch=1&spare=1&since=ev-before" {
       saw_reconn = true
     }
   }

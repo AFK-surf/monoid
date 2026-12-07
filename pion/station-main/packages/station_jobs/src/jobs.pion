@@ -309,6 +309,9 @@ pub struct JobManager {
   /// A job's environment as its session's member would have it (jobs.ts `withJobGitIdentity`: their Git commit
   /// identity); as built where none is given.
   pub mut env_for : (String, Array[String]) -> Array[String]
+  /// How this machine's jobs are fenced in memory-capped cgroup scopes (job_fence.pion, what the host's probe found);
+  /// none: they run unfenced.
+  pub mut fence : Option[JobFence]
   pub jobs : Map[String, JobRecord]
   pub job_ids : Array[String]
   pub token_to_job : Map[String, String]
@@ -351,6 +354,7 @@ pub fn JobManager::new(
     on_remote_changed: on_remote_changed,
     on_job_changed: fn(_j : JobRecord) -> Unit {},
     env_for: fn(_s : String, env : Array[String]) -> Array[String] { env },
+    fence: None,
     jobs: Map::new(),
     job_ids: [],
     token_to_job: Map::new(),
@@ -480,6 +484,7 @@ pub fn JobManager::prepare_job_files(self : JobManager, job : JobRecord) -> Stri
   let _ = (self.fs.remove_file)(exit_p)
   let _ = (self.fs.remove_file)(exit_p + ".tmp")
   let _ = (self.fs.remove_file)(exit_p + ".lost")
+  let _ = (self.fs.remove_file)(exit_p + ".scope")
   exit_p
 }
 
@@ -498,7 +503,7 @@ fn JobManager::spawn_job_record(
   let args = if pipe_stdio {
     ["-c", job.command]
   } else {
-    lasting_job_args(job.command, exit_p, job.log_path)
+    lasting_job_args_under(self.fence, job.command, exit_p, job.log_path)
   }
   let opts = station_sys::SpawnOptions::{
     program: "/bin/sh",

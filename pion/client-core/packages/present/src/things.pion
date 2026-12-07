@@ -12,12 +12,6 @@ import "views"
 /// The kinds, in the order the page offers them (`KINDS`).
 pub let THING_KINDS : Array[String] = ["media", "files", "links", "pulls"]
 
-let MEDIA_EXTS : Array[String] = [
-  "png", "jpg", "jpeg", "gif", "webp", "svg", "avif", "bmp", "ico", "heic", "mp4", "m4v", "webm", "mov", "ogv", "3gp", "3g2",
-]
-let VIDEO_EXTS : Array[String] = ["mp4", "m4v", "webm", "mov", "ogv", "3gp", "3g2"]
-let IMAGE_EXTS : Array[String] = ["png", "jpg", "jpeg", "gif", "webp", "svg", "avif", "bmp", "ico"]
-
 /// A text's code points (`[...s]`), each with its UTF-8 bytes' start and end.
 fn tg_points(s : String) -> Array[(Int, Int, Int)] {
   let bs = s.to_bytes()
@@ -77,17 +71,6 @@ pub fn js_slice16(s : String, from : Int, to : Int) -> String {
   tg_points_slice(s, pts, tg_point_at_unit(pts, from), tg_point_at_unit(pts, to))
 }
 
-/// The extension of a name in lower case (what follows its last `.`), "" where it has none.
-fn tg_ext(name : String) -> String {
-  let mut at = -1
-  for i in 0..<name.length() {
-    if name.code_unit_at(i) == 46 {
-      at = i
-    }
-  }
-  if at < 0 { "" } else { mn_lower(name.slice(at + 1, name.length())) }
-}
-
 fn tg_in(xs : Array[String], x : String) -> Bool {
   for y in xs {
     if y == x {
@@ -99,17 +82,17 @@ fn tg_in(xs : Array[String], x : String) -> Bool {
 
 /// A file the page shows among the pictures and videos (`isMedia`).
 pub fn is_media_name(name : String) -> Bool {
-  tg_in(MEDIA_EXTS, tg_ext(name))
+  views::is_media_name(name)
 }
 
 /// A video's name (`isVideo`).
 pub fn is_video_name(name : String) -> Bool {
-  tg_in(VIDEO_EXTS, tg_ext(name))
+  views::is_video_name(name)
 }
 
 /// A file the preview shows as an image and steps between (`placed.ts` `isImage`).
 pub fn is_image_name(name : String) -> Bool {
-  tg_in(IMAGE_EXTS, tg_ext(name))
+  views::is_image_name(name)
 }
 
 /// A pull request's link: its repository and number (`pullOf`).

@@ -443,6 +443,8 @@ fn runtime_switch_to_unauth_memory_db(
   sess : RuntimeSession,
   clear_desired_stations : Bool = true,
 ) -> Unit {
+  // Transfer the departing routes before the session generation bump would close the Hub.
+  retire_sign_out_routes(sess)
   sess.login_gen += 1L
   let _ = bump_runtime_session_gen(sess)
   sess.bearer_gen += 1L

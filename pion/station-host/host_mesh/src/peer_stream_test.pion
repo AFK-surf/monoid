@@ -685,3 +685,207 @@ test "peer-bytes-source parity: truncated source file mid-stream fails with sour
   debug_assert(station_sys::unlink(src_path), "cleanup shrinking.bin")
   debug_assert(station_sys::rmdir(root), "cleanup src-trunc root")
 }
+
+test "peer & peer-gone parity: peer_late_words formats task, read-only, clean, and default timeout messages" {
+  // Mirrors station/test/peer.test.ts:589-594.
+  for m in ["task.start", "file.get", "sync.changes"] {
+    debug_assert(peer_late_words(m) == "peer request timed out; execution may have happened — query the same task key", "task method: " + m)
+  }
+  for m in ["task.list", "task.mirrors", "session.read", "session.list", "skill.read", "search.query", "outflow.read", "share.get", "session.size"] {
+    debug_assert(peer_late_words(m) == "peer request timed out; it only reads: ask again", "read method: " + m)
+  }
+  debug_assert(peer_late_words("task.clean") == "peer request timed out; execution may have happened — check action=\"mirrors\"", "task.clean")
+  for m in ["session.message", "session.create", "session.archive", "connect.event", "replica.put", ""] {
+    debug_assert(peer_late_words(m) == "peer request timed out; execution may have happened", "default method: " + m)
+  }
+}
+
+test "peer-gone & peer-streams parity: pre-write openBi timeout keeps stopped=false while post-write timeout resets stream and sets stopped=true with lateWords" {
+  // Mirrors station/test/peer-gone.test.ts:244-293 and station/test/peer-streams.test.ts:56-86.
+  let plane = stream_test_plane("/tmp", "peer-b", true)
+  let q_open = ReplyQueue::new(1)
+  let pre = exchange_for(
+    "peer-b",
+    "w1",
+    "{\"workspace\":\"w1\",\"request\":{\"method\":\"task.start\"}}\n".to_bytes(),
+    None,
+    None,
+    Some(Reply::{ queue: q_open, token: 1L, wake: 0L }),
+    10L,
+    Open,
+    5000L,
+  )
+  pre.method = "task.start"
+  pre.call_id = -401L
+  plane.net.active.set(-401L, pre)
+  plane.active_tick(5000L)
+  match q_open.recv_timeout(100L) {
+    Ok(Some(r)) => {
+      debug_assert(r.unreached && !r.stopped, "pre-write openBi timeout must have unreached=true, stopped=false (mayHaveRun=false)")
+      match r.result {
+        Err(e) => debug_assert(e == "peer request timed out", "pre-write timeout message: " + e)
+        Ok(_) => panic("expected Err")
+      }
+    }
+    _ => panic("expected pre-write PeerReply")
+  }
+  debug_assert(plane.net.active.length() == 0, "pre-write exchange removed from active")
+
+  // Post-write Read timeout: must reset stream, mark stopped=true (mayHaveRun=true), and format with peer_late_words.
+  let q_read = ReplyQueue::new(1)
+  let post = exchange_for(
+    "peer-b",
+    "w1",
+    "{\"workspace\":\"w1\",\"request\":{\"method\":\"session.message\"}}\n".to_bytes(),
+    None,
+    None,
+    Some(Reply::{ queue: q_read, token: 2L, wake: 0L }),
+    11L,
+    Read,
+    6000L,
+  )
+  post.method = "session.message"
+  post.stream = 402L
+  post.call_id = -402L
+  plane.net.active.set(-402L, post)
+  plane.active_tick(6000L)
+  match q_read.recv_timeout(100L) {
+    Ok(Some(r)) => {
+      debug_assert(r.unreached && r.stopped, "post-write Read timeout must have unreached=true, stopped=true (mayHaveRun=true)")
+      match r.result {
+        Err(e) => debug_assert(e == "peer request timed out; execution may have happened", "post-write timeout message: " + e)
+        Ok(_) => panic("expected Err")
+      }
+    }
+    _ => panic("expected post-write PeerReply")
+  }
+  debug_assert(plane.net.active.length() == 0, "post-write exchange removed from active")
+}
+
+test "peer_completed sets stopped=true only on pre-deadline post-connect transport error, never on local deadline expiry" {
+  let root = spool_scratch("peer-deadline-stopped")
+  let peer_id = "peer-deadline-1"
+  let plane = stream_test_plane(root, peer_id, true)
+  // 1. Pre-deadline (now=89999 < deadline=90000) post-connect transport error -> unreached=true, stopped=true.
+  let q_err_rep = ReplyQueue::new(1)
+  let q_err = exchange_for(peer_id, "w1", "{\"workspace\":\"w1\",\"request\":{\"method\":\"search.query\"}}\n".to_bytes(), None, None, Some(Reply::{ queue: q_err_rep, token: 1L, wake: 0L }), 20L, Read, 90000L)
+  q_err.stream = 201L
+  q_err.call_id = -701L
+  plane.net.active.set(-701L, q_err)
+  debug_assert(plane.peer_completed(host_shim::ShellDone::{ id: -701L, error: "stream reset", json: "{}", bytes: None }, 89999L, 1800000000L), "pre-deadline transport error handled")
+  match q_err_rep.recv_timeout(100L) {
+    Ok(Some(r)) => debug_assert(r.unreached && r.stopped, "pre-deadline post-connect error sets unreached=true, stopped=true")
+    _ => panic("expected PeerReply on pre-deadline transport error")
+  }
+  // 2. At deadline (now=90000 == deadline=90000) local expiry -> unreached=true, stopped=false (even with error).
+  let q_exp_rep = ReplyQueue::new(1)
+  let q_exp = exchange_for(peer_id, "w1", "{\"workspace\":\"w1\",\"request\":{\"method\":\"search.query\"}}\n".to_bytes(), None, None, Some(Reply::{ queue: q_exp_rep, token: 2L, wake: 0L }), 21L, Read, 90000L)
+  q_exp.stream = 202L
+  q_exp.call_id = -702L
+  plane.net.active.set(-702L, q_exp)
+  debug_assert(plane.peer_completed(host_shim::ShellDone::{ id: -702L, error: "", json: "{}", bytes: None }, 90000L, 1800000000L), "deadline expiry handled")
+  match q_exp_rep.recv_timeout(100L) {
+    Ok(Some(r)) => debug_assert(r.unreached && !r.stopped, "local deadline expiry must set stopped=false")
+    _ => panic("expected PeerReply on deadline expiry")
+  }
+  // 3. Connect stage failure before deadline -> unreached=true, stopped=false.
+  let q_conn_rep = ReplyQueue::new(1)
+  let q_conn = exchange_for(peer_id, "w1", "{\"workspace\":\"w1\",\"request\":{\"method\":\"search.query\"}}\n".to_bytes(), None, None, Some(Reply::{ queue: q_conn_rep, token: 3L, wake: 0L }), -1L, Connect, 90000L)
+  q_conn.call_id = -703L
+  plane.net.active.set(-703L, q_conn)
+  debug_assert(plane.peer_completed(host_shim::ShellDone::{ id: -703L, error: "dial refused", json: "{}", bytes: None }, 89999L, 1800000000L), "connect error handled")
+  match q_conn_rep.recv_timeout(100L) {
+    Ok(Some(r)) => debug_assert(r.unreached && !r.stopped, "Connect failure must set stopped=false")
+    _ => panic("expected PeerReply on connect error")
+  }
+  debug_assert(station_sys::rmdir(root), "cleanup peer-deadline-stopped")
+}
+
+test "R5: Plane::active_tick and peer_completed distinguish pre-write Connect/Open from post-write Read failures" {
+  let root = spool_scratch("r5-stage-errors")
+  let peer_id = "abababababababababababababababababababababababababababababababab"
+  let plane = stream_test_plane(root, peer_id, true)
+
+  // 1. active_tick Connect timeout -> pre-write (stopped=false)
+  let rep_conn_to = ReplyQueue::new(1)
+  let q_conn = exchange_for(peer_id, "w1", "h\n".to_bytes(), None, None, Some(Reply::{ queue: rep_conn_to, token: 1L, wake: 0L }), -1L, Connect, 500L)
+  q_conn.call_id = -801L
+  plane.net.active.set(-801L, q_conn)
+
+  // 2. active_tick Open timeout -> pre-write (stopped=false, bare "peer request timed out")
+  let rep_open_to = ReplyQueue::new(1)
+  let q_open = exchange_for(peer_id, "w1", "h\n".to_bytes(), None, None, Some(Reply::{ queue: rep_open_to, token: 2L, wake: 0L }), 11L, Open, 500L)
+  q_open.call_id = -802L
+  plane.net.active.set(-802L, q_open)
+
+  // 3. active_tick Read timeout -> post-write (stopped=true, peer_late_words)
+  let rep_read_to = ReplyQueue::new(1)
+  let q_read = exchange_for(peer_id, "w1", "h\n".to_bytes(), None, None, Some(Reply::{ queue: rep_read_to, token: 3L, wake: 0L }), 12L, Read, 500L)
+  q_read.method = "connect.event"
+  q_read.stream = 112L
+  q_read.call_id = -803L
+  plane.net.active.set(-803L, q_read)
+
+  plane.active_tick(1000L)
+
+  match rep_conn_to.recv_timeout(100L) {
+    Ok(Some(r)) => {
+      debug_assert(r.unreached && !r.stopped, "Connect timeout must be pre-write stopped=false")
+      match r.result {
+        Err(e) => debug_assert(e == "the other station did not answer: its connection timed out", "Connect timeout msg: " + e)
+        Ok(_) => panic("expected Connect timeout Err")
+      }
+    }
+    _ => panic("expected Connect timeout reply")
+  }
+  match rep_open_to.recv_timeout(100L) {
+    Ok(Some(r)) => {
+      debug_assert(r.unreached && !r.stopped, "Open timeout must be pre-write stopped=false")
+      match r.result {
+        Err(e) => debug_assert(e == "peer request timed out", "Open timeout msg: " + e)
+        Ok(_) => panic("expected Open timeout Err")
+      }
+    }
+    _ => panic("expected Open timeout reply")
+  }
+  match rep_read_to.recv_timeout(100L) {
+    Ok(Some(r)) => {
+      debug_assert(r.unreached && r.stopped, "Read timeout must be post-write stopped=true")
+      match r.result {
+        Err(e) => debug_assert(e == "peer request timed out; execution may have happened", "Read timeout msg: " + e)
+        Ok(_) => panic("expected Read timeout Err")
+      }
+    }
+    _ => panic("expected Read timeout reply")
+  }
+
+  // 4. peer_completed Open error -> pre-write ("could not open stream before write")
+  let rep_open_err = ReplyQueue::new(1)
+  let q_open_err = exchange_for(peer_id, "w1", "h\n".to_bytes(), None, None, Some(Reply::{ queue: rep_open_err, token: 4L, wake: 0L }), 13L, Open, 90000L)
+  q_open_err.call_id = -804L
+  plane.net.active.set(-804L, q_open_err)
+  debug_assert(plane.peer_completed(host_shim::ShellDone::{ id: -804L, error: "stream limit", json: "{}", bytes: None }, 1001L, 1800000000L), "Open error handled")
+  match rep_open_err.recv_timeout(100L) {
+    Ok(Some(r)) => match r.result {
+      Err(e) => debug_assert(e.contains("could not open stream before write"), "peer_completed Open error must be pre-write, got: " + e)
+      Ok(_) => panic("expected Open error Err")
+    }
+    _ => panic("expected Open error reply")
+  }
+
+  // 5. peer_completed Read error -> post-write ("the request got no answer from it", NO "before write")
+  let rep_read_err = ReplyQueue::new(1)
+  let q_read_err = exchange_for(peer_id, "w1", "h\n".to_bytes(), None, None, Some(Reply::{ queue: rep_read_err, token: 5L, wake: 0L }), 14L, Read, 90000L)
+  q_read_err.stream = 114L
+  q_read_err.call_id = -805L
+  plane.net.active.set(-805L, q_read_err)
+  debug_assert(plane.peer_completed(host_shim::ShellDone::{ id: -805L, error: "reset", json: "{}", bytes: None }, 1002L, 1800000000L), "Read error handled")
+  match rep_read_err.recv_timeout(100L) {
+    Ok(Some(r)) => match r.result {
+      Err(e) => debug_assert(e.contains("the request got no answer from it") && !e.contains("before write"), "peer_completed Read error must be post-write, got: " + e)
+      Ok(_) => panic("expected Read error Err")
+    }
+    _ => panic("expected Read error reply")
+  }
+  let _ = station_sys::rmdir(root)
+}

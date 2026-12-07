@@ -139,7 +139,7 @@ test "archive review: first two subscribers see reading before the request is an
   core.attach_station_transport(OPS_WS + "/st1", archive_test_wire(st, [], [false]))
   let first = archive_test_value(core, 1, ws=OPS_WS)
   let second = archive_test_value(core, 2, ws=OPS_WS)
-  archive_test_assert(first.contains("\"reading\":true") && second.contains("\"reading\":true"), "both first archive frames say reading")
+  archive_test_assert(first.contains("\"reading\":true") && second.contains("\"reading\":true"), "both first archive frames say reading: " + first + " / " + second)
   let _ = rt.run_ready()
   archive_test_assert(st.seen.length() == 1, "both viewers share a single request")
 }
@@ -154,7 +154,9 @@ test "archive review: language and device offset invalidate the retained first r
   let st = HeldStation::new()
   let core = ops_core(rt, db, st)
   dt_put_workspace(core)
-  core.set_choose_host(fn(_st) { false }, fn() { ARCHIVE_TEST_NOW })
+  // (up as the host says, its transport let go of: what is kept of its archive read with no request; `archive.ts`
+  // lists the archives of stations online alone)
+  core.set_choose_host(fn(_st) { true }, fn() { ARCHIVE_TEST_NOW })
   let addr = OPS_WS + "/st1"
   core.attach_station_transport(addr, archive_test_wire(st, [], [false]))
   archive_test_sub(core, 9, "archive")
@@ -176,6 +178,48 @@ test "archive review: language and device offset invalidate the retained first r
   core.set_utc_offset(60)
   let _ = archive_test_value(core, 3, ws=OPS_WS)
   archive_test_assert(db.ran.join("\n").contains("archived_mark = 1 ORDER BY"), "offset change discards the active projection before the flush")
+}
+
+test "hidden heavy views mark their first frame dirty without arming repeated flushes" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, db, st)
+  dt_put_workspace(core)
+  // (up as the host says, its transport let go of: what is kept of its archive read with no request; `archive.ts`
+  // lists the archives of stations online alone)
+  core.set_choose_host(fn(_st) { true }, fn() { ARCHIVE_TEST_NOW })
+  let addr = OPS_WS + "/st1"
+  core.attach_station_transport(addr, archive_test_wire(st, [], [false]))
+  archive_test_sub(core, 9, "archive")
+  let _ = rt.run_ready()
+  st.answer(200, archive_test_rows())
+  let _ = rt.run_ready()
+  core.detach_station_transport(addr)
+  ss_unsub(core, 9)
+  let _ = archive_test_value(core, 1, ws=OPS_WS)
+  let _ = archive_test_value(core, 2, ws=OPS_WS)
+  rt.advance(50)
+  let _ = rt.run_ready()
+  let _ = core.drain_pending_wire_events()
+  let _ = ch_ok(core, 3, "client.focus", "{\"visible\":false}")
+  for zone in [20,40,60] {
+    core.set_utc_offset(zone)
+    archive_test_assert(core.view_refresh.wake.is_none(), "hidden invalidations arm no heavy view flush")
+    db.ran.clear()
+    rt.advance(50)
+    let _ = rt.run_ready()
+    archive_test_assert(!db.ran.join("\n").contains("archived_mark = 1 ORDER BY"), "a hidden invalidation reads no archived rows")
+  }
+  let _ = core.drain_pending_wire_events()
+  ss_unsub(core, 2)
+  db.ran.clear()
+  let _ = ch_ok(core, 4, "client.focus", "{\"visible\":true}")
+  let frames = ops_frames(core)
+  archive_test_assert(frame_of(frames, 2).is_none(), "the dropped subscriber stays idle on release")
+  archive_test_assert(db.ran.join("\n").contains("archived_mark = 1 ORDER BY"), "the remaining subscriber reads the latest value")
+  let _ = archive_test_value(core, 5, ws=OPS_WS)
+  archive_test_assert(core.view_refresh.wake.is_none(), "resubscription reads in its own turn")
 }
 
 test "archive review: authorization confirmation survives station detach and avoids a second clear" {
@@ -206,7 +250,7 @@ test "archive review: authorization confirmation survives station detach and avo
   ss_unsub(core, 1)
   db.ran.clear()
   let offline = archive_test_value(core, 2, ws=OPS_WS)
-  archive_test_assert(offline.contains("\"reading\":false") && offline.contains("Kept archive row"), "detaching keeps the committed archive readable offline")
+  archive_test_assert(offline.contains("\"reading\":false") && offline.contains("Kept archive row"), "detaching keeps the committed archive readable offline: " + offline)
   core.attach_station_transport(addr, archive_test_wire(st, [], [false]))
   ss_unsub(core, 2)
   archive_test_sub(core, 3, "archive")
@@ -249,4 +293,18 @@ test "archive review: successful session writes restart a complete sweep" {
   st.answer(200, "{}")
   let _ = rt.run_ready()
   archive_test_assert(st.seen.length() == 5 && st.seen[4] == "GET /chats?archived=1&page=", "successful direct settings reread the archive")
+}
+
+test "fleet: the value goes out as FleetView, its absent options null (output.ts conformTy, keepNone)" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, db, st)
+  dt_put_workspace(core)
+  core.set_choose_host(fn(_st : String) -> Bool { true }, fn() -> Int64 { ARCHIVE_TEST_NOW })
+  let value = match core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"fleet\",\"scope\":\"" + OPS_WS + "\"}}") {
+    Some((v, _)) => v
+    None => panic("fleet: missing first frame")
+  }
+  archive_test_assert(value.contains("\"tasksText\":null") && value.contains("\"tasks\":null") && value.contains("\"tasksPer\":null"), "fleet keeps absent options as null: " + value)
 }

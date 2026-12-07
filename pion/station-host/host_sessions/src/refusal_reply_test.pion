@@ -1,0 +1,57 @@
+import "base_codec"
+import "host_upkeep"
+import "station_ops"
+
+fn rr_same(got : String, want : String) -> Unit {
+  if got != want {
+    panic("got " + got + ", wanted " + want)
+  }
+}
+
+test "coded: the words as the site says them, the code right after them" {
+  let r = coded(404, "unknown session s1", "station.refused.chat.gone")
+  rr_same(r.body, "{\"error\":\"unknown session s1\",\"errorCode\":{\"key\":\"station.refused.chat.gone\"}}")
+  if r.status != 404 {
+    panic("status kept")
+  }
+  rr_same(
+    coded_body("a search is at most 200 characters", "station.refused.search.tooLong", args=[("limit", base_codec::json_int(200))]),
+    "{\"error\":\"a search is at most 200 characters\",\"errorCode\":{\"key\":\"station.refused.search.tooLong\",\"args\":{\"limit\":200}}}",
+  )
+}
+
+test "generic: the code of the status, none where a status has none" {
+  rr_same(generic(413, "request too large").body, "{\"error\":\"request too large\",\"errorCode\":{\"key\":\"station.refused.tooLarge\"}}")
+  rr_same(generic(400, "invalid JSON").body, "{\"error\":\"invalid JSON\",\"errorCode\":{\"key\":\"station.refused.badRequest\",\"args\":{\"status\":400}}}")
+  rr_same(generic(403, "no").body, "{\"error\":\"no\"}")
+  rr_same(generic(501, "no").body, "{\"error\":\"no\"}")
+  rr_same(generic_body(500, "x"), "{\"error\":\"x\",\"errorCode\":{\"key\":\"station.refused.failed\",\"args\":{\"status\":500}}}")
+}
+
+test "no_route keeps the site's words and names the method and the path" {
+  rr_same(
+    no_route("GET", "/nope", "this station does not serve GET /admin/api/nope yet").body,
+    "{\"error\":\"this station does not serve GET /admin/api/nope yet\",\"errorCode\":{\"key\":\"station.refused.noRoute\",\"args\":{\"method\":\"GET\",\"path\":\"/nope\"}}}",
+  )
+}
+
+test "said_coded: the words in the asker's language, the code with the same arguments" {
+  let w = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::product_of("") }
+  let r = said_coded(w, 400, "station.admin.badN")
+  rr_same(r.body, "{\"error\":\"" + w.tr("station.admin.badN", []) + "\",\"errorCode\":{\"key\":\"station.admin.badN\"}}")
+  let zh = said_coded(w.in_lang("zh"), 400, "station.admin.badN")
+  if zh.body == r.body {
+    panic("the language decides the words")
+  }
+  if !zh.body.contains("\"errorCode\":{\"key\":\"station.admin.badN\"}") {
+    panic("the code does not")
+  }
+}
+
+test "said_refusal codes a session that is gone, nothing to retry and messages pending, and nothing else" {
+  rr_same(said_refusal(404, "unknown session s1").body, "{\"error\":\"unknown session s1\",\"errorCode\":{\"key\":\"station.refused.chat.gone\"}}")
+  rr_same(said_refusal(404, "unknown session").body, "{\"error\":\"unknown session\",\"errorCode\":{\"key\":\"station.refused.chat.gone\"}}")
+  rr_same(said_refusal(409, "no failed turn to retry").body, "{\"error\":\"no failed turn to retry\",\"errorCode\":{\"key\":\"station.refused.session.nothingToRetry\"}}")
+  rr_same(said_refusal(409, "session has pending messages").body, "{\"error\":\"session has pending messages\",\"errorCode\":{\"key\":\"station.refused.session.hasPending\"}}")
+  rr_same(said_refusal(409, "session is busy").body, "{\"error\":\"session is busy\"}")
+}

@@ -26,7 +26,7 @@ fn farview_sources(w : World) -> Array[String] {
     if source != "" { sources.push(source) }
   }
   if sources.length() != 0 { return sources }
-  let store = env_get(w,"STILLFAIL_NATIVE_STORE").unwrap_or("https://app.still.fail/releases/natives")
+  let store = env_get(w,"STILLFAIL_NATIVE_STORE").unwrap_or("https://app.monoid.build/releases/natives")
   let repo = env_get(w,"STILLFAIL_NATIVE_REPO").unwrap_or("AFK-surf/monoid")
   let release = env_get(w,"STILLFAIL_NATIVE_RELEASE").unwrap_or("native-artifacts")
   ["gh:AFK-surf/farview-legacy@builds",store,"https://github.com/"+repo+"/releases/download/"+release]
@@ -85,28 +85,52 @@ fn FarviewInstall::ready(self : FarviewInstall, w : World, stop : host_runtime::
   result
 }
 
-fn install_farview_release(w : World, stop : host_runtime::CancelToken, release : FarviewRelease, stage : String, install : FarviewInstall) -> Result[Unit,String] {
+fn install_farview_release_with(
+  stop : host_runtime::CancelToken,
+  release : FarviewRelease,
+  stage : String,
+  install : FarviewInstall,
+  sources : Array[String],
+  fetch : (String, String, String) -> Bool,
+  unpack : (String, String) -> Result[Unit, String],
+  remove_file : (String) -> Unit,
+  exists : (String) -> Bool,
+) -> Result[Unit,String] {
   let name = "farview-"+release.target+"-"+FARVIEW_REV+".tar.gz"
   let archive = stage+"/"+name
   let mut found = false
-  for source in farview_sources(w) {
+  for source in sources {
     if host_runtime::cancelled(stop) { return Err("the station's browser is stopping") }
-    if farview_fetch(w,stop,source,stage,name) && verified_farview_archive(stage,name,release.sha256,stop) { found = true; break }
-    let _ = fs_remove(w,archive)
+    if fetch(source,stage,name) && verified_farview_archive(stage,name,release.sha256,stop) { found = true; break }
+    remove_file(archive)
   }
   if !found { return Err("Farview's release "+name+" could not be downloaded and verified: say where an unpacked one is in config.json `browser.farview`, or `browser.farview: false` for Chrome alone.") }
   let out = stage+"/out"
   if !station_sys::mkdir_exclusive(out) { return Err("cannot prepare Farview's unpack directory") }
-  let _ = host_upkeep::command(w,stop,["tar","-xzf",archive,"-C",out],30000)?
+  unpack(archive,out)?
   let mut root = out
-  if !fs_exists(w,out+"/bin/host.exe") {
+  if !exists(out+"/bin/host.exe") {
     let rows = station_sys::read_dir_under_nofollow(stage,"out").unwrap_or([])
     let entries : Array[String] = []
     for row in rows { if !row.0.starts_with(".") { entries.push(row.0) } }
     if entries.length() != 1 { return Err("Farview's release "+name+" has no bin/host.exe") }
     root = out+"/"+entries[0]
   }
-  if !fs_exists(w,root+"/bin/host.exe") || !fs_exists(w,root+"/bin/agent.exe") { return Err("Farview's release "+name+" has no host and agent binaries") }
-  if !station_sys::rename(root,install.dir) && !(fs_exists(w,install.host) && fs_exists(w,install.agent)) { return Err("cannot publish the verified Farview release") }
+  if !exists(root+"/bin/host.exe") || !exists(root+"/bin/agent.exe") { return Err("Farview's release "+name+" has no host and agent binaries") }
+  if !station_sys::rename(root,install.dir) && !(exists(install.host) && exists(install.agent)) { return Err("cannot publish the verified Farview release") }
   Ok(())
+}
+
+fn install_farview_release(w : World, stop : host_runtime::CancelToken, release : FarviewRelease, stage : String, install : FarviewInstall) -> Result[Unit,String] {
+  install_farview_release_with(
+    stop,
+    release,
+    stage,
+    install,
+    farview_sources(w),
+    fn(source : String, dir : String, name : String) -> Bool { farview_fetch(w,stop,source,dir,name) },
+    fn(archive : String, out : String) -> Result[Unit,String] { let _ = host_upkeep::command(w,stop,["tar","-xzf",archive,"-C",out],30000)?; Ok(()) },
+    fn(path : String) -> Unit { let _ = fs_remove(w,path) },
+    fn(path : String) -> Bool { fs_exists(w,path) },
+  )
 }

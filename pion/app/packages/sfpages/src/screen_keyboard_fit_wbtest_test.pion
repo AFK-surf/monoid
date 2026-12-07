@@ -1,5 +1,6 @@
+import "codec"
+import "collections"
 import "halt"
-import "mbt_compat"
 import "sf"
 import "ui"
 
@@ -13,10 +14,10 @@ import "ui"
 fn kb_rig(w : Double, h : Double, fw : Double, fh : Double, fps : Double) -> ScreenRig {
   let r = screen_rig(w=w, h=h)
   r.t.set_frame_period(1000.0 / fps)
-  r.state("live", others=[], more=mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("desktop"))]))
-  r.say(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("config", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("codec", mbt_compat::MbtJson::String("jpeg")), ("width", mbt_compat::MbtJson::Number(fw, Option::None)), ("height", mbt_compat::MbtJson::Number(fh, Option::None))])))])))
-  r.say(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("frame", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::True), ("ts", mbt_compat::MbtJson::Number(1000.0, Option::None))])))])), bytes="\xFF\xD8\xFF\xE0jpeg".to_bytes())
-  r.t.stream_shows(mbt_compat::opt_unwrap(r.sess().stream).id(), 1000.0, fw.to_int(), fh.to_int())
+  r.state("live", others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(fw, Option::None)), ("height", codec::Json::Number(fh, Option::None))])))])))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(1000.0, Option::None))])))])), bytes="\xFF\xD8\xFF\xE0jpeg".to_bytes())
+  r.t.stream_shows(collections::opt_unwrap(r.sess().stream).id(), 1000.0, fw.to_int(), fh.to_int())
   r.t.draw()
   r.t.run_for(ui::move_most_ms)
   r
@@ -87,7 +88,7 @@ test "upright, a keyboard so tall it leaves the stage wider than high keeps the 
     { if !(r.sess().driving()) { panic("driving") } }
     // the map: only the top part in sight, all of its width
     { if !(r.map_shown()) { panic("the map while the keyboard is over the picture at \{fps} fps") } }
-    let part = mbt_compat::opt_unwrap(u.part_in_sight_at(r.t.ctx().moment(), 0.0))
+    let part = collections::opt_unwrap(u.part_in_sight_at(r.t.ctx().moment(), 0.0))
     { if !(near(part.w * 100.0, 100.0) && near(part.h * up.h, u.box_h.get())) { panic("in sight: \{part.h} of it at \{fps} fps") } }
     // its foot panned up into sight: the picture panned up as far as it goes (a finger's drag on it, the zoom's pan)
     u.zoom.pan(0.0, -2000.0, at=r.t.ctx().moment())
@@ -121,23 +122,23 @@ test "the screen's map, the keyboard up: a finger on its foot takes the view dow
     let (sx, sy) = u.stage_xy()
     { if !(mx + mw <= sx + u.box_w.get() + 0.5 && my + mh <= sy + u.box_h.get() + 0.5 && mx > sx + u.box_w.get() / 2.0) { panic("in the stage's foot corner at \{fps} fps: map \{mx},\{my} \{mw}x\{mh} stage \{sx},\{sy} \{u.box_w.get()}x\{u.box_h.get()}") } }
     let from = r.inputs().length()
-    let top = mbt_compat::opt_unwrap(u.part_in_sight_at(r.t.ctx().moment(), 0.0)).y
+    let top = collections::opt_unwrap(u.part_in_sight_at(r.t.ctx().moment(), 0.0)).y
     // its foot pressed (the picture's own foot on it): the view goes down to it
     r.t.press_at(mx + mw / 2.0, my + mh - minimap_pad - 1.0)
     r.t.draw()
-    let part = mbt_compat::opt_unwrap(u.part_in_sight_at(r.t.ctx().moment(), 0.0))
+    let part = collections::opt_unwrap(u.part_in_sight_at(r.t.ctx().moment(), 0.0))
     { if !(part.y > top && near((part.y + part.h) * 100.0, 100.0)) { panic("down to its foot at \{fps} fps: \{part.y}+\{part.h}") } }
     // dragged up the map: the view follows the finger
     r.t.touch(1, mx + mw / 2.0, my + mh / 2.0)
     r.t.draw()
-    let mid = mbt_compat::opt_unwrap(u.part_in_sight_at(r.t.ctx().moment(), 0.0))
+    let mid = collections::opt_unwrap(u.part_in_sight_at(r.t.ctx().moment(), 0.0))
     { if !(near((mid.y + mid.h / 2.0) * 100.0, 50.0)) { panic("its middle under the finger at \{fps} fps: \{mid.y + mid.h / 2.0}") } }
     r.t.touch(2, mx + mw / 2.0, my + mh / 2.0)
     r.t.run_for(ui::move_most_ms)
     // nothing of it sent to the screen: no click, no move, no key
     { if !(r.inputs().length() == from) { panic("nothing sent at \{fps} fps: \{r.inputs().length() - from}") } }
     // where it was let go, it stays
-    let rest = mbt_compat::opt_unwrap(u.part_in_sight_at(r.t.ctx().moment(), 0.0))
+    let rest = collections::opt_unwrap(u.part_in_sight_at(r.t.ctx().moment(), 0.0))
     { if !(near(rest.y * 1000.0, mid.y * 1000.0)) { panic("stays where let go at \{fps} fps") } }
     { if !(r.t.squeeze_faults() == []) { panic("nothing over another, nothing cut at \{fps} fps") } }
     screen_done(r.t)
@@ -154,14 +155,14 @@ test "zoomed in with the keyboard down, the screen's map at the stage's foot cor
     u.zoom.zoom_to(u.zoom.fit() * 2.5, u.box_w.get() / 2.0, u.box_h.get() / 2.0, false, at=at)
     r.t.draw()
     { if !(r.map_shown()) { panic("the map while zoomed in at \{fps} fps") } }
-    let part = mbt_compat::opt_unwrap(u.part_in_sight_at(r.t.ctx().moment(), 0.0))
+    let part = collections::opt_unwrap(u.part_in_sight_at(r.t.ctx().moment(), 0.0))
     { if !(near(part.w * 250.0, 100.0)) { panic("a 2.5th of its width in sight at \{fps} fps: \{part.w}") } }
     // its top left pressed: the view there
     let (mx, my, _, _) = r.map_rect()
     let from = r.inputs().length()
     r.t.tap(mx + minimap_pad + 1.0, my + minimap_pad + 1.0)
     r.t.run_for(ui::move_most_ms)
-    let corner = mbt_compat::opt_unwrap(u.part_in_sight_at(r.t.ctx().moment(), 0.0))
+    let corner = collections::opt_unwrap(u.part_in_sight_at(r.t.ctx().moment(), 0.0))
     { if !(corner.x < 0.01) { panic("at its left at \{fps} fps: \{corner.x}") } }
     { if !(r.inputs().length() == from) { panic("nothing sent at \{fps} fps") } }
     { if !(r.t.squeeze_faults() == []) { panic("nothing over another at \{fps} fps") } }
@@ -184,7 +185,7 @@ test "zoomed in with the keyboard down, the screen's map at the stage's foot cor
 /// The keys row's middle across the window (its first key's and its last's), and the stage's.
 fn ScreenRig::row_and_stage_middles(self : ScreenRig) -> (Double, Double) {
   let u = self.ui()
-  let first = mbt_compat::opt_unwrap(self.labelled(tr("android-misc.screen.key.mouseLeft")))
+  let first = collections::opt_unwrap(self.labelled(tr("android-misc.screen.key.mouseLeft")))
   let mut last = first
   for s in self.t.semantics() {
     if !s.hidden && s.label != tr("android-misc.screen.minimap") && s.rect.1 >= first.1 - 30.0 && s.rect.1 <= first.1 + 30.0 {
@@ -224,7 +225,7 @@ test "sideways, the keys row floating over the stage's foot: the picture's foot 
       let foot = sf::dmax(keys_over_clear, u.map_reach.get().1)
       { if !(near(panned.y + panned.h, u.box_h.get() - foot)) { panic("its foot clear of the row and the map at \{fps} fps: \{panned.y + panned.h} of \{u.box_h.get()}") } }
       // the keys row there: its keys within keys_over_clear of the stage's foot
-      let esc = mbt_compat::opt_unwrap(r.labelled("Esc"))
+      let esc = collections::opt_unwrap(r.labelled("Esc"))
       let (sx, sy) = u.stage_xy()
       { if !(esc.1 > sy + u.box_h.get() - keys_over_clear && esc.1 < sy + u.box_h.get()) { panic("the row within keys_over_clear at \{fps} fps") } }
       let (mx, my, mw, mh) = r.map_rect()
@@ -250,7 +251,7 @@ test "the keyboard up: a new size of frame is fitted to the stage with the keybo
     let r = kb_rig(390.0, 844.0, 1170.0, 2172.0, fps)
     let u = r.ui()
     // only looking (someone else drives it), the keyboard up over it (a field of this device's own focused)
-    r.state("live", control=false, others=["李雷"], more=mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("desktop"))]))
+    r.state("live", control=false, others=["李雷"], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
     r.t.run_for(ui::move_most_ms)
     let full_h = u.box_h.get()
     r.t.set_ime_inset(346.0)
@@ -258,9 +259,9 @@ test "the keyboard up: a new size of frame is fitted to the stage with the keybo
     r.t.run_for(ui::move_most_ms)
     // a frame of another size (the page laid out again), the keyboard up: fitted as with it down
     let (fw, fh) = (1170.0, 2532.0)
-    r.say(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("config", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("codec", mbt_compat::MbtJson::String("jpeg")), ("width", mbt_compat::MbtJson::Number(fw, Option::None)), ("height", mbt_compat::MbtJson::Number(fh, Option::None))])))])))
-    r.say(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("frame", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::True), ("ts", mbt_compat::MbtJson::Number(2000.0, Option::None))])))])), bytes="\xFF\xD8\xFF\xE0jpeg".to_bytes())
-    r.t.stream_shows(mbt_compat::opt_unwrap(r.sess().stream).id(), 2000.0, fw.to_int(), fh.to_int())
+    r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(fw, Option::None)), ("height", codec::Json::Number(fh, Option::None))])))])))
+    r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(2000.0, Option::None))])))])), bytes="\xFF\xD8\xFF\xE0jpeg".to_bytes())
+    r.t.stream_shows(collections::opt_unwrap(r.sess().stream).id(), 2000.0, fw.to_int(), fh.to_int())
     r.t.run_for(ui::move_most_ms)
     { if !(near(u.box_h.get() + 346.0, full_h)) { panic("the stage the keyboard's height shorter at \{fps} fps") } }
     let k = sf::dmin(u.box_w.get() / fw, (u.box_h.get() + 346.0) / fh)
@@ -291,7 +292,7 @@ test "only looking, tapped twice with the keyboard down: zoomed in all the way i
   for fps in [60.0, 120.0, 24.0, 7.0] {
     let r = kb_rig(390.0, 844.0, 1170.0, 2172.0, fps)
     let u = r.ui()
-    r.state("live", control=false, others=["李雷"], more=mbt_compat::ordered_map_from_array([("kind", mbt_compat::MbtJson::String("desktop"))]))
+    r.state("live", control=false, others=["李雷"], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
     r.t.run_for(ui::move_most_ms)
     let fitted = r.shown_now()
     { if r.map_shown() { panic("no map while fitted at \{fps} fps") } }

@@ -184,6 +184,8 @@ export const MeshLive = Layer.effectDiscard(
         }));
       }
       peers.attach(call);
+      // (off the mesh once this run ends, until keptRunning's next one attaches its own)
+      yield* Effect.addFinalizer(() => Effect.sync(() => peers.detach(call)));
       // (its watch of the ways, which lets go of connections through a relay turned off, ends with the mesh)
       yield* Effect.addFinalizer(() => Effect.sync(() => { irohCall.close?.(); closePeerRelays(endpoint); }));
       // The agents' door's way to the other stations' web services (peer-http.ts).

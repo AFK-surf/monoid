@@ -12,13 +12,14 @@ fn hub_test_plane() -> Plane {
   p
 }
 
-fn hub_test_member(p : Plane, id : Int64, expires : Int64, method : String, priority : Int = 0) -> HubMember {
-  let viewer = Viewer::{ sub: "lin", email: "lin@example.com", role: "owner", device: "device-lin", workspace: "w1", home: true, name: "Lin", lock_base: None, lock_proof: None }
+fn hub_test_member(p : Plane, id : Int64, expires : Int64, method : String, priority : Int = 0, ws : String = "w1") -> HubMember {
+  let viewer = Viewer::{ sub: "lin", email: "lin@example.com", role: "owner", device: "device-lin", workspace: ws, home: true, name: "Lin", lock_base: None, lock_proof: None }
   let meta = station_mesh::HubOpenMeta::{ method, path: "/ways", headers: [], credential: None, sse: priority != 0 }
   let st = HubMember::{
     id, token: -id, viewer, expires, issued: 1L, sid: "test", priority, meta, credit: station_mesh::HubCredit::new(),
     chunks: [], size: 0, unpack_call: 0L, fin_seen: false, arrived: false, inbound_size: 0, inbound: [],
     res: false, ending: false, sent_fin: false, want: false, parts: [], part_at: 0, pending_bytes: 0,
+    cancel: host_runtime::CancelToken::new(),
   }
   p.hub.streams.set(id, st)
   p.hub.members.set(st.token, id)
@@ -432,4 +433,303 @@ test "ConnectorRetry and hub_disconnect commute cleanly (no offline ACK/seen in 
   p2.hub_peer_tick(100L, 1L)
   debug_assert(p2.hub.inbound.length() == 1, "two expired asks removed and one retry re-dispatched cleanly without panic")
   debug_assert(q2.try_take().is_some(), "retry work delivered during same tick")
+}
+
+test "hub_on_change drains all workspace-lock RSTs past 250ms, pauses new output/RPCs, and enforces the fail-open drain cap" {
+  // Part 1: two SSE streams reset on workspace lock drain both RSTs in order before closing.
+  let p0 = stream_test_plane("/hub-reconf-drain", "st-peer", true)
+  let p = Plane::{ ..p0, hub: HubRuntime::new("/hub-reconf-drain", "/hub-reconf-drain/config.json", "wss://hub.example/v1/hub/ws", p0.client.store.fs, 0L) }
+  p.hub_on_change(0L, 100L)
+  debug_assert(p.hub.workspaces == ["w1"], "initial Hub workspace active")
+  p.hub.handle = Some(1)
+  p.hub.machine.connected(1000L)
+  p.hub.machine.welcomed = true
+  p.hub.announced = ["w1"]
+  let _ = hub_test_member(p, 2L, 9999L, "GET", priority=station_mesh::HUB_SSE)
+  let _ = hub_test_member(p, 6L, 9999L, "GET", priority=station_mesh::HUB_SSE)
+  debug_assert(p.hub_carries("w1", 100L), "Hub carries w1 before lock")
+
+  // Lock w1: hub_on_change resets both w1 streams (1st RST in-flight, 2nd RST queued in outbox).
+  let _ = (p.client.store.fs.write_private_text)(station_cloud::pending_lock_path("/hub-reconf-drain"), "{}")
+  p.hub_on_change(1000L, 100L)
+  debug_assert(p.hub.streams.length() == 0, "both w1 SSE streams removed on workspace lock")
+  debug_assert(p.hub.handle == Some(1), "socket stays open while draining RST outbox")
+  debug_assert(p.hub.reconfigure_by == 1000L + HUB_RECONFIGURE_DRAIN_MS, "reconfigure_by uses HUB_RECONFIGURE_DRAIN_MS")
+  let first = p.hub.sending
+  debug_assert(first != 0L, "first RST submitted to ws.send")
+  debug_assert(p.hub.outbox.length() - p.hub.out_at == 1, "second RST queued in outbox")
+  let queued_rst = hub_test_last(p)
+  debug_assert((queued_rst.id == 2L || queued_rst.id == 6L) && queued_rst.flags == station_mesh::HUB_SSE && match queued_rst.payload { Reset(code, _) => code == station_mesh::HUB_WORKSPACE_LOCKED; _ => false }, "queued outbox frame is the second workspace-lock RST")
+
+  // New streaming output for a live stream (99) and peer RPCs stay paused while draining.
+  p.hub.workspaces.push("w2")
+  debug_assert(!p.hub_carries("w2", 100L), "hub_carries returns false while reconfigure drain is active")
+  let _ = hub_test_member(p, 99L, 9999L, "GET", priority=station_mesh::HUB_SSE, ws="w2")
+  debug_assert(p.hub.streams.contains(99L), "live stream 99 exists in hub.streams")
+  p.hub_queue_output(EventChunk([99L], "late".to_bytes()), 4)
+  debug_assert(p.hub.output.length() - p.hub.output_at == 1, "event chunk remains queued in output while draining")
+  debug_assert(p.hub.outbox.length() - p.hub.out_at == 1, "live stream output is not flushed into outbox while draining")
+  p.hub_remove_member(99L)
+
+  // Past the old 250ms cutoff (t=1300ms): socket stays open and second RST is preserved.
+  p.hub_tick(1300L, 100L)
+  debug_assert(p.hub.handle == Some(1) && p.hub.outbox.length() - p.hub.out_at == 1, "second RST survives past 250ms")
+
+  // Completing first ws.send submits second RST without closing early.
+  debug_assert(p.hub_completed(host_shim::ShellDone::{ id: first, error: "", json: "{}", bytes: None }, 1350L, 100L), "first ws.send completion handled")
+  let second = p.hub.sending
+  debug_assert(p.hub.handle == Some(1) && second != 0L && second != first, "second RST now in flight")
+  debug_assert(p.hub.out_at == p.hub.outbox.length(), "outbox empty once second RST starts sending")
+  debug_assert(p.hub.output.length() - p.hub.output_at == 1, "hub_completed keeps queued output paused while draining")
+
+  // Completing second ws.send disconnects immediately and applies the new Hub config.
+  debug_assert(p.hub_completed(host_shim::ShellDone::{ id: second, error: "", json: "{}", bytes: None }, 1351L, 100L), "second ws.send completion handled")
+  debug_assert(p.hub.handle.is_none() && p.hub.reconfigure_by == 0L && p.hub.workspaces.length() == 0, "socket closed immediately after both RSTs completed")
+
+  // Part 2: fail-open bound still disconnects when ws.send genuinely stalls past HUB_RECONFIGURE_DRAIN_MS.
+  let stalled0 = stream_test_plane("/hub-reconf-stall", "st-peer", true)
+  let stalled = Plane::{ ..stalled0, hub: HubRuntime::new("/hub-reconf-stall", "/hub-reconf-stall/config.json", "wss://hub.example/v1/hub/ws", stalled0.client.store.fs, 0L) }
+  stalled.hub_on_change(0L, 100L)
+  stalled.hub.handle = Some(1)
+  stalled.hub.machine.connected(1000L)
+  stalled.hub.machine.welcomed = true
+  stalled.hub.announced = ["w1"]
+  let _ = hub_test_member(stalled, 2L, 9999L, "GET", priority=station_mesh::HUB_SSE)
+  let _ = hub_test_member(stalled, 6L, 9999L, "GET", priority=station_mesh::HUB_SSE)
+  let _ = (stalled.client.store.fs.write_private_text)(station_cloud::pending_lock_path("/hub-reconf-stall"), "{}")
+  stalled.hub_on_change(1000L, 100L)
+  stalled.hub_tick(1000L + HUB_RECONFIGURE_DRAIN_MS - 1L, 100L)
+  debug_assert(stalled.hub.handle == Some(1), "stays open right before drain deadline")
+  stalled.hub_tick(1000L + HUB_RECONFIGURE_DRAIN_MS, 100L)
+  debug_assert(stalled.hub.handle.is_none() && stalled.hub.reconfigure_by == 0L, "fail-open disconnect fires at HUB_RECONFIGURE_DRAIN_MS")
+
+  // Part 3: slow lock_reloaded / config-read I/O exceeding HUB_RECONFIGURE_DRAIN_MS still gets
+  // a full drain window when reconfigure_by is armed, so same-iteration hub_tick never drops the 2nd RST.
+  let slow0 = stream_test_plane("/hub-reconf-slow-reload", "st-peer", true)
+  let base_fs = slow0.client.store.fs
+  let clock : Array[Int64] = [1000L]
+  let stall_reads : Array[Bool] = [false]
+  let slow_fs = station_cloud::CloudFs::{
+    ..base_fs,
+    read_text: fn(path : String) -> Result[Option[String], String] {
+      if stall_reads[0] && path == "/hub-reconf-slow-reload/config.json" {
+        clock[0] = clock[0] + HUB_RECONFIGURE_DRAIN_MS + 500L
+      }
+      (base_fs.read_text)(path)
+    },
+  }
+  let slow = Plane::{ ..slow0, hub: HubRuntime::new("/hub-reconf-slow-reload", "/hub-reconf-slow-reload/config.json", "wss://hub.example/v1/hub/ws", slow_fs, 0L, clock_ms=Some(fn() -> Int64 { clock[0] })) }
+  slow.hub_on_change(0L, 100L)
+  slow.hub.handle = Some(1)
+  slow.hub.machine.connected(1000L)
+  slow.hub.machine.welcomed = true
+  slow.hub.announced = ["w1"]
+  let _ = hub_test_member(slow, 2L, 9999L, "GET", priority=station_mesh::HUB_SSE)
+  let _ = hub_test_member(slow, 6L, 9999L, "GET", priority=station_mesh::HUB_SSE)
+  let _ = (base_fs.write_private_text)(station_cloud::pending_lock_path("/hub-reconf-slow-reload"), "{}")
+  stall_reads[0] = true
+  // Pass stale entry timestamp 1000L; read_text advances clock[0] past 1000L + HUB_RECONFIGURE_DRAIN_MS.
+  slow.lock_reloaded(1000L, 100L)
+  stall_reads[0] = false
+  let armed_at = clock[0]
+  debug_assert(armed_at == 1000L + HUB_RECONFIGURE_DRAIN_MS + 500L, "clock advanced past drain cap during lock_reloaded")
+  debug_assert(slow.hub.handle == Some(1), "socket stays open after slow lock_reloaded")
+  debug_assert(slow.hub.outbox.length() - slow.hub.out_at == 1, "second RST preserved after slow lock_reloaded")
+  debug_assert(slow.hub.reconfigure_by == armed_at + HUB_RECONFIGURE_DRAIN_MS, "reconfigure_by armed from post-reload monotonic clock")
+  // Same-iteration hub_tick before recv_timeout sees full drain window remaining.
+  slow.hub_tick(armed_at, 100L)
+  debug_assert(slow.hub.handle == Some(1) && slow.hub.outbox.length() - slow.hub.out_at == 1, "same-iteration hub_tick preserves second RST")
+  // Just before armed_at + HUB_RECONFIGURE_DRAIN_MS stays open; at deadline fails open.
+  clock[0] = armed_at + HUB_RECONFIGURE_DRAIN_MS - 1L
+  slow.hub_tick(clock[0], 100L)
+  debug_assert(slow.hub.handle == Some(1), "full drain window honored before deadline")
+  clock[0] = armed_at + HUB_RECONFIGURE_DRAIN_MS
+  slow.hub_tick(clock[0], 100L)
+  debug_assert(slow.hub.handle.is_none() && slow.hub.reconfigure_by == 0L, "fail-open fires once full post-reload drain window elapses")
+}
+
+test "parity(hub-connector): positional connect.call/connect.route CAS, bidirectional connector stream high-ID credit windowing, and Feishu binary resource metadata" {
+  // 1. Positional begin/api connect.call and connect.route CAS (station/test/hub-connector.test.ts:97-114).
+  let p = hub_test_plane()
+  p.hub.machine.welcomed = true
+  p.hub.machine.connectors = true
+  p.hub.machine.streams = true
+  p.hub.announced = ["w1"]
+  let q_begin = ReplyQueue::new(1)
+  let begin_req = base_codec::json_obj([
+    ("connect", base_codec::json_str("sl")),
+    ("method", base_codec::json_str("begin")),
+    ("params", base_codec::json_arr([
+      base_codec::json_str("C1"),
+      base_codec::json_str("Hello"),
+      base_codec::json_str("Title"),
+      base_codec::json_arr([]),
+      base_codec::json_null(),
+    ])),
+  ])
+  p.hub_connector_ask("w1", "connect.call", begin_req, Reply::{ queue: q_begin, token: 1L, wake: 0L }, 1000L, 100L)
+  let sent_begin = match p.hub.outbox[p.hub.outbox.length() - 1] { HubText(t) => decoded(t); _ => panic("expected connect.call text") }
+  debug_assert(hub_text(sent_begin, "type") == "connect.call", "begin type=connect.call")
+  let begin_id = hub_text(sent_begin, "id")
+  debug_assert(base_codec::json_stringify(base_codec::json_get(sent_begin, "params").unwrap_or(base_codec::json_null())) == "[\"C1\",\"Hello\",\"Title\",[],null]", "positional begin params")
+  let ok_begin = base_codec::json_obj([
+    ("type", base_codec::json_str("connect.call.ok")),
+    ("id", base_codec::json_str(begin_id)),
+    ("result", base_codec::json_obj([("ts", base_codec::json_str("100.2"))])),
+  ])
+  debug_assert(p.hub_connector_answered(ok_begin, "connect.call.ok", 100L), "connect.call.ok handled")
+  debug_assert(match q_begin.try_recv() { Ok(Some(r)) => r.result is Ok(_); _ => false }, "begin reply received")
+
+  let q_route = ReplyQueue::new(1)
+  let route_req = base_codec::json_obj([
+    ("connect", base_codec::json_str("sl")),
+    ("channel", base_codec::json_str("C1")),
+    ("threadTs", base_codec::json_str("100.2")),
+    ("station", base_codec::json_str("st-here")),
+    ("expectedRev", base_codec::json_int(0)),
+  ])
+  p.hub_connector_ask("w1", "connect.route", route_req, Reply::{ queue: q_route, token: 2L, wake: 0L }, 1000L, 100L)
+  let sent_route = match p.hub.outbox[p.hub.outbox.length() - 1] { HubText(t) => decoded(t); _ => panic("expected connect.route text") }
+  debug_assert(hub_text(sent_route, "type") == "connect.route", "route type=connect.route")
+  debug_assert(base_codec::json_get(sent_route, "expectedRev") is Some(Num(n, _)) && n.to_int() == 0, "CAS expectedRev=0")
+  let route_id = hub_text(sent_route, "id")
+  let ok_route = base_codec::json_obj([("type", base_codec::json_str("connect.route.ok")), ("id", base_codec::json_str(route_id)), ("rev", base_codec::json_int(1))])
+  debug_assert(p.hub_connector_answered(ok_route, "connect.route.ok", 100L), "connect.route.ok handled")
+  debug_assert(match q_route.try_recv() { Ok(Some(r)) => r.result is Ok(_); _ => false }, "route CAS reply received")
+
+  // 2. Bidirectional connector stream: high stream ID >= HUB_CONNECTOR_STREAM_START and independent
+  //    bounded credit in both upload and download directions (station/test/hub-connector.test.ts:116-160).
+  let total_len = station_mesh::HUB_WINDOW.to_int() + station_mesh::HUB_CHUNK_MAX
+  let tmp_file = station_sys::tmpdir() + "/sf-hub-cstream-" + station_sys::proc_ppid().to_string() + ".bin"
+  let payload = Bytes::new(total_len)
+  for i in 0..<total_len { payload[i] = (i % 251).to_byte() }
+  debug_assert(station_sys::write_file_atomic(tmp_file, payload), "write upload fixture")
+  let ro = match station_sys::file_open_ro(tmp_file) { Ok(f) => f; Err(_) => panic("open upload fixture") }
+  let q_stream = ReplyQueue::new(1)
+  let out_before = p.hub.outbox.length()
+  let up_req = base_codec::json_obj([("method", base_codec::json_str("upload")), ("params", base_codec::json_arr([base_codec::json_str("a.bin")]))])
+  p.hub_connector_open("w1", "sl", up_req, Some(ro), host_runtime::CancelToken::new(), Reply::{ queue: q_stream, token: 3L, wake: 0L }, 1000L, 100L)
+  // First binary frame is ConnectorOpen with high ID >= HUB_CONNECTOR_STREAM_START, followed by DATA frames bounded by HUB_WINDOW.
+  let open_frame = match p.hub.outbox[out_before] {
+    HubBinary(b) => match station_mesh::hub_frame_decode(b) { Ok(f) => f; Err(e) => panic(e) }
+    _ => panic("expected binary ConnectorOpen")
+  }
+  let sid = open_frame.id
+  debug_assert(sid >= station_mesh::HUB_CONNECTOR_STREAM_START, "connector stream uses high ID >= HUB_CONNECTOR_STREAM_START")
+  debug_assert(open_frame.flags == 0, "upload ConnectorOpen does not set FIN")
+  let mut uploaded = 0
+  for i in (out_before + 1)..<p.hub.outbox.length() {
+    match p.hub.outbox[i] {
+      HubBinary(b) => match station_mesh::hub_frame_decode(b) {
+        Ok(f) => match f.payload {
+          Data(chunk) => {
+            debug_assert(f.id == sid, "upload DATA frame matches stream ID")
+            debug_assert(chunk.length() <= station_mesh::HUB_CHUNK_MAX, "upload chunk <= HUB_CHUNK_MAX")
+            uploaded += chunk.length()
+          }
+          _ => ()
+        }
+        Err(e) => panic(e)
+      }
+      _ => ()
+    }
+  }
+  debug_assert(uploaded == station_mesh::HUB_WINDOW.to_int(), "upload stops at HUB_WINDOW without peer Win credit, got " + uploaded.to_string())
+  // Grant Win credit for remaining HUB_CHUNK_MAX -> upload completes with FIN!
+  let before_win = p.hub.outbox.length()
+  p.hub_connector_frame(station_mesh::HubFrame::{ id: sid, flags: 0, payload: station_mesh::HubPayload::Win(station_mesh::HUB_CHUNK_MAX.to_int64()) }, 1050L, 100L)
+  let mut tail_fin = false
+  for i in before_win..<p.hub.outbox.length() {
+    match p.hub.outbox[i] {
+      HubBinary(b) => match station_mesh::hub_frame_decode(b) {
+        Ok(f) => match f.payload {
+          Data(chunk) => {
+            uploaded += chunk.length()
+            if f.flags == station_mesh::HUB_FIN { tail_fin = true }
+          }
+          _ => ()
+        }
+        Err(e) => panic(e)
+      }
+      _ => ()
+    }
+  }
+  debug_assert(uploaded == total_len && tail_fin, "Win credit resumes upload to completion with FIN")
+  // Download direction: send ConnectorRes (empty body, no FIN) + legal <= HUB_CHUNK_MAX DATA chunks
+  // exceeding HUB_WINDOW/2 -> station sends Win replenishment!
+  let chunk_len = station_mesh::HUB_CHUNK_MAX
+  let half_chunks = (station_mesh::HUB_WINDOW.to_int() / 2) / chunk_len
+  let d_chunk = Bytes::new(chunk_len)
+  for i in 0..<chunk_len { d_chunk[i] = 37.to_byte() }
+  let before_dl = p.hub.outbox.length()
+  p.hub_connector_frame(station_mesh::HubFrame::{ id: sid, flags: 0, payload: station_mesh::HubPayload::ConnectorRes(base_codec::json_obj([("ok", base_codec::json_bool(true))]), Bytes::new(0)) }, 1060L, 100L)
+  for c in 0..<half_chunks {
+    p.hub_connector_frame(station_mesh::HubFrame::{ id: sid, flags: 0, payload: station_mesh::HubPayload::Data(d_chunk) }, 1061L + c.to_int64(), 100L)
+  }
+  let dl_first_bytes = half_chunks * chunk_len
+  // Station must have emitted Win(dl_first_bytes) to replenish recv_credit!
+  let mut saw_win = 0L
+  for i in before_dl..<p.hub.outbox.length() {
+    match p.hub.outbox[i] {
+      HubBinary(b) => match station_mesh::hub_frame_decode(b) {
+        Ok(f) => match f.payload { Win(c) if f.id == sid => saw_win += c; _ => () }
+        Err(e) => panic(e)
+      }
+      _ => ()
+    }
+  }
+  debug_assert(saw_win == dl_first_bytes.to_int64(), "download replenishes recv_credit with Win frame, got " + saw_win.to_string())
+  p.hub_connector_frame(station_mesh::HubFrame::{ id: sid, flags: station_mesh::HUB_FIN, payload: station_mesh::HubPayload::Data(d_chunk) }, 1080L, 100L)
+  match q_stream.try_recv() {
+    Ok(Some(r)) => match r.result {
+      Ok(ans) => {
+        let got = ans.bytes().unwrap_or(Bytes::new(0))
+        debug_assert(got.length() == dl_first_bytes + chunk_len, "download reassembled full payload")
+      }
+      Err(e) => panic("stream reply err: " + e)
+    }
+    _ => panic("expected completed stream reply")
+  }
+  let _ = station_sys::unlink(tmp_file)
+
+  // 3. Feishu binary resource API returns exact raw bytes [0, 1, 254, 255] and preserves metadata (lines 320-337).
+  let q_fs = ReplyQueue::new(1)
+  let fs_req = base_codec::json_obj([
+    ("method", base_codec::json_str("api")),
+    ("params", base_codec::json_arr([
+      base_codec::json_str("GET /open-apis/im/v1/messages/om_fixture/resources/file_fixture"),
+      base_codec::json_obj([("type", base_codec::json_str("file"))]),
+    ])),
+  ])
+  let fs_out_idx = p.hub.outbox.length()
+  p.hub_connector_open("w1", "fs", fs_req, None, host_runtime::CancelToken::new(), Reply::{ queue: q_fs, token: 4L, wake: 0L }, 1100L, 100L)
+  let fs_open = match p.hub.outbox[fs_out_idx] {
+    HubBinary(b) => match station_mesh::hub_frame_decode(b) { Ok(f) => f; Err(e) => panic(e) }
+    _ => panic("expected Feishu binary OPEN")
+  }
+  debug_assert(fs_open.flags == station_mesh::HUB_FIN, "zero-body Feishu resource OPEN sets FIN")
+  let raw_body = Bytes::new(4)
+  raw_body[0] = 0.to_byte()
+  raw_body[1] = 1.to_byte()
+  raw_body[2] = 254.to_byte()
+  raw_body[3] = 255.to_byte()
+  let fs_meta = base_codec::json_obj([
+    ("feishuFile", base_codec::json_obj([
+      ("contentType", base_codec::json_str("application/octet-stream")),
+      ("disposition", base_codec::json_str("attachment; filename=\"fixture.bin\"")),
+    ])),
+  ])
+  p.hub_connector_frame(station_mesh::HubFrame::{ id: fs_open.id, flags: station_mesh::HUB_FIN, payload: station_mesh::HubPayload::ConnectorRes(fs_meta, raw_body) }, 1110L, 100L)
+  match q_fs.try_recv() {
+    Ok(Some(r)) => match r.result {
+      Ok(ans) => {
+        let got = ans.bytes().unwrap_or(Bytes::new(0))
+        debug_assert(got.length() == 4 && got[0] == 0.to_byte() && got[1] == 1.to_byte() && got[2] == 254.to_byte() && got[3] == 255.to_byte(), "Feishu raw binary bytes preserved")
+        let ff = base_codec::json_get(ans.json(), "feishuFile").unwrap_or(base_codec::json_null())
+        debug_assert(station_common::json_str_field(ff, "disposition") == Some("attachment; filename=\"fixture.bin\""), "Feishu disposition metadata preserved")
+      }
+      Err(e) => panic("Feishu reply err: " + e)
+    }
+    _ => panic("expected Feishu reply")
+  }
 }

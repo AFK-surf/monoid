@@ -26,6 +26,7 @@ import { gzipSync, zstdCompressSync } from "node:zlib";
 import { registerRestartTests } from "./live-contract-restart.mjs";
 import { registerBatchTest } from "./live-contract-batch.mjs";
 import { registerArchiveTest } from "./live-contract-archive.mjs";
+import { runtimeCompatible } from "../../../station/src/api/runtime-compat.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
@@ -54,9 +55,15 @@ function numberOf(source, file, name) {
   assert.ok(m, `${file}: no ${name}`);
   return Number(m[1]);
 }
-/// A `const NAME = [ "…", … ]` string list of a source.
+/// A `const NAME = [ "…", … ]` (or Pion `let NAME : Array[String] = […]`) string list of a source.
 function listOf(source, file, name) {
-  const m = new RegExp(`const ${name} = (\\[[^\\]]*\\])`).exec(source);
+  const m = new RegExp(`(?:const|let) ${name}(?:\\s*:\\s*[^=]+)?\\s*=\\s*(\\[[^\\]]*\\])`).exec(source);
+  assert.ok(m, `${file}: no ${name}`);
+  return JSON.parse(m[1]);
+}
+/// A `const NAME = "…"` string constant of a source.
+function stringOf(source, file, name) {
+  const m = new RegExp(`(?:const|let) ${name}(?:\\s*:\\s*[^=]+)?\\s*=\\s*("[^"]*")`).exec(source);
   assert.ok(m, `${file}: no ${name}`);
   return JSON.parse(m[1]);
 }
@@ -76,10 +83,20 @@ const CLOUD = {
   socketToken: regexAfter(apiTs, "cloud/src/api.ts", "/^stillfail-token"),
   eventsProtocols: listOf(read("cloud/src/directory/types.ts"), "cloud/src/directory/types.ts", "EVENTS_PROTOCOLS"),
 };
+const runtimeCompatTs = read("station/src/api/runtime-compat.ts");
+const agentRuntimeTs = read("station/src/agents/runtime.ts");
+const eventRoutesTs = read("station/src/api/routes/events.ts");
+const stationRequestsTs = read("client/core-ts/src/station/requests.ts");
+const stationLinkTs = read("client/core-ts/src/station/link.ts");
 const STATION = {
   oldestCore: numberOf(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "OLDEST_CORE"),
   countedFrom: numberOf(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "COUNTED_FROM"),
   buildOf: regexAfter(read("station/src/api/oldest.ts"), "station/src/api/oldest.ts", "const m = /^"),
+  runtimesHeader: stringOf(runtimeCompatTs, "station/src/api/runtime-compat.ts", "RUNTIMES_HEADER"),
+  profileServicesHeader: stringOf(runtimeCompatTs, "station/src/api/runtime-compat.ts", "PROFILE_SERVICES_HEADER"),
+  legacyRuntimes: listOf(runtimeCompatTs, "station/src/api/runtime-compat.ts", "LEGACY"),
+  runtimeKinds: listOf(agentRuntimeTs, "station/src/agents/runtime.ts", "RUNTIME_KINDS"),
+  langHeader: stringOf(stationRequestsTs, "client/core-ts/src/station/requests.ts", "LANG_HEADER"),
 };
 const hubRoutes = read("station/src/api/routes/hub.ts");
 const sessionRoutes = read("station/src/api/routes/sessions.ts");
@@ -87,6 +104,7 @@ const openSession = regexAfter(sessionRoutes, "station/src/api/routes/sessions.t
 const movedRoute = regexAfter(hubRoutes, "station/src/api/routes/hub.ts", "pattern: /^\\/moved");
 const markRoutes = read("station/src/mesh/serve.ts");
 const paceRoutes = read("station/src/api/routes/accounts.ts");
+const presetRoutes = read("station/src/api/routes/presets.ts");
 const OLDEST_STATION = numberOf(read("client/core-ts/src/station/oldest.ts"), "client/core-ts/src/station/oldest.ts", "OLDEST_STATION");
 
 // What each route of the real cloud reads, as its source reads it: a route whose source no longer says so fails here
@@ -98,6 +116,37 @@ const SAID = [
   ["station/src/api/routes/hub.ts", hubRoutes, ['param(r, "after")', 'param(r, "limit") ?? 200', '({ session: h.session, station: h.station, thread: h.thread, there: h.there, at: h.at })', "complete: moved.length < limit"]],
   ["station/src/api/routes/sessions.ts", sessionRoutes, ['if (action === "peek") return peek(', 'if (action === "open") return openFile(', '"stillfail-path"']],
   ["station/src/api/routes/accounts.ts", paceRoutes, ['param(r, "v"), sinceRev: param(r, "sinceRev")']],
+  ["station/src/api/routes/presets.ts", presetRoutes, [
+    String.raw`pattern: /^\/presets\/others$/`,
+    "records: await presets.others(wsOf(r), askerOf(r))",
+    String.raw`pattern: /^\/presets\/kept$/`,
+    "records: await presets.kept(wsOf(r), askerOf(r))",
+    "export const CARRIED_MOST = 100;",
+    "const BODY_MOST = 1_000_000;",
+    "records: carried.records, refused: carried.refused",
+  ]],
+  ["station/src/api/runtime-compat.ts", runtimeCompatTs, [
+    'export const RUNTIMES_HEADER = "stillfail-runtimes";',
+    'export const PROFILE_SERVICES_HEADER = "stillfail-profile-services";',
+    'return new Set(value === undefined ? LEGACY : value.split(",").map(s => s.trim()).filter(s => /^[a-z][a-z0-9-]{0,39}$/.test(s)));',
+    'return value?.trim() === "1";',
+    'if (view === OMIT && event === "session") {',
+    'if (omitSession && evIdx >= 0) out[evIdx] = "event: session-removed";',
+    'if (RUNTIME_KINDS.every(k => supported.has(k)) && supportsServices) return answer;',
+  ]],
+  ["station/src/api/routes/events.ts", eventRoutesTs, [
+    'const running = param(r, "running") === "1";',
+    'const overviewPatch = param(r, "overviewPatch") === "1";',
+    'langOf(param(r, "lang") ?? r.lang)',
+  ]],
+  ["client/core-ts/src/station/requests.ts", stationRequestsTs, [
+    'export const LANG_HEADER = "stillfail-lang";',
+    'h.push(["stillfail-runtimes", RUNTIMES.join(",")]);',
+    'h.push(["stillfail-profile-services", "1"]);',
+  ]],
+  ["client/core-ts/src/station/link.ts", stationLinkTs, [
+    'const query: string[] = ["running=1", "views=1", "rows=1", "shared=1", "overviewPatch=1"];',
+  ]],
   ["station/src/mesh/serve.ts", markRoutes, ['route === "/station-marks" || route === "/station-mark"', 'method === "GET" ? [200, { marks:', 'if (method !== "PUT")', 'marks.change({ name: said.name, emoji: said.emoji, icon: said.icon }']],
 
   ["cloud/src/login.ts", loginTs, ['url.searchParams.get("state")', 'url.searchParams.get("code_challenge")', 'url.searchParams.get("redirect_uri")', 'url.searchParams.get("code_challenge_method") !== "S256"', '(url.searchParams.get("name") ?? cloudProduct().name).slice(0, 80)', "(await digest(verifier)) !== attempt.challenge", "redirectUri !== attempt.redirect", 'finish.searchParams.set("code", `${id}.${secret}`)']],
@@ -186,7 +235,7 @@ before(() => {
   let secureLibs = [];
   if (process.platform === "darwin") {
     cc("pion/client-core/packages/core_runtime/native/core_secure_apple.m", [...strict, "-fobjc-arc", ...host]);
-    secureLibs = ["-framework", "Foundation", "-framework", "Security", "-framework", "LocalAuthentication"];
+    secureLibs = ["-framework", "Foundation", "-framework", "Security", "-framework", "LocalAuthentication", "-Wl,-U,_mb_perf_on", "-Wl,-U,_mb_perf_note"];
   } else {
     cc("pion/client-core/packages/core_runtime/native/core_secure_posix.c", strict);
   }
@@ -284,6 +333,7 @@ class Loopback {
     this.inflight = 0;
     this.idleWaiters = [];
     this.cloudDown = false;
+    this.meWorkspaces = new Map(); // sub -> the workspaces its `/v1/me` lists (`{ id, name }`), else the one `WS`
     this.stationBuild = "0.1.9999";
     this.stationChats = [{
       id: "chat-1", session: "s-1", thread: 1, title: "", lastActiveAt: 1700000000000,
@@ -295,8 +345,9 @@ class Loopback {
       need: { seq: 3 },
     }];
     this.stationMarks = { reads: {}, pins: {}, kept: [], dismissed: [], hidden: [], muted: [], selves: [] };
+    this.stationProfiles = [];
     this.chatResponses = new Map();
-    this.sse = new Set();
+    this.sse = new Set(); // { res, send }
     this.posted = [];
     this.sockets = new Set();
     this.server = http.createServer((req, res) => this.#take(req, res));
@@ -363,6 +414,18 @@ class Loopback {
   #json(res, status, body, headers = {}) {
     res.writeHead(status, { "content-type": "application/json", ...headers });
     res.end(JSON.stringify(body));
+  }
+  /// Station JSON answer projected through the real `station/src/api/runtime-compat.ts` (`runtimeCompatible`).
+  #stationJson(req, res, p, raw, status, body, headers = {}) {
+    const reqHeaders = Object.fromEntries(
+      Object.entries(req.headers).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : String(v ?? "")]),
+    );
+    const adapted = runtimeCompatible(
+      { method: req.method, path: p, headers: reqHeaders, query: [], body: Buffer.from(raw, "utf8"), lang: "en" },
+      { status, headers: { "content-type": "application/json", ...headers }, body: Buffer.from(JSON.stringify(body)) },
+    );
+    res.writeHead(adapted.status, adapted.headers);
+    res.end(adapted.body);
   }
   /// `validRedirect` of `cloud/src/auth.ts`: the web app's callback on this cloud's origin, an app's, or a loopback
   /// listener of a command-line client.
@@ -578,9 +641,10 @@ class Loopback {
     }
     if (method === "GET" && p === "/v1/me") {
       if (this.meError) return this.#json(res, this.meError.status, { error: this.meError.code });
+      const listed = this.meWorkspaces.get(account.sub) ?? [{ id: WS, name: "Contract Workspace" }];
       return this.#json(res, 200, {
         user: { sub: account.sub, email: account.email, name: account.name },
-        workspaces: [{ id: WS, name: "Contract Workspace", role: "owner", created_at: 1700000000, stations: 1, members: 1 }],
+        workspaces: listed.map((w) => ({ id: w.id, name: w.name, role: "owner", created_at: 1700000000, stations: 1, members: 1 })),
         relay_urls: [],
         invitations: [],
       });
@@ -589,9 +653,11 @@ class Loopback {
     if (method === "GET" && p === "/v1/auth/sessions") {
       return this.#json(res, 200, { sessions: [{ id: "01J0000000000000000000SESS", name: "Live", created_at: 1700000000, expires_at: 1900000000, refresh_expires_at: 1900000000, current: true }] });
     }
-    if (method === "GET" && p === `/v1/workspaces/${WS}`) {
+    // (one of the workspaces the account's `/v1/me` lists; none other: `api.ts`' membership check)
+    const listedWs = (this.meWorkspaces.get(account.sub) ?? [{ id: WS, name: "Contract Workspace" }]).find((w) => p === `/v1/workspaces/${w.id}`);
+    if (method === "GET" && listedWs) {
       return this.#json(res, 200, {
-        id: WS, name: "Contract Workspace", rev: 1, role: "owner",
+        id: listedWs.id, name: listedWs.name, rev: 1, role: "owner",
         members: [{ sub: account.sub, email: account.email, role: "owner" }],
         stations: [{ id: STATION_ID, name: "Contract Station", online: true }],
       });
@@ -633,10 +699,27 @@ class Loopback {
     }
     const headers = { "stillfail-build": this.stationBuild };
     if (method === "GET" && p === "/events") {
-      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", ...headers });
+      // Pipe `/events` frames through the real `station/src/api/runtime-compat.ts` (`runtimeCompatible`).
+      let emitRaw = (text) => res.write(text);
+      const inner = {
+        [Symbol.asyncIterator]() { return inner; },
+        next: async () => ({ done: true, value: undefined }),
+        return: async () => ({ done: true, value: undefined }),
+        relay(send) { emitRaw = send; },
+      };
+      const reqHeaders = Object.fromEntries(
+        Object.entries(req.headers).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : String(v ?? "")]),
+      );
+      const adapted = runtimeCompatible(
+        { method: "GET", path: "/events", headers: reqHeaders, query: [], body: Buffer.alloc(0), lang: "en" },
+        { status: 200, headers: { "content-type": "text/event-stream", "cache-control": "no-cache", ...headers }, body: inner },
+      );
+      adapted.body.relay((text) => res.write(text), () => {});
+      res.writeHead(200, adapted.headers);
       res.write(": connected\n\n");
-      this.sse.add(res);
-      res.on("close", () => this.sse.delete(res));
+      const entry = { res, send: (text) => emitRaw(text) };
+      this.sse.add(entry);
+      res.on("close", () => this.sse.delete(entry));
       return;
     }
     if (method === "GET" && movedRoute.test(p)) {
@@ -674,11 +757,15 @@ class Loopback {
       else res.end(reply.body);
       return;
     }
-    if (method === "GET" && p === "/overview") return this.#json(res, 200, { id: STATION_ID, name: "Contract Station", online: true }, headers);
+    if (method === "GET" && p === "/overview") {
+      const overview = { id: STATION_ID, name: "Contract Station", online: true };
+      if (this.stationProfiles.length > 0) overview.profiles = this.stationProfiles;
+      return this.#stationJson(req, res, p, raw, 200, overview, headers);
+    }
     if (method === "GET" && p === "/chats") {
       if (url.searchParams.get("archived") === "1" && this.archive) {
         this.archive(url.searchParams.get("page") ?? "").then(
-          page => this.#json(res, 200, page, headers),
+          page => this.#stationJson(req, res, p, raw, 200, page, headers),
           err => res.destroy(err),
         );
         return;
@@ -688,7 +775,7 @@ class Loopback {
       if (kind) {
         const answer = () => new Promise((resolve) => {
           res.once("finish", resolve);
-          this.#json(res, 200, kind === "shared" ? this.stationChats : this.stationMarks, headers);
+          this.#stationJson(req, res, p, raw, 200, kind === "shared" ? this.stationChats : this.stationMarks, headers);
         });
         if (this.chatResponses.has(kind)) this.chatResponses.set(kind, answer);
         else answer();
@@ -715,8 +802,8 @@ class Loopback {
     return this.#json(res, 404, { error: "no route" }, headers);
   }
   pushSse(event, data, id) {
-    const payload = `${id ? `id: ${id}\n` : ""}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const res of this.sse) res.write(payload);
+    const frame = `${id ? `id: ${id}\n` : ""}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const { send } of this.sse) send(frame);
   }
 }
 
@@ -764,6 +851,19 @@ test("live contract: the contract read from the cloud's and station's sources", 
   // The core keeps the same floor for stations as the TypeScript core (`station_build.pion` `OLDEST_STATION`).
   const pionOldest = numberOf(read("pion/client-core/packages/sync/src/station_build.pion"), "station_build.pion", "OLDEST_STATION");
   assert.equal(pionOldest, OLDEST_STATION, "pion/client-core OLDEST_STATION follows client/core-ts/src/station/oldest.ts");
+  // The core advertises every runtime the real station runs (`station/src/agents/runtime.ts` `RUNTIME_KINDS`),
+  // matching both Node and Pion stations (`runtime_compat.pion` `KNOWN_RUNTIME_KINDS`), never falling back to `LEGACY`.
+  const pionRuntimes = listOf(read("pion/client-core/packages/present/src/choose_words.pion"), "choose_words.pion", "CHOOSE_RUNTIMES");
+  assert.deepEqual(pionRuntimes, STATION.runtimeKinds, "pion/client-core CHOOSE_RUNTIMES matches station/src/agents/runtime.ts RUNTIME_KINDS");
+  const stationPionRuntimes = listOf(
+    read("pion/station-host/host_sessions/src/runtime_compat.pion").replace(/,\s*\]/g, "]"),
+    "runtime_compat.pion",
+    "KNOWN_RUNTIME_KINDS",
+  );
+  assert.deepEqual(stationPionRuntimes, STATION.runtimeKinds, "pion/station-host KNOWN_RUNTIME_KINDS matches station/src/agents/runtime.ts RUNTIME_KINDS");
+  for (const modern of ["hermes", "agy", "pi", "copilot", "kiro"]) {
+    assert.ok(STATION.runtimeKinds.includes(modern) && !STATION.legacyRuntimes.includes(modern), `${modern} requires stillfail-runtimes`);
+  }
 });
 
 /// What a test that ran out of time was at: its step, what the servers heard and the core said last; every wait of
@@ -928,6 +1028,28 @@ function signedIn(dataDir, server) {
   fs.writeFileSync(path.join(dataDir, "accounts"), JSON.stringify([{ sub: "u-live", email: "lin@example.com", name: "Lin", picture: "", access, refresh, access_expires: 1900000000, session: "01ARZ3NDEKTSV4RRFFQ69G5FAV" }]));
 }
 
+/// A device storage record (`storage.set`'s file under the data directory, `client/shell/src/fs_ops.rs` `storage_path`).
+function keepStorage(dataDir, key, value) {
+  const name = [...Buffer.from(key)].map((b) => /[A-Za-z0-9_-]/.test(String.fromCharCode(b)) ? String.fromCharCode(b) : "%" + b.toString(16).toUpperCase().padStart(2, "0")).join("");
+  fs.writeFileSync(path.join(dataDir, name), JSON.stringify(value));
+}
+
+/// A second account signed in here after `signedIn`'s, its tokens the server's.
+function signedInToo(dataDir, server, account) {
+  const access = jwtLike("access");
+  const refresh = jwtLike("refresh");
+  server.sessions.set(access, { ...account, kind: "access" });
+  server.sessions.set(refresh, { ...account, kind: "refresh" });
+  server.issued.set(access, { ...account, kind: "access" });
+  server.issued.set(refresh, { ...account, kind: "refresh" });
+  server.current.set(account.sid, refresh);
+  const file = path.join(dataDir, "accounts");
+  const accounts = JSON.parse(fs.readFileSync(file, "utf8"));
+  accounts.push({ sub: account.sub, email: account.email, name: account.name, picture: "", access, refresh, access_expires: 1900000000, session: "01ARZ3NDEKTSV4RRFFQ69G5FB" + account.sid.toUpperCase() });
+  fs.writeFileSync(file, JSON.stringify(accounts));
+  return access;
+}
+
 test("live contract: a two-account startup reports only the mounted account's completed local reads", { timeout: 60_000 }, async (t) => {
   const cloud = await new Loopback().listen();
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-startup-trace-"));
@@ -936,6 +1058,9 @@ test("live contract: a two-account startup reports only the mounted account's co
   const accounts = JSON.parse(fs.readFileSync(file, "utf8"));
   accounts.push({ ...accounts[0], sub: "u-standby", email: "standby@example.com", name: "Standby" });
   fs.writeFileSync(file, JSON.stringify(accounts));
+  // (the workspace in view kept as the mounted account's: the other one opens after its first chats, `core.ts`)
+  keepStorage(dataDir, "device/prefs", { device: { workspace: WS } });
+  keepStorage(dataDir, "device/choice", { workspaceOwners: { [WS]: "u-live" } });
   const core = new Core(dataDir, cloud.origin);
   const state = { step: "startup telemetry" };
   onAbort(t, core, cloud, state);
@@ -1085,13 +1210,290 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     for (const ask of fileAsks) assert.equal(ask.headers["accept-encoding"], "zstd", "regular reads opt into station compression");
     const stationAsks = station.seen.filter((e) => !e.path.startsWith("/v1/"));
     assert.ok(stationAsks.length >= 4);
-    for (const e of stationAsks) assert.equal(e.headers["stillfail-build"], BUILD, `${e.method} ${e.path} said the app's build`);
-    assert.ok(stationAsks.some((e) => e.path === "/events") && stationAsks.some((e) => e.method === "POST"), "the stream, reads and a write each said it");
+    for (const e of stationAsks) {
+      assert.equal(e.headers["stillfail-build"], BUILD, `${e.method} ${e.path} said the app's build`);
+      assert.equal(e.headers[STATION.runtimesHeader], STATION.runtimeKinds.join(","), `${e.method} ${e.path} advertised every station runtime`);
+      assert.equal(e.headers[STATION.profileServicesHeader], "1", `${e.method} ${e.path} advertised service profiles`);
+      assert.ok(e.headers[STATION.langHeader], `${e.method} ${e.path} carried stillfail-lang`);
+    }
+    const eventsAsk = stationAsks.find((e) => e.path === "/events");
+    assert.ok(eventsAsk, "the stream opened");
+    for (const flag of ["running", "views", "rows", "shared", "overviewPatch"]) {
+      assert.equal(eventsAsk.url.searchParams.get(flag), "1", `/events carried ${flag}=1`);
+    }
+    assert.ok(stationAsks.some((e) => e.method === "POST"), "the stream, reads and a write each said it");
     assert.deepEqual(station.broken, [], "every request is one still.fail cloud and the station take");
   } finally {
     state.ended = true;
     await core.stop();
     await station.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("live contract: station runtime-compat headers keep agy/hermes chats and service profiles alive", { timeout: 60_000 }, async (t) => {
+  const station = await new Loopback().listen();
+  station.cloudDown = true;
+  station.stationProfiles = [
+    { id: "p-svc", name: "Colab GPU", runtime: "claude", access: { kind: "service", service: "colab" } },
+    { id: "p-agy", name: "Antigravity", runtime: "agy", access: { kind: "subscription" } },
+  ];
+  station.stationChats.push(
+    {
+      id: "chat-agy", session: "s-agy", thread: 2, runtime: "agy", title: "", lastActiveAt: 1700000000020,
+      named: { thread: { title: "AGY 排障" }, firstText: null, channelName: null },
+      mineOf: [{ email: "lin@example.com" }],
+      said: { n: 2, other: 1, authorKind: "person", author: "lin@example.com" }, ws: null,
+    },
+    {
+      id: "chat-hermes", session: "s-hermes", thread: 3, runtime: "hermes", title: "", lastActiveAt: 1700000000030,
+      named: { thread: { title: "Hermes 调研" }, firstText: null, channelName: null },
+      mineOf: [{ email: "lin@example.com" }],
+      said: { n: 2, other: 1, authorKind: "person", author: "lin@example.com" }, ws: null,
+    },
+  );
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-runtime-compat-"));
+  signedIn(dataDir, station);
+  const core = new Core(dataDir, station.origin);
+  const state = { step: "runtime-compat" };
+  onAbort(t, core, station, state);
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    assert.ok(!(await core.call(1, "client.device", { app: "desktop", build: BUILD, locale: "zh" })).error);
+    assert.equal((await core.call(2, "station.connect", { station: STATION_ID })).ok?.connecting, true);
+    await Promise.all([
+      station.heard((e) => e.method === "GET" && e.path === "/events"),
+      station.heard((e) => e.method === "GET" && e.path === "/chats" && e.url?.search === "?shared=1"),
+    ]);
+    core.send({ id: 10, subscribe: { topic: "chats", scope: "" } });
+    const titlesOf = (v) => (v?.days ?? []).flatMap((d) => (d.items ?? []).map((item) => item.title));
+    await core.waitFor(
+      (m) => m.id === 10 && titlesOf(m.value).includes("AGY 排障") && titlesOf(m.value).includes("Hermes 调研"),
+      "initial agy and hermes chats loaded",
+    );
+    // Live `event: overview` + `event: session` updates for modern runtimes & `service` profiles must NOT be
+    // filtered or rewritten to `event: session-removed` (which deletes the chats from SQLite). A trailing
+    // `chat-shared` sentinel proves every preceding SSE frame was committed.
+    station.pushSse("overview", { id: STATION_ID, name: "Contract Station", online: true, profiles: station.stationProfiles }, "rc.0");
+    station.pushSse("session", { key: "s-agy", runtime: "agy", process: "running", thread: 2 }, "rc.1");
+    station.pushSse("session", { key: "s-hermes", runtime: "hermes", process: "running", thread: 3 }, "rc.2");
+    station.pushSse("chat-shared", {
+      id: "chat-after-sessions", session: "s-after", thread: 4, title: "After sessions", lastActiveAt: 1700000000040,
+    }, "rc.3");
+    const afterFrame = await core.waitFor(
+      (m) => m.id === 10 && titlesOf(m.value).includes("After sessions"),
+      "sentinel chat arrived after live agy/hermes session events",
+    );
+    const liveTitles = titlesOf(afterFrame.value);
+    assert.ok(liveTitles.includes("AGY 排障"), `agy chat deleted after live session event: ${JSON.stringify(liveTitles)}`);
+    assert.ok(liveTitles.includes("Hermes 调研"), `hermes chat deleted after live session event: ${JSON.stringify(liveTitles)}`);
+    // Changing UI language updates `stillfail-lang` on subsequent station requests.
+    assert.ok(!(await core.call(3, "prefs.set", { language: "en" })).error);
+    station.fileFixture = { path: "notes.md" };
+    const peek = await core.call(4, "file.peek", { station: STATION_ID, key: "s-1", path: "notes.md" });
+    assert.equal(peek.ok?.kind, "text", JSON.stringify(peek));
+    const peekAsk = station.seen.find((e) => e.path === "/sessions/s-1/peek");
+    assert.equal(peekAsk?.headers[STATION.langHeader], "en", "prefs.set updates outgoing stillfail-lang");
+    await core.stop();
+    readAccountDb(dataDir, (db) => {
+      const kept = db.prepare("SELECT id FROM chat WHERE archived = 0 ORDER BY id").all().map((r) => r.id);
+      assert.ok(kept.includes("chat-agy") && kept.includes("chat-hermes"), `SQLite kept agy/hermes chats: ${JSON.stringify(kept)}`);
+      const ov = db.prepare("SELECT json FROM station WHERE address = ? AND kind = 'overview'").get(STATION_ID);
+      assert.ok(ov?.json && JSON.parse(ov.json).profiles?.some((p) => p.id === "p-svc"), `service profile survived overview: ${ov?.json}`);
+      assert.ok(ov?.json && JSON.parse(ov.json).profiles?.some((p) => p.id === "p-agy"), `agy profile survived overview: ${ov?.json}`);
+    });
+    assert.deepEqual(station.broken, []);
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await station.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+const WS_COMPANY = "01BX5ZZKBKACTAV9WEVGEMMVRZ";
+
+/// What subscription `id` holds now, its whole values and the plain changes said after them (`set`, `append`, `remove`)
+/// applied in order.
+function viewOf(core, id) {
+  let view;
+  for (const m of core.messages) {
+    if (m.id !== id) continue;
+    if ("value" in m) view = structuredClone(m.value);
+    else if (Array.isArray(m.delta)) {
+      for (const op of m.delta) {
+        const at = op.path.slice(0, -1).reduce((o, k) => o?.[k], view);
+        const last = op.path.at(-1);
+        if ("set" in op) {
+          if (op.path.length === 0) view = structuredClone(op.set);
+          else at[last] = structuredClone(op.set);
+        } else if ("append" in op) (op.path.length === 0 ? view : at[last]).push(...structuredClone(op.append));
+        else if (op.remove) delete at[last];
+        else throw new Error(`a change not read here: ${JSON.stringify(op)}`);
+      }
+    }
+  }
+  return view;
+}
+
+for (const kept of [true, false]) {
+  test(`live contract: two accounts run at once, each workspace read and its stations told by its own account${kept ? ", the one in view first" : ", none kept: both at once"}`, { timeout: 60_000 }, async (t) => {
+    const server = await new Loopback().listen();
+    server.cloudDown = false;
+    server.stationProfiles = [{ id: "p-agy", name: "Antigravity", runtime: "agy", access: { kind: "subscription" } }];
+    server.stationChats.push({
+      id: "chat-agy", session: "s-agy", thread: 2, runtime: "agy", title: "", lastActiveAt: 1700000000020,
+      named: { thread: { title: "AGY 公司" }, firstText: null, channelName: null },
+      mineOf: [{ email: "boss@example.com" }],
+      said: { n: 2, other: 1, authorKind: "person", author: "boss@example.com" }, ws: null,
+    });
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-two-accounts-"));
+    signedIn(dataDir, server);
+    const company = { sub: "u-company", email: "boss@example.com", name: "Boss", sid: "c" };
+    const companyAccess = signedInToo(dataDir, server, company);
+    server.meWorkspaces.set("u-live", [{ id: WS, name: "Personal Workspace" }]);
+    server.meWorkspaces.set("u-company", [{ id: WS_COMPANY, name: "Company Workspace" }]);
+    keepStorage(dataDir, "device/prefs", { device: { workspace: WS_COMPANY } });
+    if (kept) keepStorage(dataDir, "device/choice", { workspaceOwners: { [WS_COMPANY]: "u-company", [WS]: "u-live" } });
+    const core = new Core(dataDir, server.origin);
+    const state = { step: "two accounts start" };
+    onAbort(t, core, server, state);
+    try {
+      await core.waitFor((m) => m.id === 0 && m.auth);
+      if (kept) {
+        const opened = fs.readdirSync(path.join(dataDir, "databases")).filter((n) => n.startsWith("account-") && n.endsWith(".db"));
+        assert.deepEqual(opened, ["account-u-company.db"], "the company account, second signed in, opened first");
+      }
+      assert.ok(!(await core.call(1, "client.device", { app: "desktop", build: BUILD, locale: "en" })).error);
+      state.step = "every account's workspaces";
+      core.send({ id: 10, subscribe: { topic: "workspaces" } });
+      const entryOf = (v, sub) => (Array.isArray(v) ? v : []).find((e) => e.account?.sub === sub);
+      const loaded = () => { const v = viewOf(core, 10); return entryOf(v, "u-live")?.loaded && entryOf(v, "u-company")?.loaded; };
+      await core.waitFor((m) => m.id === 10 && loaded(), "both accounts loaded");
+      const both = viewOf(core, 10);
+      assert.deepEqual(both.map((e) => e.account.sub), ["u-live", "u-company"], "in sign-in order");
+      assert.deepEqual(entryOf(both, "u-live").workspaces.map((w) => w.id), [WS]);
+      assert.deepEqual(entryOf(both, "u-company").workspaces.map((w) => w.id), [WS_COMPANY]);
+      assert.deepEqual(entryOf(both, "u-live").ownedWorkspaces, [WS]);
+      assert.deepEqual(entryOf(both, "u-company").ownedWorkspaces, [WS_COMPANY]);
+      state.step = "each workspace by its own account";
+      core.send({ id: 11, subscribe: { topic: "workspace", workspace: WS_COMPANY } });
+      core.send({ id: 12, subscribe: { topic: "workspace", workspace: WS } });
+      await core.waitFor((m) => m.id === 11 && viewOf(core, 11)?.name === "Company Workspace", "the company workspace");
+      await core.waitFor((m) => m.id === 12 && viewOf(core, 12)?.name === "Personal Workspace", "the personal workspace");
+      const mes = server.seen.filter((e) => e.path === "/v1/me" && !e.upgrade);
+      assert.ok(mes.some((e) => e.headers.authorization === `Bearer ${companyAccess}`), "the company account read its own /v1/me");
+      if (!kept) {
+        await core.stop();
+        assert.deepEqual(server.broken, []);
+        return;
+      }
+      // (the loopback station is the station the account in view links by itself, as `station.connect` with no
+      // workspace links one: the company's, its slot the primary)
+      state.step = "the company's station";
+      assert.equal((await core.call(2, "station.connect", { station: STATION_ID })).ok?.connecting, true);
+      await server.heard((e) => e.method === "GET" && e.path === "/events");
+      core.send({ id: 13, subscribe: { topic: "chats", scope: "" } });
+      const titlesOf = (v) => (v?.days ?? []).flatMap((d) => (d.items ?? []).map((item) => item.title));
+      await core.waitFor((m) => m.id === 13 && titlesOf(m.value).includes("AGY 公司"), "the company's agy chat");
+      server.pushSse("session", { key: "s-agy", runtime: "agy", process: "running", thread: 2 }, "two.1");
+      server.pushSse("chat-shared", { id: "chat-after", session: "s-after", thread: 4, title: "After", lastActiveAt: 1700000000040 }, "two.2");
+      const after = await core.waitFor((m) => m.id === 13 && titlesOf(m.value).includes("After"), "the stream went on");
+      assert.ok(titlesOf(after.value).includes("AGY 公司"), "its agy chat kept through runtimeCompatible()");
+      const stationAsks = server.seen.filter((e) => !e.path.startsWith("/v1/") && !e.upgrade);
+      assert.ok(stationAsks.length >= 2);
+      for (const e of stationAsks) {
+        assert.equal(e.headers["stillfail-build"], BUILD, `${e.method} ${e.path} said the app's build`);
+        assert.equal(e.headers[STATION.runtimesHeader], STATION.runtimeKinds.join(","), `${e.method} ${e.path} advertised every station runtime`);
+        assert.equal(e.headers[STATION.langHeader], "en", `${e.method} ${e.path} said the device's language`);
+      }
+      await core.stop();
+      // each account's workspaces kept in its own database alone
+      const dbs = fs.readdirSync(dataDir, { recursive: true });
+      {
+        const file = dbs.find((n) => path.basename(n) === "account-u-company.db");
+        const db = new DatabaseSync(path.join(dataDir, file), { readOnly: true });
+        try {
+          const chats = db.prepare("SELECT id FROM chat WHERE archived = 0").all().map((r) => r.id);
+          assert.ok(chats.includes("chat-agy"), `the company's agy chat kept in its own database: ${JSON.stringify(chats)}`);
+        } finally { db.close(); }
+        const personal = dbs.find((n) => path.basename(n) === "account-u-live.db");
+        const pdb = new DatabaseSync(path.join(dataDir, personal), { readOnly: true });
+        try {
+          assert.deepEqual(pdb.prepare("SELECT id FROM chat WHERE id = 'chat-agy'").all(), [], "nothing of it in the personal one");
+        } finally { pdb.close(); }
+      }
+      const wsOf = (name) => {
+        const file = dbs.find((n) => path.basename(n) === name);
+        assert.ok(file, name);
+        const db = new DatabaseSync(path.join(dataDir, file), { readOnly: true });
+        try { return db.prepare("SELECT id FROM workspace ORDER BY id").all().map((r) => r.id); } finally { db.close(); }
+      };
+      assert.deepEqual(wsOf("account-u-live.db"), [WS]);
+      assert.deepEqual(wsOf("account-u-company.db"), [WS_COMPANY]);
+      assert.deepEqual(server.broken, [], "every request is one still.fail cloud and the station take");
+    } finally {
+      state.ended = true;
+      await core.stop();
+      await server.close();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+}
+
+test("live contract: the personal account in view, the company's composer, draft and chat list on its own slot; the personal one refused for good hands the primary on", { timeout: 60_000 }, async (t) => {
+  const server = await new Loopback().listen();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-second-slot-"));
+  signedIn(dataDir, server);
+  const company = { sub: "u-company", email: "boss@example.com", name: "Boss", sid: "c" };
+  signedInToo(dataDir, server, company);
+  server.meWorkspaces.set("u-live", [{ id: WS, name: "Personal Workspace" }]);
+  server.meWorkspaces.set("u-company", [{ id: WS_COMPANY, name: "Company Workspace" }]);
+  keepStorage(dataDir, "device/prefs", { device: { workspace: WS } });
+  keepStorage(dataDir, "device/choice", { workspaceOwners: { [WS_COMPANY]: "u-company", [WS]: "u-live" } });
+  const core = new Core(dataDir, server.origin);
+  const state = { step: "personal in view" };
+  onAbort(t, core, server, state);
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    assert.ok(!(await core.call(1, "client.device", { app: "desktop", build: BUILD, locale: "en" })).error);
+    state.step = "the company's workspace and composer";
+    core.send({ id: 10, subscribe: { topic: "workspace", workspace: WS_COMPANY } });
+    await core.waitFor((m) => m.id === 10 && viewOf(core, 10)?.name === "Company Workspace", "the company's workspace, its slot opened for it");
+    const key = `new:${WS_COMPANY}`;
+    core.send({ id: 11, subscribe: { topic: "composer", key } });
+    await core.waitFor((m) => m.id === 11 && ("value" in m || "error" in m), "the company's composer");
+    assert.ok(!("error" in core.messages.find((m) => m.id === 11)), "its composer answered");
+    const text = "公司草稿 company draft";
+    const wrote = await core.call(2, "composer.text", { key, text });
+    assert.ok(!wrote.error, JSON.stringify(wrote));
+    core.send({ id: 12, subscribe: { topic: "composer", key } });
+    await core.waitFor((m) => m.id === 12 && JSON.stringify(viewOf(core, 12) ?? "").includes("company draft"), "read again with its text");
+    state.step = "the company's chat list";
+    const window = await core.call(3, "chats.window", { scope: WS_COMPANY, rows: 30 });
+    assert.ok(!window.error, JSON.stringify(window));
+    core.send({ id: 13, subscribe: { topic: "chats", scope: WS_COMPANY } });
+    await core.waitFor((m) => m.id === 13 && ("value" in m || "error" in m), "the company's chat list");
+    assert.ok(!("error" in core.messages.find((m) => m.id === 13)), "its chat list answered");
+    state.step = "the personal account refused for good";
+    server.revoke("s");
+    const refreshed = await core.call(4, "auth.refresh", { sub: "u-live" });
+    assert.ok(refreshed.error, JSON.stringify(refreshed));
+    core.send({ id: 14, subscribe: { topic: "workspaces" } });
+    await core.waitFor((m) => m.id === 14 && Array.isArray(viewOf(core, 14)) && viewOf(core, 14).length === 1 && viewOf(core, 14)[0].account?.sub === "u-company" && viewOf(core, 14)[0].loaded, "the company's workspaces said on");
+    core.send({ id: 15, subscribe: { topic: "workspace", workspace: WS_COMPANY } });
+    await core.waitFor((m) => m.id === 15 && viewOf(core, 15)?.name === "Company Workspace", "the company's page read on");
+    await core.stop();
+    // the company's draft kept in its own database alone, never the personal one's
+    const files = fs.readdirSync(dataDir, { recursive: true }).map(String);
+    const bytesOf = (base) => files.filter((n) => path.basename(n).startsWith(base)).map((n) => fs.readFileSync(path.join(dataDir, n))).reduce((a, b) => Buffer.concat([a, b]), Buffer.alloc(0));
+    assert.ok(bytesOf("account-u-company.db").includes(Buffer.from("company draft")), "kept in the company's database");
+    assert.ok(!bytesOf("account-u-live.db").includes(Buffer.from("company draft")), "nothing of it in the personal one's");
+    assert.deepEqual(server.broken, []);
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await server.close();
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
@@ -1337,7 +1739,9 @@ test("live contract: auth.password signs in as /v1/auth/password takes it, the p
     const secondRefresh = cloud.lastRefresh;
     await untilFile(path.join(dataDir, "accounts"), (text) => text.includes(subOf(SECOND.email)) && text.includes(subOf(REVIEW.email)), core);
     const kept = JSON.parse(accountsKept());
-    assert.equal(kept[0].sub, subOf(SECOND.email), "the one signed in last mounted, first");
+    // (kept after the first, in sign-in order, the first running on beside it: `accounts.ts` `#put`)
+    assert.equal(kept[0].sub, subOf(REVIEW.email), "the one signed in first stays first");
+    assert.equal(kept[1].sub, subOf(SECOND.email), "the one signed in last after it");
     assert.deepEqual(kept.map((a) => a.sub).sort(), [subOf(REVIEW.email), subOf(SECOND.email)].sort(), "both kept");
 
     state.step = "the second account signed out";

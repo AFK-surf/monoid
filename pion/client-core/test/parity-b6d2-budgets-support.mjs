@@ -140,7 +140,7 @@ export class Pion {
   }
 }
 
-export async function coldRuntime(dir, accounts, files, request, onStarted, storageDir = dir) {
+export async function coldRuntime(dir, accounts, files, request, onStarted, storageDir = dir, slowDevice = false) {
   const lib = path.join(dir, "runtime.a");
   const bin = path.join(dir, "startup");
   const compiler = pionc();
@@ -164,12 +164,16 @@ export async function coldRuntime(dir, accounts, files, request, onStarted, stor
       lib, rt, "-lpthread", "-lm", "-o", bin], { cwd: repoRoot });
   }
   const requests = Array.isArray(request) ? request : [request];
-  const proc = spawn(bin, [storageDir, JSON.stringify(accounts), ...requests.map(r => r === "wake" ? "--wake" : r.stationEvent ? "--station-event=" + JSON.stringify(r.stationEvent) : JSON.stringify(r))], { stdio: ["pipe", "pipe", "inherit"] });
+  const proc = spawn(bin, [storageDir, JSON.stringify(accounts), ...requests.map(r => r === "wake" ? "--wake" : r.stationEvent ? "--station-event=" + JSON.stringify(r.stationEvent) : JSON.stringify(r))], {
+    stdio: ["pipe", "pipe", "inherit"],
+    env: slowDevice ? { ...process.env, BUDGET_SLOW_DEVICE: "1" } : process.env,
+  });
   const exited = once(proc, "exit");
   const handles = new Map();
   const opens = [], reads = [], writes = [], frames = [];
   let started = false;
-  let startupReads = 0;
+  let startupReads = 0, startupMs = 0;
+  const requestMs = [];
   const requestsAt = [], writesAt = [], messagesMade = [], rowsAt = [], wire = [];
   let requestIndex = -1;
   let entryRows = 0;
@@ -179,9 +183,11 @@ export async function coldRuntime(dir, accounts, files, request, onStarted, stor
       if (msg.started) {
         started = true;
         startupReads = reads.length;
+        startupMs = msg.startupMs;
         if (onStarted) await onStarted(opens);
         continue;
       }
+      if ("requestDoneMs" in msg) { requestMs[requestIndex] = msg.requestDoneMs; continue; }
       if ("messagesMade" in msg) { messagesMade.push(msg.messagesMade); continue; }
       if ("requestIndex" in msg) {
         requestIndex = msg.requestIndex;
@@ -199,7 +205,9 @@ export async function coldRuntime(dir, accounts, files, request, onStarted, stor
       let value;
       if (op === "sql.open") {
         opens.push(args.name);
-        const db = files.get(args.name);
+        // (an account's slot starts signed out on a `:memory:` database of its own before its account's is mounted:
+        // core_runtime's account_slots.pion)
+        const db = files.get(args.name) ?? (args.name === ":memory:" ? nodeSql(":memory:") : undefined);
         if (!db) throw new Error("unexpected database " + args.name);
         const id = handles.size + 1;
         handles.set(id, db);
@@ -212,7 +220,7 @@ export async function coldRuntime(dir, accounts, files, request, onStarted, stor
           value = db.all(args.sql, args.params);
           if (/^SELECT n, json FROM entry WHERE/i.test(args.sql)) entryRows += value.length;
         } else if (op === "sql.run" || op === "sql.exec") {
-          if ((op === "sql.run" || /\b(BEGIN|COMMIT|CREATE|ALTER|DROP|INSERT|UPDATE|DELETE)\b/i.test(args.sql))) writes.push({ name: [...files].find(([, f]) => f === db)[0], sql: args.sql });
+          if ((op === "sql.run" || /\b(BEGIN|COMMIT|CREATE|ALTER|DROP|INSERT|UPDATE|DELETE)\b/i.test(args.sql))) writes.push({ name: [...files].find(([, f]) => f === db)?.[0] ?? ":memory:", sql: args.sql });
           value = op === "sql.run" ? db.run(args.sql, args.params) : (db.exec(args.sql), null);
         } else if (op === "sql.inTransaction") value = db.raw.isTransaction;
         else if (op === "sql.close") value = null;
@@ -222,7 +230,7 @@ export async function coldRuntime(dir, accounts, files, request, onStarted, stor
     }
     const [code] = await exited;
     if (code !== 0 || !started) throw new Error(`startup exited ${code}`);
-    return { opens, reads, requestsAt, writesAt, rowsAt, messagesMade, wire, startupReads, writes, frames };
+    return { opens, reads, requestsAt, writesAt, rowsAt, messagesMade, wire, startupReads, startupMs, requestMs, writes, frames };
   } finally {
     proc.stdin.end();
     proc.kill();

@@ -155,6 +155,8 @@ struct PairTry {
   mut on_signed : Option[(String) -> Unit]
   // a try into the person's own lock (`personalBegin`), None for one into workspaces' locks
   mut personal : Option[PairTryPersonal]
+  // Personal approval requested alongside ordinary workspace credentials.
+  bound_personal : Option[PairPersonalScope]
   // a try of a workspace root's confirmation (`lock.adoptNewRoot`, `cc_lock_adopt.pion`)
   mut adopt : Option[PairAdopt]
 }
@@ -230,7 +232,8 @@ fn ClientCore::pair_credentials_k(self : ClientCore, y : PairTry, host : PairHos
   let began = self.rt.now()
   let got : Map[String, String] = Map::new()
   let failures : Map[String, PairCredError] = Map::new()
-  let left = [y.workspaces.length()]
+  let workspaces = pair_credential_workspaces(y)
+  let left = [workspaces.length()]
   let after_all = fn() -> Unit {
     if !self.pair_admission_current(y) || self.pair_redirect_outside(y) {
       return
@@ -243,7 +246,7 @@ fn ClientCore::pair_credentials_k(self : ClientCore, y : PairTry, host : PairHos
         None => ()
       }
     }
-    if got.length() == 0 && failures.length() > 0 && !all_final && n + 1 < PAIR_DIAL_TRIES {
+    if y.bound_personal.is_none() && got.length() == 0 && failures.length() > 0 && !all_final && n + 1 < PAIR_DIAL_TRIES {
       let wait = PAIR_REDIAL_MS - (self.rt.now() - began).to_int()
       self.pair_after(wait, "pair credential", fn() -> Unit { self.pair_credentials_k(y, host, n + 1, sign_key, carried_key) })
       return
@@ -255,10 +258,14 @@ fn ClientCore::pair_credentials_k(self : ClientCore, y : PairTry, host : PairHos
         None => ()
       }
     }
-    if got.length() == 0 {
-      let first = match failures.get(fks[0]) {
-        Some(f) => f.message
-        None => "no credential"
+    if y.bound_personal.is_none() && got.length() == 0 {
+      let first = if fks.length() == 0 {
+        "no credential"
+      } else {
+        match failures.get(fks[0]) {
+          Some(f) => f.message
+          None => "no credential"
+        }
       }
       self.pair_fail(y, first)
       return
@@ -266,8 +273,11 @@ fn ClientCore::pair_credentials_k(self : ClientCore, y : PairTry, host : PairHos
     self.pair_changed()
     self.pair_search(y, host, got, sign_key, carried_key)
   }
-  for i in 0..<y.workspaces.length() {
-    let ws = y.workspaces[i]
+  if workspaces.length() == 0 {
+    after_all()
+    return
+  }
+  for ws in workspaces {
     let answered = [false]
     let settle = fn(r : Result[String, PairCredError]) -> Unit {
       if answered[0] {
@@ -285,7 +295,7 @@ fn ClientCore::pair_credentials_k(self : ClientCore, y : PairTry, host : PairHos
     }
     // (a request can connect and never answer: each bounded by the dial's own interval)
     self.pair_after(PAIR_REDIAL_MS, "pair credential", fn() -> Unit {
-      settle(Err(PairCredError::{ message: "credential request timed out", final_: false }))
+      settle(Err(PairCredError::{ message: i18n::tr(self.lang, "core-misc.host.network"), final_: false }))
     })
     let ask = host.credential_k
     ask(ws, settle)
@@ -308,7 +318,7 @@ fn ClientCore::pair_search(self : ClientCore, y : PairTry, host : PairHost, got 
   for i in 0..<ks.length() {
     y.credentialed.push(ks[i])
   }
-  let parts = PairHelloParts::{ got, sign_key, carried_key }
+  let parts = PairHelloParts::{ got, sign_key, personal_key: carried_key }
   y.hello_parts = Some(parts)
   y.searching = true
   y.active = 1
@@ -318,10 +328,10 @@ fn ClientCore::pair_search(self : ClientCore, y : PairTry, host : PairHost, got 
     }
     let _ = self.pair_sync_approvers(y)
     self.pair_changed()
-    let full = self.pair_hello_of(y, parts, None)
+    let full = if y.bound_personal.is_none() { self.pair_hello_of(y, parts, None) } else { None }
     for i in 0..<y.workspaces.length() {
       let ws = y.workspaces[i]
-      if !y.credentialed.contains(ws) {
+      if !y.credentialed.contains(ws) && !(y.bound_personal.is_some() && ws == lock::person_ws(y.sub)) {
         continue
       }
       let ids = match y.approvers.get(ws) {
@@ -352,11 +362,20 @@ fn ClientCore::pair_search(self : ClientCore, y : PairTry, host : PairHost, got 
   y.on_signed = None
   self.pair.moved_hook = Some(fn(ws : String) -> Unit {
     // (the try that set it, only)
-    if !self.pair_current(y) || !y.searching || !y.workspaces.contains(ws) {
+    let bound = match y.bound_personal { Some(approval) => approval.workspace == ws; None => false }
+    if !self.pair_current(y) || !y.searching || (!bound && !y.workspaces.contains(ws)) {
       return
     }
+    y.active += 1
     refresh()
+    self.pair_seek_done(y)
   })
+  for ws in y.credentialed {
+    match self.pair_unread_lock(ws) {
+      Some(hash) => if self.pair.workspace_reads.get(ws).is_none() { self.read_lock_said(ws, hash) }
+      None => ()
+    }
+  }
   refresh()
   self.pair_seek_done(y)
 }
@@ -367,11 +386,17 @@ fn ClientCore::pair_seek_done(self : ClientCore, y : PairTry) -> Unit {
   if y.active > 0 {
     return
   }
-  y.searching = false
   // (a try given up or replaced leaves the one after it as it is)
   if !self.pair_current(y) {
+    y.searching = false
     return
   }
+  for ws in y.credentialed {
+    if self.pair.workspace_reads.get(ws).is_some() && self.pair_unread_lock(ws).is_some() {
+      return
+    }
+  }
+  y.searching = false
   self.pair.moved_hook = None
   if y.state != "finding" {
     return
@@ -532,9 +557,14 @@ fn ClientCore::pair_dial_answered(
     return
   }
   if t != Some("code") {
-    if t == Some("no") && error == Some("not_here") && y.hello.is_some() &&
-    !pair_supports_admit_check(pair_or_null(answer)) {
-      pair_note_old_approver(y)
+    if t == Some("no") && error == Some("not_here") && self.pair_looking(y) {
+      let refusal = pair_or_null(answer)
+      let personal = base_codec::json_get(hello, "personal").unwrap_or(base_codec::json_null())
+      let missed_personal = pair_jtrue(personal, "later") && !pair_jtrue(refusal, "later")
+      let missed_checked = y.hello.is_some() && !pair_supports_admit_check(refusal)
+      if missed_personal || missed_checked {
+        pair_note_old_approver(y)
+      }
     }
     if t == Some("no") && error == Some("retry") && self.pair_looking(y) {
       line.close()
@@ -555,7 +585,8 @@ fn ClientCore::pair_dial_answered(
       if !y.off_reread {
         y.off_reread = true
         for i in 0..<y.workspaces.length() {
-          self.read_lock_k(y.workspaces[i], fn(_ : LockReadOut) -> Unit { () })
+          let ws = y.workspaces[i]
+          if !ws.starts_with("person:") { self.read_lock_k(ws, fn(_ : LockReadOut) -> Unit { () }) }
         }
       }
     }
@@ -945,13 +976,13 @@ fn ClientCore::pair_try_one_k(
           ("mac", base_codec::json_str(base_codec::hex_encode(ks.mine))),
           ("waitAsk", base_codec::json_bool(true)),
         ]
-        // (what this device says of itself only now, to the device that proved it knows the code: `later`)
-        match y.personal {
-          Some(pp) => match pp.later {
-            Some(l) => confirm.push(("later", l))
-            None => ()
+        match self.personal_confirm_later(y, m) {
+          Ok(Some(later)) => confirm.push(("later", later))
+          Ok(None) => ()
+          Err(e) => {
+            k(PairTried::Ended(e))
+            return
           }
-          None => ()
         }
         match y.hello {
           Some(checked) => match checked.later {

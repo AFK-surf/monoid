@@ -171,8 +171,20 @@ pub fn main(w : World) -> Int {
   if args.length() == 3 && args[1] == "mcp-stdio-epipe" {
     match mcp_stdio_epipe_case(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
   }
+  if args.length() == 3 && args[1] == "mcp-sse" {
+    match mcp_sse_case(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
   if args.length() == 3 && args[1] == "config-durable" {
     match config_durable_case(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
+  if args.length() == 3 && args[1] == "log-export-shutdown" {
+    match log_export_shutdown_case(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
+  if args.length() == 3 && args[1] == "forewarn-patrol" {
+    match forewarn_patrol_case(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
+  }
+  if args.length() == 3 && args[1] == "archive-upkeep-left-segments" {
+    match archive_upkeep_left_segments_case(w,args[2]) { Ok(_) => return 0; Err(e) => { io_eprintln(w,e); return 1 } }
   }
   if args.length() == 3 && args[1] == "repos" {
     match host_upkeep::prune_repositories(w,host_runtime::CancelToken::new(),args[2],clock_now_ms(w)+1209600001L) {

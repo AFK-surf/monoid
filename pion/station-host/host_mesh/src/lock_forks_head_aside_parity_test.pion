@@ -198,3 +198,139 @@ test "lock-forks: head-only device/plane intake, parted plane lock.put keep dedu
     _ => panic("lock.kept RPC failed")
   }
 }
+
+fn lf_chain_hashes(s : station_cloud::CloudStore) -> Array[String] {
+  let kept = lpc_must_kept(s.chain(), "lf_chain_hashes")
+  let out : Array[String] = []
+  for e in kept.entries { out.push(station_cloud::hash_of_entry(e)) }
+  out
+}
+
+fn lf_next_rng(state : Array[Int64]) -> Int64 {
+  let mut x = state[0]
+  x = x ^ (x << 13)
+  x = x ^ ((x >> 17) & 0x7fffffffffffL)
+  x = x ^ (x << 5)
+  if x < 0L { x = -x }
+  if x == 0L { x = 1L }
+  state[0] = x
+  x
+}
+
+test "lock-forks: independent keeper model batched delivery full-chain comparison across seeded worlds" {
+  let ws = "ws-lock-forks-model"
+  let now = 1700001000L
+  let now_d = now.to_double()
+  let st0_s = lp_seed(2901)
+  let st1_s = lp_seed(2902)
+  let st0 = lp_pub_hex(st0_s)
+  let st1 = lp_pub_hex(st1_s)
+  let alice_s = lp_seed(2910)
+  let bob_s = lp_seed(2911)
+  let dan_s = lp_seed(2912)
+  let alice_pk = lp_pub_hex(alice_s)
+  let bob_pk = lp_pub_hex(bob_s)
+  let dan_pk = lp_pub_hex(dan_s)
+
+  let g = lrp_genesis(
+    ws,
+    [lrp_member_j("alice", "owner"), lrp_member_j("bob", "admin"), lrp_member_j("dan", "admin")],
+    [
+      lrp_device_j(alice_pk, "alice", "ed25519:" + alice_pk),
+      lrp_device_j(bob_pk, "bob", "ed25519:" + bob_pk),
+      lrp_device_j(dan_pk, "dan", "ed25519:" + dan_pk),
+    ],
+    [st0, st1],
+    alice_s,
+  )
+  let g_h = station_cloud::hash_of_entry(g)
+
+  // Construct two rich forked worlds (owner-vs-admin fork + equal-weight removal-vs-add fork + deeper competing chains).
+  let bob_a1 = lpc_sign_ws_entry(ws, 1L, g_h, "member", lrp_member_j("m1", "member"), bob_s)
+  let bob_a2 = lpc_sign_ws_entry(ws, 2L, station_cloud::hash_of_entry(bob_a1), "member", lrp_member_j("m2", "member"), bob_s)
+  let bob_a3 = lpc_sign_ws_entry(ws, 3L, station_cloud::hash_of_entry(bob_a2), "member", lrp_member_j("m3", "member"), bob_s)
+  let dan_b1 = lpc_sign_ws_entry(ws, 1L, g_h, "member", lrp_member_j("m4", "member"), dan_s)
+  let dan_b2 = lpc_sign_ws_entry(ws, 2L, station_cloud::hash_of_entry(dan_b1), "member", lrp_member_j("m5", "member"), dan_s)
+  let alice_c1 = lpc_sign_ws_entry(ws, 1L, g_h, "member", lrp_member_j("m6", "member"), alice_s)
+  let alice_c2 = lpc_sign_ws_entry(ws, 2L, station_cloud::hash_of_entry(alice_c1), "member", lrp_member_j("m7", "member"), alice_s)
+  let alice_c3 = lpc_sign_ws_entry(ws, 3L, station_cloud::hash_of_entry(alice_c2), "member", lrp_member_j("m8", "member"), alice_s)
+  let bob_c2_fork = lpc_sign_ws_entry(ws, 2L, station_cloud::hash_of_entry(alice_c1), "member", lrp_member_j("m9", "member"), bob_s)
+  let dan_c3_fork = lpc_sign_ws_entry(ws, 3L, station_cloud::hash_of_entry(bob_c2_fork), "member", lrp_member_j("m10", "member"), dan_s)
+
+  // World 1: all 10 entries above (multi-way competing forks at seq 1 and seq 2).
+  let world1 : Array[(Int, form::Json)] = [
+    (1, bob_a1), (1, dan_b1), (1, alice_c1),
+    (2, bob_a2), (2, dan_b2), (2, alice_c2), (2, bob_c2_fork),
+    (3, bob_a3), (3, alice_c3), (3, dan_c3_fork),
+  ]
+  // World 2: admin-only equal-weight competing forks (bob vs dan) with removal branch.
+  let bob_rem = lpc_sign_ws_entry(ws, 1L, g_h, "member", form::Json::Obj([("sub", form::Json::Str("dan")), ("role", form::Json::Str("admin")), ("removed", form::Json::Bool(true))]), bob_s)
+  let bob_rem2 = lpc_sign_ws_entry(ws, 2L, station_cloud::hash_of_entry(bob_rem), "member", lrp_member_j("m11", "member"), bob_s)
+  let world2 : Array[(Int, form::Json)] = [
+    (1, dan_b1), (1, bob_rem), (1, bob_a1),
+    (2, dan_b2), (2, bob_rem2), (2, bob_a2),
+    (3, bob_a3),
+  ]
+  let worlds = [world1, world2]
+
+  let mut compared = 0
+  let mut branched = 0
+  for wi in 0..<worlds.length() {
+    let entries_with_seq = worlds[wi]
+    // Independent keeper model (separate from CloudStore::keep_lock): compute canonical winning chain
+    // directly via lock::lock_chain over the full set at once.
+    let all_entries : Array[form::Json] = [g]
+    for item in entries_with_seq { all_entries.push(item.1) }
+    let crypto_ref = mesh_lock_crypto()
+    let g_hash = match lock::entry_hash(g, crypto_ref) { Ok(h) => h; Err(_) => panic("genesis entry_hash failed") }
+    let expected_chain = match lock::lock_chain(all_entries, g_hash, lock::Votes::Roles, Some(now_d), crypto_ref) {
+      Ok(ch) => ch.hashes
+      Err(_) => panic("independent lock_chain failed")
+    }
+    debug_assert(expected_chain.length() < all_entries.length(), "world must contain off-chain fork entries")
+
+    // Deliver seq > 0 entries in topological order (parents before children) with randomized permutation & batch sizes 1..8.
+    for seed in 1..<7 {
+      let rng : Array[Int64] = [(seed * 1315423911 + (wi + 1) * 2654435761).to_int64()]
+      let ordered : Array[form::Json] = []
+      for seq in 1..<4 {
+        let bucket : Array[form::Json] = []
+        for item in entries_with_seq { if item.0 == seq { bucket.push(item.1) } }
+        // Fisher-Yates shuffle within the same seq so parents always precede children.
+        let mut idx = bucket.length() - 1
+        while idx > 0 {
+          let j = (lf_next_rng(rng) % (idx + 1).to_int64()).to_int()
+          let tmp = bucket[idx]
+          bucket[idx] = bucket[j]
+          bucket[j] = tmp
+          idx -= 1
+        }
+        for e in bucket { ordered.push(e) }
+      }
+
+      let fs = FaultFs::new()
+      fs.files.set("/st/mesh/cloud.json", lpc_cloud_json(ws, st0, [st0, st1], "{\"keys\":[]}"))
+      let store = station_cloud::CloudStore::open("/st", fs.as_fs())
+      match store.keep_lock([g], Some(now_d), ws=None, fork=false) { Ok(_) => (); Err(e) => panic(e) }
+      let mut i = 0
+      while i < ordered.length() {
+        let batch_n = 1 + (lf_next_rng(rng) % 8L).to_int()
+        let end = if i + batch_n < ordered.length() { i + batch_n } else { ordered.length() }
+        let batch : Array[form::Json] = []
+        for k in i..<end { batch.push(ordered[k]) }
+        let _ = store.keep_lock(batch, Some(now_d), ws=None, fork=true)
+        i = end
+      }
+
+      let got_chain = lf_chain_hashes(store)
+      let kept_final = lpc_must_kept(store.chain(), "final")
+      if kept_final.aside.length() > 0 { branched += 1 }
+      compared += 1
+      debug_assert(
+        got_chain.join(",") == expected_chain.join(","),
+        "world " + wi.to_string() + " seed " + seed.to_string() + " chain mismatch: got " + got_chain.length().to_string() + " vs expected " + expected_chain.length().to_string(),
+      )
+    }
+  }
+  debug_assert(compared == 12 && branched == 12, "compared > 10 and branched > 0")
+}

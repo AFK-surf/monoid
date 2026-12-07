@@ -2550,7 +2550,7 @@ test "Slice 2B-1 R5: restore_prev rollback, active account ordering/grouping, sa
   s_init.set("u-bob", "01ARZ3NDEKTSV4RRFFQ69G5FB1")
   let disk_doc : Array[base_codec::Json] = [serialize_stored_accounts([bob, orig_alice], sessions=Some(s_init))]
 
-  // Re-login of `u-alice` places `u-alice` at index 0 (`[u-alice, u-bob]`):
+  // Re-login of `u-alice` keeps its place in the sign-in order (`[u-bob, u-alice]`, `accounts.ts` `#put`):
   let new_alice = views::StoredAccount::{
     sub: "u-alice", email: "alice@still.fail", name: "Alice", picture: "", access: "acc-new", refresh: "ref-new", access_expires: 1900000000L,
   }
@@ -2567,7 +2567,7 @@ test "Slice 2B-1 R5: restore_prev rollback, active account ordering/grouping, sa
       fn(r : Result[(Array[views::StoredAccount], Map[String, String]), String]) -> Unit {
         match r {
           Ok((list, _)) => {
-            up_ok[0] = list.length() == 2 && list[0].sub == "u-alice" && list[1].sub == "u-bob"
+            up_ok[0] = list.length() == 2 && list[0].sub == "u-bob" && list[1].sub == "u-alice" && list[1].refresh == "ref-new"
           }
           Err(_) => ()
         }
@@ -2576,7 +2576,7 @@ test "Slice 2B-1 R5: restore_prev rollback, active account ordering/grouping, sa
     )
   })
   let _ = rt.run_ready()
-  membership_must(up_ok[0], "upsert_account_cas_k MUST place newly signed-in active account at index 0")
+  membership_must(up_ok[0], "upsert_account_cas_k keeps a signed-in account in its own place")
 
   // Rollback with `restore_prev=Some((orig_alice, old_sid))` MUST restore original `ref-old` instead of deleting `u-alice`!
   let rb_ok : Array[Bool] = [false]
@@ -2607,7 +2607,7 @@ test "Slice 2B-1 R5: restore_prev rollback, active account ordering/grouping, sa
     None => panic("valid disk_doc after restore_prev")
   }
   let restored_sids = parse_stored_account_sessions(disk_doc[0])
-  membership_must(restored_list.length() == 2 && restored_list[0].sub == "u-alice" && restored_list[0].refresh == "ref-old", "restore_prev preserved u-alice with original ref-old")
+  membership_must(restored_list.length() == 2 && restored_list[1].sub == "u-alice" && restored_list[1].refresh == "ref-old", "restore_prev preserved u-alice in its place with original ref-old")
   let restored_sid = match restored_sids.get("u-alice") { Some(s) => s; None => "" }
   membership_must(restored_sid == "01ARZ3NDEKTSV4RRFFQ69G5FA1", "restore_prev restored original session id")
 

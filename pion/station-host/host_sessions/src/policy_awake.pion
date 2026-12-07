@@ -423,7 +423,7 @@ fn expire_archived_workspaces(
 ) -> Option[Int64] {
   let cfg = base_codec::json_obj(read_config_obj(w, data))
   let days = archived_workspace_days_from_cfg(cfg)
-  expire_archived_workspaces_step_with_days(db, jobs, owner, data, days, now, cursor, fn(room : String, ws : String) -> Unit {
+  let empty_cb = fn(room : String, ws : String) -> Unit {
     let ws_dir = room + "/workspace"
     let canonical_ok = match station_sys::realpath(ws) {
       Some(real_ws) => real_ws == ws_dir
@@ -448,7 +448,10 @@ fn expire_archived_workspaces(
         io_eprintln(w, "expire_archived_workspaces: failed to remove " + archive)
       }
     }
-  })
+  }
+  let next_due = expire_archived_workspaces_step_with_days(db, jobs, owner, data, days, now, cursor, empty_cb)
+  let _ = relieve_archived_if_low(w, db, jobs, owner, data, days, empty_cb)
+  next_due
 }
 
 fn autoarchive_interval_ms(w : World, data : String) -> Int64 {
@@ -617,7 +620,7 @@ fn autoarchive_pass_core(
         if members.length() == 0 { continue }
         let mut all_ok = true
         for m in members {
-          if !autoarchive_member_eligible(db, jobs, owner, m, cutoff) { all_ok = false; break }
+          if !autoarchive_member_eligible(db, jobs, owner, m, cutoff, on_need_up_jobs=fn(sk : String) -> Unit { enqueue_autoarchive_key(KEY_SESSION_PREFIX + sk, on_need_prep) }) { all_ok = false; break }
         }
         if !all_ok { continue }
         if archived_count >= AUTO_ARCHIVE_PER_PASS { more = true; break }
@@ -627,9 +630,11 @@ fn autoarchive_pass_core(
         match archived_tx {
           Ok(Some(outcome)) => {
             archived_count += 1
+            for leader in outcome.leaders { told_session(owner, leader) }
             for ak in outcome.sessions { told_session(owner, ak); owner.archived.push(ak) }
-            if outcome.home_threads.length() > 0 {
-              match owner.told { Some(tell) => tell(thread_ids_json(outcome.home_threads)); None => () }
+            let change_rows = archive_change_rows(outcome.threads, outcome.sessions, outcome.leaders)
+            if change_rows.length() > 0 {
+              match owner.told { Some(tell) => tell(change_rows); None => () }
             }
           }
           _ => ()
@@ -639,7 +644,7 @@ fn autoarchive_pass_core(
     }
   }
   if !more {
-    let (_, own_more) = autoarchive_hide_own_threads(db, jobs, owner, cutoff, now, archived_count)
+    let (_, own_more) = autoarchive_hide_own_threads(db, jobs, owner, cutoff, now, archived_count, on_need_archive_last=fn(tid : Int64) -> Unit { enqueue_autoarchive_key(KEY_ARCHIVE_LAST_PREFIX + tid.to_string(), on_need_prep) })
     if own_more { more = true }
   }
   more

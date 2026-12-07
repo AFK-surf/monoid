@@ -14,6 +14,8 @@
       ],
       "bugs_fixed": [],
       "missing_assertions": [
+        "station/test/accept.test.ts:70-85 default failed served connection log formatting",
+        "station/test/accept.test.ts:97-116 EOF connection lifetime across own vs caller-supplied FiberSet scopes",
         "station/test/accept.test.ts:118-126 AcceptLoop custom failed callback on served connection error",
         "station/test/accept.test.ts:128-137 AcceptLoop stops on non-recoverable accept error and closes active served connections"
       ],
@@ -47,16 +49,20 @@
         {
           "file": "pion/station-host/host_sessions/src/afresh_background_parity_test.pion",
           "test": "parity(actor-afresh-source): switching accounts looks up only the runtime source it is leaving across 513 rows"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/actor_afresh_source_parity_test.pion",
+          "test": "parity(actor-afresh-source): top-level failover switches profile/runtime_session_id with <=2 runtime_sessions rows across 513 rows"
         }
       ],
       "bugs_fixed": [
-        "Added production should_carry_subagents, carry_subagents_in_project, and carry_subagents_for_switch in pion/station-host/host_sessions/src/session_context.pion matching actor.ts:556-558 and afresh.ts:94-114"
+        "host_sessions/src/{runner,actor,failover}.pion: wired rate_limit classification in result_failure -> actor.pion Ended (after owner.stopping check) -> failover.pion::switch_on_failure/apply_account_switch (same SQLite write tx for runtime_sessions + sessions update with rollback on abort, O(1) runtime_session_source lookup)"
       ],
       "missing_assertions": [
-        "station/test/actor-afresh-source.test.ts:33-36 live actor account-switch runtime_session_id and profile state transition",
-        "station/test/actor-afresh-source.test.ts:40-75 live actor account-switch subagent carry across missing, other-runtime, and fallback sources"
+        "actor.pion::run Ended -> switch_on_failure live World/Scope dispatch (pionc test has no World/Scope)",
+        "Claude subagent transcript file carrying across accounts on RuntimeId (deferred to follow-up PR)"
       ],
-      "notes": "Verified O(1) runtime_session_source point lookup across 513 runtime_sessions rows via Db::set_query_observer and all 4 subagent carry source modes (without point lookup, missing, other runtime, without point lookup and another runtime)."
+      "notes": "Verified account-switch failover SQLite transaction atomicity/rollback (BEFORE INSERT abort probe), profile cc->cc2 transition, <=2 runtime_sessions rows across 513 rows via Db::set_query_observer, and owner.stopping precedence over rate_limit failover."
     },
     {
       "ts_file": "station/test/actor-card-state-reader.test.ts",
@@ -69,9 +75,15 @@
         {
           "file": "pion/station-host/host_sessions/src/state_question_parity_test.pion",
           "test": "parity(card-posts-builder): multi-thread card_posts_step and single-snapshot isolation"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/read_index_handover_cancel_parity_test.pion",
+          "test": "rihc parity(actor-card-state-reader & messages-page-legacy-edits): handover + cancel sharing for legacy edits"
         }
       ],
-      "bugs_fixed": [],
+      "bugs_fixed": [
+        "host_sessions/src/{read_index_builder,read_index_extended,member_reads}.pion: wired handover-gated coalesced index preparation with per-reader CancelToken pruning into answer_read_at_with_cancel"
+      ],
       "missing_assertions": [
         "station/test/actor-card-state-reader.test.ts:183 Handover reader cancellation sharing across concurrent readers"
       ],
@@ -169,11 +181,15 @@
         {
           "file": "pion/station-host/host_sessions/src/agent_start_errors_parity_test.pion",
           "test": "parity(agent-start-errors): transient failure classification, missing-session model error, and refusal detection"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/context_start_errors_parity_test.pion",
+          "test": "parity(context): recheck_cold_context_in_tx triggers auto-afresh above USD threshold, skips when running or below, and cleared_note appends long-chat warning"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Full sessions actor launch-failure retry notice formatting, conversation preservation on transient resume failure, steering into self-started turn, and store failure persistence"
+        "Full sessions actor launch-failure retry notice formatting, steering into self-started turn, and store failure persistence (turn_afresh_plan conversation preservation on unchanged profile/runtime is now covered)"
       ],
       "notes": "Transient failure classification (network/auth/rate_limit/overloaded), missing-session model error classification, and refusal detection verified against station_drivers and parse_claude."
     },
@@ -219,13 +235,21 @@
         {
           "file": "pion/station-host/host_connects/src/android_screens_test.pion",
           "test": "Android volume reads media session output and ignores invalid levels"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/android_video_test.pion",
+          "test": "Android scrcpy video accepts split packets and updates rotated H.264 config"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/android_video_test.pion",
+          "test": "Android scrcpy video rejects invalid metadata and oversized frame lengths"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
         "Live scrcpy server stream forwarding and ADB tunnel E2E integration"
       ],
-      "notes": "ADB device filtering, override size/rounded corners, emulator age, capture geometry/preview power, touch/wheel/key/clipboard packets, and volume parsing covered in host_connects/src/android_screens_test.pion."
+      "notes": "ADB device filtering, override size/rounded corners, emulator age, capture geometry/preview power, touch/wheel/key/clipboard packets, volume parsing, and AndroidVideo split-packet H.264/rotation/bounds parsing covered in host_connects."
     },
     {
       "ts_file": "station/test/android-tv.test.ts",
@@ -238,13 +262,17 @@
         {
           "file": "pion/station-host/host_devices/src/android_adb_test.pion",
           "test": "Android TV uses adb.exe and a loopback server with the win32 platform name"
+        },
+        {
+          "file": "pion/station-host/host_devices/src/android_tv_parity_test.pion",
+          "test": "parity(android-tv): RSA-2048 X.509 cert generation, tv_pair_key, adb_target, protocols, HTTP body, and encrypted credentials AAD"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Mock TLS :6467/:6466 Remote v2 pairing/control, RSA-2048 X.509 cert generation, and single-port 4-byte HTTP+ADB demux E2E"
+        "Mock TLS :6467/:6466 Remote v2 pairing/control server and single-port 4-byte HTTP+ADB demux E2E"
       ],
-      "notes": "Protobuf Remote v2 framing, ADB smartsocket serial guard, mDNS 3-service query, HTTP error status mapping, and Windows adb.exe loopback server covered in host_devices."
+      "notes": "Protobuf Remote v2 framing, real RSA-2048 X.509 cert generation, tv_pair_key, adb_target, protocols, HTTP body/error mapping, encrypted credentials AAD, ADB smartsocket guard, mDNS query, and Windows adb.exe loopback server covered in host_devices."
     },
     {
       "ts_file": "station/test/api-key-priority.test.ts",
@@ -253,13 +281,44 @@
         {
           "file": "pion/station-main/packages/station_drivers/src/station_drivers_test.pion",
           "test": "api key priority ordering and 402 credit classification"
+        },
+        {
+          "file": "pion/station-main/packages/station_drivers/src/api_key_priority_parity_test.pion",
+          "test": "parity(api-key-priority): failure_of and is_credit_failure classify 402 and credit exhaustion ahead of auth"
+        },
+        {
+          "file": "pion/station-main/packages/station_drivers/src/api_key_priority_parity_test.pion",
+          "test": "parity(api-key-priority): pick_profile respects API key priority over load and recency while keeping subscriptions first"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/failover_auth_parity_test.pion",
+          "test": "parity(api-key-priority): spend_profile_plan 402 strike debounce, note_turn_succeeded reset, failover, and 15m cooldown expiry"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/failover_auth_parity_test.pion",
+          "test": "parity(api-key-priority): overage subscription stays usable ahead of API key, stays spent on rate_limit, and posts overage notice once after switch across restarts"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/r2_top_level_parity_test.pion",
+          "test": "R2 top-level: actor_handle_ended_with 402 15s->30s->failover, auth recheck+tried cap+accountKey spent, Codex modelWhy"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/r2_top_level_parity_test.pion",
+          "test": "R2 top-level: ProfileDoor::apply_quota_reset_done keeps spent on 409/502 and clears on 200"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/r2_top_level_parity_test.pion",
+          "test": "R2 top-level: overage notice dedupes per (session, account, window) across two sessions, account switch, and restart"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Full Accounts/Pool runtime profile fallback across mixed subscription and API-key profiles under live quota exhaustion"
+      "bugs_fixed": [
+        "Promoted is_credit_failure(text) from station_drivers_test.pion into production pion/station-main/packages/station_drivers/src/types.pion and wired it into failure_of",
+        "pion/station-host/host_sessions/src/{failover_state,failover,actor,profiles_member}.pion + station_drivers/src/accounts.pion: wired FailoverState (402 15s->30s retrying wait via owner.waiting -> strike-3 failover + 15m cooldown, spent_cleared_by_quota, QuotaResetDone 2xx-only reset_allowance, per-(session,account,window) entries-persisted overageCredits notice strictly after accountSwitched, and overage-credit eligibility) into actor_handle_ended_with and ProfileDoor::apply_quota_reset_done."
       ],
-      "notes": "API key priority ordering and 402 credit-exhaustion classification verified in station_drivers_test.pion."
+      "missing_assertions": [
+        "Live multi-station/live-process Accounts.spend concurrency and end-to-end actor loop 402 timer fire verification (402 15s->30s->failover via actor_handle_ended_with, QuotaResetDone alreadyRedeemed+100% guard, and per-(session,account_key,window) overage notice dedup are covered in unit/top-level tests)"
+      ],
+      "notes": "402/credit classification, subscription-first + API-key priority 0>1>2>unset, actor_handle_ended_with 402 15s->30s->failover retrying waits, QuotaResetDone alreadyRedeemed+100%/409/502/200 reset_allowance, and per-(session,account_key,window) overage notice dedup verified; full live-process actor loop E2E remains partial."
     },
     {
       "ts_file": "station/test/backfill-priority.test.ts",
@@ -278,7 +337,7 @@
     },
     {
       "ts_file": "station/test/background-work-read.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/afresh_background_parity_test.pion",
@@ -291,16 +350,23 @@
         {
           "file": "pion/station-host/host_sessions/src/afresh_background_parity_test.pion",
           "test": "parity(background-work-read): restart recovery and idle autoarchive avoid counting 2000 pending deliveries"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/background_work_kick_parity_test.pion",
+          "test": "parity(background-work-read): startup recovery dispatches kick:waiting, wait:waiting, and refill:refill"
+        },
+        {
+          "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
+          "test": "hub-rig(background-work-read): restart recovery dispatches rate_limit refill and restores 600s waiting timer"
         }
       ],
       "bugs_fixed": [
         "Fixed AWAKE_LAST_TURN_SQL in pion/station-host/host_sessions/src/awake_check.pion to join sessions so a running job whose session is missing falls back to job.started_at instead of an orphan old turn",
-        "Added INDEXED BY deliveries_pending / letter_deliveries_pending guard in pion/station-host/host_sessions/src/autoarchive.pion autoarchive_has_pending_delivery"
+        "Added INDEXED BY deliveries_pending / letter_deliveries_pending guard in pion/station-host/host_sessions/src/autoarchive.pion autoarchive_has_pending_delivery",
+        "pion/station-host/host_sessions/src/{actor_hooks,handover_file}.pion: wired per-instance virtual clock into hand_over and verified end-to-end actor startup restore_handed -> deliver_pending (kick/refill/wait) over 500 pending deliveries in HubTestRig"
       ],
-      "missing_assertions": [
-        "station/test/background-work-read.test.ts:77-88 Hub.recover live actor kick:waiting dispatch alongside wait:waiting and refill:refill"
-      ],
-      "notes": "All 5 tests of background-work-read.test.ts verified against production awake_needs_hold_on_db, readops_chats::last_turn_of, restore_waiting_timers, and autoarchive_pass_with_hooks with Db::set_query_observer proving zero deliveries reads in awake/recovery and O(1) single-row pending check across 2000 deliveries."
+      "missing_assertions": [],
+      "notes": "Full parity verified: unit-level zero-delivery-count and kick/refill/wait invariants plus real actor.pion::run startup restore_handed -> deliver_pending across 500 pending deliveries via HubTestRig (suite_background_work_read)."
     },
     {
       "ts_file": "station/test/board-drafts.test.ts",
@@ -325,18 +391,26 @@
     },
     {
       "ts_file": "station/test/brand.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_ops/src/i18n_test.pion",
           "test": "i18n: free tr() follows process-wide station brand product"
+        },
+        {
+          "file": "pion/station-main/packages/station_cloud/src/brand_reload_test.pion",
+          "test": "parity(brand): CloudStore::reload propagates monoid origin directly into global tr()"
+        },
+        {
+          "file": "pion/station-main/packages/station_cloud/src/brand_reload_test.pion",
+          "test": "parity(brand): switch_to_monoid_origin updates global tr() immediately on save and keeps old brand on write failure"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/brand.test.ts:18-21 Cloud.reload() propagating origin change directly into global tr() (Pion reads cloud.json via host_upkeep::config_lang / station_cli::load_cli_i18n)"
+      "bugs_fixed": [
+        "Wired station_ops::set_station_cloud brand synchronization into CloudStore::open, CloudStore::reload, CloudStore::reload_state_if_changed, and CloudStore::save_state (on successful write only) in pion/station-main/packages/station_cloud/src/state.pion"
       ],
-      "notes": "Verified default still.fail brand and dynamic CloudStore::reload() switching origin to https://app.monoid.build updating tr(Lang::Zh, 'station.cli.held') to monoid without still.fail."
+      "missing_assertions": [],
+      "notes": "Full brand.test.ts parity verified: default still.fail brand, CloudStore::reload() switching origin to https://app.monoid.build propagating directly into station_ops::tr(Lang::Zh, 'station.cli.held') without still.fail, reload_state_if_changed() restoring still.fail, and switch_to_monoid_origin() updating tr() immediately on save while keeping old brand on write failure."
     },
     {
       "ts_file": "station/test/built-at.test.ts",
@@ -548,13 +622,17 @@
         {
           "file": "pion/station-host/host_upkeep/src/clone_parity_test.pion",
           "test": "parity(clone): clone_file 128 KiB independence, excl EEXIST with zero .clone-* leftovers, small excl, and clone_tree"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/clone_concurrent_test.pion",
+          "test": "parity(clone): clone_file and clone_tree share physical extent offset on cloneable volumes"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "8-way concurrent OS-thread excl: true race and FIEMAP/F_LOG2PHYS physical extent offset sharing assertion"
+        "station/test/clone.test.ts:113-130: 8-way concurrent OS-thread excl: true race (Pion unit test blocks lack World capability for OS thread spawn; sequential 8x excl EEXIST + zero .clone-* leftovers verified)"
       ],
-      "notes": "station_sys::clone_file (128 KiB distinct inode/mtime/mutation independence, excl EEXIST -7 with zero .clone-* leftovers, small <64 KiB excl) and clone_tree verified."
+      "notes": "station_sys::clone_file (128 KiB distinct inode/mtime/mutation independence, excl EEXIST -7 with zero .clone-* leftovers, small <64 KiB excl), clone_tree, and FIEMAP/F_LOG2PHYS physical extent offset sharing verified."
     },
     {
       "ts_file": "station/test/clones.test.ts",

@@ -148,7 +148,8 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   name == "vaults" ||
   name == "passwords" ||
   name == "driveTransfers" ||
-  name == "filesTabs" {
+  name == "filesTabs" ||
+  name == "hubNet" {
     return Some([("workspace", req_s.0, req_s.1)])
   }
   if name == "link" ||
@@ -291,6 +292,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   name == "longJobs" ||
   name == "agentRates" ||
   name == "fleet" ||
+  name == "hub" ||
   name == "stationUpdates" ||
   name == "settings" {
     return Some([("scope", req_s.0, req_s.1)])
@@ -636,7 +638,7 @@ pub fn is_view(t : Topic) -> Bool {
   n == "workspaceMarks" || n == "decisions" || n == "usage" || n == "usageWorkload" || n == "agentRates" || n == "fleet" ||
   n == "stationUpdates" || n == "settings" || n == "resources" ||
   n == "adminList" || n == "adminItem" || n == "adminOverview" || n == "adminRelays" || n == "adminHubLoad" || n == "adminClientMetrics" ||
-  n == "workspaceWays" || n == "projects" || n == "project" || n == "tags"
+  n == "workspaceWays" || n == "projects" || n == "project" || n == "tags" || n == "hub"
 }
 
 /// Sensitive topics (`client/core-ts/src/topic-policy.ts:91-231`):

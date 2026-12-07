@@ -292,6 +292,50 @@ fn hp_slack_app_url(team : String, channel : String, ts : String, thread_ts : St
   "slack://channel?team=" + e(team) + "&id=" + e(channel) + "&message=" + e(ts) + reply
 }
 
+/// `views.ts` `#whereIn`: the external links on a page and on its whole row.
+pub fn chat_origin_links(surface : String, origin : base_codec::Json, connects : Array[base_codec::Json]) -> Array[(String, base_codec::Json)] {
+  let channel = hw_str(origin, "channel").unwrap_or("")
+  let ts = hw_str(origin, "threadTs").unwrap_or("")
+  if surface.starts_with("comma:") {
+    let (url, app) = hp_comma_links(hw_at(origin, "links"))
+    let links : Array[(String, base_codec::Json)] = []
+    match url { Some(u) => links.push(("commaUrl", base_codec::json_str(u))); None => () }
+    match app { Some(a) => links.push(("commaApp", base_codec::json_str(a))); None => () }
+    return links
+  }
+  if surface.starts_with("feishu:") || is_feishu_chat(channel) {
+    let mut domain = None
+    for c in connects {
+      if surface == "feishu:" + hw_str(c, "id").unwrap_or("") {
+        domain = hw_str(hw_at(c, "feishu"), "domain")
+        break
+      }
+    }
+    if channel.length() == 0 { return [] }
+    return [("feishuUrl", base_codec::json_str(feishu_applink(domain) + "/client/chat/open?openChatId=" + encode_uri_component(channel)))]
+  }
+  if is_own_surface(surface) || is_weixin_chat(channel) || surface.starts_with("weixin:") || surface.starts_with("group:") { return [] }
+  for c in connects {
+    if hw_str(c, "kind") != Some("slack") { continue }
+    let connection = hw_at(c, "connection")
+    let state = hw_str(connection, "state").unwrap_or("")
+    if state != "connected" && state != "reconnecting" { continue }
+    let workspace = hw_at(connection, "workspace")
+    match hw_str(workspace, "url") {
+      Some(url) => {
+        let links = [("slackUrl", base_codec::json_str(url + "archives/" + channel + "/p" + hw_replace(ts, ".", "")))]
+        match hw_str(workspace, "teamId") {
+          Some(team) if team.length() > 0 => links.push(("slackApp", base_codec::json_str(hp_slack_app_url(team, channel, ts, ts))))
+          _ => ()
+        }
+        return links
+      }
+      None => ()
+    }
+  }
+  []
+}
+
 /// `format.ts` `place`: a thread a history entry came from or went to: its name, where it is, and the way there.
 pub fn hist_place(
   threads : Array[base_codec::Json],

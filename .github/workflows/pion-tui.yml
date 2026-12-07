@@ -11,6 +11,7 @@ on:
       - ".github/actions/pion-ui/**"
       - "pion/app/packages/sfbase/src/pages.pion"
       - "pion/app/packages/settings/src/core.pion"
+      - "pion/app/packages/core/**"
       - ".github/workflows/pion-tui.yml"
   pull_request:
     paths:
@@ -21,6 +22,7 @@ on:
       - ".github/actions/pion-ui/**"
       - "pion/app/packages/sfbase/src/pages.pion"
       - "pion/app/packages/settings/src/core.pion"
+      - "pion/app/packages/core/**"
       - ".github/workflows/pion-tui.yml"
 
 concurrency:
@@ -58,7 +60,7 @@ jobs:
             /pion/app/packages/core/
             /pion/app/packages/sfbase/src/pages.pion
             /pion/app/packages/settings/src/core.pion
-            /pion/ui/packages/mbt_compat/
+            /pion/app/scripts/check-hygiene.sh
             /pion/base/
             /pion/rules/
             /pion/client-core/
@@ -72,6 +74,7 @@ jobs:
         run: |
           set -euo pipefail
           sh pion/app/scripts/check-invar-pin.sh
+          sh pion/app/scripts/check-hygiene.sh --retired
           python3 pion/tui/scripts/gen-width.py --check
           node pion/tui/scripts/check-tui-parity.mjs --check
           "$PIONC" fmt --check pion/tui

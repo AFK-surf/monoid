@@ -1,4 +1,5 @@
-import "mbt_compat"
+import "codec"
+import "collections"
 import "settings"
 import "sf"
 import "sfbase"
@@ -8,26 +9,26 @@ import "ui"
 import "view"
 
 ///|
-fn bw_save_pw_topic(enabled : Bool, connected : Bool, unlocked : Bool, folder_name? : String, folders? : Array[String]) -> mbt_compat::MbtJson {
+fn bw_save_pw_topic(enabled : Bool, connected : Bool, unlocked : Bool, folder_name? : String, folders? : Array[String]) -> codec::Json {
   let folder_name = match folder_name { Some(v) => v, None => "Work" }
   let folders = match folders { Some(v) => v, None => ["Work", "Personal"] }
-  let f_arr : Array[mbt_compat::MbtJson] = []
+  let f_arr : Array[codec::Json] = []
   for f in folders {
     f_arr.push(settings::str(f))
   }
   settings::obj([
-    ("enabled", if enabled { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }),
-    ("connected", if connected { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }),
-    ("unlocked", if unlocked { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }),
+    ("enabled", if enabled { codec::Json::True } else { codec::Json::False }),
+    ("connected", if connected { codec::Json::True } else { codec::Json::False }),
+    ("unlocked", if unlocked { codec::Json::True } else { codec::Json::False }),
     ("folderName", settings::str(folder_name)),
-    ("folders", mbt_compat::MbtJson::Array(f_arr)),
+    ("folders", codec::Json::Array(f_arr)),
   ])
 }
 
 ///|
 fn bw_save_item_tester(
-  pw_val : mbt_compat::MbtJson,
-  calls : Array[(String, mbt_compat::MbtJson)],
+  pw_val : codec::Json,
+  calls : Array[(String, codec::Json)],
   item_kind? : String,
   platform? : Int,
   w? : Double,
@@ -56,13 +57,13 @@ fn bw_save_item_tester(
         match base_t.value {
           Some(v) => {
             let items = settings::items(Some(v), "items")
-            let patched : Array[mbt_compat::MbtJson] = []
+            let patched : Array[codec::Json] = []
             for it in items {
               if settings::text(Some(it), "id") == "it1" {
                 match it {
-                  mbt_compat::MbtJson::Object(m) => {
-                    let copy = mbt_compat::ordered_map_new()
-                    let iter = mbt_compat::ordered_map_iter_lazy(m)
+                  codec::Json::Object(m) => {
+                    let copy = collections::ordered_map_new()
+                    let iter = collections::ordered_map_iter_lazy(m)
                     while true {
                       match (iter.next)() {
                         Some((k, jv)) => copy.set(k, jv)
@@ -70,7 +71,7 @@ fn bw_save_item_tester(
                       }
                     }
                     copy.set("kind", settings::str(item_kind))
-                    patched.push(mbt_compat::MbtJson::Object(copy))
+                    patched.push(codec::Json::Object(copy))
                   }
                   _ => patched.push(it)
                 }
@@ -79,7 +80,7 @@ fn bw_save_item_tester(
               }
             }
             return sfbase::Topic::{
-              value: Some(settings::obj([("open", mbt_compat::MbtJson::True), ("items", mbt_compat::MbtJson::Array(patched))])),
+              value: Some(settings::obj([("open", codec::Json::True), ("items", codec::Json::Array(patched))])),
               error: Option::None,
               version: 1,
             }
@@ -161,7 +162,7 @@ fn bw_save_item_tester(
 ///|
 test "bitwarden save on VaultItem: hidden when disconnected, on web, or for file; unlocked saves via password.saveFromVault without calling vault.open" {
   // 1. Disconnected -> row hidden
-  let calls0 : Array[(String, mbt_compat::MbtJson)] = []
+  let calls0 : Array[(String, codec::Json)] = []
   let t0 = bw_save_item_tester(bw_save_pw_topic(true, false, false), calls0, fn(root, core) {
     let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
     let frame = fn() -> sf::PageFrame { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }
@@ -192,7 +193,7 @@ test "bitwarden save on VaultItem: hidden when disconnected, on web, or for file
   }
 
   // 4. Connected & unlocked -> row shown, opens dialog without calling vault.open, submits password.saveFromVault
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let t = bw_save_item_tester(bw_save_pw_topic(true, true, true, folder_name="Work", folders=["Work", "Ops"]), calls, fn(root, core) {
     let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
     let frame = fn() -> sf::PageFrame { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }
@@ -217,14 +218,14 @@ test "bitwarden save on VaultItem: hidden when disconnected, on web, or for file
     }
   }
   // Layout audit on dialog
-  let faults = mbt_compat::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt:37") })
+  let faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt:37") })
   if !faults.is_empty() {
     panic("dialog audit faults: " + faults.join(" | "))
   }
   // Submit save
   t.click(.Button, label="保存到 Bitwarden")
   t.draw()
-  let mut save_call : Option[mbt_compat::MbtJson] = Option::None
+  let mut save_call : Option[codec::Json] = Option::None
   for c in calls {
     if c.0 == "password.saveFromVault" {
       save_call = Some(c.1)
@@ -251,7 +252,7 @@ test "bitwarden save on VaultItem: hidden when disconnected, on web, or for file
 
 ///|
 test "bitwarden save on VaultItem when locked: shows unlock prompt and routes to Plugin(bitwarden)" {
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let t = bw_save_item_tester(bw_save_pw_topic(true, true, false), calls, fn(root, core) {
     let here = fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }
     let frame = fn() -> sf::PageFrame { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }
@@ -299,12 +300,12 @@ test "bitwarden on a secret_save approval card: one 存入, Bitwarden a place in
     )
   }
   // disconnected: the card as it was, no choice of where and no Bitwarden on it
-  let off_calls : Array[(String, mbt_compat::MbtJson)] = []
+  let off_calls : Array[(String, codec::Json)] = []
   let off = bw_save_item_tester(bw_save_pw_topic(true, false, false), off_calls, w=720.0, h=640.0, mount)
   if off.find("Bitwarden") is Some(_) {
     panic("Bitwarden offered while its plugin is not connected")
   }
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let t = bw_save_item_tester(bw_save_pw_topic(true, true, true, folder_name="Ops", folders=["Ops"]), calls, w=720.0, h=640.0, mount)
   if t.query(.Button, label="保存到 Bitwarden") is Some(_) {
     panic("no button of its own for Bitwarden on the card")
@@ -317,7 +318,7 @@ test "bitwarden on a secret_save approval card: one 存入, Bitwarden a place in
   t.tap(cx + cw / 2.0, cy + ch / 2.0)
   t.run_for(ui::move_most_ms)
   if t.query(.MenuItemRadio, label="Bitwarden") is Option::None {
-    let seen = mbt_compat::arr_map(mbt_compat::arr_filter(t.semantics(), fn(n) { !n.hidden && n.label != "" }), fn(n) { n.label })
+    let seen = collections::arr_map(collections::arr_filter(t.semantics(), fn(n) { !n.hidden && n.label != "" }), fn(n) { n.label })
     panic("no Bitwarden in 存到's menu: " + seen.join(" | "))
   }
   t.click(.MenuItemRadio, label="Bitwarden")
@@ -373,10 +374,10 @@ test "secret_save cards keep where it was last chosen: Bitwarden picked on one c
     settings::vault_card_node(root, core, fn() { rig_workspace.id }, fn() { "req-a" }, fn() { first }, fn() { settings::Answer::Approve("chat") }, fn() { Option::None }, bitwarden_enabled=fn() { true })
     settings::vault_card_node(root, core, fn() { rig_workspace.id }, fn() { "req-b" }, fn() { second }, fn() { settings::Answer::Approve("chat") }, fn() { Option::None }, bitwarden_enabled=fn() { true })
   }
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let t = bw_save_item_tester(bw_save_pw_topic(true, true, true), calls, w=720.0, h=1000.0, mount)
   let choosers = fn(label : String) {
-    mbt_compat::arr_filter(t.semantics(), fn(n) { !n.hidden && n.role == view::Role::Button && n.label == label })
+    collections::arr_filter(t.semantics(), fn(n) { !n.hidden && n.role == view::Role::Button && n.label == label })
   }
   if choosers("Bitwarden").length() != 0 {
     panic("nothing chosen yet: both cards go to the vault")
@@ -389,7 +390,7 @@ test "secret_save cards keep where it was last chosen: Bitwarden picked on one c
   if choosers("Bitwarden").length() != 2 {
     panic("Bitwarden chosen on one card is where the other asked in the workspace goes too")
   }
-  let kept = mbt_compat::arr_filter(calls, fn(c) { c.0 == "prefs.set" })
+  let kept = collections::arr_filter(calls, fn(c) { c.0 == "prefs.set" })
   if kept.length() != 1 || settings::text(settings::field(Some(kept[0].1), "saveTo"), rig_workspace.id) != "bitwarden:" {
     panic("expected the choice kept on the device: prefs.set {saveTo: {<ws>: \"bitwarden:\"}}")
   }
@@ -399,8 +400,8 @@ test "secret_save cards keep where it was last chosen: Bitwarden picked on one c
   t.run_for(ui::move_most_ms)
   t.click(.MenuItemRadio, label="密钥")
   t.run_for(ui::move_most_ms)
-  let kept2 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "prefs.set" })
-  if kept2.length() != 2 || settings::field(settings::field(Some(kept2[1].1), "saveTo"), rig_workspace.id) != Some(mbt_compat::MbtJson::Null) {
+  let kept2 = collections::arr_filter(calls, fn(c) { c.0 == "prefs.set" })
+  if kept2.length() != 2 || settings::field(settings::field(Some(kept2[1].1), "saveTo"), rig_workspace.id) != Some(codec::Json::Null) {
     panic("expected the vault chosen again kept as none chosen")
   }
   if choosers("Bitwarden").length() != 1 {
@@ -423,13 +424,13 @@ test "bitwarden save review fixes: initial URI normalization, Bitwarden in 存�
 
   // 2. Single-vault secret_save card: no button of its own for Bitwarden, Bitwarden a place in 存到; chosen and kept,
   //    the request's own host, about and the configured folder are the core's to give (no uri/notes/folder sent).
-  let calls : Array[(String, mbt_compat::MbtJson)] = []
+  let calls : Array[(String, codec::Json)] = []
   let ask = vault_request_asked(Some(settings::obj([
     ("id", settings::str("req-tok-1")),
     ("itemName", settings::str("GitHub Token")),
     ("reason", settings::str("Run CI check")),
     ("mode", settings::str("proxy")),
-    ("hosts", mbt_compat::MbtJson::Array([settings::str("api.github.com")])),
+    ("hosts", codec::Json::Array([settings::str("api.github.com")])),
     ("save", settings::obj([("kind", settings::str("token"))])),
   ])))
   let t = bw_save_item_tester(bw_save_pw_topic(true, true, true, folder_name="", folders=["Work"]), calls, w=720.0, h=640.0, fn(root, core) {
@@ -447,7 +448,7 @@ test "bitwarden save review fixes: initial URI normalization, Bitwarden in 存�
   if t.query(.Button, label="保存到 Bitwarden") is Some(_) {
     panic("no button of its own for Bitwarden on the card")
   }
-  let card_faults = mbt_compat::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt:37") })
+  let card_faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt:37") })
   if !card_faults.is_empty() {
     panic("secret_save card audit faults: " + card_faults.join(" | "))
   }
@@ -458,7 +459,7 @@ test "bitwarden save review fixes: initial URI normalization, Bitwarden in 存�
   t.run_for(ui::move_most_ms)
   t.click(.Button, label="存入")
   t.run_for(ui::move_most_ms)
-  let mut save_call : Option[mbt_compat::MbtJson] = Option::None
+  let mut save_call : Option[codec::Json] = Option::None
   for c in calls {
     if c.0 == "password.saveFromVault" {
       save_call = Some(c.1)

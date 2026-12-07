@@ -209,7 +209,7 @@ pub fn admin_api_path(path : String) -> String {
 
 /// Build a `StationTransport` directly on top of a live `mesh::Link`: every route goes to the member
 /// door under `/admin/api` (`admin_api_path`).
-pub fn StationTransport::from_link(link : mesh::Link, trace : Option[(String) -> String] = None) -> StationTransport {
+pub fn StationTransport::from_link(link : mesh::Link, trace : Option[(String) -> String] = None, may : () -> Bool = fn() -> Bool { true }) -> StationTransport {
   StationTransport::{
     request_k: fn(
       method_name : String,
@@ -218,6 +218,12 @@ pub fn StationTransport::from_link(link : mesh::Link, trace : Option[(String) ->
       body : Bytes,
       k : (effect::Exit[HttpReply]) -> Unit,
     ) -> Unit {
+      let adb = if path == "/adb" && method_name == "POST" {
+        match base_codec::json_parse(bytes_to_str(body)) {
+          base_codec::JsonParseResult::Ok(j) => base_codec::json_get(j, "adb")
+          _ => None
+        }
+      } else { None }
       link.request_k(
         method_name,
         admin_api_path(path),
@@ -248,7 +254,9 @@ pub fn StationTransport::from_link(link : mesh::Link, trace : Option[(String) ->
         },
         headers=headers,
         headers_at_send=station_headers_at_send(headers, trace),
-        body=body,
+        may_send=may,
+        body=if adb.is_some() { Bytes::new(0) } else { body },
+        more=match adb { Some(ask) => [("adb", ask)]; None => [] },
       )
     },
     stream_k: fn(
@@ -694,12 +702,19 @@ pub struct StationEvents {
   // a station's overview written and committed (`data.onChange` of `overview`: `choose-calls.ts`)
   mut on_entry_written : (Int, Int) -> Unit
   mut log_indices : Option[LogIndices]
-  mut on_overview_written : (String, Bool, Array[base_codec::Json]) -> Unit
+  mut on_overview_written : (String, Array[String], Array[base_codec::Json]) -> Unit
   // the chat rows a burst changed, each before and after, once committed (`data.onChats`; `notices.ts` hears them)
   mut on_rows_changed : (String, Array[RowTold], Bool) -> Unit
+  mut on_search_rows_committed : (String, Array[RowTold], Int64, Int64) -> Unit
+  mut on_opened_rows_committed : (String, Array[RowTold], Int64, Int64, Bool) -> Unit
+  mut chat_gen_of : Option[() -> Int64]
   rows_told : Array[RowTold]
   // where each row is among them, by its id
   rows_told_at : Map[String, Int]
+  mut rows_told_untracked : Bool
+  mut rows_told_archived_touched : Bool
+  mut rows_told_chat_gen : Int64
+  mut rows_told_chat_writes : Int64
   mut on_chat_peek_invalidate : (Array[String], Array[Int], Bool) -> Unit
   mut auth : Option[AuthGenTracker]
   mut admitted_gate : Option[() -> Bool]
@@ -751,7 +766,22 @@ pub struct StationEvents {
   mut closed_jobs : store::ClosedJobsCount
   // its jobs' list answered on this link (`sync.ts` `#read` of `jobs`' `jobUnheld`)
   mut on_jobs_listed : () -> Unit
+  // a job's event put in its session's detail (`sync.ts` `onJob`'s `patchDetail`): that session's
+  mut on_job_detail : (String) -> Unit
+  // an event of what its searches find told (`sync.ts` `SEARCHED`: a session, a thread, a job, each or its removal):
+  // the searches of it shown asked again (`#searchStale`)
+  mut on_searched : () -> Unit
   mut on_state_changed : (ConnectionState) -> Unit
+  // last observed overview projections for volatile-tick isolation (`overview_fit.pion`)
+  mut last_model_overview : Option[base_codec::Json]
+  mut last_agent_overview : Option[base_codec::Json]
+  mut last_profiled_overview : Option[base_codec::Json]
+  mut last_settings_overview : Option[base_codec::Json]
+  mut last_row_overview : Option[base_codec::Json]
+  mut last_connects_overview : Option[base_codec::Json]
+  mut last_fit_readable : Option[Bool]
+  mut burst_overview_delta : Option[OverviewDelta]
+  mut pending_overview_delta : Option[OverviewDelta]
 }
 
 pub fn StationEvents::new(
@@ -816,10 +846,17 @@ pub fn StationEvents::new(
     on_admission_needed: fn(_st : String) -> Unit {},
     on_workload_changed: fn() -> Unit {},
     on_memory_event: fn(_n : String, _d : base_codec::Json) -> Unit {},
-    on_overview_written: fn(_st : String, _origin : Bool, _updates : Array[base_codec::Json]) -> Unit {},
+    on_overview_written: fn(_st : String, _cols : Array[String], _updates : Array[base_codec::Json]) -> Unit {},
     on_rows_changed: fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit {},
+    on_search_rows_committed: fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64) -> Unit {},
+    on_opened_rows_committed: fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : Bool) -> Unit {},
+    chat_gen_of: None,
     rows_told: [],
     rows_told_at: Map::new(),
+    rows_told_untracked: false,
+    rows_told_archived_touched: false,
+    rows_told_chat_gen: -1L,
+    rows_told_chat_writes: 0L,
     on_chat_peek_invalidate: fn(_sessions : Array[String], _threads : Array[Int], _removed : Bool) -> Unit {},
     auth: None,
     admitted_gate: None,
@@ -850,8 +887,33 @@ pub fn StationEvents::new(
     job_shown: fn(_st : String, _id : String) -> Bool { false },
     closed_jobs: store::ClosedJobsCount::new(),
     on_jobs_listed: fn() -> Unit { () },
+    on_job_detail: fn(_key : String) -> Unit { () },
+    on_searched: fn() -> Unit { () },
     on_state_changed: fn(_s : ConnectionState) -> Unit { () },
+    last_model_overview: None,
+    last_agent_overview: None,
+    last_profiled_overview: None,
+    last_settings_overview: None,
+    last_row_overview: None,
+    last_connects_overview: None,
+    last_fit_readable: None,
+    burst_overview_delta: None,
+    pending_overview_delta: None,
   }
+}
+
+/// Clear all in-memory overview comparison baselines so the next write fails open
+/// (called on `reset_state()`, SQL rollback, or any out-of-band overview write bypassing `write_overview`).
+pub fn StationEvents::clear_overview_baselines(self : StationEvents) -> Unit {
+  self.last_model_overview = None
+  self.last_agent_overview = None
+  self.last_profiled_overview = None
+  self.last_settings_overview = None
+  self.last_row_overview = None
+  self.last_connects_overview = None
+  self.last_fit_readable = None
+  self.burst_overview_delta = None
+  self.pending_overview_delta = None
 }
 
 pub fn StationEvents::set_on_admission_needed(self : StationEvents, cb : (String) -> Unit) -> Unit {
@@ -863,7 +925,7 @@ pub fn StationEvents::set_on_memory_event(self : StationEvents, cb : (String, ba
 }
 
 /// What is told as the station's overview is written (by its stream, a patch or a read whole), once committed.
-pub fn StationEvents::set_on_overview_written(self : StationEvents, cb : (String, Bool, Array[base_codec::Json]) -> Unit) -> Unit {
+pub fn StationEvents::set_on_overview_written(self : StationEvents, cb : (String, Array[String], Array[base_codec::Json]) -> Unit) -> Unit {
   self.on_overview_written = cb
 }
 
@@ -1020,7 +1082,7 @@ fn StationEvents::sync_authoritative_job_live(
         if self.authoritative_jobs_by_id.get(jid).is_none() {
           self.authoritative_jobs_order.push(jid)
         }
-        self.authoritative_jobs_by_id.set(jid, j_set_field(payload, "station", base_codec::json_str(self.station)))
+        self.authoritative_jobs_by_id.set(jid, payload)
       }
       None => ()
     }
@@ -1101,9 +1163,16 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.on_workload_changed = fn() -> Unit { }
   self.on_memory_event = fn(_n : String, _d : base_codec::Json) -> Unit { }
   self.clear_woke_callbacks()
-  self.on_overview_written = fn(_st : String, _origin : Bool, _updates : Array[base_codec::Json]) -> Unit { }
+  self.on_overview_written = fn(_st : String, _cols : Array[String], _updates : Array[base_codec::Json]) -> Unit { }
   self.on_entry_written = fn(_ : Int, _ : Int) -> Unit { }
   self.on_rows_changed = fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit { }
+  self.on_search_rows_committed = fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64) -> Unit { }
+  self.on_opened_rows_committed = fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : Bool) -> Unit { }
+  self.chat_gen_of = None
+  self.rows_told_untracked = false
+  self.rows_told_archived_touched = false
+  self.rows_told_chat_gen = -1L
+  self.rows_told_chat_writes = 0L
   self.on_chat_peek_invalidate = fn(_sessions : Array[String], _threads : Array[Int], _removed : Bool) -> Unit { }
   self.admitted_gate = None
   self.serving_link_getter = None
@@ -1114,6 +1183,8 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.job_shown = fn(_st : String, _id : String) -> Bool { false }
   self.closed_jobs = store::ClosedJobsCount::new()
   self.on_jobs_listed = fn() -> Unit { () }
+  self.on_job_detail = fn(_key : String) -> Unit { () }
+  self.on_searched = fn() -> Unit { () }
   self.on_state_changed = fn(_s : ConnectionState) -> Unit { () }
   self.woke.wall_now = None
   // (what waits behind the workspace in view holds its core: let go of here alone, a stop and start keeping it)
