@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "settings"
 
 // What chat_opens reads of a chat's value (chat_opening) as the chat's values come one after another, each sharing
 // with the one before the posts that did not change (the core's deltas): only the posts that are new JSON read again,
@@ -148,4 +149,69 @@ test "what chat_opening keeps is one value a chat and chats_kept chats at most, 
   if chat_openings.length() != chats_kept { panic("chats kept: \{chat_openings.length()} of \{chats_kept}") }
   chat_seeds_reset()
   if chat_openings.length() != 0 { panic("let go as a run begins") }
+}
+
+///|
+/// How many looks chat_opening took to read `v` as chat `session`'s next value (opening_looks), and what it read.
+fn op_looked(session : String, v : codec::Json) -> (Int, Opening) {
+  let before = opening_looks.v
+  let o = chat_opening("ws1/st1", session, v)
+  (opening_looks.v - before, o)
+}
+
+///|
+test "a chat's next value read whole anew, or with older posts come before, looks each post up a few times, never all the posts before again for each" {
+  chat_seeds_reset()
+  let n = 2000
+  let posts : Array[codec::Json] = []
+  for i in 0..<n {
+    posts.push(op_post(i))
+  }
+  let v0 = op_chat(posts)
+  let o0 = chat_opening("ws1/st1", "big", v0)
+  // the same chat's value read whole anew (as the core sends one): no post the same JSON, each read again
+  let fresh = op_json(v0.stringify())
+  let (looks, o1) = op_looked("big", fresh)
+  if looks > 4 * n { panic("a value read whole anew: \{looks} looks for \{n} posts") }
+  if op_kept(o1, o0) != 0 { panic("a value read whole anew kept \{op_kept(o1, o0)}") }
+  if op_said(o1) != op_fresh("ws1/st1", fresh) { panic("a value read whole anew said otherwise") }
+  // older posts come before the ones read (a page further up): the ones read kept, found by their key
+  let older : Array[codec::Json] = []
+  for i in 0..<500 {
+    older.push(op_post(n + i))
+  }
+  let shown = settings::items(Some(fresh), "messages")
+  let both = older.copy()
+  for m in shown {
+    both.push(m)
+  }
+  let v2 = op_chat(both)
+  let (looks, o2) = op_looked("big", v2)
+  if looks > 4 * (500 + n) { panic("older posts come before: \{looks} looks for \{500 + n} posts") }
+  if op_kept(o2, o1) != n { panic("older posts come before: \{op_kept(o2, o1)} kept of \{n}") }
+  if op_said(o2) != op_fresh("ws1/st1", v2) { panic("older posts come before said otherwise") }
+  // a post come after them, as posts come: one look for each post before, none for it
+  both.push(op_post(n + 500))
+  let (looks, o5) = op_looked("big", op_chat(both))
+  if looks != both.length() - 1 { panic("a post come: \{looks} looks for \{both.length()} posts") }
+  if op_kept(o5, o2) != both.length() - 1 { panic("a post come: \{op_kept(o5, o2)} kept") }
+  // posts with no key, or many of one key, read whole anew: still a few looks each
+  let keyless : Array[codec::Json] = []
+  for i in 0..<n {
+    keyless.push(op_json("{\"seq\":7,\"authorKind\":\"person\",\"text\":\"\{i}\",\"by\":{\"picture\":\"p\{i}\"}}"))
+  }
+  let v3 = op_chat(keyless)
+  op_looked("same-key", v3) |> ignore
+  let v3_fresh = op_json(v3.stringify())
+  let (looks, o3) = op_looked("same-key", v3_fresh)
+  if looks > 4 * n { panic("many posts of one key: \{looks} looks for \{n} posts") }
+  if op_said(o3) != op_fresh("ws1/st1", v3_fresh) { panic("many posts of one key said otherwise") }
+  let none : Array[codec::Json] = []
+  for i in 0..<n {
+    none.push(op_json("{\"authorKind\":\"person\",\"text\":\"\{i}\",\"by\":{\"picture\":\"p\{i}\"}}"))
+  }
+  let v4 = op_chat(none)
+  op_looked("no-key", v4) |> ignore
+  let (looks, _) = op_looked("no-key", op_json(v4.stringify()))
+  if looks > 4 * n { panic("posts of no key: \{looks} looks for \{n} posts") }
 }

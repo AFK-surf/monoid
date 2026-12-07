@@ -1428,15 +1428,61 @@ fn chat_opening(station : String, session : String, v : codec::Json) -> Opening 
     Some(o) => o.posts
     Option::None => []
   }
-  // (the posts before in their order: each new one looked for from past the last found, as posts come after)
+  // (the posts before in their order: each new one looked for where the last found was followed, and the one after it
+  // (a post gone between); elsewhere, by its key (opening_post_key), only where a value came otherwise and posts
+  // before are left past the last found, the posts before indexed once. Each post looks at most four of the posts
+  // before: a value read whole anew, or older posts come before, costs as many looks as there are posts, never the
+  // posts before over again for each)
   let mut from = 0
+  let mut by_key : Option[collections::OrderedMap[String, Array[Int]]] = Option::None
   for m in settings::items(s, "messages") {
     let mut post : Option[PostOpening] = Option::None
-    for j in from..<was.length() {
+    let next = if from + 2 < was.length() { from + 2 } else { was.length() }
+    for j in from..<next {
+      opening_looks.v += 1
       if physical_equal(was[j].raw, m) {
         post = Some(was[j])
         from = j + 1
         break
+      }
+    }
+    // (none of the posts before left past the last found: one come after them, as posts come, looked up by no key)
+    if post is Option::None && from < was.length() {
+      let key = opening_post_key(m)
+      if key != "" {
+        let index = match by_key {
+          Some(index) => index
+          Option::None => {
+            let index : collections::OrderedMap[String, Array[Int]] = collections::ordered_map_new()
+            for j, q in was {
+              let k = opening_post_key(q.raw)
+              if k == "" {
+                continue
+              }
+              match collections::ordered_map_get_mapkey(index, k) {
+                Some(at) => at.push(j)
+                Option::None => index.set(k, [j])
+              }
+            }
+            by_key = Some(index)
+            index
+          }
+        }
+        match collections::ordered_map_get_mapkey(index, key) {
+          Some(at) => {
+            // (two at most of one key: posts the same key are not many, nor looked at as many times)
+            let most = if at.length() < 2 { at.length() } else { 2 }
+            for i in 0..<most {
+              opening_looks.v += 1
+              if physical_equal(was[at[i]].raw, m) {
+                post = Some(was[at[i]])
+                from = at[i] + 1
+                break
+              }
+            }
+          }
+          Option::None => ()
+        }
       }
     }
     let p = match post {
@@ -1463,6 +1509,23 @@ fn chat_opening(station : String, session : String, v : codec::Json) -> Opening 
   }
   chat_openings.push(o)
   o
+}
+
+///|
+/// What chat_opening looks a post of a chat's value before up by, where it is not where the last found was followed:
+/// its `seq`, or what the composer sent it as (`outgoing`) while it has none; "" neither.
+fn opening_post_key(m : codec::Json) -> String {
+  match settings::field(Some(m), "seq") {
+    Some(codec::Json::Number(n, _)) => "s" + n.to_string()
+    _ => {
+      let out = settings::text(Some(m), "outgoing")
+      if out != "" {
+        "o" + out
+      } else {
+        ""
+      }
+    }
+  }
 }
 
 ///|
