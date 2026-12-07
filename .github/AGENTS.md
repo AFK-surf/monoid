@@ -61,7 +61,10 @@
   `--publish`. Android release builds and `station-update` use Mini1; Mac app and station signing use `macos-26`.
 - A job that needs another job's output says that job's result in its `if:` (`contains(fromJSON('["success","skipped"]'),
   needs.natives.result)`): one cut at its `timeout-minutes` is `cancelled`, not `failure`, so `!cancelled() && !failure()`
-  alone runs downstream jobs without the readers.
+  alone runs downstream jobs without the readers. When that upstream job itself has `needs:` whose failure or cancellation
+  turns it `skipped` (e.g. `pion-station.yml` `build-linux` behind `wait-shell`), guard `skipped` with the planner output
+  (`needs.build-linux.result == 'success' || (needs.build-linux.result == 'skipped' && needs.pion-unit.outputs.run_build_linux != 'true')`)
+  so downstream jobs do not run without its artifact.
 - A check that failed and passed on the same commit is never rerun green (the root AGENTS.md): a branch's `gate`, in a
   run attempted again, fails unless every job that failed or was cancelled before failed for GitHub's or the network's
   sake (`scripts/gate-rerun-check.mjs`). The gate also allows a job stopped only by `native.ts`'s exact missing-prebuild

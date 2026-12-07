@@ -1474,28 +1474,51 @@ test("pion-station gate jobs skip when build-linux was skipped due to wait-shell
     "gate-w8-sessions-1",
     "gate-w7-w8-sessions",
   ];
-  // Discover every job in pion-station.yml that lists build-linux in needs:
+  const needsBuildLinux = (body: string): boolean => {
+    const m = /^([ \t]+)needs:[ \t]*(.*)$/m.exec(body);
+    if (!m) return false;
+    const [, indent, rest] = m;
+    const inline = rest.replace(/#.*$/, "").trim();
+    if (inline) {
+      if (inline.startsWith("[")) return /(^|[\s,\['"])build-linux($|[\s,\]'"])/.test(inline);
+      return inline.replace(/^['"]|['"]$/g, "") === "build-linux";
+    }
+    const tail = body.slice(m.index + m[0].length);
+    for (const line of tail.split("\n").slice(1)) {
+      if (/^\s*(?:#.*)?$/.test(line)) continue;
+      const stripped = line.replace(/#.*$/, "");
+      const lineIndent = /^[ \t]*/.exec(stripped)![0];
+      if (lineIndent.length < indent.length) break;
+      const trimmed = stripped.slice(lineIndent.length).trim();
+      if (lineIndent.length === indent.length && !trimmed.startsWith("-")) break;
+      if (/^-[ \t]+['"]?build-linux['"]?$/.test(trimmed)) return true;
+    }
+    return false;
+  };
+  // Discover every job in pion-station.yml that lists build-linux in needs: (inline, scalar, or block list)
   const jobBlocks = [...wf.matchAll(/\n  ([a-z0-9_-]+):\n([\s\S]*?)(?=\n  [a-z0-9_-]+:\n|$)/g)];
   const buildLinuxConsumers = jobBlocks
-    .filter(([, , body]) => /^\s+needs:\s*\[[^\]]*\bbuild-linux\b/m.test(body))
+    .filter(([, , body]) => needsBuildLinux(body))
     .map(([, name, body]) => ({ name, body }));
   assert.deepEqual(
     buildLinuxConsumers.map((j) => j.name).sort(),
     [...expectedJobs].sort(),
     "update expectedJobs if new build-linux consumers are added to pion-station.yml",
   );
+  const guardedExpr =
+    "(needs.build-linux.result == 'success' || (needs.build-linux.result == 'skipped' && needs.pion-unit.outputs.run_build_linux != 'true'))";
   for (const { name, body } of buildLinuxConsumers) {
     const ifLine = body.match(/^\s+if:\s*(.+)$/m)?.[1] ?? "";
     assert.ok(ifLine.length > 0, `${name} must have a job-level if: guard`);
-    assert.doesNotMatch(
-      ifLine,
-      /contains\(fromJSON\('\["success","skipped"\]'\),\s*needs\.build-linux\.result\)/,
-      `${name} must not blindly accept build-linux skipped when run_build_linux == 'true'`,
-    );
-    assert.match(
-      ifLine,
-      /\(needs\.build-linux\.result == 'success' \|\| \(needs\.build-linux\.result == 'skipped' && needs\.pion-unit\.outputs\.run_build_linux != 'true'\)\)/,
+    assert.ok(
+      ifLine.includes(guardedExpr),
       `${name} must require build-linux success whenever run_build_linux == 'true'`,
+    );
+    const remaining = ifLine.replace(guardedExpr, "");
+    assert.doesNotMatch(
+      remaining,
+      /\bneeds\.build-linux\.result\b/,
+      `${name} must not bypass the guarded build-linux result check elsewhere in if:`,
     );
   }
 });
