@@ -1403,16 +1403,16 @@ function _M0IP016_24default__implPB2Eq10not__equalGOsE(x, y) {
 function _M0IP016_24default__implPB2Eq10not__equalGOdE(x, y) {
   return !_M0IPC16option6OptionPB2Eq5equalGdE(x, y);
 }
-function _M0IP016_24default__implPB7Compare6op__ltGsE(x, y) {
+function _M0IP016_24default__implPB7Compare2ltGsE(x, y) {
   return _M0IPC16string6StringPB7Compare7compare(x, y) < 0;
 }
-function _M0IP016_24default__implPB7Compare6op__gtGsE(x, y) {
+function _M0IP016_24default__implPB7Compare2gtGsE(x, y) {
   return _M0IPC16string6StringPB7Compare7compare(x, y) > 0;
 }
-function _M0IP016_24default__implPB7Compare6op__leGsE(x, y) {
+function _M0IP016_24default__implPB7Compare2leGsE(x, y) {
   return _M0IPC16string6StringPB7Compare7compare(x, y) <= 0;
 }
-function _M0IP016_24default__implPB7Compare6op__geGsE(x, y) {
+function _M0IP016_24default__implPB7Compare2geGsE(x, y) {
   return _M0IPC16string6StringPB7Compare7compare(x, y) >= 0;
 }
 function _M0FPB14avalanche__acc(acc) {
@@ -6116,7 +6116,7 @@ function _M0FPB19fixed__bubble__sortGsE(arr) {
       let _tmp$2 = i;
       while (true) {
         const j = _tmp$2;
-        if (j > 0 && _M0IP016_24default__implPB7Compare6op__gtGsE(arr.buf[arr.start + (j - 1 | 0) | 0], arr.buf[arr.start + j | 0])) {
+        if (j > 0 && _M0IP016_24default__implPB7Compare2gtGsE(arr.buf[arr.start + (j - 1 | 0) | 0], arr.buf[arr.start + j | 0])) {
           _M0MPC15array12MutArrayView4swapGUssEE(arr, j, j - 1 | 0);
           _tmp$2 = j - 1 | 0;
           continue;
@@ -6134,7 +6134,7 @@ function _M0FPB19fixed__bubble__sortGsE(arr) {
 function _M0FPB20fixed__choose__pivotN7sort__2S5028GsE(_env, a, b) {
   const arr = _env._1;
   const swaps = _env._0;
-  if (_M0IP016_24default__implPB7Compare6op__gtGsE(arr.buf[arr.start + a | 0], arr.buf[arr.start + b | 0])) {
+  if (_M0IP016_24default__implPB7Compare2gtGsE(arr.buf[arr.start + a | 0], arr.buf[arr.start + b | 0])) {
     _M0MPC15array12MutArrayView4swapGUssEE(arr, a, b);
     swaps.val = swaps.val + 1 | 0;
     return;
@@ -6177,8 +6177,8 @@ function _M0FPB17fixed__sift__downGsE(arr, index) {
     const index$2 = _tmp;
     const child = _tmp$2;
     if (child < len) {
-      const child$2 = (child + 1 | 0) < len && _M0IP016_24default__implPB7Compare6op__ltGsE(arr.buf[arr.start + child | 0], arr.buf[arr.start + (child + 1 | 0) | 0]) ? child + 1 | 0 : child;
-      if (_M0IP016_24default__implPB7Compare6op__geGsE(arr.buf[arr.start + index$2 | 0], arr.buf[arr.start + child$2 | 0])) {
+      const child$2 = (child + 1 | 0) < len && _M0IP016_24default__implPB7Compare2ltGsE(arr.buf[arr.start + child | 0], arr.buf[arr.start + (child + 1 | 0) | 0]) ? child + 1 | 0 : child;
+      if (_M0IP016_24default__implPB7Compare2geGsE(arr.buf[arr.start + index$2 | 0], arr.buf[arr.start + child$2 | 0])) {
         return undefined;
       }
       _M0MPC15array12MutArrayView4swapGUssEE(arr, index$2, child$2);
@@ -6235,7 +6235,7 @@ function _M0FPB16fixed__partitionGsE(arr, pivot_index) {
     const i = _tmp$2;
     const partitioned = _tmp$3;
     if (j < _bind) {
-      if (_M0IP016_24default__implPB7Compare6op__ltGsE(arr.buf[arr.start + j | 0], pivot)) {
+      if (_M0IP016_24default__implPB7Compare2ltGsE(arr.buf[arr.start + j | 0], pivot)) {
         if (i !== j) {
           _M0MPC15array12MutArrayView4swapGUssEE(arr, i, j);
           _tmp = j + 1 | 0;
@@ -6271,7 +6271,7 @@ function _M0FPB24fixed__try__bubble__sortGsE(arr) {
       while (true) {
         const j = _tmp$3;
         const sorted$2 = _tmp$4;
-        if (j > 0 && _M0IP016_24default__implPB7Compare6op__gtGsE(arr.buf[arr.start + (j - 1 | 0) | 0], arr.buf[arr.start + j | 0])) {
+        if (j > 0 && _M0IP016_24default__implPB7Compare2gtGsE(arr.buf[arr.start + (j - 1 | 0) | 0], arr.buf[arr.start + j | 0])) {
           _M0MPC15array12MutArrayView4swapGUssEE(arr, j, j - 1 | 0);
           _tmp$3 = j - 1 | 0;
           _tmp$4 = false;
@@ -8237,7 +8237,7 @@ function _M0FP39stillfail5rules4lock9binds__of(ws, cr, root_sub, in_force, logs,
                   if (i < 0 || i >= _cs.len) {
                     $panic();
                   }
-                  if (_M0IP016_24default__implPB7Compare6op__ltGsE(_tmp$4, _cs.buf[i].key)) {
+                  if (_M0IP016_24default__implPB7Compare2ltGsE(_tmp$4, _cs.buf[i].key)) {
                     _tmp$3 = true;
                   } else {
                     let _tmp$5;
@@ -8250,7 +8250,7 @@ function _M0FP39stillfail5rules4lock9binds__of(ws, cr, root_sub, in_force, logs,
                       if (i < 0 || i >= _cs.len) {
                         $panic();
                       }
-                      _tmp$5 = _M0IP016_24default__implPB7Compare6op__leGsE(_tmp$7, _cs.buf[i].x);
+                      _tmp$5 = _M0IP016_24default__implPB7Compare2leGsE(_tmp$7, _cs.buf[i].x);
                     } else {
                       _tmp$5 = false;
                     }
@@ -9916,7 +9916,7 @@ function _M0FP39stillfail5rules4lock10roster__of(ws, root, chains, bodies, witho
           const _Some = _bind$4;
           const _x = _Some;
           const _q = _x._0;
-          if (_q.seq > p.seq || _q.seq === p.seq && _M0IP016_24default__implPB7Compare6op__leGsE(_q.head, p.head)) {
+          if (_q.seq > p.seq || _q.seq === p.seq && _M0IP016_24default__implPB7Compare2leGsE(_q.head, p.head)) {
             _M0MPC15array5Array4pushGUsRP39stillfail5rules5vault6DeviceRPB5ArrayGsEEE(refused, { _0: p.genesis, _1: "another chain of the same log was taken" });
           } else {
             _M0MPC15array5Array4pushGUsRP39stillfail5rules5vault6DeviceRPB5ArrayGsEEE(refused, { _0: p.genesis, _1: "another chain of the same log was taken" });
@@ -10893,7 +10893,7 @@ function _M0FP39stillfail5rules4lock10roster__of(ws, root, chains, bodies, witho
                       }
                       break _L$2;
                     }
-                    _tmp$17 = _M0IP016_24default__implPB7Compare6op__ltGsE(a$2, _x$3);
+                    _tmp$17 = _M0IP016_24default__implPB7Compare2ltGsE(a$2, _x$3);
                   }
                 }
                 _tmp$16 = _tmp$17;
@@ -10980,7 +10980,7 @@ function _M0FP39stillfail5rules4lock10roster__of(ws, root, chains, bodies, witho
                     } else {
                       const _Some$3 = _bind$52;
                       const _was = _Some$3;
-                      if (_M0IP016_24default__implPB7Compare6op__leGsE(_was, r.hash)) {
+                      if (_M0IP016_24default__implPB7Compare2leGsE(_was, r.hash)) {
                       } else {
                         break _L$3;
                       }
@@ -13610,7 +13610,7 @@ function _M0FP39stillfail5rules4lock5admit(s, sub, endpoint, base, proof, now, c
   }
 }
 function _M0FP39stillfail5rules4lock6beforeN5placeS7928(x, y) {
-  return _M0IP016_24default__implPB7Compare6op__ltGsE(x, y) ? _M0FP39stillfail5rules4lock6beforeN5tupleS7929 : _M0IP016_24default__implPB7Compare6op__gtGsE(x, y) ? _M0FP39stillfail5rules4lock6beforeN5tupleS7930 : _M0FP39stillfail5rules4lock6beforeN5tupleS7931;
+  return _M0IP016_24default__implPB7Compare2ltGsE(x, y) ? _M0FP39stillfail5rules4lock6beforeN5tupleS7929 : _M0IP016_24default__implPB7Compare2gtGsE(x, y) ? _M0FP39stillfail5rules4lock6beforeN5tupleS7930 : _M0FP39stillfail5rules4lock6beforeN5tupleS7931;
 }
 function _M0FP39stillfail5rules4lock6before(wa, ra, ta, ha, wb, rb, tb, hb) {
   const _bind = _M0FP39stillfail5rules4lock6beforeN5placeS7928(ta, tb);
