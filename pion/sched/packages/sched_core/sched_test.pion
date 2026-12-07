@@ -416,12 +416,48 @@ test "projection: accounts of a summary stay on their station" {
   ))
   sched_must(
     form::json_stringify(jfield(world, "accounts")) ==
-    "[{\"id\":\"summary:s1:1\",\"profileId\":\"summary:s1:1\",\"runtime\":\"codex\",\"billing\":\"metered\",\"hostStationId\":\"s1\",\"shareScope\":\"host\",\"health\":{\"circuit\":\"open\",\"quotaExhausted\":true}}]",
+    "[{\"id\":\"summary:s1:1\",\"profileId\":\"summary:s1:1\",\"runtime\":\"codex\",\"billing\":\"metered\",\"hostStationId\":\"s1\",\"shareScope\":\"host\",\"summary\":true,\"health\":{\"circuit\":\"open\",\"quotaExhausted\":true}}]",
     form::json_stringify(world),
   )
   sched_must(jarr(world, "targets").length() == 2, "no id and a sandbox are left out")
   let a = account_of(jarr(world, "accounts")[0])
   sched_must(!a.share_all && a.share_stations.length() == 0 && a.share_selector is form::Json::Null, "shared with no one")
+  sched_must(a.is_summary && host_only(a), "a summary's bucket, its station's alone")
+}
+
+test "host-only accounts pair with their own station alone" {
+  let sb = StringBuilder::new()
+  sb.write_string("{\"policy\":{\"version\":1},\"nowMs\":0,\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"codex\"},\"world\":{\"targets\":[")
+  let n = 256
+  let mut i = 0
+  while i < n {
+    if i > 0 {
+      sb.write_string(",")
+    }
+    sb.write_string("{\"id\":\"edge-" + i.to_string() + "\",\"kind\":\"station\",\"wakeState\":\"hot\"}")
+    i = i + 1
+  }
+  sb.write_string("],\"accounts\":[")
+  i = 0
+  while i < n {
+    if i > 0 {
+      sb.write_string(",")
+    }
+    sb.write_string(
+      "{\"id\":\"acct-" + i.to_string() + "\",\"runtime\":\"codex\",\"hostStationId\":\"edge-" + i.to_string() +
+      "\",\"summary\":true,\"health\":{\"globalActiveSessions\":" + (if i == 7 { "0" } else { "1" }) + "}}",
+    )
+    i = i + 1
+  }
+  sb.write_string("]}}")
+  let out = decide_json(parse(sb.to_string()))
+  let trace = jfield(out, "trace")
+  // (S stations of one host-only account each judge S pairs: none of another station is refused, so the trace is whole)
+  sched_must(jarr(trace, "filteredOut").length() == 0, form::json_stringify(jfield(trace, "filteredOut")))
+  sched_must(jfield(trace, "filteredOutTruncated") is form::Json::Bool(false), "a whole trace")
+  sched_must(jarr(trace, "scored").length() == max_scored, "the best pairs are kept")
+  let sel = jfield(jfield(out, "decision"), "selected")
+  sched_must(jstr(sel, "accountId", "") == "acct-" + { let t = jstr(sel, "targetId", ""); t.slice(5, t.length()) }, form::json_stringify(sel))
 }
 
 test "sha-256 known answers across block boundaries" {

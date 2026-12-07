@@ -367,6 +367,7 @@
             "billing": "prepaid",
             "hostStationId": "station-edge-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "edge-a",
             "models": [
               "gpt-6.2-astra"
@@ -388,6 +389,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -409,6 +411,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-2",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -460,22 +463,7 @@
               "outcome": "skipped"
             }
           ],
-          "filteredOut": [
-            {
-              "targetId": "station-edge-1",
-              "accountId": "summary:station-gen-1:0",
-              "tier": "primary",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-1:0 is not shared with station-edge-1"
-            },
-            {
-              "targetId": "station-edge-1",
-              "accountId": "summary:station-gen-2:0",
-              "tier": "primary",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-2:0 is not shared with station-edge-1"
-            }
-          ],
+          "filteredOut": [],
           "filteredOutTruncated": false,
           "scored": [
             {
@@ -850,6 +838,7 @@
             "billing": "prepaid",
             "hostStationId": "station-edge-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "edge-a",
             "models": [
               "gpt-6.2-astra"
@@ -871,6 +860,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -892,6 +882,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-2",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -943,22 +934,7 @@
               "outcome": "skipped"
             }
           ],
-          "filteredOut": [
-            {
-              "targetId": "station-edge-1",
-              "accountId": "summary:station-gen-1:0",
-              "tier": "primary",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-1:0 is not shared with station-edge-1"
-            },
-            {
-              "targetId": "station-edge-1",
-              "accountId": "summary:station-gen-2:0",
-              "tier": "primary",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-2:0 is not shared with station-edge-1"
-            }
-          ],
+          "filteredOut": [],
           "filteredOutTruncated": false,
           "scored": [
             {
@@ -1345,6 +1321,7 @@
             "billing": "prepaid",
             "hostStationId": "station-edge-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "edge-a",
             "models": [
               "gpt-6.2-astra"
@@ -1366,6 +1343,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -1387,6 +1365,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-2",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -1452,34 +1431,6 @@
               "tier": "primary",
               "code": "CAPACITY_FULL",
               "detail": "8/8 sessions"
-            },
-            {
-              "targetId": "station-gen-1",
-              "accountId": "summary:station-edge-1:0",
-              "tier": "general",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-edge-1:0 is not shared with station-gen-1"
-            },
-            {
-              "targetId": "station-gen-1",
-              "accountId": "summary:station-gen-2:0",
-              "tier": "general",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-2:0 is not shared with station-gen-1"
-            },
-            {
-              "targetId": "station-gen-2",
-              "accountId": "summary:station-edge-1:0",
-              "tier": "general",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-edge-1:0 is not shared with station-gen-2"
-            },
-            {
-              "targetId": "station-gen-2",
-              "accountId": "summary:station-gen-1:0",
-              "tier": "general",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-1:0 is not shared with station-gen-2"
             }
           ],
           "filteredOutTruncated": false,
@@ -1869,6 +1820,7 @@
             "billing": "prepaid",
             "hostStationId": "station-edge-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "edge-a",
             "health": {
               "globalActiveSessions": 8,
@@ -1882,6 +1834,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -1903,6 +1856,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-2",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -1970,39 +1924,11 @@
               "detail": "8/8 sessions across stations"
             },
             {
-              "targetId": "station-edge-1",
-              "accountId": "summary:station-gen-1:0",
-              "tier": "primary",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-1:0 is not shared with station-edge-1"
-            },
-            {
-              "targetId": "station-edge-1",
-              "accountId": "summary:station-gen-2:0",
-              "tier": "primary",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-2:0 is not shared with station-edge-1"
-            },
-            {
               "targetId": "*",
-              "accountId": "summary:station-edge-1:0",
-              "tier": "general",
-              "code": "GLOBAL_CAP_REACHED",
-              "detail": "8/8 sessions across stations"
-            },
-            {
-              "targetId": "station-gen-1",
-              "accountId": "summary:station-gen-2:0",
-              "tier": "general",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-2:0 is not shared with station-gen-1"
-            },
-            {
-              "targetId": "station-gen-2",
-              "accountId": "summary:station-gen-1:0",
-              "tier": "general",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-1:0 is not shared with station-gen-2"
+              "accountId": null,
+              "tier": "primary",
+              "code": "NO_ACCOUNT",
+              "detail": "no usable account runs codex"
             }
           ],
           "filteredOutTruncated": false,
@@ -2379,6 +2305,7 @@
             "billing": "prepaid",
             "hostStationId": "station-edge-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "edge-a",
             "health": {
               "globalActiveSessions": 12
@@ -2391,6 +2318,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -2412,6 +2340,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-2",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -2463,22 +2392,7 @@
               "outcome": "skipped"
             }
           ],
-          "filteredOut": [
-            {
-              "targetId": "station-edge-1",
-              "accountId": "summary:station-gen-1:0",
-              "tier": "primary",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-1:0 is not shared with station-edge-1"
-            },
-            {
-              "targetId": "station-edge-1",
-              "accountId": "summary:station-gen-2:0",
-              "tier": "primary",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-2:0 is not shared with station-edge-1"
-            }
-          ],
+          "filteredOut": [],
           "filteredOutTruncated": false,
           "scored": [
             {
@@ -2861,6 +2775,7 @@
             "billing": "prepaid",
             "hostStationId": "station-edge-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "edge-a",
             "models": [
               "gpt-6.2-astra"
@@ -2882,6 +2797,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -2903,6 +2819,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-2",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -2968,34 +2885,6 @@
               "tier": "primary",
               "code": "TARGET_OFFLINE",
               "detail": "station-edge-1 is offline"
-            },
-            {
-              "targetId": "station-gen-1",
-              "accountId": "summary:station-edge-1:0",
-              "tier": "general",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-edge-1:0 is not shared with station-gen-1"
-            },
-            {
-              "targetId": "station-gen-1",
-              "accountId": "summary:station-gen-2:0",
-              "tier": "general",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-2:0 is not shared with station-gen-1"
-            },
-            {
-              "targetId": "station-gen-2",
-              "accountId": "summary:station-edge-1:0",
-              "tier": "general",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-edge-1:0 is not shared with station-gen-2"
-            },
-            {
-              "targetId": "station-gen-2",
-              "accountId": "summary:station-gen-1:0",
-              "tier": "general",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-1:0 is not shared with station-gen-2"
             }
           ],
           "filteredOutTruncated": false,
@@ -3273,7 +3162,7 @@
         },
         {
           "path": "result.trace.filteredOut.*.code",
-          "has": "SHARE_SCOPE_DENIED"
+          "has": "NO_ACCOUNT"
         },
         {
           "path": "result.decision.selected.targetId",
@@ -3372,6 +3261,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -3393,6 +3283,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-2",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -3453,32 +3344,11 @@
           ],
           "filteredOut": [
             {
-              "targetId": "station-edge-1",
-              "accountId": "summary:station-gen-1:0",
+              "targetId": "*",
+              "accountId": null,
               "tier": "primary",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-1:0 is not shared with station-edge-1"
-            },
-            {
-              "targetId": "station-edge-1",
-              "accountId": "summary:station-gen-2:0",
-              "tier": "primary",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-2:0 is not shared with station-edge-1"
-            },
-            {
-              "targetId": "station-gen-1",
-              "accountId": "summary:station-gen-2:0",
-              "tier": "general",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-2:0 is not shared with station-gen-1"
-            },
-            {
-              "targetId": "station-gen-2",
-              "accountId": "summary:station-gen-1:0",
-              "tier": "general",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-1:0 is not shared with station-gen-2"
+              "code": "NO_ACCOUNT",
+              "detail": "no usable account runs codex"
             }
           ],
           "filteredOutTruncated": false,
@@ -3864,6 +3734,7 @@
             "billing": "prepaid",
             "hostStationId": "station-edge-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "health": {
               "globalActiveSessions": 0,
@@ -3877,6 +3748,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -3898,6 +3770,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-2",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -3963,48 +3836,6 @@
               "tier": "primary",
               "code": "EGRESS_MISMATCH",
               "detail": "summary:station-edge-1:0 egresses via general, station-edge-1 via edge-a"
-            },
-            {
-              "targetId": "station-edge-1",
-              "accountId": "summary:station-gen-1:0",
-              "tier": "primary",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-1:0 is not shared with station-edge-1"
-            },
-            {
-              "targetId": "station-edge-1",
-              "accountId": "summary:station-gen-2:0",
-              "tier": "primary",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-2:0 is not shared with station-edge-1"
-            },
-            {
-              "targetId": "station-gen-1",
-              "accountId": "summary:station-edge-1:0",
-              "tier": "general",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-edge-1:0 is not shared with station-gen-1"
-            },
-            {
-              "targetId": "station-gen-1",
-              "accountId": "summary:station-gen-2:0",
-              "tier": "general",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-2:0 is not shared with station-gen-1"
-            },
-            {
-              "targetId": "station-gen-2",
-              "accountId": "summary:station-edge-1:0",
-              "tier": "general",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-edge-1:0 is not shared with station-gen-2"
-            },
-            {
-              "targetId": "station-gen-2",
-              "accountId": "summary:station-gen-1:0",
-              "tier": "general",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-1:0 is not shared with station-gen-2"
             }
           ],
           "filteredOutTruncated": false,
@@ -4500,6 +4331,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -4775,6 +4607,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -4796,6 +4629,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-2",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -4817,6 +4651,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-3",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -4942,6 +4777,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -5184,6 +5020,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gpu-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -5205,6 +5042,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -5561,7 +5399,8 @@
             "runtime": "codex",
             "billing": "prepaid",
             "hostStationId": "station-edge-1",
-            "shareScope": "host"
+            "shareScope": "host",
+            "summary": true
           },
           {
             "id": "summary:station-gen-1:0",
@@ -5570,6 +5409,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -5591,6 +5431,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-2",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -5642,22 +5483,7 @@
               "outcome": "skipped"
             }
           ],
-          "filteredOut": [
-            {
-              "targetId": "station-edge-1",
-              "accountId": "summary:station-gen-1:0",
-              "tier": "primary",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-1:0 is not shared with station-edge-1"
-            },
-            {
-              "targetId": "station-edge-1",
-              "accountId": "summary:station-gen-2:0",
-              "tier": "primary",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-2:0 is not shared with station-edge-1"
-            }
-          ],
+          "filteredOut": [],
           "filteredOutTruncated": false,
           "scored": [
             {
@@ -6014,6 +5840,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -6035,6 +5862,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-2",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -6095,32 +5923,11 @@
           ],
           "filteredOut": [
             {
-              "targetId": "station-edge-1",
-              "accountId": "summary:station-gen-1:0",
+              "targetId": "*",
+              "accountId": null,
               "tier": "primary",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-1:0 is not shared with station-edge-1"
-            },
-            {
-              "targetId": "station-edge-1",
-              "accountId": "summary:station-gen-2:0",
-              "tier": "primary",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-2:0 is not shared with station-edge-1"
-            },
-            {
-              "targetId": "station-gen-1",
-              "accountId": "summary:station-gen-2:0",
-              "tier": "general",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-2:0 is not shared with station-gen-1"
-            },
-            {
-              "targetId": "station-gen-2",
-              "accountId": "summary:station-gen-1:0",
-              "tier": "general",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-1:0 is not shared with station-gen-2"
+              "code": "NO_ACCOUNT",
+              "detail": "no usable account runs codex"
             }
           ],
           "filteredOutTruncated": false,
@@ -6402,6 +6209,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -6423,6 +6231,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-2",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -6471,15 +6280,7 @@
               "outcome": "matched"
             }
           ],
-          "filteredOut": [
-            {
-              "targetId": "station-gen-2",
-              "accountId": "summary:station-gen-1:0",
-              "tier": "split",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-1:0 is not shared with station-gen-2"
-            }
-          ],
+          "filteredOut": [],
           "filteredOutTruncated": false,
           "scored": [
             {
@@ -6746,6 +6547,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -6767,6 +6569,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-2",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -6815,15 +6618,7 @@
               "outcome": "matched"
             }
           ],
-          "filteredOut": [
-            {
-              "targetId": "station-gen-1",
-              "accountId": "summary:station-gen-2:0",
-              "tier": "split",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-2:0 is not shared with station-gen-1"
-            }
-          ],
+          "filteredOut": [],
           "filteredOutTruncated": false,
           "scored": [
             {
@@ -7077,6 +6872,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -7098,6 +6894,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-2",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -7151,22 +6948,7 @@
               "outcome": "matched"
             }
           ],
-          "filteredOut": [
-            {
-              "targetId": "station-gen-1",
-              "accountId": "summary:station-gen-2:0",
-              "tier": "main",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-2:0 is not shared with station-gen-1"
-            },
-            {
-              "targetId": "station-gen-2",
-              "accountId": "summary:station-gen-1:0",
-              "tier": "main",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-1:0 is not shared with station-gen-2"
-            }
-          ],
+          "filteredOut": [],
           "filteredOutTruncated": false,
           "scored": [
             {
@@ -7431,6 +7213,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -7452,6 +7235,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-2",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -7505,22 +7289,7 @@
               "outcome": "matched"
             }
           ],
-          "filteredOut": [
-            {
-              "targetId": "station-gen-1",
-              "accountId": "summary:station-gen-2:0",
-              "tier": "main",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-2:0 is not shared with station-gen-1"
-            },
-            {
-              "targetId": "station-gen-2",
-              "accountId": "summary:station-gen-1:0",
-              "tier": "main",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-1:0 is not shared with station-gen-2"
-            }
-          ],
+          "filteredOut": [],
           "filteredOutTruncated": false,
           "scored": [
             {
@@ -7789,6 +7558,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -7810,6 +7580,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-2",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -7864,13 +7635,6 @@
               "tier": "main",
               "code": "TARGET_OFFLINE",
               "detail": "station-gen-1 is offline"
-            },
-            {
-              "targetId": "station-gen-2",
-              "accountId": "summary:station-gen-1:0",
-              "tier": "main",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-1:0 is not shared with station-gen-2"
             }
           ],
           "filteredOutTruncated": false,
@@ -8775,6 +8539,7 @@
             "billing": "prepaid",
             "hostStationId": "station-edge-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "edge-a",
             "models": [
               "gpt-6.2-astra"
@@ -8796,6 +8561,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -8817,6 +8583,7 @@
             "billing": "prepaid",
             "hostStationId": "rig-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -9202,6 +8969,7 @@
             "billing": "prepaid",
             "hostStationId": "station-b",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "health": {
               "globalActiveSessions": 0,
@@ -9241,15 +9009,7 @@
               "outcome": "matched"
             }
           ],
-          "filteredOut": [
-            {
-              "targetId": "station-a",
-              "accountId": "summary:station-b:0",
-              "tier": "main",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-b:0 is not shared with station-a"
-            }
-          ],
+          "filteredOut": [],
           "filteredOutTruncated": false,
           "scored": [
             {
@@ -9767,6 +9527,7 @@
             "billing": "prepaid",
             "hostStationId": "station-b",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "health": {
               "globalActiveSessions": 8,
@@ -11514,6 +11275,7 @@
             "billing": "prepaid",
             "hostStationId": "station-edge-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "edge-a",
             "models": [
               "gpt-6.2-astra"
@@ -11535,6 +11297,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -11556,6 +11319,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-2",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -11607,22 +11371,7 @@
               "outcome": "skipped"
             }
           ],
-          "filteredOut": [
-            {
-              "targetId": "station-edge-1",
-              "accountId": "summary:station-gen-1:0",
-              "tier": "primary",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-1:0 is not shared with station-edge-1"
-            },
-            {
-              "targetId": "station-edge-1",
-              "accountId": "summary:station-gen-2:0",
-              "tier": "primary",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-2:0 is not shared with station-edge-1"
-            }
-          ],
+          "filteredOut": [],
           "filteredOutTruncated": false,
           "scored": [
             {
@@ -12002,6 +11751,7 @@
             "billing": "prepaid",
             "hostStationId": "station-edge-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "edge-a",
             "models": [
               "gpt-6.2-astra"
@@ -12023,6 +11773,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -12044,6 +11795,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-2",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -12109,34 +11861,6 @@
               "tier": "primary",
               "code": "CAPACITY_FULL",
               "detail": "8/8 sessions"
-            },
-            {
-              "targetId": "station-gen-1",
-              "accountId": "summary:station-edge-1:0",
-              "tier": "general",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-edge-1:0 is not shared with station-gen-1"
-            },
-            {
-              "targetId": "station-gen-1",
-              "accountId": "summary:station-gen-2:0",
-              "tier": "general",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-2:0 is not shared with station-gen-1"
-            },
-            {
-              "targetId": "station-gen-2",
-              "accountId": "summary:station-edge-1:0",
-              "tier": "general",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-edge-1:0 is not shared with station-gen-2"
-            },
-            {
-              "targetId": "station-gen-2",
-              "accountId": "summary:station-gen-1:0",
-              "tier": "general",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-1:0 is not shared with station-gen-2"
             }
           ],
           "filteredOutTruncated": false,
@@ -12521,7 +12245,8 @@
             "runtime": "codex",
             "billing": "prepaid",
             "hostStationId": "station-edge-1",
-            "shareScope": "host"
+            "shareScope": "host",
+            "summary": true
           },
           {
             "id": "summary:station-gen-1:0",
@@ -12530,6 +12255,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -12551,6 +12277,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-2",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "models": [
               "gpt-6.2-astra"
@@ -12616,48 +12343,6 @@
               "tier": "primary",
               "code": "CONSTRAINT_FALSE",
               "detail": "account.egressGroup == target.egressGroup"
-            },
-            {
-              "targetId": "station-edge-1",
-              "accountId": "summary:station-gen-1:0",
-              "tier": "primary",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-1:0 is not shared with station-edge-1"
-            },
-            {
-              "targetId": "station-edge-1",
-              "accountId": "summary:station-gen-2:0",
-              "tier": "primary",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-2:0 is not shared with station-edge-1"
-            },
-            {
-              "targetId": "station-gen-1",
-              "accountId": "summary:station-edge-1:0",
-              "tier": "general",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-edge-1:0 is not shared with station-gen-1"
-            },
-            {
-              "targetId": "station-gen-1",
-              "accountId": "summary:station-gen-2:0",
-              "tier": "general",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-2:0 is not shared with station-gen-1"
-            },
-            {
-              "targetId": "station-gen-2",
-              "accountId": "summary:station-edge-1:0",
-              "tier": "general",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-edge-1:0 is not shared with station-gen-2"
-            },
-            {
-              "targetId": "station-gen-2",
-              "accountId": "summary:station-gen-1:0",
-              "tier": "general",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-gen-1:0 is not shared with station-gen-2"
             }
           ],
           "filteredOutTruncated": false,
@@ -12924,6 +12609,7 @@
             "billing": "prepaid",
             "hostStationId": "station-arm-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "health": {
               "globalActiveSessions": 0,
@@ -12937,6 +12623,7 @@
             "billing": "prepaid",
             "hostStationId": "station-x64-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "health": {
               "globalActiveSessions": 0,
@@ -12977,20 +12664,6 @@
             }
           ],
           "filteredOut": [
-            {
-              "targetId": "station-arm-1",
-              "accountId": "summary:station-x64-1:0",
-              "tier": "main",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-x64-1:0 is not shared with station-arm-1"
-            },
-            {
-              "targetId": "station-x64-1",
-              "accountId": "summary:station-arm-1:0",
-              "tier": "main",
-              "code": "SHARE_SCOPE_DENIED",
-              "detail": "summary:station-arm-1:0 is not shared with station-x64-1"
-            },
             {
               "targetId": "station-x64-1",
               "accountId": "summary:station-x64-1:0",
@@ -13122,6 +12795,7 @@
             "billing": "prepaid",
             "hostStationId": "station-gen-1",
             "shareScope": "host",
+            "summary": true,
             "egressGroup": "general",
             "health": {
               "globalActiveSessions": 0,
@@ -13129,6 +12803,667 @@
             }
           }
         ]
+      }
+    },
+    {
+      "id": "out-of-pool-full-summary-never-pollutes-spill-reason",
+      "description": "The edge station says accountSummary [] and a station in no pool holds a full (8/8) bucket: that bucket can run only on its own station, so it is never judged in the edge tier, whose reason stays no_candidate and spills to the general pool.",
+      "input": {
+        "stations": [
+          {
+            "id": "station-edge-1",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "pressure": "normal",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 1
+              }
+            },
+            "scheduling": {
+              "labels": {
+                "pool": "edge"
+              },
+              "egressGroup": "edge-a",
+              "taskCpuSlots": 8,
+              "taints": [
+                {
+                  "key": "egress",
+                  "value": "edge-only",
+                  "effect": "NoSchedule"
+                }
+              ],
+              "accountSummary": [],
+              "maxSessions": 8,
+              "activeSessions": 1
+            }
+          },
+          {
+            "id": "station-gen-1",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "pressure": "normal",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 2
+              }
+            },
+            "scheduling": {
+              "labels": {
+                "pool": "general"
+              },
+              "egressGroup": "general",
+              "taskCpuSlots": 8,
+              "accountSummary": [
+                {
+                  "runtime": "codex",
+                  "billing": "prepaid",
+                  "egressGroup": "general",
+                  "usableCount": 1,
+                  "maxConcurrent": 8,
+                  "activeSessions": 0,
+                  "models": [
+                    "gpt-6.2-astra"
+                  ],
+                  "labels": {
+                    "pool": "general"
+                  },
+                  "taints": [],
+                  "priority": 100
+                }
+              ]
+            }
+          },
+          {
+            "id": "station-lone-1",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "pressure": "normal",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 2
+              }
+            },
+            "scheduling": {
+              "labels": {
+                "pool": "lone"
+              },
+              "egressGroup": "lone",
+              "taskCpuSlots": 8,
+              "accountSummary": [
+                {
+                  "runtime": "codex",
+                  "billing": "prepaid",
+                  "egressGroup": "lone",
+                  "usableCount": 1,
+                  "maxConcurrent": 8,
+                  "activeSessions": 8,
+                  "models": [
+                    "gpt-6.2-astra"
+                  ],
+                  "labels": {
+                    "pool": "lone"
+                  },
+                  "taints": [],
+                  "priority": 100
+                }
+              ]
+            }
+          }
+        ],
+        "accounts": [],
+        "requestRuntime": "codex",
+        "allowLegacyFallback": true
+      },
+      "policy": {
+        "version": 1,
+        "pools": [
+          {
+            "name": "edge",
+            "labels": {
+              "pool": "edge"
+            }
+          },
+          {
+            "name": "general",
+            "labels": {
+              "pool": "general"
+            }
+          }
+        ],
+        "rules": [
+          {
+            "id": "edge-connect",
+            "match": {
+              "kind": "chat_placement",
+              "connectId": "edge-connect"
+            },
+            "tolerations": [
+              "egress=edge-only"
+            ],
+            "tiers": [
+              {
+                "name": "primary",
+                "pool": "edge"
+              },
+              {
+                "name": "general",
+                "pool": "general"
+              }
+            ],
+            "spilloverOn": [
+              "no_candidate"
+            ]
+          }
+        ]
+      },
+      "request": {
+        "kind": "chat_placement",
+        "source": "connect",
+        "connectId": "edge-connect",
+        "key": "thread-1",
+        "channel": "room-1",
+        "runtime": "codex"
+      },
+      "nowMs": 1796600000000,
+      "assert": [
+        {
+          "path": "result.trace.evaluatedTiers.0.spilloverReason",
+          "eq": "no_candidate"
+        },
+        {
+          "path": "result.trace.filteredOut.*.code",
+          "lacks": "GLOBAL_CAP_REACHED"
+        },
+        {
+          "path": "result.decision.selected.targetId",
+          "eq": "station-gen-1"
+        }
+      ],
+      "expectedWorld": {
+        "targets": [
+          {
+            "id": "station-edge-1",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "labels": {
+              "pool": "edge"
+            },
+            "taints": [
+              {
+                "key": "egress",
+                "value": "edge-only",
+                "effect": "NoSchedule"
+              }
+            ],
+            "egressGroup": "edge-a",
+            "capacity": {
+              "cpuSlots": 8,
+              "maxSessions": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 1,
+              "activeSessions": 1,
+              "memPressure": "ok"
+            }
+          },
+          {
+            "id": "station-gen-1",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "labels": {
+              "pool": "general"
+            },
+            "egressGroup": "general",
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 2,
+              "memPressure": "ok"
+            }
+          },
+          {
+            "id": "station-lone-1",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "labels": {
+              "pool": "lone"
+            },
+            "egressGroup": "lone",
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 2,
+              "memPressure": "ok"
+            }
+          }
+        ],
+        "accounts": [
+          {
+            "id": "summary:station-gen-1:0",
+            "profileId": "summary:station-gen-1:0",
+            "runtime": "codex",
+            "billing": "prepaid",
+            "hostStationId": "station-gen-1",
+            "shareScope": "host",
+            "summary": true,
+            "egressGroup": "general",
+            "models": [
+              "gpt-6.2-astra"
+            ],
+            "labels": {
+              "pool": "general"
+            },
+            "taints": [],
+            "priority": 100,
+            "health": {
+              "globalActiveSessions": 0,
+              "maxConcurrentSessions": 8
+            }
+          },
+          {
+            "id": "summary:station-lone-1:0",
+            "profileId": "summary:station-lone-1:0",
+            "runtime": "codex",
+            "billing": "prepaid",
+            "hostStationId": "station-lone-1",
+            "shareScope": "host",
+            "summary": true,
+            "egressGroup": "lone",
+            "models": [
+              "gpt-6.2-astra"
+            ],
+            "labels": {
+              "pool": "lone"
+            },
+            "taints": [],
+            "priority": 100,
+            "health": {
+              "globalActiveSessions": 8,
+              "maxConcurrentSessions": 8
+            }
+          }
+        ]
+      },
+      "expectedDecision": {
+        "ok": true,
+        "decision": {
+          "action": "admit_now",
+          "selected": {
+            "targetId": "station-gen-1",
+            "accountId": "summary:station-gen-1:0",
+            "tier": "general",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "station-gen-1",
+              "accountId": "summary:station-gen-1:0",
+              "tier": "general",
+              "score": 238
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "edge-connect",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "primary",
+              "outcome": "spilled",
+              "spilloverReason": "no_candidate"
+            },
+            {
+              "name": "general",
+              "outcome": "matched"
+            }
+          ],
+          "filteredOut": [
+            {
+              "targetId": "*",
+              "accountId": null,
+              "tier": "primary",
+              "code": "NO_ACCOUNT",
+              "detail": "no usable account runs codex"
+            }
+          ],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "station-gen-1",
+              "accountId": "summary:station-gen-1:0",
+              "tier": "general",
+              "totalScore": 238,
+              "breakdown": {
+                "account_locality": 100,
+                "prefer_prepaid_over_metered": 60,
+                "quota_urgency_pace": 40,
+                "prefer_hot_over_sleeping": 30,
+                "least_turns_per_core": 8
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
+    },
+    {
+      "id": "summary-bucket-ignores-account-policies",
+      "description": "An accountPolicies entry naming a summary bucket's made-up id (summary:station-gen-1:0) as metered never reaches it: the station already folded the workspace's policy in, so the prepaid bucket still runs where the tier takes no metered account.",
+      "input": {
+        "stations": [
+          {
+            "id": "station-gen-1",
+            "here": false,
+            "online": true,
+            "offline": null,
+            "unanswered": null,
+            "mode": "full",
+            "rig": null,
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "pressure": "normal",
+            "inflight": 0,
+            "load": {
+              "cpus": 8,
+              "loadAvg": [
+                0.5,
+                0.75,
+                1
+              ],
+              "memory": {
+                "totalBytes": 17179869184,
+                "availableBytes": 8589934592
+              },
+              "disk": {
+                "freeBytes": 214748364800
+              },
+              "running": {
+                "remoteTasks": 0,
+                "jobs": 0,
+                "services": 0,
+                "turns": 2
+              }
+            },
+            "scheduling": {
+              "labels": {
+                "pool": "general"
+              },
+              "egressGroup": "general",
+              "taskCpuSlots": 8,
+              "accountSummary": [
+                {
+                  "runtime": "codex",
+                  "billing": "prepaid",
+                  "egressGroup": "general",
+                  "usableCount": 1,
+                  "maxConcurrent": 8,
+                  "activeSessions": 0,
+                  "models": [
+                    "gpt-6.2-astra"
+                  ],
+                  "labels": {
+                    "pool": "general"
+                  },
+                  "taints": [],
+                  "priority": 100
+                }
+              ]
+            }
+          }
+        ],
+        "accounts": [],
+        "requestRuntime": "codex",
+        "allowLegacyFallback": true
+      },
+      "policy": {
+        "version": 1,
+        "accountPolicies": [
+          {
+            "profileId": "summary:station-gen-1:0",
+            "billing": "metered"
+          }
+        ],
+        "rules": [
+          {
+            "id": "no-metered",
+            "match": {
+              "kind": "chat_placement"
+            },
+            "tiers": [
+              {
+                "name": "paid",
+                "allowMeteredAccounts": false
+              }
+            ]
+          }
+        ]
+      },
+      "request": {
+        "kind": "chat_placement",
+        "runtime": "codex",
+        "key": "thread-2",
+        "channel": "room-1"
+      },
+      "nowMs": 1796600000000,
+      "assert": [
+        {
+          "path": "world.accounts.*.summary",
+          "has": true
+        },
+        {
+          "path": "result.trace.filteredOut.*.code",
+          "lacks": "METERED_DISALLOWED"
+        },
+        {
+          "path": "result.decision.selected.accountId",
+          "eq": "summary:station-gen-1:0"
+        }
+      ],
+      "expectedWorld": {
+        "targets": [
+          {
+            "id": "station-gen-1",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true,
+            "os": "linux",
+            "arch": "x64",
+            "cpus": 8,
+            "memGiB": 16,
+            "diskGiB": 200,
+            "labels": {
+              "pool": "general"
+            },
+            "egressGroup": "general",
+            "capacity": {
+              "cpuSlots": 8
+            },
+            "usage": {
+              "cores": 8,
+              "load5m": 0.75,
+              "turns": 2,
+              "memPressure": "ok"
+            }
+          }
+        ],
+        "accounts": [
+          {
+            "id": "summary:station-gen-1:0",
+            "profileId": "summary:station-gen-1:0",
+            "runtime": "codex",
+            "billing": "prepaid",
+            "hostStationId": "station-gen-1",
+            "shareScope": "host",
+            "summary": true,
+            "egressGroup": "general",
+            "models": [
+              "gpt-6.2-astra"
+            ],
+            "labels": {
+              "pool": "general"
+            },
+            "taints": [],
+            "priority": 100,
+            "health": {
+              "globalActiveSessions": 0,
+              "maxConcurrentSessions": 8
+            }
+          }
+        ]
+      },
+      "expectedDecision": {
+        "ok": true,
+        "decision": {
+          "action": "admit_now",
+          "selected": {
+            "targetId": "station-gen-1",
+            "accountId": "summary:station-gen-1:0",
+            "tier": "paid",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "station-gen-1",
+              "accountId": "summary:station-gen-1:0",
+              "tier": "paid",
+              "score": 238
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "no-metered",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "paid",
+              "outcome": "matched"
+            }
+          ],
+          "filteredOut": [],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "station-gen-1",
+              "accountId": "summary:station-gen-1:0",
+              "tier": "paid",
+              "totalScore": 238,
+              "breakdown": {
+                "account_locality": 100,
+                "prefer_prepaid_over_metered": 60,
+                "quota_urgency_pace": 40,
+                "prefer_hot_over_sleeping": 30,
+                "least_turns_per_core": 8
+              }
+            }
+          ],
+          "fairShare": null
+        }
       }
     }
   ]

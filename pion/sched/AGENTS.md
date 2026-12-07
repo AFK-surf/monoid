@@ -32,7 +32,11 @@ matches; `packages/sched_cli` (`stillfail-sched`) is a thin native CLI over it.
   stations' accounts are all given is said (`fullAccountStations`), never guessed from a lent copy's host. A lent copy
   says `borrowedCopy: true` on itself and never runs on its host, whose own word says what it has.
 - An `accountSummary` carries no profile id, so `accountPolicies` cannot reach its buckets here: the station folds
-  the workspace's policy into each account (`apply_account_policy`) before it sums them.
+  the workspace's policy into each account (`apply_account_policy`) before it sums them, and the projection marks its
+  buckets and `legacy:` accounts `summary: true`, which a decision never matches against `accountPolicies`.
+- An account only its host runs (no share scope) is judged only in a branch where that host is a live target, and
+  paired with that host alone: another station's full or broken account never sets a branch's spillover reason, and
+  pairing stays linear in the stations.
 - Selectors fail closed and run as validation reads them: a share selector that names no label, expression or egress
   group, has a key validation does not know, an unknown operator or a value not a string selects no station.
 - A policy record's canonical bytes, SHA-256, size bound and which of two stands are

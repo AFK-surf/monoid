@@ -153,7 +153,9 @@ fn Ctx::route_tier(self : Ctx, station : Target, tier : Tier, tols : Array[Toler
   let mut i = 0
   while i < self.accounts.length() {
     let a = self.accounts[i]
-    if a.id != self.req.current_account && self.account_ok(a, tier, tols) && self.pair_ok(station, a, tier, cs) {
+    // (another station's host-only account is never this station's to judge: it neither runs here nor spills)
+    let here = !host_only(a) || a.host == station.id
+    if here && a.id != self.req.current_account && self.account_ok(a, tier, tols) && self.pair_ok(station, a, tier, cs) {
       ok.push(self.score(station, Some(a), tier, scorers, tols, 0.0))
     }
     i = i + 1
