@@ -52,8 +52,8 @@ function is(c: ChatOf, station: string, thread: number | null, session: string |
   return c.station === station && ((thread !== null && c.thread === thread) || (session !== null && c.session === session));
 }
 
-/// What one UI shows.
-type Focus = { visible: boolean; focused: boolean; chat: ChatOf | null; workspace: string | null };
+/// What one UI shows. `hid`: it said outright it is out of view (`visible: false`), as against never saying (`shownNow`).
+type Focus = { visible: boolean; hid: boolean; focused: boolean; chat: ChatOf | null; workspace: string | null };
 
 function workspaceOf(f: Focus): string | null {
   return f.workspace ?? (f.chat ? ofAddress(f.chat.station) : null);
@@ -193,13 +193,14 @@ export class Attend {
   /// be shown (a station's connection) is measured only then.
   shown(): boolean {
     this.#seen.read("focus");
-    return this.shownNow();
+    return this.#focus.size === 0 || this.seen();
   }
 
-  /// `shown` without recording a reactive read: false only once some UI said where it is and none of its windows is in
-  /// view (hidden, not merely out of focus).
+  /// Whether any page may be in view, without recording a reactive read (the mesh's `isStationIdle`): false only once
+  /// some UI said where it is and every window of every UI said outright it is hidden (`visible: false`, not merely out
+  /// of focus); a window that never said whether it is in view counts as looking.
   shownNow(): boolean {
-    return this.#focus.size === 0 || this.#windows().some((f) => f.visible);
+    return this.#focus.size === 0 || this.#windows().some((f) => !f.hid);
   }
 
   /// Returns once a page is in view (at once if one is).
@@ -285,10 +286,13 @@ export class Attend {
     }
     let f = windows.get(call.window);
     if (!f) {
-      f = { visible: false, focused: false, chat: null, workspace: null };
+      f = { visible: false, hid: false, focused: false, chat: null, workspace: null };
       windows.set(call.window, f);
     }
-    if (call.visible !== null) f.visible = call.visible;
+    if (call.visible !== null) {
+      f.visible = call.visible;
+      f.hid = !call.visible;
+    }
     if (call.focused !== null) f.focused = call.focused;
     if (call.left !== null && f.chat !== null && is(f.chat, call.left.station, call.left.thread, call.left.session)) f.chat = null;
     if (call.chat !== undefined) f.chat = call.chat;

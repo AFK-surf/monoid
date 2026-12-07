@@ -322,7 +322,7 @@ pub fn MeshStationTransport::streams(self : MeshStationTransport) -> StationStre
       k0 : (effect::Exit[Unit]) -> Unit,
     ) -> Unit {
       self.note_request(method_name, headers)
-      let k = self.held_transfer_k(method_name, headers, body.length(), k0)
+      let k = self.held_transfer_k(method_name, headers, k0)
       if header_said(headers, BULK_HEADER).is_some() {
         self.read_bulk_k(method_name, path, headers, body, on_head, on_piece, k, trace=self.trace_fence(headers))
         return

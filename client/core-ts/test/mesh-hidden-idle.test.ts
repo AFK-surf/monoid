@@ -12,8 +12,8 @@ import { HOT_RELAYS, HOT_SETTLE_MS, IDLE_HOT_RELAYS, IDLE_TICK_MS, Mesh, ON_DEMA
 import { TRACES } from "../src/route.ts";
 import { Runner } from "../src/runtime.ts";
 import { StationAddr } from "../src/station/addr.ts";
-import { IDLE_GRACE_MS, MeshWire, meshEnv, transfer } from "../src/station/mesh-wire.ts";
-import { BULK } from "../src/station/requests.ts";
+import { IDLE_GRACE_MS, isStationIdle, MeshWire, meshEnv, transfer } from "../src/station/mesh-wire.ts";
+import { BULK, NO_HEDGE, READS } from "../src/station/requests.ts";
 import { readAll } from "../src/station/wire.ts";
 import { Status } from "../src/status.ts";
 import { FakeHost } from "../src/testing.ts";
@@ -22,6 +22,7 @@ import { Wakes } from "../src/wake.ts";
 import { Station } from "./mesh-station.ts";
 import { SimNet, SimTime } from "./sim-iroh.ts";
 import { seeds } from "./sim-seeds.ts";
+import { run } from "./run.ts";
 
 holdLanguage();
 // deno-lint-ignore no-explicit-any
@@ -103,14 +104,44 @@ function sim(name: string, body: (w: World) => Promise<void>) {
   });
 }
 
-test("a transfer in flight is a foreground bulk read or a write with a body (station_activity.pion request_is_transfer)", () => {
-  const body = (n: number) => new Uint8Array(n);
-  assert.equal(transfer(true, false, false, body(0)), true, "a download asked in the foreground");
-  assert.equal(transfer(true, true, false, body(0)), false, "a bulk read kept up in the background");
-  assert.equal(transfer(false, false, true, body(3)), true, "an upload's part");
-  assert.equal(transfer(false, true, true, body(3)), true, "a write with a body all the same");
-  assert.equal(transfer(false, false, true, body(0)), false, "a write with no body");
-  assert.equal(transfer(false, false, false, body(0)), false, "an event stream, a read");
+test("what keeps a station active until its reply is read: a request that keeps it active but an event stream (station_activity.pion request_is_transfer)", () => {
+  const h = (method: string, headers: [string, string][] = []) => ({ method, path: "/x", headers });
+  assert.equal(transfer(h("GET", [[BULK, "1"]])), true, "a download asked in the foreground");
+  assert.equal(transfer(h("GET")), true, "a preview's stream, a plain GET asked in the foreground");
+  assert.equal(transfer(h("GET", [[BULK, "1"], [NO_HEDGE, "1"]])), false, "a bulk read kept up in the background");
+  assert.equal(transfer(h("POST")), true, "an upload's part, a write");
+  assert.equal(transfer(h("PUT", [[NO_HEDGE, "1"]])), true, "a write all the same");
+  assert.equal(transfer(h("POST", [[NO_HEDGE, "1"], [READS, "1"]])), false, "a POST that only reads, kept up");
+  assert.equal(transfer(h("GET", [["Accept", "text/event-stream"]])), false, "an event stream: only its opening counts");
+});
+
+/// A core with one held chat topic of `addr` and only its Attend: whether the mesh takes the station as idle.
+async function idleOf(addr: string) {
+  const host = new FakeHost();
+  const attend = await run(Attend.load(host));
+  const inner = { attention: { attend }, store: { liveTopics: () => [{ topic: "chat", station: addr }], inUse: () => true } } as unknown as Inner;
+  return { attend, idle: () => isStationIdle(inner, addr) };
+}
+
+test("a window that never said whether it is in view counts as looking; only every window said hidden lets the held topics go", async () => {
+  const addr = "w/st";
+  // 1. First report with no `visible` at all: unknown, looking.
+  const a = await idleOf(addr);
+  a.attend.focus(1, focus({ focused: false, workspace: "w" }));
+  assert.equal(a.attend.shownNow(), true);
+  assert.equal(a.idle(), false, "first report without visible: the held chat keeps it active");
+  // 2. Then said hidden outright: idle.
+  a.attend.focus(1, focus({ visible: false }));
+  assert.equal(a.attend.shownNow(), false);
+  assert.equal(a.idle(), true, "said hidden: what it holds keeps nothing active");
+  // 3. Another window that never said: looking again.
+  a.attend.focus(1, focus({ window: 1, workspace: "w" }));
+  assert.equal(a.attend.shownNow(), true);
+  assert.equal(a.idle(), false, "another window still unknown keeps it active");
+  a.attend.focus(1, focus({ window: 1, visible: false }));
+  assert.equal(a.idle(), true, "both said hidden");
+  a.attend.focus(1, focus({ window: 1, visible: true, focused: false }));
+  assert.equal(a.idle(), false, "in view, out of focus: active");
 });
 
 const chatOf = (w: World) => ({ station: w.addr, thread: 7, end: true });
@@ -123,9 +154,9 @@ sim("every window hidden: a station a hidden chat page holds narrows to one hot 
   w.topics.push({ topic: "chat", station: w.addr }, { topic: "live", station: w.addr });
   w.told();
   await w.run(w.mesh.link(w.addr, grants));
-  // (its event stream, open all along: a GET of no bulk, which keeps it active only for the grace after it opened)
+  // (its event stream, open all along (`requests.ts` `stream`): it keeps it active only for the grace after it opened)
   const events = w.runner.child();
-  await w.run(Effect.provideService(w.wire.request(StationAddr.parse(w.addr), { method: "GET", path: "/admin/api/events/hold", headers: [] }, new Uint8Array()), Scope.Scope, events.scope));
+  await w.run(Effect.provideService(w.wire.request(StationAddr.parse(w.addr), { method: "GET", path: "/admin/api/events/hold", headers: [["accept", "text/event-stream"]] }, new Uint8Array()), Scope.Scope, events.scope));
   await w.time.pass(Math.max(HOT_SETTLE_MS, IDLE_GRACE_MS) + 2 * TICK_MS);
   assert.equal(hotPaths(w), HOT_RELAYS, "shown, it keeps the active budget");
 
@@ -182,6 +213,33 @@ sim("hidden with a download and an upload in flight past the grace: kept active,
   assert.equal(w.wire.isActive(w.addr, w.time.now()), false);
   await w.time.pass(HOT_SETTLE_MS + IDLE_TICK_MS + TICK_MS);
   assert.equal(hotPaths(w), IDLE_HOT_RELAYS, "both done: idle once settled");
+});
+
+sim("hidden with a preview's stream in flight (a plain GET, no bulk mark): kept at the active budget throughout, idle once read", async (w) => {
+  w.attend.focus(1, focus({ visible: true, chat: chatOf(w), workspace: "w" }));
+  w.topics.push({ topic: "chat", station: w.addr });
+  w.told();
+  const link = await w.run(w.mesh.link(w.addr, grants));
+  await w.time.pass(HOT_SETTLE_MS + 2 * TICK_MS);
+  assert.equal(hotPaths(w), HOT_RELAYS);
+  const preview = w.runner.child();
+  const length = 524288;
+  // (as `requests.ts` `previewStream` asks it: the method and headers the page gave, no wire marks)
+  const reply = await w.run(Effect.provideService(w.wire.request(StationAddr.parse(w.addr), { method: "GET", path: `/admin/api/part?length=${length}`, headers: [["accept", "*/*"]] }, new Uint8Array()), Scope.Scope, preview.scope));
+  const first = await w.run(reply.body.take);
+  w.attend.focus(1, focus({ visible: false }));
+  w.told();
+  for (let at = 0; at < IDLE_GRACE_MS + 2 * IDLE_TICK_MS; at += TICK_MS) {
+    await w.time.pass(TICK_MS);
+    assert.equal(hotPaths(w), HOT_RELAYS, `the preview's stream still read at +${at + TICK_MS}ms: never narrowed`);
+  }
+  assert.equal(w.mesh.current(w.addr), link);
+  const rest = await w.run(readAll(reply.body));
+  assert.equal((first?.length ?? 0) + rest.length, length, "the stream whole");
+  w.runner.close(preview);
+  assert.equal(w.wire.isActive(w.addr, w.time.now()), false, "read to its end: let go of");
+  await w.time.pass(HOT_SETTLE_MS + IDLE_TICK_MS + TICK_MS);
+  assert.equal(hotPaths(w), IDLE_HOT_RELAYS, "idle once settled");
 });
 
 sim("two windows: one hidden, the other in view, keeps the station active", async (w) => {

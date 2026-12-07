@@ -2,9 +2,10 @@
 // `#noteActive`, `#holdSocket`, `IDLE_GRACE_MS`, `ACTIVE_STATION_TOPICS`): active while a stream both ways with it is
 // open or for `IDLE_GRACE_MS` after a request made in the foreground (none kept current in the background: a read with
 // `stillfail-no-hedge`, a write all the same), while a page in view shows one of its chats, and while a topic of it
-// that keeps it active is in use, but for every window hidden (`Attend.shownNow`: not merely out of focus), when what
-// the hidden pages hold keeps nothing active. A transfer in flight (`transfer`: a bulk read asked in the foreground, a
-// write with a body) keeps it active until its reply is read, as a stream both ways does. An idle station keeps fewer
+// that keeps it active is in use, but for every window said hidden (`Attend.shownNow`: not merely out of focus, nor
+// never said), when what the hidden pages hold keeps nothing active. A request that keeps it active, but an event
+// stream, keeps it so until its reply is read (`transfer`: a download, an upload's part, a preview's stream), as a
+// stream both ways does. An idle station keeps fewer
 // relays and is pinged less (`mesh::Options.idle`); one turning active is told to the mesh at once
 // (`Mesh::refresh_idle`).
 
@@ -131,14 +132,16 @@ pub fn request_keeps_active(method_name : String, headers : Array[(String, Strin
   !no_hedge || write
 }
 
-/// Whether a request is a transfer that keeps its station active while in flight (`mesh-wire.ts` `transfer`): a bulk
-/// read asked in the foreground (a download), or a write with a body (an upload's part). An event stream is neither.
-pub fn request_is_transfer(method_name : String, headers : Array[(String, String)], body_len : Int) -> Bool {
-  let bulk = header_said(headers, BULK_HEADER).is_some()
-  let no_hedge = header_said(headers, NO_HEDGE_HEADER).is_some()
-  let m = ascii_lower(method_name)
-  let write = m != "get" && m != "head" && header_said(headers, "stillfail-reads").is_none()
-  (bulk && !no_hedge) || (write && body_len > 0)
+/// Whether a request keeps its station active until its reply is read (`mesh-wire.ts` `transfer`): one that keeps it
+/// active at all (`request_keeps_active`), while in flight (a download, an upload's part, a preview's stream), but an
+/// event stream (`accept: text/event-stream`), of which only the opening counts.
+pub fn request_is_transfer(method_name : String, headers : Array[(String, String)]) -> Bool {
+  for h in headers {
+    if ascii_lower(h.0) == "accept" && ascii_lower(h.1).contains("text/event-stream") {
+      return false
+    }
+  }
+  request_keeps_active(method_name, headers)
 }
 
 /// A stream both ways with `addr` open, or a transfer in flight (`#holdSocket`): what it gives back lets it go, once.
@@ -166,12 +169,13 @@ pub fn StationActivity::is_active(self : StationActivity, addr : String, now : I
 }
 
 /// Whether something the pages hold shows station `addr` (`isStationIdle`'s focus and topics): a page in view on one of
-/// its chats, or a topic of it in use that keeps it active; none while every window is hidden (`attend_shown`).
+/// its chats, or a topic of it in use that keeps it active; none while every window said it is hidden
+/// (`attend_shown_now`).
 pub fn ClientCore::station_shown(self : ClientCore, addr : String) -> Bool {
   if self.focus_shows_station(addr) {
     return true
   }
-  if !self.attend_shown() {
+  if !self.attend_shown_now() {
     return false
   }
   let subs = self.router.active_subs_snapshot()

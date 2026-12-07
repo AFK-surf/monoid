@@ -21,7 +21,7 @@ import { route } from "../route.ts";
 import { utf8 } from "../util.ts";
 import { ofAddress } from "../workspace.ts";
 import type { StationAddr } from "./addr.ts";
-import { BATCH_LINES, BULK, BULK_LANE, HUB_FALLBACK_CODE, IDEMPOTENCY_KEY, IDEMPOTENT, NDJSON, NO_HEDGE, READS, WAKE, wireHeaders } from "./requests.ts";
+import { BATCH_LINES, BULK, BULK_LANE, EVENT_STREAM, HUB_FALLBACK_CODE, IDEMPOTENCY_KEY, IDEMPOTENT, NDJSON, NO_HEDGE, READS, WAKE, wireHeaders } from "./requests.ts";
 import { HubStationWire } from "./hub-wire.ts";
 import type { LinkNet, PeerDiag, RequestHead, ScreenAsk, StationWire, TerminalAsk, WireReply, WireSocket } from "./wire.ts";
 import { RECHECKING } from "./words.ts";
@@ -117,10 +117,15 @@ export type MeshWireEnv = {
   lockWaiting?: (workspace: string, station: string) => CoreError | null;
 };
 
-/// Whether a request is a transfer that keeps its station active while in flight (`MeshWire.isActive`): a bulk read asked
-/// in the foreground (a download), or a write with a body (an upload's part). An event stream is neither.
-export function transfer(bulk: boolean, noHedge: boolean, write: boolean, body: Uint8Array): boolean {
-  return (bulk && !noHedge) || (write && body.length > 0);
+/// Whether a request keeps its station active until its reply is read (`MeshWire.isActive`): one that keeps it active
+/// at all (asked in the foreground, or a write), while it is in flight (a download, an upload's part, a preview's
+/// stream), but an event stream (`accept: text/event-stream`), which runs as long as the station is linked: only its
+/// opening counts, as any request's.
+export function transfer(head: RequestHead): boolean {
+  const noHedge = head.headers.some(([k]) => k.toLowerCase() === NO_HEDGE);
+  const write = !["GET", "HEAD"].includes(head.method.toUpperCase()) && !onlyReads(head);
+  const events = head.headers.some(([k, v]) => k.toLowerCase() === "accept" && v.toLowerCase().includes(EVENT_STREAM));
+  return (!noHedge || write) && !events;
 }
 
 /// Each request goes on the link to its station's address (`Mesh.link`): its workspace's.
@@ -130,8 +135,8 @@ export class MeshWire implements StationWire {
   readonly #idempotent = new Set<string>();
   /// By station address: until when a recent foreground request keeps the station active.
   readonly #activeUntil = new Map<string, number>();
-  /// By station address: open interactive duplex sockets (screen, terminal, farview, socket) and transfers in flight (a
-  /// foreground bulk read or a write with a body, until its reply is read: `transfer`).
+  /// By station address: open interactive duplex sockets (screen, terminal, farview, socket) and requests in flight
+  /// that keep it active (until each reply is read: `transfer`).
   readonly #liveSockets = new Map<string, number>();
 
   constructor(env: MeshWireEnv) {
@@ -196,7 +201,7 @@ export class MeshWire implements StationWire {
       const write = !["GET", "HEAD"].includes(head.method.toUpperCase()) && !onlyReads(head);
       if (!noHedge || write) self.#noteActive(key, mesh);
       // (a transfer outlasting the grace, its window hidden meanwhile, keeps its station active until its reply is read)
-      if (transfer(bulk, noHedge, write, body)) yield* self.#holdSocket(key, mesh);
+      if (transfer(head)) yield* self.#holdSocket(key, mesh);
       // (why the Hub handed it here, said on the dial's span: `stillfail.hub_fallback_code`)
       const fallback = head.headers.find(([k]) => k.toLowerCase() === HUB_FALLBACK_CODE)?.[1];
       const said = fallback !== undefined ? { hub_fallback_code: fallback } : undefined;
@@ -674,8 +679,8 @@ function takes(inner: Inner): Pick<MeshEnv, "takes" | "incoming"> {
 /// Whether `addr` has no visible UI focus, no active station-scoped topic subscription, and no recent foreground wire traffic.
 /// With every window of every UI hidden (`Attend.shownNow`, not merely out of focus), what the hidden pages still hold
 /// subscribed keeps nothing active: only the wire does (a foreground request within `IDLE_GRACE_MS`, a stream both ways
-/// or a transfer in flight: `MeshWire.isActive`), and the mesh's own leases (`Mesh.busy`, which an on-demand link's
-/// release waits on). A UI that never said where it is counts as looking, as before.
+/// or a request still in flight: `MeshWire.isActive`), and the mesh's own leases (`Mesh.busy`, which an on-demand link's
+/// release waits on). A UI, or a window, that never said whether it is in view counts as looking, as before.
 export function isStationIdle(inner: Inner, addr: string, wireActive?: (addr: string) => boolean, onDemand = false): boolean {
   if (wireActive?.(addr)) return false;
   if (onDemand) return true;
