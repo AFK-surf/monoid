@@ -59,6 +59,20 @@ pub fn resolve_linear_persons(
   if s.disabled || s.moved is Some(_) || s.persons.length() == 0 {
     return { lock: s, needs: [], from: -inf, until: inf, }
   }
+  // Index chains by their genesis `ws` once (O(K)) so per-member lookups never scan all K chains (O(N*K)),
+  // preserving original order within each `ws` bucket.
+  let by_ws : Map[String, Array[Array[Json]]] = Map([])
+  for chain in chains {
+    if chain.length() == 0 {
+      continue
+    }
+    if text_of(field(Some(chain[0]), "ws")) is Some(ws) {
+      match by_ws.get(ws) {
+        Some(xs) => xs.push(chain)
+        None => by_ws[ws] = [chain]
+      }
+    }
+  }
   // (each member's log, folded once: `None` where not given)
   let logs : Map[String, Person?] = Map([])
   let log_of = fn(sub : String, root : String) -> Person? {
@@ -66,7 +80,7 @@ pub fn resolve_linear_persons(
     match logs.get(k) {
       Some(p) => p
       None => {
-        let p = linear_log(chains, sub, root, c)
+        let p = linear_log(by_ws, sub, root, c)
         logs[k] = p
         p
       }
@@ -318,16 +332,13 @@ fn live_key(p : Person, key : String) -> Bool {
 /// Member `sub`'s log of genesis hash `root` among `chains`, folded: the first given whose genesis is that and that
 /// folds as `sub`'s; none where none does.
 fn linear_log(
-  chains : Array[Array[Json]],
+  by_ws : Map[String, Array[Array[Json]]],
   sub : String,
   root : String,
   c : &Crypto,
 ) -> Person? {
-  for chain in chains {
-    if chain.length() == 0 ||
-      text_of(field(Some(chain[0]), "ws")) != Some(person_ws(sub)) {
-      continue
-    }
+  guard by_ws.get(person_ws(sub)) is Some(candidates) else { return None }
+  for chain in candidates {
     let genesis = entry_hash(chain[0], c) catch { _ => continue }
     if genesis != root {
       continue

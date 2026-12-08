@@ -1094,7 +1094,13 @@ export class Cloud {
       const id = this.idOf(ws);
       let word: string;
       if (root === undefined) {
-        // (one that did not move: its bound members' logs say their devices, `linearOf`)
+        // (one that did not move: its bound members' logs say their devices, `linearOf`, never stations or gateways;
+        // for listenerless instances (CLI/tests), drop the cached word and defer linearOf until read or a listener
+        // attaches; production stations attach `cloud.listen` at startup and still notify via `tell()` without `refilter()`)
+        if (this.listeners.size === 0) {
+          this.toldWords.delete(id);
+          continue;
+        }
         const lin = this.linearOf(ws, l);
         if (lin === null) continue;
         word = `linear:${lin.word}`;
@@ -1105,7 +1111,7 @@ export class Cloud {
       if (this.toldWords.get(id) === word) continue;
       this.toldWords.set(id, word);
       told = true;
-      if (ws === null) home = true;
+      if (ws === null && root !== undefined) home = true;
     }
     if (home) this.refilter();
     else if (told) this.tell();
