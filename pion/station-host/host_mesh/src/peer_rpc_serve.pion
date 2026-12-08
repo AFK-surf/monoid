@@ -56,7 +56,7 @@ fn hex_of(s : String) -> String {
 }
 
 fn Plane::mesh_completed(self : Plane,w : World,d : host_shim::ShellDone,now : Int64,secs : Int64) -> Bool {
-  self.peer_completed(d,now,secs) || self.relay_sample_done(d,now,w_opt=Some(w)) || self.relay_completed(d,now) || self.peer_relays_completed(d,secs) || self.member_completed(w,d,now,secs) || self.gate_completed(d,now,secs) || self.forward_completed(d,now,secs)
+  self.peer_completed(d,now,secs) || self.relay_sample_done(d,now,w_opt=Some(w)) || self.relay_completed(d,now) || self.peer_relays_completed(d,secs) || self.member_completed(Some(w),d,now,secs) || self.gate_completed(d,now,secs) || self.forward_completed(d,now,secs)
 }
 
 fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs : Int64) -> Bool {
