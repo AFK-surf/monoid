@@ -559,6 +559,16 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
   debug_assert(compute_overview_patch(prec1, prec2, profile_patch=true).is_some(), "quota.checkedAt crossing check.checkedAt must emit patch")
   debug_assert(compute_overview_patch(prec2, prec3, profile_patch=true).is_none(), "subsequent checkedAt tick with same precedence returns None")
 
+  // 2b) Hour-boundary crossing emits profilesPatch once; subsequent tick in new hour returns None.
+  let prec_hour = prec1.replace("\"checkedAt\":100", "\"checkedAt\":3600400")
+  let prec_hour_next = prec1.replace("\"checkedAt\":100", "\"checkedAt\":3600900")
+  let hour_patch = match compute_overview_patch(prec3, prec_hour, profile_patch=true) {
+    Some(s) => s
+    None => panic("hour-boundary crossing must emit profilesPatch")
+  }
+  debug_assert(hour_patch.contains("\"profilesPatch\"") && hour_patch.contains("3600400"), "hour crossing emits profilesPatch.set")
+  debug_assert(compute_overview_patch(prec_hour, prec_hour_next, profile_patch=true).is_none(), "subsequent tick in new hour returns None")
+
   // 3) Legacy non-overviewPatch stream suppresses checkedAt-only changes too.
   let legacy_inbox = host_mesh::PlaneInbox::new()
   let legacy_events = open_member_events("", db, None)

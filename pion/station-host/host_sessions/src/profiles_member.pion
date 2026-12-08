@@ -1010,6 +1010,7 @@ fn same_profile_quota(before : Option[base_codec::Json], after : base_codec::Jso
       let prev_at = match prop(prev, "checkedAt") { Num(n, _) => n.to_int64(); _ => 0L }
       if prev_at <= 0L { return false }
       let after_at = match prop(after, "checkedAt") { Num(n, _) => n.to_int64(); _ => 0L }
+      if prev_at / 3600000L != after_at / 3600000L { return false }
       match prev_check {
         Some(chk) => match prop(chk, "checkedAt") {
           Num(cn, _) => {

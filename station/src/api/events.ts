@@ -268,9 +268,14 @@ function normalizeProfileComparable(p: unknown): unknown {
   let quotaAt: number | undefined;
   if (quota !== null && typeof quota === "object" && !Array.isArray(quota) && Object.hasOwn(quota, "checkedAt")) {
     const { checkedAt, ...rest } = quota as Record<string, unknown>;
-    if (typeof checkedAt === "number") quotaAt = checkedAt;
     copy ??= { ...rec };
-    copy.quota = rest;
+    if (typeof checkedAt === "number") {
+      quotaAt = checkedAt;
+      // Hour-bucket `quota.checkedAt` so same-hour polls stay silent while hour crossings emit once to refresh `profilePace`.
+      copy.quota = { ...rest, checkedAt: Math.floor(checkedAt / 3_600_000) };
+    } else {
+      copy.quota = rest;
+    }
   }
   if (checkAt !== undefined && quotaAt !== undefined) {
     copy ??= { ...rec };

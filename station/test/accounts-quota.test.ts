@@ -1604,28 +1604,33 @@ describe("what each window is and whose, beside its label for cores from before"
       assert.equal(hubQuotaUpdates, 1, "unchanged background poll must not notify hub");
       assert.equal(keepWrites, 2, "unchanged background poll persists fresh checkedAt for restart durability");
 
-      // 3. Background poll across an hour boundary with identical quota content -> records new hour bucket, still skips onChange and hub.
+      // 3. Background poll across an hour boundary with identical quota content -> records new hour bucket and emits once to wake profilePace; next poll in the same hour stays silent.
       await time.adjust(60 * 60_000);
       await (accounts as any).askQuota("cc", true, false);
       (accounts as any).flushStatusWrites(true);
       assert.equal((accounts as any).quotas.get("cc")?.checkedAt, 1_800_004_200_000);
-      assert.equal(changes, 1, "unchanged hour-crossing poll must still not emit onChange");
-      assert.equal(hubQuotaUpdates, 1, "unchanged hour-crossing poll must not notify hub");
+      assert.equal(changes, 2, "hour-crossing poll must emit onChange once to refresh profilePace");
+      assert.equal(hubQuotaUpdates, 2, "hour-crossing poll notifies hub once");
       assert.equal(keepWrites, 3, "hour-crossing poll writes profile_quota_hours");
       assert.equal(store.profileQuotaHours(0).filter((h) => h.profile === "cc").length, 2, "new hour bucket recorded");
+
+      await time.adjust(5 * 60_000);
+      await (accounts as any).askQuota("cc", true, false);
+      assert.equal(changes, 2, "next unchanged poll in the new hour stays silent");
+      assert.equal(hubQuotaUpdates, 2, "next unchanged poll in the new hour skips hub");
 
       // 4. Manual refresh (manual=true) with identical content -> emits onChange & notifies hub.
       await time.adjust(60_000);
       await (accounts as any).askQuota("cc", true, true);
-      assert.equal(changes, 2, "manual refresh must emit onChange");
-      assert.equal(hubQuotaUpdates, 2, "manual refresh must notify hub");
+      assert.equal(changes, 3, "manual refresh must emit onChange");
+      assert.equal(hubQuotaUpdates, 3, "manual refresh must notify hub");
 
       // 5. Background poll with changed usedPercent -> emits onChange & notifies hub.
       usedPercent = 55;
       await time.adjust(60_000);
       await (accounts as any).askQuota("cc", true, false);
-      assert.equal(changes, 3, "changed quota must emit onChange");
-      assert.equal(hubQuotaUpdates, 3, "changed quota must notify hub");
+      assert.equal(changes, 4, "changed quota must emit onChange");
+      assert.equal(hubQuotaUpdates, 4, "changed quota must notify hub");
 
       // 6. Borrowed profile background checkBorrowed: baseline emits once; identical quota + new checkedAt does NOT emit.
       const changesBeforeBorrow = changes;

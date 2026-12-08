@@ -158,6 +158,7 @@ function sameProfileCheck(before: ProfileCheck | undefined, next: ProfileCheck):
 /// already stamped and kept), and do not flip `quota.checkedAt > check.checkedAt` plan precedence (`present.ts`).
 function sameProfileQuota(before: ProfileQuota | undefined, next: ProfileQuota, checkAt?: number): boolean {
   if (before === undefined || before.checkedAt <= 0) return false;
+  if (Math.floor(before.checkedAt / 3_600_000) !== Math.floor(next.checkedAt / 3_600_000)) return false;
   if (typeof checkAt === "number" && (before.checkedAt > checkAt) !== (next.checkedAt > checkAt)) return false;
   return JSON.stringify({ ...before, checkedAt: 0 }) === JSON.stringify({ ...next, checkedAt: 0 });
 }

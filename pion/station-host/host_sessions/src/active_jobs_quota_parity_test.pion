@@ -474,6 +474,14 @@ test "parity(quota-dedup): background apply_quota_checked suppresses changed=tru
   let (ch5, _, _) = door.apply_quota_checked(db, "dedup-1", q_after_flip, 6000L, t1, g1, Some(prof), None, words)
   debug_assert(!ch5, "subsequent tick with unchanged precedence must report changed=false")
 
+  // 5. Hour-boundary crossing reports changed=true once, next same-hour tick reports changed=false.
+  let q_next_hour = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":3601000,\"windows\":[{\"key\":\"5h\",\"used\":35}]}"
+  let q_same_new_hour = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":3605000,\"windows\":[{\"key\":\"5h\",\"used\":35}]}"
+  let (ch6, _, _) = door.apply_quota_checked(db, "dedup-1", q_next_hour, 3601000L, t1, g1, Some(prof), None, words)
+  debug_assert(ch6, "hour-boundary crossing must report changed=true")
+  let (ch7, _, _) = door.apply_quota_checked(db, "dedup-1", q_same_new_hour, 3605000L, t1, g1, Some(prof), None, words)
+  debug_assert(!ch7, "subsequent tick in new hour must report changed=false")
+
   db.close()
   lrm_rm_dir(dir)
 }

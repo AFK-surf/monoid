@@ -372,10 +372,12 @@ fn normalize_profile_comparable(p : base_codec::Json) -> base_codec::Json {
   let mut quota_at : Option[Double] = None
   if is_obj(quota_v) && base_codec::json_get(quota_v, "checkedAt").is_some() {
     match prop(quota_v, "checkedAt") {
-      Num(n, _) => quota_at = Some(n)
-      _ => ()
+      Num(n, _) => {
+        quota_at = Some(n)
+        out = with_key(out, "quota", with_key(quota_v, "checkedAt", sql_db::int64_to_json(n.to_int64() / 3600000L)))
+      }
+      _ => out = with_key(out, "quota", without_key(quota_v, "checkedAt"))
     }
-    out = with_key(out, "quota", without_key(quota_v, "checkedAt"))
   }
   match (check_at, quota_at) {
     (Some(ca), Some(qa)) => out = with_key(out, "__quotaNewer", base_codec::json_bool(qa > ca))

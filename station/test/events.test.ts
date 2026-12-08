@@ -3194,7 +3194,19 @@ test("profilePatch falls back to set.profiles on visibility field change and pre
     state.profiles[0].quota.checkedAt = 400;
     events.overviewChanged();
     await settle();
-    assert.equal(stream.got.filter((e) => e.event === "overview-patch").length, 1, "subsequent checkedAt tick with same precedence stays silent");
+    assert.equal(stream.got.filter((e) => e.event === "overview-patch").length, 1, "subsequent checkedAt tick within same hour stays silent");
+
+    // 1b. Crossing an hour boundary (3_600_000) emits profilesPatch once to wake profilePace; next tick in new hour stays silent.
+    state.profiles[0].quota.checkedAt = 3_600_400;
+    events.overviewChanged();
+    await settle();
+    assert.equal(stream.got.filter((e) => e.event === "overview-patch").length, 2, "hour-crossing quota.checkedAt emits profilesPatch once");
+    assert.equal(stream.got.filter((e) => e.event === "overview-patch")[1]!.data.profilesPatch.set[0].id, "p1");
+
+    state.profiles[0].quota.checkedAt = 3_600_900;
+    events.overviewChanged();
+    await settle();
+    assert.equal(stream.got.filter((e) => e.event === "overview-patch").length, 2, "subsequent tick in new hour stays silent");
 
     // 2. Same-ID runtime change (claude -> hermes) must fall back to set.profiles (not profilesPatch).
     state.profiles[0].runtime = "hermes";
