@@ -20,7 +20,7 @@ enum ProfileWork {
   // Profile `id`'s login checked (its home), its allowance asked after (a sign-in's).
   Check(String,String,Bool,Int64,String)
   // Any profile checked across all runtimes/access kinds: id, profile JSON, recheck, ticket, generation.
-  CheckAny(String,String,Bool,Int64,String)
+  CheckAny(String,String,Bool,Int64,String,String)
   // Any profile's quota probed across all runtimes/access kinds: id, profile JSON, ticket, logical login generation.
   QuotaAny(String,String,Int64,Int64)
   // Redeem one rate-limit reset (`POST /profiles/:id/reset-quota`): id, profile JSON, idempotency key, kind.
@@ -50,6 +50,7 @@ enum ProfileWork {
   LoginFinish(String,Int64,String,String,String,Bool,String,String,String,Int64,Option[String],host_runtime::CancelToken,LoginCommitGate)
   // Off-actor removal of an unused temporary login home directory.
   RemoveLoginHome(String)
+  FinalizeKiroAside(Int, Option[Int64], String, Int64)
 }
 
 struct ProfileJob {
@@ -146,13 +147,14 @@ fn ProfileJob::run(self : ProfileJob, w : World) -> Unit {
       }
     }
     Check(id,home,then,ticket,generation) => self.told(Checked(self.ask,id,base_codec::json_stringify(claude_subscription_check(w,self.stop,self.data,home)),then,ticket,generation,""))
-    CheckAny(id,profile_json,recheck,ticket,generation) => {
+    CheckAny(id,profile_json,recheck,ticket,generation,prev_check_json) => {
       let prof = if profile_json == "" {
         match config_profile(w,self.data,id) { Some(p) => p; None => return }
       } else {
         match base_codec::json_parse(profile_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
       }
-      let (check,quota0) = check_profile_with_quota(w,self.stop,self.data,prof,recheck)
+      let (check0,quota0) = check_profile_with_quota(w,self.stop,self.data,prof,recheck)
+      let check = attach_decision_to_check(w,self.stop,self.data,prof,check0,prev_check_json=prev_check_json,rediscover=recheck)
       let rt = field(prof,"runtime")
       let is_quota_rt = rt == "claude" || rt == "codex" || rt == "agy" || rt == "cursor" || rt == "grok"
       let is_sub = field(prop(prof, "access"), "kind") == "subscription"
@@ -308,6 +310,9 @@ fn ProfileJob::run(self : ProfileJob, w : World) -> Unit {
     }
     RemoveLoginHome(path) => {
       if path != "" { let _ = (station_jobs::sys_fs().remove_dir_all)(path) }
+    }
+    FinalizeKiroAside(pid, start_ticks, data_dir, gen) => {
+      kiro_wait_and_finish_aside(w, pid, start_ticks, data_dir, gen)
     }
   }
 }

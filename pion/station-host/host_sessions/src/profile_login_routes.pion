@@ -87,8 +87,17 @@ fn ProfileDoor::login_profile(self : ProfileDoor, id : String, words : host_upke
     self.logins.launch_interactive_login_with(id,"cursor","",home,false,curls,workspace=workspace,words=Some(words))
   } else if runtime == "copilot" {
     self.logins.launch_interactive_login_with(id,"copilot","copilot",home,false,curls,workspace=workspace,words=Some(words))
+  } else if runtime == "claude" {
+    let email = claude_email_for_profile(home, field(p, "name"))
+    self.logins.launch_login(id,runtime,home,false,workspace=workspace,email=email,words=Some(words))
+  } else if runtime == "kiro" {
+    let kmethod = kiro_method_noted(home)
+    self.logins.launch_login(id,runtime,home,false,workspace=workspace,kiro_method=kmethod,words=Some(words))
+  } else if runtime == "agy" {
+    let ent = prop(access, "enterprise") is Bool(true)
+    self.logins.launch_login(id,runtime,home,false,workspace=workspace,agy_enterprise=ent,words=Some(words))
   } else {
-    self.logins.launch_login(id,runtime,home,false,workspace=workspace)
+    self.logins.launch_login(id,runtime,home,false,workspace=workspace,words=Some(words))
   }
   if started.status != 200 { return started }
   let job = self.logins.job_json_of(id)

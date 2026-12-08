@@ -624,6 +624,7 @@ fn check_profile_into(w : World, stop : host_runtime::CancelToken, data : String
         return check_result(w, "ok", detail, None, plan)
       }
       "kiro" => {
+        let _ = kiro_restore_if_idle(home)
         let env_set : Map[String, String] = Map::new()
         env_set.set("KIRO_HOME", home + "/kiro")
         env_set.set("XDG_DATA_HOME", home + "/kiro/data")

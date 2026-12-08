@@ -299,11 +299,15 @@ test "parity(fb44-accounts-revoked): ProfileDoor::apply_quota_checked enforces 3
       err_eof: false,
       exited: false,
       exit_code: None,
+      raw_output: "",
       output: "",
       opened: "",
       page: host_connects::LoginPageLife::new(),
       browser: false,
       screen: None,
+      kiro: None,
+      agy: None,
+      words: host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() },
     },
   )
   logins.events.set(ev_id, "sh-1")

@@ -80,14 +80,14 @@ sessions_remote = { path = "../../station/packages/sessions_remote" }
 nodepath = { path = "../../station/packages/nodepath" }
 
 [link.linux]
-c_sources = ["native/runner_socket.c", "native/skill_file.c"]
+c_sources = ["native/runner_socket.c", "native/skill_file.c", "native/refresh_lock.c"]
 libs = ["pthread"]
 
 [link.macos]
-c_sources = ["native/runner_socket.c", "native/skill_file.c"]
+c_sources = ["native/runner_socket.c", "native/skill_file.c", "native/refresh_lock.c"]
 frameworks = ["CoreServices", "CoreFoundation", "Foundation"]
 libs = ["pthread"]
 
 [link.windows]
-c_sources = ["native/runner_socket.c", "native/skill_file.c"]
+c_sources = ["native/runner_socket.c", "native/skill_file.c", "native/refresh_lock.c"]
 libs = ["ws2_32"]

@@ -669,7 +669,7 @@ fn run_review_tasks(w : World, stop : host_runtime::CancelToken, data : String, 
     let (selected_idx, res) = match dec_run_candidates(
       t.candidates,
       fn() -> Bool { !host_runtime::cancelled(stop) && dec_task_still_active(data, t.rule_model) },
-      fn(cfg : DecisionConfig) -> Result[ChoiceResult, String] { decide_http(w, stop, cfg, q, state) },
+      fn(cfg : DecisionConfig) -> Result[ChoiceResult, String] { decide_http(w, stop, cfg, q, state, data=data) },
     ) {
       Some(v) => v
       None => break

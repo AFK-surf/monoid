@@ -187,7 +187,7 @@ fn wire_failover_profile_hooks(
   owner.failover.on_refresh_models = Some(fn(id : String) -> Unit {
     let gen = "gen:" + profiles.tokens.login_generation_of(id).to_string()
     let (ticket, before) = profiles.tokens.begin_check(id)
-    if !profiles.submit(CheckAny(id, "", false, ticket, gen), None) {
+    if !profiles.submit(CheckAny(id, "", false, ticket, gen, prev_check_json_of(db, id)), None) {
       profiles.tokens.undo_check(id, before)
     }
   })
@@ -218,7 +218,7 @@ fn wire_failover_profile_hooks(
     let borrowed = match prof_opt { Some(p) => is_borrowed(p); None => false }
     if !is_subscription {
       let (ticket, before) = profiles.tokens.begin_check(id)
-      if !profiles.submit(CheckAny(id, "", false, ticket, gen), None) {
+      if !profiles.submit(CheckAny(id, "", false, ticket, gen, prev_check_json_of(db, id)), None) {
         profiles.tokens.undo_check(id, before)
         return "failed"
       }
@@ -250,7 +250,7 @@ fn wire_failover_profile_hooks(
     }
     let (ticket, before) = profiles.tokens.begin_check(id)
     profiles.tokens.borrowed.local_recheck.set(id, ticket)
-    if !profiles.submit(CheckAny(id, "", true, ticket, gen), None) {
+    if !profiles.submit(CheckAny(id, "", true, ticket, gen, prev_check_json_of(db, id)), None) {
       let _ = profiles.tokens.borrowed.local_recheck.remove(id)
       profiles.tokens.undo_check(id, before)
       return "failed"

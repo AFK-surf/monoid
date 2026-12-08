@@ -414,7 +414,7 @@ fn ProfileDoor::route(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tu
       if claude_subscription(p) && !(prop(p,"machine") is Bool(true)) { return Some(if self.check(w,id,home_of_profile(self.data,p),false,Some(ask)) { None } else { Some(said_json(503,"the station is busy; try again shortly")) }) }
       let (ticket,before) = self.tokens.begin_check(id)
       let recheck = prop(body,"recheck") is Bool(true)
-      if self.submit(CheckAny(id,base_codec::json_stringify(p),recheck,ticket,""),Some(ask)) { return Some(None) }
+      if self.submit(CheckAny(id,base_codec::json_stringify(p),recheck,ticket,"",prev_check_json_of(db,id)),Some(ask)) { return Some(None) }
       self.tokens.undo_check(id,before)
       Some(Some(said_json(503,"the station is busy; try again shortly")))
     }
@@ -540,7 +540,7 @@ fn ProfileDoor::apply_interactive_login_finished_with(
       let _ = self.kimi_backoff.remove(pid)
       if notify_share { notify_share_fn(pid) }
       let (ticket, before) = self.tokens.begin_check(pid)
-      if !self.submit(CheckAny(pid, "", false, ticket, ""), None) {
+      if !self.submit(CheckAny(pid, "", false, ticket, "", ""), None) {
         self.tokens.undo_check(pid, before)
       }
     }
@@ -754,10 +754,8 @@ fn ProfileDoor::submit_ask_host(self : ProfileDoor, id : String, as_check : Bool
   self.submit_ask_host_limited(id, as_check, ask)
 }
 
-// Unchecks outdated models once across `config.json` profiles/connects (`accounts/index.ts:530/1797/1915`),
 // Unchecks outdated models on profiles whose latest check lists a newer sibling (`accounts/index.ts` `uncheckOutdated`),
-// persisting the union of unchecked base keys in `config.json`'s sorted `outdatedUnchecked` array so manual re-checks
-// stay intact across restarts and Node/Pion handovers.
+// persisting the union of unchecked base keys in `config.json`'s sorted `outdatedUnchecked` array.
 fn apply_uncheck_outdated_config(
   raw : base_codec::Json,
   found : (String) -> Option[Array[String]],
@@ -863,7 +861,8 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
       let borrowed = match prof_opt { Some(p) => is_borrowed(p); None => false }
       let cloud_opt = match disk_json(w,self.data + "/mesh/cloud.json") { Ok(c) => Some(c); Err(_) => None }
       let words = host_upkeep::config_lang(w,self.data)
-      let (check, skip_keep, skip_notify) = self.apply_checked_fb44(db,id,text,quota_text,borrowed,ticket,prev_check,raw_check,prof_opt,cloud_opt,words,clock_now_ms(w))
+      let (check0, skip_keep, skip_notify) = self.apply_checked_fb44(db,id,text,quota_text,borrowed,ticket,prev_check,raw_check,prof_opt,cloud_opt,words,clock_now_ms(w))
+      let check = stamp_check_models_plan(check0, prev_check, prev_quota, prof_opt=prof_opt, fresh_models=string_items(prop(raw_check, "models")).length() > 0)
       let next_state = field(check,"state")
       if !skip_keep { keep_checked_at(db,id,check,quota_text,borrowed,clock_now_ms(w)) }
       let prev_state = match prev_check { Some(c) => field(c,"state"); None => "" }
@@ -928,7 +927,7 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
           let _ = self.kimi_backoff.remove(id)
           io_eprintln(w,"accounts: Kimi token renewal refused for " + id + ": " + safe_err)
           let (ticket, before) = self.tokens.begin_check(id)
-          if !self.submit(CheckAny(id, "", false, ticket, ""), None) {
+          if !self.submit(CheckAny(id, "", false, ticket, "", prev_check_json_of(db, id)), None) {
             self.tokens.undo_check(id, before)
           }
         } else {
@@ -1057,6 +1056,7 @@ fn ProfileDoor::apply_quota_checked(
     if quota_moved(stored, clean_quota) { self.status_moved(id) }
   }
   self.sync_auth_revoked_on_quota(id, clean_quota, unanswered, signed_out)
+  let _ = self.on_quota_checked_followups(id, profile, prev_check, clean_quota, prop(quota, "recheck") is Bool(true), signed_out)
   let out = if keep_standing { stored.unwrap_or(clean_quota) } else { clean_quota }
   (!keep_standing || signed_out, out, notify_err)
 }

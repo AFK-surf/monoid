@@ -222,8 +222,159 @@ fn test_check_profile_full_recheck_e2e(w : World, base : String) -> Result[Unit,
   outcome.recv().unwrap_or(Err("no recheck outcome"))
 }
 
+fn test_parallel_oauth_lock_and_cli_quota_e2e(w : World, base : String) -> Result[Unit, String] {
+  let stop = host_runtime::CancelToken::new()
+  let root = base + "/wave17-quota-e2e"
+  let home = root + "/homes/cc"
+  if !fs_mkdir_p(w, home) { return Err("mkdir cc home") }
+
+  // 1. Parallel workers refreshing the same expired Claude credentials deduplicate to 1 HTTP POST.
+  let cred_path = home + "/.credentials.json"
+  let init_creds = "{\"claudeAiOauth\":{\"accessToken\":\"tok-old\",\"refreshToken\":\"ref-old\",\"expiresAt\":1,\"clientId\":\"test-client\",\"scopes\":[\"user:profile\",\"user:inference\"]},\"otherCredential\":{\"keep\":true}}"
+  if !station_sys::write_file_atomic(cred_path, init_creds.to_bytes(), mode=384) { return Err("write creds") }
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  if listener < 0 { return Err("tcp_listen parallel") }
+  let port = tcp_local_port(w, listener)
+  let url = "http://127.0.0.1:" + port.to_string() + "/v1/oauth/token"
+  let posts = AtomicInt::new(0)
+  let srv_stop = AtomicInt::new(0)
+  let r1_ch : Channel[Result[String, String]] = Channel::new(1)
+  let r2_ch : Channel[Result[String, String]] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while srv_stop.load() == 0 {
+        let fd = tcp_accept(w, listener)
+        if fd < 0 { break }
+        if srv_stop.load() != 0 { tcp_close(w, fd); break }
+        let _ = tcp_read(w, fd, 8192)
+        let _ = posts.fetch_add(1)
+        sleep_ms(w, 80)
+        let body = "{\"access_token\":\"tok-fresh\",\"refresh_token\":\"ref-new\",\"expires_in\":3600}"
+        let _ = tcp_write(w, fd, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body)
+        tcp_close(w, fd)
+      }
+    })
+    spawn(s, fn() -> Unit { let _ = r1_ch.send(host_sessions::claude_oauth_token_at(w, stop, url, home, false, "", "2.1.0", data=root)) })
+    spawn(s, fn() -> Unit { let _ = r2_ch.send(host_sessions::claude_oauth_token_at(w, stop, url, home, false, "", "2.1.0", data=root)) })
+    let a = r1_ch.recv().unwrap_or(Err("no r1"))
+    let b = r2_ch.recv().unwrap_or(Err("no r2"))
+    srv_stop.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { tcp_close(w, wake) }
+    if a != Ok("tok-fresh") || b != Ok("tok-fresh") {
+      let _ = posts.store(-1)
+    }
+  })
+  tcp_close(w, listener)
+  if posts.load() != 1 { return Err("expected exactly 1 parallel token POST, got " + posts.load().to_string()) }
+  let saved = fs_read(w, cred_path)?
+  if !saved.contains("\"refreshToken\":\"ref-new\"") || !saved.contains("\"otherCredential\":{\"keep\":true}") {
+    return Err("parallel refresh lost otherCredential or refreshToken: " + saved)
+  }
+  if station_sys::lstat_raw(home + "/.oauth_refresh.lock").is_some() { return Err("lock not released") }
+
+  // 2. Early-margin 503 fallback returns still-usable 30-minute token.
+  let exp_30m = clock_now_ms(w) + 1800000L
+  let c30 = "{\"claudeAiOauth\":{\"accessToken\":\"tok-30m\",\"refreshToken\":\"ref-30m\",\"expiresAt\":" + exp_30m.to_string() + "}}"
+  if !station_sys::write_file_atomic(cred_path, c30.to_bytes(), mode=384) { return Err("write 30m creds") }
+  let l503 = tcp_listen(w, "127.0.0.1", 0)
+  if l503 < 0 { return Err("tcp_listen 503") }
+  let p503 = tcp_local_port(w, l503)
+  let s503 = AtomicInt::new(0)
+  let got503 : Channel[Result[String, String]] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let fd = tcp_accept(w, l503)
+      if fd >= 0 && s503.load() == 0 {
+        let _ = tcp_read(w, fd, 8192)
+        let _ = tcp_write(w, fd, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+        tcp_close(w, fd)
+      }
+    })
+    let r = host_sessions::claude_oauth_token_at(w, stop, "http://127.0.0.1:" + p503.to_string() + "/v1/oauth/token", home, false, "", "", data=root, margin=3600000L)
+    s503.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", p503)
+    if wake >= 0 { tcp_close(w, wake) }
+    let _ = got503.send(r)
+  })
+  tcp_close(w, l503)
+  if got503.recv().unwrap_or(Err("no 503")) != Ok("tok-30m") { return Err("early-margin 503 fallback failed") }
+
+  // 3. Kiro live CLI 401 refresh + Agy live CLI subprocess quota probe via `check_quota_full`.
+  let fake_bin = root + "/bin"
+  if !fs_mkdir_p(w, fake_bin) { return Err("mkdir fake_bin") }
+  let khome = root + "/homes/k1"
+  let kdir = khome + "/kiro/data/kiro-cli"
+  if !fs_mkdir_p(w, kdir) { return Err("mkdir kdir") }
+  let kdb = match sql_db::Db::create(kdir + "/data.sqlite3") { Ok(d) => d; Err(e) => return Err("kdb: " + e.message) }
+  let _ = kdb.exec("CREATE TABLE auth_kv (key TEXT PRIMARY KEY, value TEXT); CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT);")
+  let _ = kdb.run("INSERT INTO auth_kv(key, value) VALUES ('kirocli:social:token', ?1)", [base_codec::json_str("{\"access_token\":\"tok-stale\",\"expires_at\":\"2099-01-01T00:00:00Z\",\"profile_arn\":\"arn:aws:codewhisperer:us-east-1:699475941385:profile/EHGA3GRVQMUK\"}")])
+  kdb.close()
+
+  let kiro_sh = "#!/bin/sh\npython3 -c 'import sqlite3,os,json; c=sqlite3.connect(os.environ[\"KIRO_DATA_DIR\"]+\"/data.sqlite3\"); c.execute(\"UPDATE auth_kv SET value=? WHERE key=\\\"kirocli:social:token\\\"\", (json.dumps({\"access_token\":\"tok-refreshed\",\"expires_at\":\"2099-01-01T00:00:00Z\",\"profile_arn\":\"arn:aws:codewhisperer:us-east-1:699475941385:profile/EHGA3GRVQMUK\"}),)); c.commit(); c.close()'\nprintf '{\"loggedIn\":true,\"email\":\"lin@example.com\"}\\n'\n"
+  if !station_sys::write_file_atomic(fake_bin + "/kiro-cli", kiro_sh.to_bytes(), mode=493) { return Err("write kiro-cli") }
+  let agy_sh = "#!/bin/sh\nprintf '{\"status\":\"SUCCESS\",\"command\":{\"data\":{\"groups\":[{\"displayName\":\"Gemini Models\",\"buckets\":[{\"bucketId\":\"gemini-5h\",\"refreshWindowLabel\":\"5h\",\"remainingFraction\":0.6,\"resetTime\":\"2099-01-01T00:00:00Z\"}]}]}}}\\n'\n"
+  if !station_sys::write_file_atomic(fake_bin + "/agy", agy_sh.to_bytes(), mode=493) { return Err("write agy") }
+
+  let ahome = root + "/homes/agy1"
+  if !fs_mkdir_p(w, ahome + "/agy/.gemini/antigravity-cli") { return Err("mkdir ahome") }
+  if !station_sys::write_file_atomic(ahome + "/agy/.gemini/antigravity-cli/antigravity-oauth-token", "{\"token\":{\"access_token\":\"t1\"}}".to_bytes(), mode=384) { return Err("write agy tok") }
+
+  let kl = tcp_listen(w, "127.0.0.1", 0)
+  if kl < 0 { return Err("tcp_listen kiro") }
+  let kp = tcp_local_port(w, kl)
+  let kstop = AtomicInt::new(0)
+  let kreqs = AtomicInt::new(0)
+  let ok_kiro = "{\"subscriptionInfo\":{\"subscriptionTitle\":\"KIRO STUDENT\"},\"usageBreakdownList\":[{\"resourceType\":\"CREDIT\",\"usageLimitWithPrecision\":1000.0,\"currentUsageWithPrecision\":33.54,\"nextDateReset\":1798761600.0}]}"
+
+  let old_path = env_get(w, "PATH").unwrap_or("")
+  let new_path = fake_bin + ":" + old_path
+  let kiro_url = "http://127.0.0.1:" + kp.to_string()
+  let _ = setenv("PATH".as_cstr(), new_path.as_cstr(), 1)
+  let _ = setenv("STILLFAIL_KIRO_API".as_cstr(), kiro_url.as_cstr(), 1)
+
+  let kprof = base_codec::json_obj([("id", base_codec::json_str("k1")), ("runtime", base_codec::json_str("kiro")), ("home", base_codec::json_str("homes/k1")), ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))]))])
+  let aprof = base_codec::json_obj([("id", base_codec::json_str("a1")), ("runtime", base_codec::json_str("agy")), ("home", base_codec::json_str("homes/agy1")), ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))]))])
+  let cli_out : Channel[Result[Unit, String]] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while kstop.load() == 0 {
+        let fd = tcp_accept(w, kl)
+        if fd < 0 { break }
+        if kstop.load() != 0 { tcp_close(w, fd); break }
+        let _ = tcp_read(w, fd, 8192)
+        let n = kreqs.fetch_add(1)
+        let (st, b) = if n == 0 { (401, "{\"message\":\"Token expired\"}") } else { (200, ok_kiro) }
+        let _ = tcp_write(w, fd, "HTTP/1.1 " + st.to_string() + " X\r\nContent-Type: application/json\r\nContent-Length: " + b.length().to_string() + "\r\nConnection: close\r\n\r\n" + b)
+        tcp_close(w, fd)
+      }
+    })
+    let kq = base_codec::json_stringify(host_sessions::check_quota_full(w, stop, root, kprof))
+    let aq = base_codec::json_stringify(host_sessions::check_quota_full(w, stop, root, aprof))
+    kstop.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", kp)
+    if wake >= 0 { tcp_close(w, wake) }
+    if !kq.contains("\"state\":\"ok\"") || !kq.contains("\"plan\":\"Kiro Student\"") || !kq.contains("\"balance\":\"966.46 / 1000\"") {
+      let _ = cli_out.send(Err("kiro check_quota_full failed: " + kq))
+    } else if !aq.contains("\"state\":\"ok\"") || !aq.contains("\"usedPercent\":40") {
+      let _ = cli_out.send(Err("agy check_quota_full failed: " + aq))
+    } else {
+      let _ = cli_out.send(Ok(()))
+    }
+  })
+  let _ = setenv("PATH".as_cstr(), old_path.as_cstr(), 1)
+  let _ = unsetenv("STILLFAIL_KIRO_API".as_cstr())
+  tcp_close(w, kl)
+  cli_out.recv().unwrap_or(Err("no cli_out"))?;
+  if kreqs.load() != 2 { return Err("expected 2 kiro HTTP requests (401 + 200), got " + kreqs.load().to_string()) }
+  let acct = fs_read(w, khome + "/kiro/account.json")?
+  if !acct.contains("lin@example.com") { return Err("kiro refresh did not note email: " + acct) }
+  Ok(())
+}
+
 pub fn run_profile_reset(w : World, base : String) -> Result[Unit, String] {
   test_codex_reset_launch(w, base)?
   test_claude_renewal(w, base)?
-  test_check_profile_full_recheck_e2e(w, base)
+  test_check_profile_full_recheck_e2e(w, base)?
+  test_parallel_oauth_lock_and_cli_quota_e2e(w, base)
 }

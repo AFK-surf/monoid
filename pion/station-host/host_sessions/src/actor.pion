@@ -397,7 +397,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let _ = traces.flush_if_due()
         remoting.fire(remote_now())
         let url_changed = profile_logins.drain_login_page_urls()
-        let tick_changed = profile_logins.tick(remote_now())
+        let tick_changed = profiles.tick_logins(w, profile_logins, remote_now())
         if url_changed || tick_changed {
           publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins)
         }
@@ -809,7 +809,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     let _ = profiles.check(w, pid, home_of_profile(data, p), false, None)
                   } else {
                     let (ticket, before) = profiles.tokens.begin_check(pid)
-                    if !profiles.submit(CheckAny(pid, base_codec::json_stringify(p), false, ticket, ""), None) {
+                    if !profiles.submit(CheckAny(pid, base_codec::json_stringify(p), false, ticket, "", prev_check_json_of(db, pid)), None) {
                       profiles.tokens.undo_check(pid, before)
                     }
                   }
