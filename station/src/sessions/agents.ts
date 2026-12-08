@@ -849,6 +849,7 @@ export const AgentsLive = (control: Control) =>
       const colabFor = (workspace?: string) => colabAccountsFor(accounts.profiles(), workspace ?? null, homeWorkspace());
       const sandboxesFor = (workspace?: string) => effectiveSandboxes(config.raw(), colabFor(workspace).length);
       remote.setColabAccounts(colabFor);
+      remote.setColabQuota((id) => accounts.health(id).quota);
       remote.setSandboxes(sandboxesFor);
       jobs.setColabAccounts(colabFor);
       jobs.setSandboxes((name, workspace) => sandboxesFor(workspace).find((s) => s.name === name) ?? null);

@@ -349,7 +349,7 @@ test "parity(sandbox): unified config validation across announcement and task lo
   // Usable vs workspace-filtered vs reapable Colab accounts.
   let usable = usable_colab_profiles(cdir, colab_cfg)
   debug_assert(usable.length() == 2 && field(usable[0].0, "id") == "c-ok" && field(usable[1].0, "id") == "c-withheld", "usable_colab_profiles excludes disabled/no-auth/non-colab")
-  let ads = colab_advertisements(cdir, colab_cfg, colab_cloud)
+  let ads = colab_advertisements(cdir, colab_cfg, colab_cloud, fn(_ : String) -> base_codec::Json { base_codec::json_null() })
   let home_ads = values(prop(ads, "ws-home"))
   let joined_ads = values(prop(ads, "ws-joined"))
   debug_assert(home_ads.length() == 1 && station_common::json_int_field(home_ads[0], "accounts") == Some(2), "ws-home sees c-ok + c-withheld")

@@ -51,7 +51,7 @@ import {
   isRescueMutatingAction,
   parseRescueToolArgs,
 } from "../rescue/client.ts";
-import { COLAB_GPUS, type ColabAccount, type ColabGpu, SANDBOX, SANDBOX_NAME_RE, type Sandbox, ensureIdentity, isColab, parseRemoteSandbox, sandboxDescribed } from "../agents/sandbox.ts";
+import { COLAB_GPUS, type ColabAccount, type ColabGpu, type ColabUnits, SANDBOX, SANDBOX_NAME_RE, type Sandbox, colabUnitsOf, colabUnitsSaid, ensureIdentity, isColab, parseRemoteSandbox, sandboxDescribed } from "../agents/sandbox.ts";
 
 // The requests between stations are the platform's bus (mesh/bus.ts); its types, here as they always were.
 export { type Inbox, MESH_WAIT_MS, type PeerCall, Refused } from "../mesh/bus.ts";
@@ -361,7 +361,7 @@ const REMOTE_DISK_WRITE_METHODS = new Set([
 /// refused while local disk is in the low tier (read, stop, download, and cleanup stay allowed).
 export const isRemoteDiskWriteMethod = (method: string): boolean => REMOTE_DISK_WRITE_METHODS.has(method);
 
-type RemoteSandboxEntry = { id: string; name: string; host: string; hostId: string; gpu: ColabGpu; accounts: number };
+type RemoteSandboxEntry = { id: string; name: string; host: string; hostId: string; gpu: ColabGpu; accounts: number; units?: ColabUnits };
 const REMOTE_SANDBOXES_TTL_MS = 30_000;
 
 /// What the program knows the remote tasks' shell by.
@@ -425,6 +425,7 @@ export class Remote {
   private sandboxes: ((workspace?: string) => Sandbox[]) | null = null;
   /// Usable Google Colab accounts per workspace (profiles with `colab-auth.json` on disk).
   private colabAccounts: ((workspace?: string) => ColabAccount[]) | null = null;
+  private colabQuota: ((profile: string) => unknown) | null = null;
   /// Remote Colab sandboxes discovered from peers' `describe` answers, cached per workspace with a short TTL.
   private remoteSandboxesCache = new Map<string, { at: number; entries: RemoteSandboxEntry[] }>();
   private removeTask: (path: string) => Promise<void>;
@@ -1127,7 +1128,8 @@ export class Remote {
     if (colabAccts.length > 0) {
       const colabBoxes = (this.sandboxes?.(ws) ?? []).filter(isColab);
       if (colabBoxes.length > 0) {
-        answer.sandboxes = colabBoxes.map((d) => ({ name: d.name, kind: "colab", gpu: d.gpu, accounts: colabAccts.length }));
+        const units = this.colabUnits(colabAccts);
+        answer.sandboxes = colabBoxes.map((d) => ({ name: d.name, kind: "colab", gpu: d.gpu, accounts: colabAccts.length, ...(units !== undefined ? { computeUnits: units } : {}) }));
       }
     }
     if (this.rescueBinding !== null) {
@@ -1177,7 +1179,7 @@ export class Remote {
         typeof s.accounts === "number" &&
         s.accounts > 0
       ) {
-        out.push({ id: `${SANDBOX}${peerId}:${s.name}`, name: s.name, host: hostName, hostId: peerId, gpu: s.gpu as ColabGpu, accounts: s.accounts });
+        out.push({ id: `${SANDBOX}${peerId}:${s.name}`, name: s.name, host: hostName, hostId: peerId, gpu: s.gpu as ColabGpu, accounts: s.accounts, units: colabUnitsSaid(s.computeUnits) });
       }
     }
     return out;
@@ -1267,17 +1269,18 @@ export class Remote {
     // Its sandboxes too (agents/sandbox.ts), by `sandbox:<name>`: nothing to ask, they are this station's;
     // then remote Colab sandboxes advertised by peers in the workspace (`sandbox:<hostId>:<name>`).
     const colabAccts = this.colabAccounts?.(workspace) ?? [];
+    const colabUnits = this.colabUnits(colabAccts);
     const sandboxes = (this.sandboxes?.(workspace) ?? []).map((d) => ({
       id: SANDBOX + d.name,
       name: d.name,
-      ...sandboxDescribed(d, isColab(d) ? { accounts: colabAccts.length } : undefined),
+      ...sandboxDescribed(d, isColab(d) ? { accounts: colabAccts.length, units: colabUnits } : undefined),
     }));
     const remoteListed = remoteSandboxes.map((r) => ({
       id: r.id,
       name: r.name,
       host: r.host,
       hostId: r.hostId,
-      ...sandboxDescribed({ name: r.name, kind: "colab", gpu: r.gpu }, { accounts: r.accounts, host: r.host }),
+      ...sandboxDescribed({ name: r.name, kind: "colab", gpu: r.gpu }, { accounts: r.accounts, host: r.host, units: r.units }),
     }));
     listed.push(...sandboxes, ...remoteListed);
     if (rigs.length === 0 || said === null) return { ...roster, stations: [...listed, ...waitingRigs, ...left], rigs: undefined, rigsWaiting: undefined };
@@ -1312,6 +1315,13 @@ export class Remote {
     const waiting = (Array.isArray(roster?.rigsWaiting) ? (roster.rigsWaiting as Json[]) : []).find((r) => text(r, "id") === named || text(r, "name").toLowerCase() === named.toLowerCase());
     if (waiting !== undefined) throw new Error(`the station ${text(waiting, "name") || named} is not taken into this workspace yet: its owner ${text(waiting, "owner_email") || text(waiting, "owner")} has to check its security code in still.fail first`);
     return named;
+  }
+
+  /// A station's name by its id, as the transport's roster has it (its id where it has none): no station is asked.
+  private async stationName(workspace: string, id: string): Promise<string> {
+    const roster: Json = await this.ask("", { method: "peers", workspace }).catch(() => null);
+    const listed = [roster?.stations, roster?.rigs].flatMap((list) => (Array.isArray(list) ? (list as Json[]) : []));
+    return text(listed.find((s) => text(s, "id") === id), "name") || id;
   }
 
   /// mesh/cloud.json as the station keeps it in memory (`followRoster`); read from the file where none is given (tests).
@@ -1356,7 +1366,7 @@ export class Remote {
         const want = remote.name.toLowerCase();
         const found = this.advertisedSandboxes(remote.hostId, remote.hostId, described).find((s) => s.name.toLowerCase() === want);
         if (found === undefined) throw new Refused(`Colab sandbox ${remote.name} is not available on station ${remote.hostId}`);
-        return { id: found.id, name: found.name, hostId: remote.hostId, ...sandboxDescribed({ name: found.name, kind: "colab", gpu: found.gpu }, { accounts: found.accounts }) };
+        return { id: found.id, name: found.name, hostId: remote.hostId, ...sandboxDescribed({ name: found.name, kind: "colab", gpu: found.gpu }, { accounts: found.accounts, host: await this.stationName(workspace, remote.hostId), units: found.units }) };
       }
       const bytes = bytesOf(request);
       const forwarded = { ...(request ?? {}), sandbox: remote.name };
@@ -1368,7 +1378,8 @@ export class Remote {
       const sandbox = (this.sandboxes?.(ws) ?? []).find((d) => SANDBOX + d.name === station);
       if (sandbox === undefined) throw new Refused("no such sandbox on this station (config.json's sandboxes)");
       if (text(request, "method") === "describe") {
-        return sandboxDescribed(sandbox, isColab(sandbox) ? { accounts: (this.colabAccounts?.(ws) ?? []).length } : undefined);
+        const accounts = isColab(sandbox) ? (this.colabAccounts?.(ws) ?? []) : [];
+        return { id: station, name: sandbox.name, ...sandboxDescribed(sandbox, isColab(sandbox) ? { accounts: accounts.length, units: this.colabUnits(accounts) } : undefined) };
       }
       return this.bus.handle(workspace, station, request);
     }
@@ -1383,6 +1394,15 @@ export class Remote {
   /// Where this station's usable Google Colab accounts come from per workspace (sessions/agents.ts).
   setColabAccounts(list: (workspace?: string) => ColabAccount[]): void {
     this.colabAccounts = list;
+  }
+
+  /// Where a profile's allowance as last read comes from (sessions/agents.ts).
+  setColabQuota(read: (profile: string) => unknown): void {
+    this.colabQuota = read;
+  }
+
+  private colabUnits(accounts: readonly ColabAccount[]): ColabUnits | undefined {
+    return colabUnitsOf(accounts.map((a) => this.colabQuota?.(a.id)));
   }
 
   /// Called only after the transport authenticates the source station and checks current workspace membership.
