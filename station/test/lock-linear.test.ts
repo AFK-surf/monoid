@@ -226,7 +226,7 @@ test("a chain that did not move holding `settings`: a core under SETTINGS_FROM_B
   assert.equal(movedTooOld(plain, v, SETTINGS_FROM_BUILD - 1), false);
 });
 
-test("linear lock defers forceChanged without listeners and notifies immediately once a listener attaches", () => {
+test("linear lock defers forceChanged without listeners and notifies on subsequent updates once a listener attaches", () => {
   const c = stationOf(linearChain(), []);
   const w0 = c.forceWord(null);
   assert.equal(lets(c, SUB.bob, bobPhone), false, "not in before log arrives");

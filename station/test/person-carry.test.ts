@@ -393,13 +393,16 @@ test("PersonChains.take skips needs/boundIn below CHAINS_A_PERSON and still enfo
   }
   assert.equal(needsCalls, 0, "below CHAINS_A_PERSON: needs() never invoked");
   assert.equal(boundCalls, 0, "below CHAINS_A_PERSON: boundIn() never invoked");
-  // At CHAINS_A_PERSON: an unbound chain is refused with PersonFull, after checking needs/boundIn.
+  // At CHAINS_A_PERSON: an unbound chain is refused with PersonFull, after checking needs/boundIn (and counting kept chains).
   const unbound = personal("carol");
   assert.throws(() => c.take(unbound.genesis, "carol", unbound.chain, "w1"), PersonFull);
-  assert.ok(needsCalls > 0 && boundCalls > 0, "at cap: needs() and boundIn() are consulted");
-  // A bound chain is still admitted past the cap.
+  assert.equal(needsCalls, 1 + CHAINS_A_PERSON, "at cap: needs() called once for candidate plus once per kept chain");
+  assert.equal(boundCalls, 1 + 2 * CHAINS_A_PERSON, "at cap: boundIn() called once for candidate plus (null, w1) per kept chain");
+  // A bound chain is still admitted past the cap, short-circuiting #countable after boundIn() matches.
   const bound = personal("carol");
   boundGenesis = bound.genesis;
   c.take(bound.genesis, "carol", bound.chain, "w1");
+  assert.equal(needsCalls, 2 + CHAINS_A_PERSON, "bound chain checks needs() once before boundIn() short-circuits");
+  assert.equal(boundCalls, 2 + 2 * CHAINS_A_PERSON, "bound chain checks boundIn() once and skips #countable");
   assert.equal(c.kept(bound.genesis)?.length, 1, "bound chain admitted past cap");
 });

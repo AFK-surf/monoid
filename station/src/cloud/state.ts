@@ -1095,7 +1095,8 @@ export class Cloud {
       let word: string;
       if (root === undefined) {
         // (one that did not move: its bound members' logs say their devices, `linearOf`, never stations or gateways;
-        // when nobody is listening, drop the cached word and defer linearOf until read or a listener attaches)
+        // for listenerless instances (CLI/tests), drop the cached word and defer linearOf until read or a listener
+        // attaches; production stations attach `cloud.listen` at startup and still notify via `tell()` without `refilter()`)
         if (this.listeners.size === 0) {
           this.toldWords.delete(id);
           continue;
