@@ -605,5 +605,26 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
   debug_assert(shift_patch.contains("\"profilesPatch\"") && shift_patch.contains("1796871600123") && !shift_patch.contains("\"p2\""), "real shift emits single-profile patch with exact raw ms: " + shift_patch)
   debug_assert(compute_overview_patch(jitter_next, jitter_zero, profile_patch=true).is_some(), "positive -> 0 resetsAt must emit")
   debug_assert(compute_overview_patch(jitter_zero, jitter_null, profile_patch=true).is_some(), "0 -> null resetsAt must emit")
+
+  // 5) Expiry-boundary crossing across fixed clock t = 1800000600000 emits profilesPatch with exact ms (both +/-500ms and +/-29s).
+  let exp_before = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"quota\":{\"state\":\"ok\",\"checkedAt\":1800000300000,\"windows\":[{\"usedPercent\":100,\"resetsAt\":1800000599590}]}},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+  let exp_after = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"quota\":{\"state\":\"ok\",\"checkedAt\":1800000600000,\"windows\":[{\"usedPercent\":100,\"resetsAt\":1800000600504}]}},{\"id\":\"p2\",\"runtime\":\"claude\"}]}"
+  let exp_m29 = exp_before.replace("1800000599590", "1800000571000")
+  let exp_p29 = exp_after.replace("1800000600504", "1800000629000")
+  debug_assert(!overviews_comparable_equal(exp_before, exp_after, now=Some(1800000600000L)), "crossing now (t-410ms -> t+504ms) must not be equal")
+  let exp_patch = match compute_overview_patch(exp_before, exp_after, profile_patch=true, now=Some(1800000600000L)) {
+    Some(s) => s
+    None => panic("crossing now (t-410ms -> t+504ms) must emit profilesPatch")
+  }
+  debug_assert(exp_patch.contains("\"profilesPatch\"") && exp_patch.contains("1800000600504"), "expiry crossing patch carries exact new resetsAt: " + exp_patch)
+  debug_assert(compute_overview_patch(exp_m29, exp_p29, profile_patch=true, now=Some(1800000600000L)).is_some(), "crossing now (t-29s -> t+29s) must emit profilesPatch")
+  // Real MemberEvents stream with now=Some(t) emits SSE frame on expiry crossing.
+  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(exp_before) }, now=Some(1800000300000L))
+  let _ = inbox.input.try_recv()
+  events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(exp_after) }, now=Some(1800000600000L))
+  match inbox.input.try_recv() {
+    Ok(Some(More(_, text, _))) => debug_assert(text.contains("event: overview-patch\n") && text.contains("1800000600504"), "SSE delivers expiry crossing patch: " + text)
+    _ => panic("expected SSE frame on expiry boundary crossing")
+  }
   db.close()
 }

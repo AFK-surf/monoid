@@ -386,7 +386,7 @@ fn MemberEvents::followed(self : MemberEvents) -> Bool { self.clients.length() >
 // Each member stream told its viewer's overview where it changed for them (events.ts `overviewTold`, full overviews:
 // what a stream that asks `overviewPatch` would be told as a patch it is told whole): `of` makes a viewer's, once a
 // device, language and role however many streams it has.
-fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Viewer) -> Option[String]) -> Unit {
+fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Viewer) -> Option[String], now~ : Option[Int64] = None) -> Unit {
   let made : Map[String,Option[String]] = Map::new()
   for token in self.clients.keys() {
     let c = self.clients[token]
@@ -398,9 +398,9 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
     let key = overview_key(c.ask.viewer,c.lang)
     match made[key] {
       Some(payload) => match self.told_overviews.get(key) {
-        Some(before) if overviews_comparable_equal(before, payload) => ()
+        Some(before) if overviews_comparable_equal(before, payload, now=now) => ()
         Some(before) if c.overview_patch => {
-          match compute_overview_patch(before, payload, profile_patch=c.profile_patch) {
+          match compute_overview_patch(before, payload, profile_patch=c.profile_patch, now=now) {
             Some(patch_json) => {
               let frame = project_sse_piece(c.compat, "event: overview-patch\ndata: " + patch_json + "\n\n")
               let _ = c.ask.more(frame, false)

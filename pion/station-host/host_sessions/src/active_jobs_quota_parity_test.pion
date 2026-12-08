@@ -505,6 +505,18 @@ test "parity(quota-dedup): background apply_quota_checked suppresses changed=tru
   let (ch12, _, _) = door.apply_quota_checked(db, "dedup-1", q_reset_small, 4230000L, t1, g1, Some(prof), None, words)
   debug_assert(ch12, "0 -> small positive resetsAt must report changed=true")
 
+  // 7. Expiry-boundary crossing at fixed clock t = 1800000600000: t - 410ms -> t + 504ms and t - 29s -> t + 29s report changed=true.
+  let q_exp_before = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":1800000600000,\"windows\":[{\"key\":\"5h\",\"used\":100,\"resetsAt\":1800000599590}]}"
+  let q_exp_after = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":1800000600000,\"windows\":[{\"key\":\"5h\",\"used\":100,\"resetsAt\":1800000600504}]}"
+  let q_exp_m29 = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":1800000600000,\"windows\":[{\"key\":\"5h\",\"used\":100,\"resetsAt\":1800000571000}]}"
+  let q_exp_p29 = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":1800000600000,\"windows\":[{\"key\":\"5h\",\"used\":100,\"resetsAt\":1800000629000}]}"
+  let _ = door.apply_quota_checked(db, "dedup-1", q_exp_before, 1800000600000L, t1, g1, Some(prof), None, words)
+  let (ch13, _, _) = door.apply_quota_checked(db, "dedup-1", q_exp_after, 1800000600000L, t1, g1, Some(prof), None, words)
+  debug_assert(ch13, "crossing now (t-410ms -> t+504ms) must report changed=true")
+  let _ = door.apply_quota_checked(db, "dedup-1", q_exp_m29, 1800000600000L, t1, g1, Some(prof), None, words)
+  let (ch14, _, _) = door.apply_quota_checked(db, "dedup-1", q_exp_p29, 1800000600000L, t1, g1, Some(prof), None, words)
+  debug_assert(ch14, "crossing now (t-29s -> t+29s) must report changed=true")
+
   db.close()
   lrm_rm_dir(dir)
 }

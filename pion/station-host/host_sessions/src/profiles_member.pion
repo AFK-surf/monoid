@@ -1003,7 +1003,7 @@ fn ProfileDoor::apply_quota_reset_done(
   notify_share
 }
 
-fn same_profile_quota(before : Option[base_codec::Json], after : base_codec::Json, prev_check : Option[base_codec::Json]) -> Bool {
+fn same_profile_quota(before : Option[base_codec::Json], after : base_codec::Json, prev_check : Option[base_codec::Json], now : Int64) -> Bool {
   match before {
     None => false
     Some(prev) => {
@@ -1021,8 +1021,8 @@ fn same_profile_quota(before : Option[base_codec::Json], after : base_codec::Jso
         }
         None => ()
       }
-      base_codec::json_stringify(without_key(normalize_quota_comparable_fields(prev), "checkedAt")) ==
-      base_codec::json_stringify(without_key(normalize_quota_comparable_fields(after), "checkedAt"))
+      base_codec::json_stringify(without_key(normalize_quota_comparable_fields(prev, Some(now)), "checkedAt")) ==
+      base_codec::json_stringify(without_key(normalize_quota_comparable_fields(after, Some(now)), "checkedAt"))
     }
   }
 }
@@ -1052,7 +1052,7 @@ fn ProfileDoor::apply_quota_checked(
   let signed_out = prop(quota, "signedOut") is Bool(true)
   let clean_quota = strip_quota_internal(quota)
   let keep_standing = quota_keep_standing(stored, signed_out, unanswered, now)
-  let quota_unchanged = stands && same_profile_quota(stored, clean_quota, prev_check)
+  let quota_unchanged = stands && same_profile_quota(stored, clean_quota, prev_check, now)
   let mut notify_err : Option[String] = None
   if signed_out {
     let prev_state = match prev_check { Some(c) => field(c, "state"); None => "" }

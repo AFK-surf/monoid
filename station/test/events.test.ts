@@ -3223,6 +3223,8 @@ test("profilePatch falls back to set.profiles on visibility field change and pre
 
 test("overview comparable normalization suppresses sub-minute resetsAt/expiry jitter and emits real shifts", async () => {
   const time = testClock();
+  const boundaryT = 1_800_000_600_000;
+  await time.adjust(boundaryT - 300_000);
   const { events } = setup(time.clock);
   const state: any = {
     counts: { running: 0 },
@@ -3232,7 +3234,7 @@ test("overview comparable normalization suppresses sub-minute resetsAt/expiry ji
         runtime: "claude",
         quota: {
           state: "ok",
-          checkedAt: 1_800_000_100_000,
+          checkedAt: boundaryT - 300_000,
           windows: [{ label: "每周", usedPercent: 100, resetsAt: 1_796_853_599_590 }],
           scoped: [{ label: "每周 · Fable", usedPercent: 100, resetsAt: 1_796_853_599_590 }],
           resetExpiries: [1_798_265_880_297],
@@ -3257,7 +3259,7 @@ test("overview comparable normalization suppresses sub-minute resetsAt/expiry ji
     assert.equal(stream.got.filter((e) => e.event === "overview").length, 1);
 
     // 1. Sub-minute jitter on windows/scoped/resetExpiries/resets[].expiries (both with and without quota.checkedAt) -> suppressed.
-    state.profiles[0].quota.checkedAt = 1_800_000_400_000;
+    state.profiles[0].quota.checkedAt = boundaryT - 290_000;
     state.profiles[0].quota.windows[0].resetsAt = 1_796_853_600_504;
     state.profiles[0].quota.scoped[0].resetsAt = 1_796_853_600_504;
     state.profiles[0].quota.resetExpiries = [1_798_265_879_810];
@@ -3287,6 +3289,35 @@ test("overview comparable normalization suppresses sub-minute resetsAt/expiry ji
     events.overviewChanged();
     await settle();
     assert.equal(stream.got.filter((e) => e.event === "overview-patch").length, 3, "0 -> null resetsAt must emit");
+
+    // 4. Expiry-boundary crossing across fixed clock t: even when baseline was memoized 5m earlier, a full window whose
+    // resetsAt shifts from t - 410ms to t + 504ms (or t - 29s to t + 29s) MUST emit profilesPatch with exact ms.
+    state.profiles[0].quota.checkedAt = boundaryT - 300_000;
+    state.profiles[0].quota.windows[0].resetsAt = boundaryT - 410;
+    events.overviewChanged();
+    await settle();
+    const beforeBoundaryCount = stream.got.filter((e) => e.event === "overview-patch").length;
+
+    await time.adjust(300_000); // clock now at boundaryT
+    assert.equal(time.clock.currentTimeMillisUnsafe(), boundaryT);
+    state.profiles[0].quota.checkedAt = boundaryT;
+    state.profiles[0].quota.windows[0].resetsAt = boundaryT + 504;
+    events.overviewChanged();
+    await settle();
+    const afterCross1 = stream.got.filter((e) => e.event === "overview-patch");
+    assert.equal(afterCross1.length, beforeBoundaryCount + 1, "t-410ms -> t+504ms across now must emit SSE patch");
+    assert.equal(afterCross1.at(-1)!.data.profilesPatch.set[0].quota.windows[0].resetsAt, boundaryT + 504);
+
+    state.profiles[0].quota.windows[0].resetsAt = boundaryT - 29_000;
+    events.overviewChanged();
+    await settle();
+    const before29Count = stream.got.filter((e) => e.event === "overview-patch").length;
+    state.profiles[0].quota.windows[0].resetsAt = boundaryT + 29_000;
+    events.overviewChanged();
+    await settle();
+    const afterCross2 = stream.got.filter((e) => e.event === "overview-patch");
+    assert.equal(afterCross2.length, before29Count + 1, "t-29s -> t+29s across now must emit SSE patch");
+    assert.equal(afterCross2.at(-1)!.data.profilesPatch.set[0].quota.windows[0].resetsAt, boundaryT + 29_000);
   } finally {
     await stream.close();
   }

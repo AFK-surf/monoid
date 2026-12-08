@@ -1844,6 +1844,31 @@ describe("what each window is and whose, beside its label for cores from before"
       await time.adjust(60_000);
       await (accounts as any).askQuota("cc", true, false);
       assert.equal(changes, 6, "0 -> small positive resetsAt must emit");
+
+      // 6. Expiry-boundary crossing at fixed clock t: full window moving from t - 410ms (expired/usable) to t + 504ms
+      // (exhausted) and from t - 29s to t + 29s within the same minute bucket MUST emit onChange and hub.quotaUpdated.
+      const boundaryT = 1_800_001_200_000;
+      await time.adjust(boundaryT - time.clock.currentTimeMillisUnsafe());
+      assert.equal(time.clock.currentTimeMillisUnsafe(), boundaryT);
+      resetMs = boundaryT - 410;
+      await (accounts as any).askQuota("cc", true, false);
+      const changesAtExpired = changes;
+      const hubAtExpired = hubUpdates;
+
+      resetMs = boundaryT + 504;
+      await (accounts as any).askQuota("cc", true, false);
+      assert.equal(changes, changesAtExpired + 1, "crossing now (t-410ms -> t+504ms) must emit onChange");
+      assert.equal(hubUpdates, hubAtExpired + 1, "crossing now (t-410ms -> t+504ms) must notify hub.quotaUpdated");
+
+      resetMs = boundaryT - 29_000;
+      await (accounts as any).askQuota("cc", true, false);
+      const changesAtMinus29 = changes;
+      const hubAtMinus29 = hubUpdates;
+
+      resetMs = boundaryT + 29_000;
+      await (accounts as any).askQuota("cc", true, false);
+      assert.equal(changes, changesAtMinus29 + 1, "crossing now (t-29s -> t+29s) must emit onChange");
+      assert.equal(hubUpdates, hubAtMinus29 + 1, "crossing now (t-29s -> t+29s) must notify hub.quotaUpdated");
     } finally {
       await accounts.close();
       store.close();

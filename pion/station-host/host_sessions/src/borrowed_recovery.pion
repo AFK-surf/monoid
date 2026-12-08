@@ -295,7 +295,7 @@ fn ProfileDoor::apply_host_said_core(
         None => false
       }
       let quota_changed = match quota {
-        Some(q) => explicit || !same_profile_quota(prev_quota, q, prev_check)
+        Some(q) => explicit || !same_profile_quota(prev_quota, q, prev_check, now_ms)
         None => false
       }
       let changed = db_changed && (check_changed || quota_changed)

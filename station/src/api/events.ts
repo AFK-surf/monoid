@@ -148,7 +148,7 @@ export function overviewComparable(value: unknown, previous?: string): string {
 /// `overviewComparable` against an already parsed previous disk bucket, serialized once key by key: its text is byte
 /// for byte `JSON.stringify` of the normalized overview (a plain object: keys whose value serializes to nothing are
 /// left out), and the keys' serialized values compare the next telling without parsing this one.
-export function overviewComparableMemo(value: unknown, prevDisk: DiskBucket | null): OverviewMemo {
+export function overviewComparableMemo(value: unknown, prevDisk: DiskBucket | null, at?: number): OverviewMemo {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return { text: JSON.stringify(value), disk: null, keys: null };
   const src = value as Record<string, unknown>;
   const out: Record<string, unknown> = { ...src };
@@ -179,7 +179,7 @@ export function overviewComparableMemo(value: unknown, prevDisk: DiskBucket | nu
     });
   }
   if (Array.isArray(src.profiles)) {
-    out.profiles = src.profiles.map(normalizeProfileComparable);
+    out.profiles = src.profiles.map((item) => normalizeProfileComparable(item, at));
   }
   const copies = src.copies;
   if (copies !== null && typeof copies === "object" && !Array.isArray(copies)) {
@@ -254,52 +254,57 @@ function profileVisibilitySignature(p: unknown): string {
 
 const QUOTA_RESET_BUCKET_MS = 60_000;
 
-function normalizeQuotaResetStamp(v: unknown): unknown {
+function normalizeQuotaResetStamp(v: unknown, refAt?: number): unknown {
   if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return v;
-  return Math.max(1, Math.round(v / QUOTA_RESET_BUCKET_MS));
+  // Near the reset boundary (`|v - refAt| <= 60s`), keep exact ms so expiry transitions across `now`
+  // never collapse into the same minute bucket.
+  if (typeof refAt === "number" && Number.isFinite(refAt) && Math.abs(v - refAt) <= QUOTA_RESET_BUCKET_MS) {
+    return v;
+  }
+  return `m:${Math.max(1, Math.round(v / QUOTA_RESET_BUCKET_MS))}`;
 }
 
-function normalizeQuotaWindows(v: unknown): unknown {
+function normalizeQuotaWindows(v: unknown, refAt?: number): unknown {
   if (!Array.isArray(v)) return v;
   return v.map((w) => {
     if (w === null || typeof w !== "object" || Array.isArray(w) || !Object.hasOwn(w, "resetsAt")) return w;
     const rec = w as Record<string, unknown>;
-    const norm = normalizeQuotaResetStamp(rec.resetsAt);
+    const norm = normalizeQuotaResetStamp(rec.resetsAt, refAt);
     return norm === rec.resetsAt ? w : { ...rec, resetsAt: norm };
   });
 }
 
-function normalizeQuotaResets(v: unknown): unknown {
+function normalizeQuotaResets(v: unknown, refAt?: number): unknown {
   if (!Array.isArray(v)) return v;
   return v.map((r) => {
     if (r === null || typeof r !== "object" || Array.isArray(r) || !Array.isArray((r as Record<string, unknown>).expiries)) return r;
     const rec = r as Record<string, unknown>;
-    return { ...rec, expiries: (rec.expiries as unknown[]).map(normalizeQuotaResetStamp) };
+    return { ...rec, expiries: (rec.expiries as unknown[]).map((e) => normalizeQuotaResetStamp(e, refAt)) };
   });
 }
 
-function normalizeQuotaComparableFields(quota: Record<string, unknown>): Record<string, unknown> {
+function normalizeQuotaComparableFields(quota: Record<string, unknown>, refAt?: number): Record<string, unknown> {
   let copy: Record<string, unknown> | null = null;
   if (Array.isArray(quota.windows)) {
     copy ??= { ...quota };
-    copy.windows = normalizeQuotaWindows(quota.windows);
+    copy.windows = normalizeQuotaWindows(quota.windows, refAt);
   }
   if (Array.isArray(quota.scoped)) {
     copy ??= { ...quota };
-    copy.scoped = normalizeQuotaWindows(quota.scoped);
+    copy.scoped = normalizeQuotaWindows(quota.scoped, refAt);
   }
   if (Array.isArray(quota.resetExpiries)) {
     copy ??= { ...quota };
-    copy.resetExpiries = quota.resetExpiries.map(normalizeQuotaResetStamp);
+    copy.resetExpiries = quota.resetExpiries.map((e) => normalizeQuotaResetStamp(e, refAt));
   }
   if (Array.isArray(quota.resets)) {
     copy ??= { ...quota };
-    copy.resets = normalizeQuotaResets(quota.resets);
+    copy.resets = normalizeQuotaResets(quota.resets, refAt);
   }
   return copy ?? quota;
 }
 
-function normalizeProfileComparable(p: unknown): unknown {
+function normalizeProfileComparable(p: unknown, refAt?: number): unknown {
   if (p === null || typeof p !== "object" || Array.isArray(p)) return p;
   const rec = p as Record<string, unknown>;
   let copy: Record<string, unknown> | null = null;
@@ -315,7 +320,8 @@ function normalizeProfileComparable(p: unknown): unknown {
   let quotaAt: number | undefined;
   if (quota !== null && typeof quota === "object" && !Array.isArray(quota)) {
     const qRec = quota as Record<string, unknown>;
-    const normalized = normalizeQuotaComparableFields(qRec);
+    const rawQuotaAt = typeof qRec.checkedAt === "number" && qRec.checkedAt > 0 ? qRec.checkedAt : undefined;
+    const normalized = normalizeQuotaComparableFields(qRec, refAt ?? rawQuotaAt);
     if (Object.hasOwn(qRec, "checkedAt")) {
       const { checkedAt, ...rest } = normalized;
       copy ??= { ...rec };
@@ -433,7 +439,7 @@ function normalizeCopiesComparable(copies: unknown, cache?: OverviewJsonCache): 
   return json;
 }
 
-function normalizeProfilesComparable(profiles: unknown, cache?: OverviewJsonCache): NormalizedProfiles {
+function normalizeProfilesComparable(profiles: unknown, cache?: OverviewJsonCache, at?: number): NormalizedProfiles {
   if (!Array.isArray(profiles)) {
     return { json: stringifyCached(profiles, cache?.raw), ids: null, norms: null, vis: null };
   }
@@ -444,7 +450,7 @@ function normalizeProfilesComparable(profiles: unknown, cache?: OverviewJsonCach
   const vis: string[] = [];
   let valid = profiles.length > 0;
   for (const item of profiles) {
-    const normJson = JSON.stringify(normalizeProfileComparable(item)) ?? "null";
+    const normJson = JSON.stringify(normalizeProfileComparable(item, at)) ?? "null";
     norms.push(normJson);
     if (valid) {
       if (item !== null && typeof item === "object" && !Array.isArray(item)) {
@@ -489,7 +495,7 @@ function buildOverviewKeyMemo(value: unknown, prevDisk: DiskBucket | null, cache
   }
   const src = value as Record<string, unknown>;
   if (typeof src.toJSON === "function") {
-    const memo = overviewComparableMemo(value, prevDisk);
+    const memo = overviewComparableMemo(value, prevDisk, at);
     return { keyValues: null, order: [], whole: memo.text, disk: memo.disk, hasMachine: false, profileIds: null, profileNorms: null, profileVis: null, at };
   }
   const keyValues = new Map<string, string>();
@@ -514,7 +520,7 @@ function buildOverviewKeyMemo(value: unknown, prevDisk: DiskBucket | null, cache
     } else if (key === "copies") {
       serialized = normalizeCopiesComparable(src.copies, cache);
     } else if (key === "profiles") {
-      const p = normalizeProfilesComparable(src.profiles, cache);
+      const p = normalizeProfilesComparable(src.profiles, cache, at);
       serialized = p.json;
       profileIds = p.ids;
       profileNorms = p.norms;

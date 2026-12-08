@@ -359,7 +359,7 @@ fn publish_overview(
           Ready(mov) => Some(base_codec::json_stringify(mov))
           NotReady | Err(_) => None
         }
-      })
+      }, now=Some(owner.wall_ms(w)))
     }
     None => ()
   }
