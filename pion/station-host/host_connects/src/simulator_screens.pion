@@ -13,7 +13,7 @@ let ENROLLED_NOTIFICATION : String = "com.apple.BiometricKit.enrollmentChanged"
 
 pub struct SimulatorScreen {
   pub id : String
-  udid : String
+  pub udid : String
   pub title : String
   model : String
   type_id : String
@@ -72,7 +72,7 @@ pub fn ConnectsHandle::simulator_listing(self : ConnectsHandle, w : World, stop 
   screens
 }
 
-fn decode_simulator_screens(raw : String, now : Int64) -> Array[SimulatorScreen] {
+pub fn decode_simulator_screens(raw : String, now : Int64) -> Array[SimulatorScreen] {
   let doc = match base_codec::json_parse(raw) { Ok(doc) => doc; Err(_) => return [] }
   let series = match base_codec::json_get(doc,"devices") { Some(Obj(items)) => items; _ => return [] }
   let screens : Array[SimulatorScreen] = []

@@ -126,7 +126,12 @@ fn cc_cancel_and_timeout(w : World, root : String, data : String, kept : String,
     } else if reads_c.failed_count() != 0 {
       let _ = cancel_err.send("replica chat cancel: external cancel must not count as failed reading, got " + reads_c.failed_count().to_string())
     } else {
-      let _ = cancel_err.send("")
+      let tel = reads_c.flush_telemetry()
+      if tel.spawns != 1 || tel.ops != 0 || tel.errors != 0 || tel.max_ms.is_some() {
+        let _ = cancel_err.send("replica chat cancel telemetry mismatch: spawns=" + tel.spawns.to_string() + " ops=" + tel.ops.to_string() + " errors=" + tel.errors.to_string())
+      } else {
+        let _ = cancel_err.send("")
+      }
     }
   })
   let ce = cancel_err.recv().unwrap_or("replica chat cancel: no result")
@@ -165,13 +170,40 @@ fn cc_cancel_and_timeout(w : World, root : String, data : String, kept : String,
       let _ = to_err.send("replica chat timeout: timeout must count as 1 failed reading, got " + reads_t.failed_count().to_string())
       return
     }
+    let tel_to = reads_t.flush_telemetry()
+    if tel_to.spawns != 1 || tel_to.ops != 1 || tel_to.errors != 1 || (match tel_to.max_ms { Some(m) => m < 800L; None => true }) {
+      reads_t.close()
+      let _ = to_err.send("replica chat timeout telemetry mismatch: spawns=" + tel_to.spawns.to_string() + " ops=" + tel_to.ops.to_string() + " errors=" + tel_to.errors.to_string())
+      return
+    }
     // Verify slot was released: swap back a fast reader and verify a subsequent read succeeds.
     let _ = cc_reader(w, reader, root + "/reader-after-to.log", gate)
     cc_ask(reads_t, kept, plane_t, 93)
     let (tid2, msg2) = match cc_answer(plane_t) { Ok(v) => v; Err(e) => (-1L, e) }
+    let tel_ok = reads_t.flush_telemetry()
+    // 3. Refusal (`{"error":"no copy here..."}`) counts as 1 spawn, 1 op, 1 error, timed.
+    let _ = fs_write(w, reader, "#!/bin/sh\necho \"{\\\"error\\\":\\\"no copy here, or one of a newer station's\\\"}\"\n")
+    let _ = station_sys::chmod(reader, 493)
+    cc_ask(reads_t, kept, plane_t, 94)
+    let (tid3, msg3) = match cc_answer(plane_t) { Ok(v) => v; Err(e) => (-1L, e) }
+    let tel_ref = reads_t.flush_telemetry()
+    // 4. Child answers a valid chat line then hangs (`exec sleep 600`): returns its answer, 1 spawn, 1 op, 0 errors, timed.
+    let _ = fs_write(
+      w,
+      reader,
+      "#!/bin/sh\nprintf '{\"chat\":{\"origin\":\"%s\",\"gen\":\"%s\",\"thread\":95,\"entries\":[]}}\\n' '" + CC_ORIGIN + "' '" + CC_GEN + "'\nexec sleep 600\n",
+    )
+    let _ = station_sys::chmod(reader, 493)
+    cc_ask(reads_t, kept, plane_t, 95)
+    let (tid4, msg4) = match cc_answer(plane_t) { Ok(v) => v; Err(e) => (-1L, e) }
+    let tel_ans = reads_t.flush_telemetry()
     reads_t.close()
-    if tid2 != 93L {
-      let _ = to_err.send("replica chat timeout: subsequent read failed after slot release: " + msg2)
+    if tid2 != 93L || tel_ok.spawns != 1 || tel_ok.ops != 1 || tel_ok.errors != 0 || tel_ok.max_ms.is_none() {
+      let _ = to_err.send("replica chat timeout: subsequent read/telemetry failed: " + msg2)
+    } else if tid3 != -1L || !msg3.contains("no copy here") || tel_ref.spawns != 1 || tel_ref.ops != 1 || tel_ref.errors != 1 || tel_ref.max_ms.is_none() {
+      let _ = to_err.send("replica chat refusal telemetry failed: " + msg3)
+    } else if tid4 != 95L || tel_ans.spawns != 1 || tel_ans.ops != 1 || tel_ans.errors != 0 || tel_ans.max_ms.is_none() {
+      let _ = to_err.send("replica chat answered-then-hang failed: " + msg4)
     } else {
       let _ = to_err.send("")
     }
@@ -219,5 +251,9 @@ fn cc_readings(w : World, reads : host_upkeep::ChatReads, kept : String, plane :
   cc_ask(reads, kept, plane, 1)
   let (one, e1) = cc_answer(plane)?
   cc_want(one == 1L && cc_runs(w, log).length() == 6, "the oldest let go, read again: " + e1)?
+  let tel = reads.flush_telemetry()
+  cc_want(tel.spawns == 6 && tel.ops == 6 && tel.errors == 0 && tel.max_ms.is_some(), "6 spawns, 6 ops, 0 errors, timed")?
+  let tel_empty = reads.flush_telemetry()
+  cc_want(tel_empty.spawns == 0 && tel_empty.ops == 0 && tel_empty.errors == 0 && tel_empty.max_ms.is_none(), "flush resets window")?
   Ok(())
 }

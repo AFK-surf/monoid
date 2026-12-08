@@ -34,7 +34,10 @@ struct RoomUses {
   closing : Mutex[Map[String,Bool]]
   close_waiters : Mutex[Map[String,Array[CloseWaiter]]]
   recovery_deferred : Mutex[Map[String,(String,Int64)]]
+  turn_waiters : Mutex[Map[String,Array[(Int64,Channel[Bool])]]]
+  turn_waiter_seq : AtomicInt
   pack_control : Option[host_upkeep::ColdPackControl]
+  usage_waits : Mutex[Map[String,Int64]]
 }
 
 fn RoomUses::new(pack_control : Option[host_upkeep::ColdPackControl] = None) -> RoomUses {
@@ -45,12 +48,44 @@ fn RoomUses::new(pack_control : Option[host_upkeep::ColdPackControl] = None) -> 
     closing: Mutex::new(Map::new()),
     close_waiters: Mutex::new(Map::new()),
     recovery_deferred: Mutex::new(Map::new()),
+    turn_waiters: Mutex::new(Map::new()),
+    turn_waiter_seq: AtomicInt::new(0),
     pack_control,
+    usage_waits: Mutex::new(Map::new()),
   }
 }
 
 fn RoomUses::cancel_pack(self : RoomUses, key : String) -> Unit {
   match self.pack_control { Some(c) => { let _ = c.cancel_pack(key) }; None => () }
+}
+
+fn RoomUses::has_usage_wait(self : RoomUses, key : String) -> Bool {
+  let uw = self.usage_waits.lock()
+  let has = uw.contains(key)
+  self.usage_waits.unlock()
+  has
+}
+
+fn RoomUses::begin_usage_wait(self : RoomUses, key : String, gen : Int64) -> Unit {
+  let uw = self.usage_waits.lock()
+  let cur = uw.get(key).unwrap_or(0L)
+  if gen > cur { uw.set(key, gen) }
+  self.usage_waits.unlock()
+}
+
+fn RoomUses::take_ready_usage_waits(self : RoomUses, uc : UsageCounter) -> Array[String] {
+  let ready : Array[String] = []
+  let uw = self.usage_waits.lock()
+  let keys = uw.keys()
+  for k in keys {
+    let gen = uw[k]
+    if uc.is_dead() || uc.flushed_at(k) >= gen || uc.failed_at(k) >= gen {
+      let _ = uw.remove(k)
+      ready.push(k)
+    }
+  }
+  self.usage_waits.unlock()
+  ready
 }
 
 fn RoomUses::defer_recovery(self : RoomUses, key : String, turn : String, tid : Int64) -> Unit {
@@ -112,8 +147,10 @@ fn RoomUses::try_begin_close(self : RoomUses,key : String) -> Bool {
   let idle = counts.get(key).unwrap_or(0) == 0
   let closing = self.closing.lock()
   let stopped = self.stopped.lock()
-  let ok = idle && !stopped.contains(key)
+  let uw = self.usage_waits.lock()
+  let ok = idle && !stopped.contains(key) && !uw.contains(key)
   if ok { closing.set(key,true) }
+  self.usage_waits.unlock()
   self.stopped.unlock()
   self.closing.unlock()
   self.counts.unlock()
@@ -128,13 +165,14 @@ fn RoomUses::finish_close(self : RoomUses,key : String) -> Unit {
 
 /// Marks `key` closing immediately so any queued archive/restore behind the active one is skipped.
 /// Returns `true` if `key` is already idle and ready to dispose now (caller must call `finish_close`).
-/// Returns `false` if a lease is active and queues `done` to be answered when the last lease releases.
+/// Returns `false` if a lease or pre-delete usage flush is active and queues `done` to be answered when ready.
 fn RoomUses::begin_close_or_wait(self : RoomUses, key : String, done : CloseWaiter) -> Bool {
   let counts = self.counts.lock()
   let closing = self.closing.lock()
   let stopped = self.stopped.lock()
+  let uw = self.usage_waits.lock()
   closing.set(key, true)
-  let idle = counts.get(key).unwrap_or(0) == 0 && !stopped.contains(key)
+  let idle = counts.get(key).unwrap_or(0) == 0 && !stopped.contains(key) && !uw.contains(key)
   if !idle {
     let waiters = self.close_waiters.lock()
     let list = match waiters.get(key) {
@@ -148,6 +186,7 @@ fn RoomUses::begin_close_or_wait(self : RoomUses, key : String, done : CloseWait
     list.push(done)
     self.close_waiters.unlock()
   }
+  self.usage_waits.unlock()
   self.stopped.unlock()
   self.closing.unlock()
   self.counts.unlock()
@@ -158,7 +197,8 @@ fn RoomUses::take_close_waiters(self : RoomUses, key : String) -> Array[CloseWai
   let counts = self.counts.lock()
   let closing = self.closing.lock()
   let stopped = self.stopped.lock()
-  let idle = counts.get(key).unwrap_or(0) == 0 && !stopped.contains(key) && closing.contains(key)
+  let uw = self.usage_waits.lock()
+  let idle = counts.get(key).unwrap_or(0) == 0 && !stopped.contains(key) && !uw.contains(key) && closing.contains(key)
   let ready_list : Array[CloseWaiter] = if idle {
     let waiters = self.close_waiters.lock()
     let out = match waiters.get(key) {
@@ -171,6 +211,7 @@ fn RoomUses::take_close_waiters(self : RoomUses, key : String) -> Array[CloseWai
   } else {
     []
   }
+  self.usage_waits.unlock()
   self.stopped.unlock()
   self.closing.unlock()
   self.counts.unlock()

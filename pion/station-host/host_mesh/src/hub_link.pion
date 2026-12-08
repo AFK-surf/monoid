@@ -240,6 +240,9 @@ fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) 
   h.handle = None
   h.reading = 0L
   h.sending = 0L
+  if h.obtaining != 0L {
+    cancel_cloud_call(h.obtaining)
+  }
   h.obtaining = 0L
   h.asked_nonce = ""
   h.reconfigure_by = 0L

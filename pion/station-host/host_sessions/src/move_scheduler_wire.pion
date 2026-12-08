@@ -235,6 +235,7 @@ fn MoveHandle::run_scheduled_go(
   wait_done : Option[Channel[String]],
   ask_history : Bool = false,
   history : String = "",
+  wait_busy : Bool = true,
 ) -> Unit {
   let (_, home) = here_of(plane)
   let whole = item == ""
@@ -306,7 +307,7 @@ fn MoveHandle::run_scheduled_go(
           fn(k : String, l : host_upkeep::ChatLend) -> Unit { self.lent_undo(w, data, plane, ws, k, l) },
           fn(k : String) -> Result[String, String] { self.waits_there(w, data, plane, home, ws, dst, k, arrive_stopped) },
           fn(ks : Array[String], sf : String, no_hist : Bool) -> Result[Unit, String] {
-            self.hand(w, data, plane, box, dst, name, ws, it.id, stopped_for=sf, no_history=no_hist, keys_override=Some(ks))
+            self.hand(w, data, plane, box, dst, name, ws, it.id, stopped_for=sf, no_history=no_hist, keys_override=Some(ks), wait_turn=wait_busy)
           },
           fn(k : String) -> host_upkeep::HandEnd { self.hand_end(data, k, dst) },
           fn(e : String) -> Unit { io_eprintln(w, "move: " + it.id + " went, not all of it answered yet: " + e) },

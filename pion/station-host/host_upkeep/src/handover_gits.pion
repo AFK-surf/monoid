@@ -145,6 +145,16 @@ fn sort_names(xs : Array[String]) -> Array[String] {
   out
 }
 
+let GIT_AVAILABLE_CACHE : AtomicInt = AtomicInt::new(0)
+
+fn git_available(w : World, stop : host_runtime::CancelToken) -> Bool {
+  let cached = GIT_AVAILABLE_CACHE.load()
+  if cached != 0 { return cached > 0 }
+  let ok = default_run_git(w, stop, ".", ["--version"]).is_ok()
+  GIT_AVAILABLE_CACHE.store(if ok { 1 } else { -1 })
+  ok
+}
+
 fn default_run_git(w : World, stop : host_runtime::CancelToken, repo : String, args : Array[String]) -> Result[String, String] {
   let argv : Array[String] = ["git", "-C", repo]
   for a in args { argv.push(a) }

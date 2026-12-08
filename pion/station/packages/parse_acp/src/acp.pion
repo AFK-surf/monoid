@@ -1121,31 +1121,6 @@ pub fn Session::line(self : Session, message : js_json::JValue, now : () -> Doub
   self.line_with(message, now, js_json::num_text)
 }
 
-/// Core station tools declared in every non-text-only session, including host-isolated (`mcp_only`) sessions where
-/// `HOST_CHAT_TOOLS` are withheld (`station/src/tools/mcp.ts` `CORE` minus `HOST_CHAT_TOOLS`).
-let ALWAYS_DECLARED_STATION_TOOLS : Array[String] = [
-  "chat_state", "chat_history", "chat_read", "job_start", "job_log", "job_list", "job_stop",
-  "station_task", "station_file", "skill_read",
-]
-
-/// Whether a failed station tool call failed because the ACP runtime dropped the `stillfail` MCP server's tool
-/// declarations (e.g. `agy`: `Error invalid tool call: unknown tool: "mcp_stillfail_job_list"`). Narrowed to exact
-/// quoted names of tools every non-text-only session declares so invented tool names, `HOST_CHAT_TOOLS` withheld in
-/// `mcp_only` sessions, and `station_tool`'s own `unknown tool <name>` replies never restart healthy processes.
-fn unknown_station_tool_u16(units : Array[Int]) -> Bool {
-  let lower = jscase::ascii_lower(js_json::sanitize_str(units))
-  if !lower.contains("unknown tool: \"mcp_") {
-    return false
-  }
-  for tool in ALWAYS_DECLARED_STATION_TOOLS {
-    if lower.contains("unknown tool: \"mcp_stillfail_" + tool + "\"") ||
-    lower.contains("unknown tool: \"mcp_monoid_" + tool + "\"") {
-      return true
-    }
-  }
-  false
-}
-
 fn Session::update_with(
   self : Session,
   params : Option[js_json::JValue],
@@ -1226,7 +1201,7 @@ fn Session::update_with(
     Some((_, call, is_failed, text_u16)) => {
       if is_failed &&
       live_wire::station_tool(js_json::sanitize_str(call.name)) &&
-      (parse_claude::unreachable_u16(text_u16) || unknown_station_tool_u16(text_u16)) {
+      parse_claude::unreachable_u16(text_u16) {
         events.push(
           live_wire::obj([
             ("type", live_wire::jstr("toolsLost")),

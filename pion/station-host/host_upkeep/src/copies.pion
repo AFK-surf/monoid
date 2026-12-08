@@ -126,7 +126,7 @@ struct Copies {
 
 pub fn CopiesHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, exports : Channel[ExportAsk]) -> CopiesHandle {
   let history = CopyHistory::load(data)
-  let s3 = S3Backup::start(w,s,data,exports,history)
+  let s3 = S3Backup::start(w,s,data,exports,history,plane=Some(plane))
   let h = CopiesHandle::{s3:s3,wake:Channel::new(1),woken:AtomicInt::new(0),said:Mutex::new([]),replies:Mutex::new([]),stop:AtomicInt::new(0),stop_token:host_runtime::CancelToken::new(),disk_low:AtomicInt::new(0),peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_dirty:AtomicInt::new(0),chats:ChatReads::new(),history:history,restarts:Channel::new(1),writes:kept_write_gate_new()}
   let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],marks:[],want_transcripts:false,gather_at:-1L,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),next:0L,hand_at:-1L,hand_tries:0}
   let kept = kept_root(real_data(data))
@@ -212,11 +212,15 @@ fn Copies::probe_disk(self : Copies, now_ms : Int64) -> Bool {
 }
 
 fn Copies::run(self : Copies, w : World) -> Unit {
-  let _ = self.probe_disk(clock_now_ms(w))
+  let start_ms = clock_now_ms(w)
+  let telemetry_ms = parse_telemetry_window_ms(env_get(w, "STILLFAIL_TELEMETRY_MS"))
+  self.handle.chats.init_telemetry_window(start_ms)
+  let mut telemetry_at = start_ms + telemetry_ms
+  let _ = self.probe_disk(start_ms)
   self.places_changed(w)
   while self.stop.load() == 0 {
     let now = clock_now_ms(w)
-    let wait = self.delay(now)
+    let wait = self.delay(now, telemetry_at=telemetry_at)
     let got = if wait < 0L { match self.handle.wake.recv() { Some(_) => Ok(Some(true)); None => Ok(None) } } else { self.handle.wake.recv_timeout(wait) }
     // (cleared only as its one message is taken: then the channel is empty, and the next sender's send never waits)
     match got { Ok(None) => break; Ok(Some(_)) => self.handle.woken.store(0); Err(_) => () }
@@ -248,6 +252,10 @@ fn Copies::run(self : Copies, w : World) -> Unit {
     if self.places_at >= 0L && self.places_at <= now { self.places_at = -1L; self.places_changed(w) }
     // timer: local machine sampling (its free disk), so a station whose disk is no longer low takes copies again
     if self.disk_at < 0L || self.disk_at <= now { let _ = self.probe_disk(now) }
+    if telemetry_at >= 0L && telemetry_at <= now {
+      let _ = self.handle.chats.emit_telemetry_if_due(now, window_ms=telemetry_ms)
+      telemetry_at = now + telemetry_ms
+    }
     if (self.gather_at >= 0L && self.gather_at <= now) || (self.retry_at >= 0L && self.retry_at <= now) { self.pass(w) }
     if self.hand_at >= 0L && self.hand_at <= now { self.hand_at = -1L; self.run_hand_over(w) }
     for key in self.keeping.keys() {
@@ -260,12 +268,13 @@ fn Copies::run(self : Copies, w : World) -> Unit {
       }
     }
   }
+  let _ = self.handle.chats.emit_telemetry_if_due(clock_now_ms(w), window_ms=telemetry_ms, force=true)
 }
 
 fn earliest(a : Int64, b : Int64) -> Int64 { if a < 0L { b } else if b < 0L || a < b { a } else { b } }
 
-fn Copies::delay(self : Copies, now : Int64) -> Int64 {
-  let mut at = earliest(earliest(earliest(self.gather_at,self.transcripts_at),earliest(self.retry_at,self.places_at)),earliest(self.disk_at,self.hand_at))
+fn Copies::delay(self : Copies, now : Int64, telemetry_at~ : Int64 = -1L) -> Int64 {
+  let mut at = earliest(earliest(earliest(self.gather_at,self.transcripts_at),earliest(self.retry_at,self.places_at)),earliest(earliest(self.disk_at,self.hand_at),telemetry_at))
   for key in self.keeping.keys() { match self.keeping.get(key) { Some(k) => at = earliest(at,k.again_at); None => () } }
   if at < 0L { -1L } else if at <= now { 0L } else { at - now }
 }
