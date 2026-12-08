@@ -274,13 +274,6 @@ fn hub_iroh_only(path : String, headers : Array[(String, String)]) -> Bool {
   false
 }
 
-/// Transport-level safety net: non-empty `/uploads/parts` chunks and large `/uploads` bodies must never
-/// squeeze through the Hub WebSocket even if a caller omits `BULK_HEADER`.
-fn hub_bulk_upload(path : String, body_len : Int) -> Bool {
-  let route = hub_route(path)
-  (route == "/uploads/parts" && body_len > 0) || (route == "/uploads" && body_len >= UPLOAD_BULK_MIN)
-}
-
 /// Whether a request that goes on P2P alone may dial a P2P link to a station the Hub carries (`hub-wire.ts`
 /// `mayDialP2p`): what writes, a bulk transfer, what is asked to wake the station (`WAKE_HEADER`) and what a person or a
 /// decision waits on (`P2P_DIAL_HEADER`). Any other read goes only on a link already up (`p2p_not_dialed`), so a read
@@ -462,7 +455,7 @@ fn HubWrappedStation::route_k(
   // (the Hub could not carry it: why, said on the P2P dial's span, `hub_fell_back`)
   let fallback = fn(code : String) -> Unit { fallback_to_mesh(hub_fell_back(req.headers_now(), code)) }
   let key = req.workspace + "/" + req.station
-  let direct = hub_iroh_only(req.path, req.headers) || hub_bulk_upload(req.path, req.body.length())
+  let direct = hub_iroh_only(req.path, req.headers)
   // (a route on P2P alone handed to it: a read no one waits on goes only on a link already up, `hub-wire.ts` `request`)
   let on_direct = fn() -> Unit {
     if hub_may_dial_p2p(req.method_name, req.headers) || self.p2p_up() {
