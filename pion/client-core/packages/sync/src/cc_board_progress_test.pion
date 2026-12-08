@@ -932,9 +932,9 @@ test "R2-E4 + R2-E5: main chat timeline resolves Slack mine identity and expands
   let st = ch_st("st1")
   core.viewer_marks = views::ViewerMarks::{ ..core.viewer_marks, me: "lin@example.com" }
   let overview_json =
-    "{\"viewer\":{\"via\":\"local\"},\"processes\":[],\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0}," +
-    "\"slackUsers\":[\"U0VIEWER\"],\"slackTeams\":[],\"logins\":[]," +
-    "\"connects\":[{\"id\":\"conn-sl\",\"name\":\"HelperBot\",\"kind\":\"slack\",\"enabled\":true,\"mode\":\"multi-session\",\"requireMention\":true,\"bind\":{\"runtime\":\"claude\"},\"slack\":{\"appToken\":\"\",\"botToken\":\"\"},\"connection\":{\"state\":\"connected\",\"botUserId\":\"U0BOT99\"},\"sessions\":1,\"session\":null}]}"
+  "{\"viewer\":{\"via\":\"local\"},\"processes\":[],\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0}," +
+  "\"slackUsers\":[\"U0VIEWER\"],\"slackTeams\":[],\"logins\":[]," +
+  "\"connects\":[{\"id\":\"conn-sl\",\"name\":\"HelperBot\",\"kind\":\"slack\",\"enabled\":true,\"mode\":\"multi-session\",\"requireMention\":true,\"bind\":{\"runtime\":\"claude\"},\"slack\":{\"appToken\":\"\",\"botToken\":\"\"},\"connection\":{\"state\":\"connected\",\"botUserId\":\"U0BOT99\"},\"sessions\":1,\"session\":null}]}"
   ch_overview(core, "st1", overview_json)
   let _ = core.db.run(
     "INSERT OR REPLACE INTO workspace (id, json) VALUES (?, ?)",
@@ -947,13 +947,15 @@ test "R2-E4 + R2-E5: main chat timeline resolves Slack mine identity and expands
   let _ = core.db.run("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)", params=[base_codec::json_str(st), base_codec::json_int(4), base_codec::json_int(1), base_codec::json_str("{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"U0VIEWER\",\"authorName\":\"Lin\",\"text\":\"hi <@U0BOT99> and <@U0OTHER>\",\"at\":1800000001000}")])
   let _ = core.db.run("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)", params=[base_codec::json_str(st), base_codec::json_int(4), base_codec::json_int(2), base_codec::json_str("{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"U0BOB22\",\"authorName\":\"Bob\",\"text\":\"ping <@U0VIEWER>\",\"at\":1800000002000}")])
   let _ = core.db.run("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)", params=[base_codec::json_str(st), base_codec::json_int(4), base_codec::json_int(3), base_codec::json_str("{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"s-sl\",\"text\":\"noted <@U0BOT99>\",\"at\":1800000003000}")])
+  let _ = core.db.run("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)", params=[base_codec::json_str(st), base_codec::json_int(4), base_codec::json_int(4), base_codec::json_str("{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"u-alice\",\"authorName\":\"Lin\",\"text\":\"by sub\",\"at\":1800000004000}")])
 
   let v1 = ch_topic(core, 51, "{\"topic\":\"chat\",\"station\":\"" + st + "\",\"thread\":4}")
   let msgs1 = present::cj_arr(v1, "messages")
-  bp_must(msgs1.length() == 3, "expected 3 messages, got: " + base_codec::json_stringify(v1))
-  // R2-E4: U0VIEWER (via overview.slackUsers) is mine=true; U0BOB22 is mine=false.
+  bp_must(msgs1.length() == 4, "expected 4 messages, got: " + base_codec::json_stringify(v1))
+  // R2-E4: U0VIEWER (via overview.slackUsers) and u-alice (via me.id/sub) are mine=true; U0BOB22 is mine=false.
   bp_must(present::cj_bool(msgs1[0], "mine") == Some(true), "viewer Slack user must be mine=true: " + base_codec::json_stringify(msgs1[0]))
   bp_must(present::cj_bool(msgs1[1], "mine") == Some(false), "other Slack user must be mine=false: " + base_codec::json_stringify(msgs1[1]))
+  bp_must(present::cj_bool(msgs1[3], "mine") == Some(true), "viewer sub/id must be mine=true: " + base_codec::json_stringify(msgs1[3]))
   // R2-E5: <@U...> expanded in both person and agent main timeline messages (and words/md).
   let t0 = present::cj_string(msgs1[0], "text").unwrap_or("")
   let t2 = present::cj_string(msgs1[2], "text").unwrap_or("")
@@ -964,9 +966,9 @@ test "R2-E4 + R2-E5: main chat timeline resolves Slack mine identity and expands
 
   // Memo invalidation: once HelperBot is renamed in overview connects, re-reading chat topic must update cached text & md.
   let overview_json2 =
-    "{\"viewer\":{\"via\":\"local\"},\"processes\":[],\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0}," +
-    "\"slackUsers\":[\"U0VIEWER\"],\"slackTeams\":[],\"logins\":[]," +
-    "\"connects\":[{\"id\":\"conn-sl\",\"name\":\"RenamedBot\",\"kind\":\"slack\",\"enabled\":true,\"mode\":\"multi-session\",\"requireMention\":true,\"bind\":{\"runtime\":\"claude\"},\"slack\":{\"appToken\":\"\",\"botToken\":\"\"},\"connection\":{\"state\":\"connected\",\"botUserId\":\"U0BOT99\"},\"sessions\":1,\"session\":null}]}"
+  "{\"viewer\":{\"via\":\"local\"},\"processes\":[],\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0}," +
+  "\"slackUsers\":[\"U0VIEWER\"],\"slackTeams\":[],\"logins\":[]," +
+  "\"connects\":[{\"id\":\"conn-sl\",\"name\":\"RenamedBot\",\"kind\":\"slack\",\"enabled\":true,\"mode\":\"multi-session\",\"requireMention\":true,\"bind\":{\"runtime\":\"claude\"},\"slack\":{\"appToken\":\"\",\"botToken\":\"\"},\"connection\":{\"state\":\"connected\",\"botUserId\":\"U0BOT99\"},\"sessions\":1,\"session\":null}]}"
   ch_overview(core, "st1", overview_json2)
   let v2 = ch_topic(core, 52, "{\"topic\":\"chat\",\"station\":\"" + st + "\",\"thread\":4}")
   let msgs2 = present::cj_arr(v2, "messages")

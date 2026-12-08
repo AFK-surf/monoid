@@ -473,3 +473,59 @@ test "R2-E2: writing_restore with unless_written keeps newer draft B, clears cor
     panic("expected refusal toast even when user already typed B, got: " + sfbase::toast_words())
   }
 }
+
+///|
+test "R2-E1 UI: chat.send returning cancelled restores taken draft, while outbox_kept commits taken draft without duplicating" {
+  fresh_app()
+  let base = sffixture::fixture("chat")
+  let err_code = signals::ref_new("cancelled")
+  let send_calls = signals::ref_new(0)
+  let restore_calls = signals::ref_new(0)
+  let trace : Array[String] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    trace.push(name + ":" + params.stringify())
+    if name == "composer.restore" {
+      restore_calls.v += 1
+    }
+    if name == "chat.send" {
+      send_calls.v += 1
+      done(Err(codec::Json::Object(collections::ordered_map_from_array([
+        ("code", codec::Json::String(err_code.v)),
+        ("message", codec::Json::String("已取消")),
+      ]))))
+    } else {
+      (base.call)(name, params, done)
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=840.0, loc="src/sfapp/compose_wbtest_test.pion:R2-E1-UI@stillfail")
+  nav_rested(t)
+  sfbase::open_chat(sfbase::chat_ref("ws1/st1", "s-c1"))
+  nav_rested(t)
+  t.tap_text("发消息")
+  t.type_text("不能丢失的草稿")
+  t.draw()
+  let comp_key = collections::ordered_map_from_array([("key", codec::Json::String("ws1/st1:s-c1"))])
+  // 1. Pre-outbox cancelled -> composer restores draft text both in core and on screen.
+  err_code.v = "cancelled"
+  t.click(.Button, label=sf::t("web-main.composer.send"))
+  t.draw()
+  if send_calls.v != 1 || restore_calls.v != 1 {
+    panic("expected chat.send=1 restore=1 for cancelled case, got send=" + send_calls.v.to_string() + " restore=" + restore_calls.v.to_string() + " trace=" + trace.join(" | "))
+  }
+  let text1 = settings::text(src.topic("composer", comp_key).get().value, "text")
+  if text1 != "不能丢失的草稿" {
+    panic("pre-outbox cancelled must restore draft text in core, got core=" + text1)
+  }
+  // 2. Retrying Send succeeds in taking the restored draft from the mounted composer UI;
+  //    post-outbox outbox_kept commits the draft (does NOT restore a duplicate draft).
+  err_code.v = "outbox_kept"
+  t.click(.Button, label=sf::t("web-main.composer.send"))
+  t.draw()
+  if send_calls.v != 2 || restore_calls.v != 1 {
+    panic("expected chat.send=2 restore=1 for outbox_kept case, got send=" + send_calls.v.to_string() + " restore=" + restore_calls.v.to_string() + " trace=" + trace.join(" | "))
+  }
+  let text2 = settings::text(src.topic("composer", comp_key).get().value, "text")
+  if text2 != "" {
+    panic("post-outbox outbox_kept must not restore duplicate draft, got core=" + text2)
+  }
+}

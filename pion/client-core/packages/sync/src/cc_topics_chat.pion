@@ -573,6 +573,7 @@ fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost,
     if held_bots.length() == 0 { held_bots.push(self.slack_names_of(station)) }
     held_bots[0]
   }
+  let viewer_sub = self.membership.effective_sub()
   let slack_users : Array[String] = []
   for u in present::cj_arr(part, "slackUsers") {
     match u {
@@ -603,6 +604,9 @@ fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost,
     },
     elsewhere: views::no_elsewhere,
     is_viewer: fn(author : String) -> Bool {
+      if viewer_sub.length() > 0 && author == viewer_sub {
+        return true
+      }
       for u in slack_users {
         if u == author {
           return true

@@ -116,17 +116,19 @@ pub fn chat_link(station : String, session : String) -> String {
 
 ///|
 /// The shareable station session of `r`: `r.session` directly when not a local `new:` pending key;
-/// once a pending chat has been created on its station, the canonical session reported on
-/// `ChatView.key` (or `chatRow`'s `session`), else `""` while still pending.
+/// once a pending chat has been created on its station, the canonical session reported on the chat
+/// head's `key` (message-only updates do not re-trigger callers) or `chatRow`'s `session` (read via
+/// a normal topic subscription so non-chat pages such as `.History` leave no lingering lease), else
+/// `""` while still pending.
 pub fn chat_public_session(src : Source, r : ChatRef) -> String {
   if !r.session.starts_with("new:") {
     return r.session
   }
-  match chat_view_now(src, r) {
-    Some(v) if v.key != "" && !v.key.starts_with("new:") => return v.key
-    _ => ()
+  let head_key = settings::text(chat_head_json(src, r), "key")
+  if head_key != "" && !head_key.starts_with("new:") {
+    return head_key
   }
-  match chat_whole_held(src, r).value {
+  match src.topic("chatRow", whole_params(r.station, r.session)).get().value {
     Some(v) => {
       let s = settings::text(Some(v), "session")
       if s != "" && !s.starts_with("new:") {

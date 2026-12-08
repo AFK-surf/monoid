@@ -5941,4 +5941,43 @@ test("R2-E1: post-outbox chat.send interrupt or deliver cancelled/auth_stale emi
     assert.equal(core.inner.data.db("s1")!.locals("outbox").length, 1, "outbox row remains persisted");
     await core.close();
   }
+
+  // Case 3: Core.close() interrupts chat.send BEFORE outboxAdd (while awaiting deferred owner verification) -> emits "cancelled" with 0 outbox rows.
+  {
+    const { host } = setupTwoAccountHost();
+    host.fetch = () => Effect.fail(new HostError("offline"));
+    const seed = await Core.create(host, { clock: host.time.clock });
+    await run(seed.inner.data.openAccounts(["s1", "s2"]));
+    seed.inner.data.put("me", "s1", { user: { sub: "s1" }, workspaces: [{ id: "ws1", name: "WS 1" }, { id: "ws-both", name: "Both" }] });
+    seed.inner.data.put("me", "s2", { user: { sub: "s2" }, workspaces: [{ id: "ws2", name: "WS 2" }, { id: "ws-both", name: "Both" }] });
+    seed.inner.cloudSync.recomputeOwners();
+    await run(seed.inner.data.written);
+    await seed.close();
+
+    const gateS1 = Deferred.makeUnsafe<void>();
+    const s1Started = Deferred.makeUnsafe<void>();
+    const origOpen = host.openDb.bind(host);
+    host.openDb = (name: string) =>
+      Effect.gen(function* () {
+        if (name === dbName("s1")) {
+          Deferred.doneUnsafe(s1Started, Effect.void);
+          yield* Deferred.await(gateS1);
+        }
+        return yield* origOpen(name);
+      });
+    const core = await Core.create(host, { clock: host.time.clock });
+    const ui = core.connect();
+    const ack = Deferred.makeUnsafe<J>();
+    const origEmit = core.inner.host.emit.bind(core.inner.host);
+    core.inner.host.emit = (c, m) => {
+      origEmit(c, m);
+      if (m.id === 903 && ("ok" in m || "error" in m)) Deferred.doneUnsafe(ack, Effect.succeed(m));
+    };
+    core.receive(ui, { kind: "call", id: 903, call: "chat.send", params: { station: "ws-both/st1", thread: 7, text: "pre-outbox-close" } });
+    await Effect.runPromise(Deferred.await(s1Started));
+    await core.close();
+    const res = await Effect.runPromise(Deferred.await(ack));
+    assert.equal(res.error?.code, "cancelled", `pre-outbox close interrupt must still emit cancelled, got: ${JSON.stringify(res)}`);
+    assert.deepEqual(core.inner.data.db("s2")!.locals("outbox"), [], "no outbox row written before close");
+  }
 });
