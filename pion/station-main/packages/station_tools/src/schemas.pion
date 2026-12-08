@@ -939,13 +939,13 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "station_use",
-      "Ask to use a tasks-only station (station_list says mode: \"tasks\"). Whole or 免批准 stations need no asking. A card goes to its owner to approve for a time or refuse; you are told when decided (only a grant counts). Once granted, use it by name until the grant ends. See skill stillfail-jobs.", // non-ui: tool schema for agents
+      "Ask to use a tasks-only station (station_list says mode: \"tasks\"). Whole or 免批准 stations need no asking. A card goes to its owner to approve for a time or refuse; you are told when decided (only a grant counts, not a yes in the chat). Once granted, use it by name until the grant ends: what this chat runs there is stopped then. See skill stillfail-jobs.", // non-ui: tool schema for agents
       s_obj(
         [
           ("station", s_str("Tasks-only station name from station_list (any case) or id.")),
-          ("reason", s_str("What you will run there and why (shown on the card).")),
-          ("timeout", timeout_prop("Grant duration: idle or fixed, whole minutes 1 min to 30 d. Default: idle, 1 h.", false)),
-          ("done", s_bool("Hand it back: end this grant or pending request (omit station for all).")),
+          ("reason", s_str("What you will run there and why (shown on card).")),
+          ("timeout", timeout_prop("idle or fixed, whole minutes 1 min to 30 d. Default: idle, 1 h.", false)),
+          ("done", s_bool("Hand it back: end grant or pending request (omit station for all).")),
           ("chat", s_str("Direct child chat you opened (link, key, or session id): ask or hand back for it.")),
         ],
         [],

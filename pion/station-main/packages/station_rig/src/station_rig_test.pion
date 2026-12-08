@@ -3875,7 +3875,7 @@ test "delegated child chat request: same-station, cross-station target_station, 
   let exp = latest(now_s, cross.timeout)
   let bad_body = make_grant_body("pat", ws, rig_id, self_st, "s-remote", cross.id, cross.timeout, now_s, exp, None)
   let bad_signed = sign_rig_stmt(Kind::Grant, bad_body, owner.first)
-  assert_true(reqs.decide("pat", cross.id, ws, Some(bad_signed), None) == Some("signed for something else than this request"), "reject wrong station")
+  assert_true(reqs.decide("pat", cross.id, ws, Some(bad_signed), None) == Some("your app version does not support approving cross-station child rig requests yet: update the app and try again"), "reject old-app self_st with upgrade hint")
   let good_body = make_grant_body("pat", ws, rig_id, remote_st, "s-remote", cross.id, cross.timeout, now_s, exp, None)
   let good_signed = sign_rig_stmt(Kind::Grant, good_body, owner.first)
   assert_true(reqs.decide("pat", cross.id, ws, Some(good_signed), None) is None, "accept remote_st grant")
@@ -3885,7 +3885,7 @@ test "delegated child chat request: same-station, cross-station target_station, 
   }
   // Only parent s1 is notified on parent station for cross-station child.
   assert_true(notified.length() == 1 && notified[0].0 == "s1", "parent notified on cross-station")
-  // 2. Adopt on child station.
+  // 2. Adopt on child station + reject id hijacking + exact release_by_id.
   let adopt_body = make_grant_body("pat", ws, rig_id, self_st, "s2", "rq_adopt_1", timeout_default(), now_s, latest(now_s, timeout_default()), None)
   let adopt_signed_j = sign_rig_stmt(Kind::Grant, adopt_body, owner.first)
   let adopt_signed = match parse_signed_grant(adopt_signed_j) {
@@ -3897,4 +3897,7 @@ test "delegated child chat request: same-station, cross-station target_station, 
     Err(e) => panic("adopt failed: " + e)
   }
   assert_true(adopted.delivered, "adopted delivered")
+  assert_true(reqs.adopt("rq_adopt_1", ws, "s1", "CHAT/s1", target, "hijack", timeout_default(), now_s, "chat s1", "lee@example.com", adopt_signed, adopt_signed_j, None) is Err(_), "reject mismatched id reuse")
+  assert_true(reqs.release_by_id("s2", "rq_adopt_1") is Some(_), "release_by_id ends target grant")
+  assert_true(reqs.release_by_id("s2", "rq_adopt_1") is None, "release_by_id idempotent")
 }

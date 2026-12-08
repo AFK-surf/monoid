@@ -575,7 +575,17 @@ fn build_host_rig_requests(store : DevicesStore, now_ms_fn : () -> Int64, seq_re
       }
       match forward_rig_rpc_raw(store.rig_host_bridge, r.ws, dest, rpc_fields) {
         Ok(res) => {
-          if r.target_station is None { let _ = rig_snapshot_order_accept(outbox, r.ws, r.rig, res) }
+          if r.target_station is Some(_) {
+            let child_delivered = match base_codec::json_get(res, "delivered") {
+              Some(Bool(true)) => true
+              _ => false
+            }
+            if !child_delivered {
+              return Err(station_rig::BringError::Unavailable("child station adopted grant but rig is not reached yet"))
+            }
+          } else {
+            let _ = rig_snapshot_order_accept(outbox, r.ws, r.rig, res)
+          }
           let fallback = match r.signed { Some(s) => s.body.exp; None => r.at + r.timeout.seconds }
           let confirmed = match base_codec::json_get(res, "until") {
             Some(Num(u, _)) if u.to_int64() > 0L => u.to_int64()
@@ -675,13 +685,23 @@ fn handle_release_station_use_mcp(
   rig_id_opt : Option[String],
   device_opt : Option[String],
   target_station : Option[String],
+  request_id_opt : Option[String],
+  tell : Bool,
   reply : Channel[Result[String, String]],
 ) -> Unit {
-  let filter = match device_opt {
-    Some(d) if d != "" => station_rig::DeviceFilter::SpecificDevice(d)
-    _ => station_rig::DeviceFilter::RigOnly
+  let ended = match request_id_opt {
+    Some(req_id) if req_id != "" => match rig_reqs.reqs.release_by_id(session, req_id, target_station=target_station, tell=tell) {
+      Some(r) => [r]
+      None => []
+    }
+    _ => {
+      let filter = match device_opt {
+        Some(d) if d != "" => station_rig::DeviceFilter::SpecificDevice(d)
+        _ => station_rig::DeviceFilter::RigOnly
+      }
+      rig_reqs.reqs.release(session, rig_id_opt, filter, target_station=target_station, tell=tell)
+    }
   }
-  let ended = rig_reqs.reqs.release(session, rig_id_opt, filter, target_station=target_station)
   let arr : Array[base_codec::Json] = []
   for r in ended {
     arr.push(rig_req_host_json(r, rig_reqs.cards.get(r.id), store.station_id))

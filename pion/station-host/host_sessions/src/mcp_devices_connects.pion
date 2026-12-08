@@ -236,13 +236,16 @@ fn call_devices_or_connects_tool(
         let dev_s = field(args, "device").trim()
         let dev_opt : Option[String] = if dev_s == "" { None } else { Some(dev_s) }
         let for_chat = field(args, "chat").trim()
-        let delegated_child : Option[(String, String, String, String)] = if for_chat != "" {
+        let delegated_child : Option[(String, String, String, String, Array[(String, String, String)])] = if for_chat != "" {
           if !is_done && is_session_led_by_opener(db, session) {
             return Some(Some(text_result("this chat is led by another chat, so approval cards here are not shown in people's pending list: ask your leader chat to request this station instead", true)))
           }
           match resolve_direct_child_for_rig(db, session, for_chat) {
             Err(e) => return Some(Some(text_result(e, true)))
-            Ok(ch) => Some((ch.child_station, ch.child, ch.title, ch.child_ws))
+            Ok(ch) => {
+              let open_rows = if is_done && ch.child_station != "" { query_open_delegated_rig_rows(db, ch.child, ch.child_station) } else { [] }
+              Some((ch.child_station, ch.child, ch.title, ch.child_ws, open_rows))
+            }
           }
         } else {
           None
@@ -262,8 +265,8 @@ fn call_devices_or_connects_tool(
                   Ok(Some(r)) => match r.result { Ok(a) => a.json(); Err(_) => base_codec::json_null() }
                   _ => base_codec::json_null()
                 }
-                match delegated_child {
-                  Some((cs, ch, ctitle, cws)) => run_delegated_station_use_worker(p, move svc_async, roster_j, ws, session, target, is_done, dev_opt, raw_args, cs, ch, ctitle, cws)
+                match move delegated_child {
+                  Some((cs, ch, ctitle, cws, open_rows)) => run_delegated_station_use_worker(p, move svc_async, roster_j, ws, session, target, is_done, dev_opt, raw_args, cs, ch, ctitle, cws, open_rows)
                   None => if is_done {
                     let rig_opt : Result[Option[String], String] = if target == "" {
                       Ok(None)

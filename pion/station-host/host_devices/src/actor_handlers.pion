@@ -300,8 +300,8 @@ fn handle_command(
     DeviceCommand::AskStationUseForMcp(session, workspace, station, device, reason, timeout_kind, timeout_secs, resolved, delegate, reply) => {
       handle_ask_station_use_for_mcp(store, rigs, rig_reqs, seq, now_secs, session, workspace, station, device, reason, timeout_kind, timeout_secs, resolved, delegate, reply)
     }
-    DeviceCommand::ReleaseStationUseMcp(session, rig_id_opt, device_opt, target_station, reply) => {
-      handle_release_station_use_mcp(store, rig_reqs, session, rig_id_opt, device_opt, target_station, reply)
+    DeviceCommand::ReleaseStationUseMcp(session, rig_id_opt, device_opt, target_station, req_id_opt, tell, reply) => {
+      handle_release_station_use_mcp(store, rig_reqs, session, rig_id_opt, device_opt, target_station, req_id_opt, tell, reply)
     }
     DeviceCommand::AdoptDelegatedRigGrant(ws, raw_req, reply) => handle_adopt_delegated_rig_grant(store, rig_reqs, ws, raw_req, reply)
     DeviceCommand::DecideStationUse(dec_json, owner, reply) => {

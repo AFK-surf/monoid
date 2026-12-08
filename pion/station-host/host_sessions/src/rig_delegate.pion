@@ -13,6 +13,37 @@ struct DirectChildInfo {
   child_ws : String
 }
 
+pub struct RigDelegateJob {
+  pub kind : String
+  pub svc : host_devices::DevicesService
+  pub workspace : String
+  pub raw_request : String
+  pub child_session : String
+  pub rig_opt : Option[String]
+  pub request_id_opt : Option[String]
+  pub req : host_mesh::PeerRequest
+}
+
+fn run_rig_delegate_job(job : RigDelegateJob) -> Unit {
+  if job.kind == "grant" {
+    match job.svc.adopt_delegated_rig_grant(job.workspace, job.raw_request) {
+      Ok(raw) => match base_codec::json_parse(raw) {
+        Ok(j) => job.req.answer(Ok(host_mesh::PeerAnswer::of(j, None)))
+        Err(_) => job.req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("delivered", base_codec::json_bool(false))]), None)))
+      }
+      Err(e) => job.req.answer(Err(e))
+    }
+    return
+  }
+  match job.svc.release_station_use_delegated_mcp_json(job.child_session, job.rig_opt, None, None, request_id_opt=job.request_id_opt, tell=true) {
+    Ok(raw) => match base_codec::json_parse(raw) {
+      Ok(j) => job.req.answer(Ok(host_mesh::PeerAnswer::of(j, None)))
+      Err(_) => job.req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("released", base_codec::json_int(0))]), None)))
+    }
+    Err(e) => job.req.answer(Err(e))
+  }
+}
+
 fn is_session_led_by_opener(db : sql_db::Db, session : String) -> Bool {
   match db.first("SELECT led FROM opened_chats WHERE child_station = '' AND child = ?1 LIMIT 1", [base_codec::json_str(session)]) {
     Ok(Some(row)) => int_column(row, "led") == 1L
@@ -54,6 +85,32 @@ fn resolve_direct_child_for_rig(db : sql_db::Db, parent_session : String, raw_ch
   Ok(matches[0])
 }
 
+fn query_open_delegated_rig_rows(
+  db : sql_db::Db,
+  child_session : String,
+  target_station : String,
+) -> Array[(String, String, String)] {
+  let out : Array[(String, String, String)] = []
+  let rows = match db.all(
+    "SELECT id, rig, status, body FROM rig_requests WHERE session = ?1 AND status IN ('pending', 'granted') LIMIT 64",
+    [base_codec::json_str(child_session)],
+  ) {
+    Ok(rs) => rs
+    Err(_) => return out
+  }
+  for row in rows {
+    let body_s = text_column(row, "body")
+    let match_st = match base_codec::json_parse(body_s) {
+      Ok(j) => field(j, "targetStation") == target_station && field(j, "device") == ""
+      _ => false
+    }
+    if match_st {
+      out.push((text_column(row, "id"), text_column(row, "rig"), text_column(row, "status")))
+    }
+  }
+  out
+}
+
 fn verify_rig_delegate_parent(db : sql_db::Db, peer : String, ws : String, home_ws : String, child_session : String, allow_archived : Bool) -> Result[Unit, String] {
   match db.first("SELECT parent_station FROM opened_chats WHERE child_station = '' AND child = ?1 LIMIT 1", [base_codec::json_str(child_session)]) {
     Ok(Some(row)) if text_column(row, "parent_station") == peer => ()
@@ -75,9 +132,37 @@ fn verify_rig_delegate_parent(db : sql_db::Db, peer : String, ws : String, home_
   }
 }
 
+fn query_child_delivered_grant(db : sql_db::Db, child_session : String, rig_id : String) -> Option[(String, base_codec::Json)] {
+  if rig_id == "" { return None }
+  let rows = match db.all(
+    "SELECT id, body FROM rig_requests WHERE session = ?1 AND rig = ?2 AND status = 'granted' LIMIT 16",
+    [base_codec::json_str(child_session), base_codec::json_str(rig_id)],
+  ) {
+    Ok(rs) => rs
+    Err(_) => return None
+  }
+  for row in rows {
+    match base_codec::json_parse(text_column(row, "body")) {
+      Ok(j) => {
+        let is_deliv = match base_codec::json_get(j, "delivered") { Some(Bool(true)) => true; _ => false }
+        if is_deliv && field(j, "targetStation") == "" && field(j, "device") == "" {
+          let to = match base_codec::json_get(j, "timeout") {
+            Some(t) => t
+            None => base_codec::json_obj([("kind", base_codec::json_str("idle")), ("seconds", base_codec::json_int(3600))])
+          }
+          return Some((text_column(row, "id"), to))
+        }
+      }
+      _ => ()
+    }
+  }
+  None
+}
+
 fn handle_rig_delegate_peer_rpc(
   db : sql_db::Db,
   devices : Option[host_devices::DevicesService],
+  waits : WaitPool,
   home_ws : String,
   req : host_mesh::PeerRequest,
   request : base_codec::Json,
@@ -88,6 +173,7 @@ fn handle_rig_delegate_peer_rpc(
   }
   if m == "rig.child.info" {
     let child_sess = field(request, "session").trim()
+    let rig_id = field(request, "rig").trim()
     match verify_rig_delegate_parent(db, req.peer, req.workspace, home_ws, child_sess, false) {
       Err(e) => { req.answer(Err(e)); return true }
       Ok(_) => ()
@@ -105,11 +191,16 @@ fn handle_rig_delegate_peer_rpc(
       _ => ""
     }
     let by = session_created_by(db, child_sess)
-    req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
+    let out : Array[(String, base_codec::Json)] = [
       ("chat", base_codec::json_str(chat)),
       ("title", base_codec::json_str(title)),
       ("by", base_codec::json_str(by)),
-    ]), None)))
+    ]
+    match query_child_delivered_grant(db, child_sess, rig_id) {
+      Some((gid, gto)) => out.push(("granted", base_codec::json_obj([("id", base_codec::json_str(gid)), ("timeout", gto)])))
+      None => ()
+    }
+    req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj(out), None)))
     return true
   }
   let svc = match devices {
@@ -123,12 +214,18 @@ fn handle_rig_delegate_peer_rpc(
       Err(e) => { req.answer(Err(e)); return true }
       Ok(_) => ()
     }
-    match svc.adopt_delegated_rig_grant(req.workspace, req.request) {
-      Ok(raw) => match base_codec::json_parse(raw) {
-        Ok(j) => req.answer(Ok(host_mesh::PeerAnswer::of(j, None)))
-        Err(_) => req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("delivered", base_codec::json_bool(true))]), None)))
-      }
-      Err(e) => req.answer(Err(e))
+    let job = RigDelegateJob::{
+      kind: "grant",
+      svc: svc.clone(),
+      workspace: req.workspace,
+      raw_request: req.request,
+      child_session: child_sess,
+      rig_opt: None,
+      request_id_opt: None,
+      req: req,
+    }
+    if !waits.submit(Job::RigDelegate(job)) {
+      req.answer(Err("station busy"))
     }
     return true
   }
@@ -140,12 +237,20 @@ fn handle_rig_delegate_peer_rpc(
   }
   let rig_s = field(request, "rig").trim()
   let rig_opt : Option[String] = if rig_s == "" { None } else { Some(rig_s) }
-  match svc.release_station_use_delegated_mcp_json(child_sess, rig_opt, None, None) {
-    Ok(raw) => match base_codec::json_parse(raw) {
-      Ok(j) => req.answer(Ok(host_mesh::PeerAnswer::of(j, None)))
-      Err(_) => req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("released", base_codec::json_int(0))]), None)))
-    }
-    Err(e) => req.answer(Err(e))
+  let req_s = field(request, "request").trim()
+  let req_opt : Option[String] = if req_s == "" { None } else { Some(req_s) }
+  let job = RigDelegateJob::{
+    kind: "release",
+    svc: svc.clone(),
+    workspace: req.workspace,
+    raw_request: "",
+    child_session: child_sess,
+    rig_opt: rig_opt,
+    request_id_opt: req_opt,
+    req: req,
+  }
+  if !waits.submit(Job::RigDelegate(job)) {
+    req.answer(Err("station busy"))
   }
   true
 }
@@ -164,6 +269,7 @@ fn run_delegated_station_use_worker(
   child_session : String,
   child_title : String,
   child_ws : String,
+  open_remote_rows : Array[(String, String, String)],
 ) -> base_codec::Json {
   let self_st = field(roster_j, "self")
   let remote_opt : Option[String] = if child_station != "" && child_station != self_st { Some(child_station) } else { None }
@@ -179,37 +285,63 @@ fn run_delegated_station_use_worker(
     }
     match rig_opt {
       Err(e) => return text_result(e, true)
-      Ok(ro) => match svc.release_station_use_delegated_mcp_json(child_session, ro, dev_opt, remote_opt) {
-        Ok(v) => {
-          let local_released = match base_codec::json_parse(v) {
-            Ok(j) => match base_codec::json_get(j, "released") { Some(Num(n, _)) => n.to_int(); _ => 0 }
-            _ => 0
-          }
-          if local_released == 0 {
-            match remote_opt {
-              Some(rs) => {
-                let q = host_mesh::ReplyQueue::new(1)
-                let req_body = base_codec::json_obj([
-                  ("method", base_codec::json_str("rig.delegate.release")),
-                  ("workspace", base_codec::json_str(ws)),
-                  ("session", base_codec::json_str(child_session)),
-                  ("rig", base_codec::json_str(ro.unwrap_or(""))),
-                ])
-                let _ = p.ask_to(Some(ws), rs, req_body, None, host_mesh::Reply::{ queue: q, token: 0L, wake: 0L })
-                match q.recv_timeout(15000L) {
-                  Ok(Some(r)) => match r.result {
-                    Ok(a) => return text_result(base_codec::json_stringify(a.json()), false)
-                    Err(e) => return text_result(e, true)
-                  }
-                  _ => return text_result("the child chat's station did not answer", true)
+      Ok(ro) => match remote_opt {
+        None => match svc.release_station_use_delegated_mcp_json(child_session, ro, dev_opt, None) {
+          Ok(v) => return text_result(v, false)
+          Err(e) => return text_result(e, true)
+        }
+        Some(rs) => {
+          let mut released_count = 0
+          let mut matched_any = false
+          for row in open_remote_rows {
+            let (rid, r_rig, r_status) = row
+            let rig_ok = match ro { None => true; Some(want) => r_rig == want }
+            if !rig_ok { continue }
+            matched_any = true
+            if r_status == "pending" {
+              let _ = svc.release_station_use_delegated_mcp_json(child_session, Some(r_rig), dev_opt, Some(rs), request_id_opt=Some(rid), tell=false)
+              released_count = released_count + 1
+              continue
+            }
+            let q = host_mesh::ReplyQueue::new(1)
+            let req_body = base_codec::json_obj([
+              ("method", base_codec::json_str("rig.delegate.release")),
+              ("workspace", base_codec::json_str(ws)),
+              ("session", base_codec::json_str(child_session)),
+              ("rig", base_codec::json_str(r_rig)),
+              ("request", base_codec::json_str(rid)),
+            ])
+            let _ = p.ask_to(Some(ws), rs, req_body, None, host_mesh::Reply::{ queue: q, token: 0L, wake: 0L })
+            match q.recv_timeout(15000L) {
+              Ok(Some(r)) => match r.result {
+                Ok(_) => {
+                  let _ = svc.release_station_use_delegated_mcp_json(child_session, Some(r_rig), dev_opt, Some(rs), request_id_opt=Some(rid), tell=false)
+                  released_count = released_count + 1
                 }
+                Err(e) => return text_result("could not release grant " + rid + " on child station: " + e, true)
               }
-              None => ()
+              _ => return text_result("could not reach the child chat's station to hand back grant " + rid, true)
             }
           }
-          return text_result(v, false)
+          if !matched_any {
+            let q = host_mesh::ReplyQueue::new(1)
+            let req_body = base_codec::json_obj([
+              ("method", base_codec::json_str("rig.delegate.release")),
+              ("workspace", base_codec::json_str(ws)),
+              ("session", base_codec::json_str(child_session)),
+              ("rig", base_codec::json_str(ro.unwrap_or(""))),
+            ])
+            let _ = p.ask_to(Some(ws), rs, req_body, None, host_mesh::Reply::{ queue: q, token: 0L, wake: 0L })
+            match q.recv_timeout(15000L) {
+              Ok(Some(r)) => match r.result {
+                Ok(a) => return text_result(base_codec::json_stringify(a.json()), false)
+                Err(e) => return text_result(e, true)
+              }
+              _ => return text_result("the child chat's station did not answer", true)
+            }
+          }
+          return text_result("{\"released\":" + released_count.to_string() + "}", false)
         }
-        Err(e) => return text_result(e, true)
       }
     }
   }
@@ -249,6 +381,14 @@ fn run_delegated_station_use_worker(
               Err(e) => return text_result(e, true)
             }
             _ => return text_result("the child chat's station did not answer", true)
+          }
+          match base_codec::json_get(info_j, "granted") {
+            Some(Obj(_)) => {
+              let gid = field(prop(info_j, "granted"), "id")
+              let label = if field(info_j, "title") != "" { field(info_j, "title") } else if child_title != "" { child_title } else { child_session }
+              return text_result("Child chat " + label + " already holds grant " + gid + " for " + rig_name + ".", false)
+            }
+            _ => ()
           }
           let t_chat = field(info_j, "chat")
           let t_title = field(info_j, "title")

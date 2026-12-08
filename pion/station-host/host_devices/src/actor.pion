@@ -115,7 +115,7 @@ enum DeviceCommand {
   GetRigs(String, Channel[Result[String, String]])
   AskStationUse(rig_use_proto::StationUseRequest, String, Channel[Result[String, String]])
   AskStationUseForMcp(String, String, String, Option[String], String, String, Int64, Option[(String, String, String, String)], Option[DelegateTarget], Channel[Result[String, String]])
-  ReleaseStationUseMcp(String, Option[String], Option[String], Option[String], Channel[Result[String, String]])
+  ReleaseStationUseMcp(String, Option[String], Option[String], Option[String], Option[String], Bool, Channel[Result[String, String]])
   AdoptDelegatedRigGrant(String, String, Channel[Result[String, String]])
   DecideStationUse(String, String, Channel[Result[String, String]])
   RevokeStationUse(String, String, String, Channel[Result[Int, String]])
@@ -651,7 +651,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::GetRigs(_, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::AskStationUse(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::AskStationUseForMcp(_, _, _, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
-    DeviceCommand::ReleaseStationUseMcp(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::ReleaseStationUseMcp(_, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::AdoptDelegatedRigGrant(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::DecideStationUse(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RevokeStationUse(_, _, _, reply) => { let _ = reply.send(Err(reason)) }

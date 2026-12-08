@@ -44,9 +44,11 @@ pub fn DevicesService::release_station_use_delegated_mcp_json(
   rig_id_opt : Option[String],
   device_opt : Option[String],
   target_station : Option[String],
+  request_id_opt~ : Option[String] = None,
+  tell~ : Bool = true,
 ) -> Result[String, String] {
   let reply : Channel[Result[String, String]] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::ReleaseStationUseMcp(target_session, rig_id_opt, device_opt, target_station, reply)) {
+  if !self.mailbox.send(DeviceCommand::ReleaseStationUseMcp(target_session, rig_id_opt, device_opt, target_station, request_id_opt, tell, reply)) {
     return Err("devices actor stopped")
   }
   reply.recv().unwrap_or(Err("devices actor stopped"))

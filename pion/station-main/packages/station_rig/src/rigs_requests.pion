@@ -386,8 +386,18 @@ pub fn RigRequests::adopt(
   if (self.deps.session_archived)(session) {
     return Err("this chat is archived or gone")
   }
+  let chain_json = match chain {
+    Some(xs) => form::Json::Arr(xs)
+    None => form::Json::Null
+  }
+  if form::json_stringify(form::Json::Arr([signed_json, chain_json])).length() > rig_request_signed_max {
+    return Err("not a rig's grant")
+  }
   match self.get(id) {
     Some(existing) => {
+      if existing.ws != ws || existing.session != session || existing.rig != rig.id {
+        return Err("grant id belongs to another request")
+      }
       if existing.status is RequestStatus::Granted && !existing.delivered {
         self.deliver(existing.id)
         return Ok(self.get(existing.id).unwrap_or(existing))
@@ -395,6 +405,16 @@ pub fn RigRequests::adopt(
       return Ok(existing)
     }
     None => ()
+  }
+  let existing_open = self.of(session, rig.id, None)
+  for i in 0..<existing_open.length() {
+    if existing_open[i].status is RequestStatus::Granted {
+      if !existing_open[i].delivered {
+        self.deliver(existing_open[i].id)
+        return Ok(self.get(existing_open[i].id).unwrap_or(existing_open[i]))
+      }
+      return Ok(existing_open[i])
+    }
   }
   let r = RigRequest::{
     id: id,
@@ -472,7 +492,11 @@ pub fn RigRequests::decide(
     None => return Some("not a rig's grant")
   }
   let b = s.body
-  let expected_station = r.target_station.unwrap_or((self.deps.self_station)())
+  let self_st = (self.deps.self_station)()
+  let expected_station = r.target_station.unwrap_or(self_st)
+  if r.target_station is Some(_) && b.station == self_st && b.station != expected_station {
+    return Some("your app version does not support approving cross-station child rig requests yet: update the app and try again")
+  }
   if b.sub != sub
   || b.ws != r.ws
   || b.rig != r.rig
@@ -624,6 +648,7 @@ pub fn RigRequests::release(
   rig : Option[String],
   filter : DeviceFilter,
   target_station~ : Option[String] = None,
+  tell~ : Bool = true,
 ) -> Array[RigRequest] {
   let ended : Array[RigRequest] = []
   let xs = self.by_session(session)
@@ -656,12 +681,29 @@ pub fn RigRequests::release(
       }
     }
     if rig_ok && dev_ok && station_common::opt_str_eq(r.target_station, target_station) && self.live(r) {
-      self.end_req(r, rig_ended("released"), true, false, None)
+      self.end_req(r, rig_ended("released"), tell, false, None)
       ended.push(r)
     }
     i = i + 1
   }
   ended
+}
+
+///| End one specific open request by id so sibling grants of the same rig stay untouched.
+pub fn RigRequests::release_by_id(
+  self : RigRequests,
+  session : String,
+  id : String,
+  target_station~ : Option[String] = None,
+  tell~ : Bool = true,
+) -> Option[RigRequest] {
+  match self.get(id) {
+    Some(r) if r.session == session && station_common::opt_str_eq(r.target_station, target_station) && self.live(r) => {
+      self.end_req(r, rig_ended("released"), tell, false, None)
+      Some(r)
+    }
+    _ => None
+  }
 }
 
 ///| End all open pending/granted rig requests for an archived or removed session.

@@ -162,8 +162,8 @@ export class RigRequests {
           if (r.targetStation === undefined) this.#end(r, endedWhy("archived"), true, false);
         }
         // Pending delegated requests whose parent card-holder chat was archived can no longer be approved there.
-        for (const r of this.#load("SELECT body FROM rig_requests WHERE status = 'pending'")) {
-          if (r.cardSession === c.key) this.#end(r, endedWhy("archived"), false, false);
+        for (const r of this.#load("SELECT body FROM rig_requests WHERE status = 'pending' AND json_extract(body, '$.cardSession') = ? LIMIT 64", c.key)) {
+          this.#end(r, endedWhy("archived"), false, false);
         }
       }
     });
@@ -377,13 +377,25 @@ export class RigRequests {
     reason: string; timeout: Timeout; at: number; title: string; by: string; signed: Signed<GrantBody>; chain?: unknown[];
   }): Promise<RigRequest> {
     if (this.#gone(input.session)) throw new Refused("this chat is archived or gone");
+    if (JSON.stringify([input.signed, input.chain ?? null]).length > SIGNED_MAX) throw new Refused("not a rig's grant");
     const existing = this.get(input.id);
     if (existing !== null) {
+      if (existing.ws !== input.ws || existing.session !== input.session || existing.rig !== input.rig) {
+        throw new Refused("grant id belongs to another request");
+      }
       if (existing.status === "granted" && existing.delivered !== true) {
         await this.deliver(existing);
         return this.get(existing.id) ?? existing;
       }
       return existing;
+    }
+    const alreadyGranted = this.of(input.session, input.rig).find((r) => r.status === "granted");
+    if (alreadyGranted !== undefined) {
+      if (alreadyGranted.delivered !== true) {
+        await this.deliver(alreadyGranted);
+        return this.get(alreadyGranted.id) ?? alreadyGranted;
+      }
+      return alreadyGranted;
     }
     const r: RigRequest = {
       id: input.id, ws: input.ws, session: input.session, chat: input.chat,
@@ -499,6 +511,9 @@ export class RigRequests {
     const s = signed as Signed<GrantBody>;
     const b = s.body;
     const expectedStation = r.targetStation ?? this.#d.self();
+    if (r.targetStation !== undefined && b.station === this.#d.self() && b.station !== r.targetStation) {
+      return "your app version does not support approving cross-station child rig requests yet: update the app and try again";
+    }
     if (b.sub !== sub || b.ws !== r.ws || b.rig !== r.rig || b.station !== expectedStation || b.session !== r.session || b.chat !== r.chat || b.request !== r.id || b.title !== r.title || b.by !== r.by || b.device !== r.device) return "signed for something else than this request";
     if (b.exp > latest(b.at, b.timeout)) return "signed for longer than its timeout";
     if (b.exp <= this.#secs()) return "the grant has expired";
@@ -584,11 +599,26 @@ export class RigRequests {
   /// The chat's agent is done with the rig (`station_use {done: true}`): its grant, or a request still asked, ends.
   /// `device`: that device's alone (undefined: the rig's, with no device; null: either; "*": any device's, none of a
   /// rig itself).
-  release(session: string, rig: string | null, device: string | null | undefined = null, targetStation?: string): RigRequest[] {
+  release(session: string, rig: string | null, device: string | null | undefined = null, targetStation?: string, tell = true): RigRequest[] {
     const wantStation = targetStation ?? "";
     const ended = this.#bySession(session).filter((r) => (r.targetStation ?? "") === wantStation && (rig === null || r.rig === rig) && (device === null || (device === "*" ? r.device !== undefined : r.device === device)) && this.#live(r));
-    for (const r of ended) this.#end(r, endedWhy("released"), true, false);
+    for (const r of ended) this.#end(r, endedWhy("released"), tell, false);
     return ended;
+  }
+
+  /// End one specific open request by id (used by `rig.delegate.release` so sibling grants of the same rig stay untouched).
+  releaseById(session: string, id: string, targetStation?: string, tell = true): RigRequest | null {
+    const r = this.get(id);
+    const wantStation = targetStation ?? "";
+    if (r === null || r.session !== session || (r.targetStation ?? "") !== wantStation || !this.#live(r)) return null;
+    this.#end(r, endedWhy("released"), tell, false);
+    return r;
+  }
+
+  /// All open requests of `session` for `rig` (or all rigs when `rig === null`) scoped to `targetStation`.
+  openOf(session: string, rig: string | null, device: string | null | undefined = null, targetStation?: string): RigRequest[] {
+    const wantStation = targetStation ?? "";
+    return this.#bySession(session).filter((r) => (r.targetStation ?? "") === wantStation && (rig === null || r.rig === rig) && (device === null || (device === "*" ? r.device !== undefined : r.device === device)) && this.#live(r));
   }
 
   /// The rig says a grant ended there (`why`: its time up, idle, taken back), or no longer lists one this station
