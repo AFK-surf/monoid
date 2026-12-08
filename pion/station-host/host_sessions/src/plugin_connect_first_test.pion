@@ -5,6 +5,7 @@
 
 import "base_codec"
 import "crypto"
+import "host_mesh"
 import "host_plugins"
 import "host_runtime"
 import "host_upkeep"
@@ -38,9 +39,14 @@ struct PcfNet {
   cut : Map[String, Bool]
   unheld : Map[String, Bool]
   unfenced : Map[String, Bool]
+  // (`<taker>><giver>`: the taker does not take the giver's claim in, as a station whose roster lacks the giver)
+  rejects : Map[String, Bool]
   at : Map[String, () -> Unit]
   holds_asked : Array[Int]
   stopped : Array[Bool]
+  // (the clock the settling in progress reads, and how many claims were written)
+  now : Array[Int64]
+  wrote : Array[Int]
 }
 
 fn pcf_service() -> PcfService { PcfService::{ live: Map::new(), dialed: [], peak: [0] } }
@@ -70,7 +76,7 @@ fn pcf_station(root : String, name : String, sv : PcfService, runs : Bool) -> Pc
 }
 
 fn pcf_net(stations : Array[PcfStation]) -> PcfNet {
-  PcfNet::{ stations, cut: Map::new(), unheld: Map::new(), unfenced: Map::new(), at: Map::new(), holds_asked: [0], stopped: [false] }
+  PcfNet::{ stations, cut: Map::new(), unheld: Map::new(), unfenced: Map::new(), rejects: Map::new(), at: Map::new(), holds_asked: [0], stopped: [false], now: [0L], wrote: [0] }
 }
 
 fn pcf_pair(a : String, b : String) -> String { if a < b { a + "|" + b } else { b + "|" + a } }
@@ -84,10 +90,10 @@ fn pcf_claims(s : PcfStation) -> Array[base_codec::Json] {
   }
 }
 
-// A fence's (or an exchange's) merge both ways: each keeps the claim the directory's one order keeps.
-fn pcf_exchange(a : PcfStation, b : PcfStation) -> Unit {
-  let all = pcf_claims(a)
-  for c in pcf_claims(b) { all.push(c) }
+// `claims` taken into `to`'s directory: it keeps the claim the directory's one order keeps.
+fn pcf_take(to : PcfStation, claims : Array[base_codec::Json]) -> Unit {
+  let all = pcf_claims(to)
+  for c in claims { all.push(c) }
   let mut won : Option[base_codec::Json] = None
   for c in all {
     won = match won { Some(w) if host_upkeep::compare_claims(w, c) >= 0 => Some(w); _ => Some(c) }
@@ -95,11 +101,19 @@ fn pcf_exchange(a : PcfStation, b : PcfStation) -> Unit {
   match won {
     Some(c) => {
       let text = base_codec::json_stringify(base_codec::json_obj([("v", base_codec::json_int(1)), ("claims", base_codec::json_arr([c]))])) + "\n"
-      for s in [a, b] { pcx_ck(station_sys::write_file_mode(s.data + "/connects-directory.json", text.to_bytes(), 384, false), "directory") }
+      pcx_ck(station_sys::write_file_mode(to.data + "/connects-directory.json", text.to_bytes(), 384, false), "directory")
     }
     None => ()
   }
 }
+
+// An exchange's merge both ways.
+fn pcf_exchange(a : PcfStation, b : PcfStation) -> Unit {
+  pcf_take(b, pcf_claims(a))
+  pcf_take(a, pcf_claims(b))
+}
+
+fn pcf_first(xs : Array[base_codec::Json]) -> Option[base_codec::Json] { if xs.length() > 0 { Some(xs[0]) } else { None } }
 
 fn pcf_hook(net : PcfNet, key : String) -> Unit {
   match net.at.get(key) {
@@ -136,24 +150,31 @@ fn pcf_ways(me : PcfStation, net : PcfNet) -> PluginClaimWays {
     },
     fence: fn(ps) {
       pcf_hook(net, me.name + ":fence")
-      let out : Array[String] = []
+      let out : Array[(String, Bool)] = []
       for p in ps {
         match by(p) {
           Some(s) if !net.cut.contains(pcf_pair(me.name, p)) && !net.unfenced.contains(pcf_pair(me.name, p)) => {
-            pcf_exchange(me, s)
-            out.push(p)
+            // (as a station answers a fence: what was sent taken in first, then what it keeps said and taken in here)
+            let mine = pcf_claims(me)
+            if !net.rejects.contains(p + ">" + me.name) { pcf_take(s, mine) }
+            let theirs = pcf_claims(s)
+            if !net.rejects.contains(me.name + ">" + p) { pcf_take(me, theirs) }
+            out.push((p, plugin_fence_confirms(mine.length() > 0, theirs, pcf_first(pcf_claims(me)))))
           }
           _ => ()
         }
       }
       out
     },
+    wrote: fn() { net.wrote[0] = net.wrote[0] + 1 },
+    clock: fn() { net.now[0] },
     stopped: fn() { net.stopped[0] },
   }
 }
 
 // One settling of `s` as plugin_connects.pion makes it: its driver started where it holds the connect, drained where not.
 fn pcf_settle(s : PcfStation, net : PcfNet, now : Int64) -> PluginClaimed {
+  net.now[0] = now
   let r = match settle_plugin_claim(s.data, s.name, "ws_a", PCF_ID, pcf_ways(s, net), now, s.waits) { Ok(r) => r; Err(e) => panic(e) }
   match r {
     PluginClaimed::Held(_) => if !s.started[0] {
@@ -348,5 +369,124 @@ test "a connect plugin may run only while this station's directory says it holds
   let _ = host_upkeep::plugin_connect_give(root, "ws_a", PCF_ID, "st_b", "st_a")
   pcx_ck(plugin_connect_may_run(root, "st_a", "ws_a", PCF_ID, false, []), "its own")
   pcx_ck(!plugin_connect_may_run(root, "st_a", "ws_a", PCF_ID, false, [plugin_connect_key("ws_a", PCF_ID, "")]) && !plugin_connect_may_run(root, "", "ws_a", PCF_ID, false, []), "paused, or no station id: not")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "plugin connect fence answered by a station that did not take the claim in, or keeps one not taken in here: nothing dialed" {
+  // (B does not take A's claim in: it keeps none, so A's fence is not confirmed until it does)
+  let root = pcf_root("reject")
+  let sv = pcf_service()
+  let (a, b) = (pcf_station(root, "st_a", sv, true), pcf_station(root, "st_b", sv, true))
+  let net = pcf_net([a, b])
+  let leader = host_upkeep::plugin_connect_leader("ws_a", PCF_ID, ["st_a", "st_b"])
+  let (l, f) = if leader == "st_a" { (a, b) } else { (b, a) }
+  net.rejects.set(f.name + ">" + l.name, true)
+  pcx_ck(pcf_waiting(pcf_settle(l, net, 1000L)) && !host_upkeep::plugin_connect_known(f.data, "ws_a", PCF_ID), "the other keeps none: not started")
+  pcx_ck(pcf_settle(f, net, 1000L) is PluginClaimed::Elsewhere && !host_upkeep::plugin_connect_known(f.data, "ws_a", PCF_ID), "the other claims nothing beside it")
+  pcx_ck(sv.dialed.length() == 0, "nothing dialed")
+  let _ = net.rejects.remove(f.name + ">" + l.name)
+  pcx_ck(pcf_held(pcf_settle(l, net, 1000L + PLUGIN_FENCE_RETRY_MS)) && sv.dialed == [l.name], "taken in now: started once")
+  pcf_done(root, [a, b])
+  // (B holds a later claim of its own A does not take in, and A's ask of B went unanswered: A's fence sees B keep
+  // another, so A starts nothing)
+  let root2 = pcf_root("other")
+  let sv2 = pcf_service()
+  let (a2, b2) = (pcf_station(root2, "st_a", sv2, true), pcf_station(root2, "st_b", sv2, true))
+  let net2 = pcf_net([a2, b2])
+  let _ = host_upkeep::plugin_connect_claim(b2.data, "st_b", "ws_a", PCF_ID)
+  let _ = host_upkeep::plugin_connect_give(b2.data, "ws_a", PCF_ID, "st_b", "st_b")
+  net2.unheld.set(pcf_pair("st_a", "st_b"), true)
+  net2.rejects.set("st_a>st_b", true)
+  let r = pcf_settle(a2, net2, 1000L)
+  pcx_ck(pcf_waiting(r) && pcf_holder(a2) == "st_a" && pcf_holder(b2) == "st_b" && sv2.dialed.length() == 0, "the directories disagree: A waits, nothing dialed")
+  pcf_done(root2, [a2, b2])
+}
+
+test "plugin connect fence: a claim written moves the directory's version on, and a retry is timed from when the fence ended" {
+  let root = pcf_root("wrote")
+  let sv = pcf_service()
+  let (a, b) = (pcf_station(root, "st_a", sv, true), pcf_station(root, "st_b", sv, true))
+  let net = pcf_net([a, b])
+  let leader = host_upkeep::plugin_connect_leader("ws_a", PCF_ID, ["st_a", "st_b"])
+  let l = if leader == "st_a" { a } else { b }
+  net.unfenced.set(pcf_pair("st_a", "st_b"), true)
+  // (the fence takes 2.5 s: its retry is a backoff after that, not after the settling began)
+  net.at.set(l.name + ":fence", fn() { net.now[0] = 3500L })
+  match pcf_settle(l, net, 1000L) {
+    PluginClaimed::Waiting(until, true, Some(_)) => pcx_ck(until == 3500L + PLUGIN_FENCE_RETRY_MS, "due " + until.to_string())
+    _ => panic("not waiting for its fence")
+  }
+  pcx_ck(net.wrote[0] == 1, "one claim written, said once")
+  let mh = MoveHandle::{
+    asks: Channel::new(4),
+    peers: host_mesh::PeerQueue::new(),
+    turns: Channel::new(4),
+    state: Mutex::new(Map::new()),
+    share: None,
+    waiting: Mutex::new(Map::new()),
+    pending: Mutex::new(Map::new()),
+    logins: host_upkeep::MachineLogins::new(),
+    rosters: host_mesh::RosterLatch::new(),
+    exchanging: Mutex::new(Map::new()),
+    unanswered: Mutex::new(Map::new()),
+    sizes: host_upkeep::MoveSizes::open(""),
+    sizes_wake: host_mesh::RosterLatch::new(),
+    usage_wake: host_mesh::RosterLatch::new(),
+    usage_stop: AtomicInt::new(0),
+    usage_pending: Mutex::new([]),
+    held_plan: host_upkeep::HeldMovePlans::new(),
+    stop_token: host_runtime::CancelToken::new(),
+  }
+  let v = mh.dir_version()
+  plugin_claim_wrote(Some(mh))()
+  plugin_claim_wrote(None)()
+  pcx_ck(mh.dir_version() == v + 1L, "the mover's directory version moved on, so a station told it whole before is told again")
+  pcf_done(root, [a, b])
+}
+
+test "a fence's pages followed past any number of claims before the connect's place, and given up past the most" {
+  let claim = fn(id : String) -> base_codec::Json { base_codec::json_obj([("known", base_codec::json_obj([("id", base_codec::json_str(id)), ("origin", base_codec::json_str("plugin"))]))]) }
+  // (1,200 claims between the cursor and the connect: three pages of 500)
+  let page_at = fn(n : Int) -> base_codec::Json {
+    let cs : Array[base_codec::Json] = []
+    for i in (n * 500)..<((n + 1) * 500) { if i < 1200 { cs.push(claim("acme.rac" + (10000 + i).to_string())) } }
+    if n == 2 { cs.push(claim("acme.race")) }
+    base_codec::json_obj([("claims", base_codec::json_arr(cs)), ("nextCursor", if n < 2 { base_codec::json_str("p" + n.to_string()) } else { base_codec::json_null() })])
+  }
+  let asked : Array[String] = []
+  let more = fn(after : String) -> Option[base_codec::Json] {
+    asked.push(after)
+    Some(page_at(asked.length()))
+  }
+  match plugin_fence_follow("acme.race", page_at(0), more) {
+    Some(xs) => pcx_ck(xs.length() == 1 && asked == ["p0", "p1"], "reached on the third page")
+    None => panic("not reached")
+  }
+  let endless = fn(after : String) -> Option[base_codec::Json] {
+    asked.push(after)
+    Some(base_codec::json_obj([("claims", base_codec::json_arr([claim("acme.rac")])), ("nextCursor", base_codec::json_str("again"))]))
+  }
+  asked.clear()
+  pcx_ck(plugin_fence_follow("acme.race", page_at(0), endless) is None && asked.length() == PLUGIN_FENCE_PAGES - 1, "given up past the most pages: " + asked.length().to_string())
+  pcx_ck(plugin_fence_follow("acme.race", page_at(0), fn(_a) { None }) is None, "a page not answered: not whole")
+  let hash = fn(h : String) -> base_codec::Json { base_codec::json_obj([("claimHash", base_codec::json_str(h))]) }
+  pcx_ck(plugin_fence_confirms(false, [], None) && !plugin_fence_confirms(true, [], Some(hash("x"))), "none kept there: confirmed only where none was sent")
+  pcx_ck(plugin_fence_confirms(true, [hash("x")], Some(hash("x"))) && !plugin_fence_confirms(true, [hash("y")], Some(hash("x"))) && !plugin_fence_confirms(false, [hash("y")], None), "one kept there: confirmed only where the same is kept here")
+}
+
+test "connect plugins settled at once: with no station id nothing changes, not even a wait" {
+  let root = pcf_root("local")
+  pcx_ck(station_sys::mkdir_p(root), "data")
+  // (a claim made here whose fence has not reached st_b yet)
+  let _ = host_upkeep::plugin_connect_claim(root, "st_a", "ws_a", PCF_ID)
+  let waits : Map[String, PluginClaimWait] = Map::new()
+  waits.set(plugin_connect_key("ws_a", PCF_ID, ""), PluginClaimWait::{ until: 5000L, leader: "", skipped: [], unfenced: ["st_b"], backoff: 1000L })
+  waits.set(plugin_connect_key("ws_a", "acme.gone", ""), PluginClaimWait::{ until: 5000L, leader: "st_b", skipped: [], unfenced: [], backoff: 0L })
+  let found = [("ws_a", PCF_ID, "sha", false), ("ws_a", "acme.sig", "sha2", true)]
+  pcx_ck(plugin_connects_local(root, "", found, [], waits, 1000L) is None && waits.keys().length() == 2, "no station id: nothing settled, every wait kept")
+  match plugin_connects_local(root, "st_a", found, [], waits, 1000L) {
+    Some((want, asks)) => pcx_ck(want.keys() == [plugin_connect_key("ws_a", "acme.sig", "sha2")] && asks.length() == 0 && waits.keys() == [plugin_connect_key("ws_a", PCF_ID, "")], "the signal provider runs, the fence waits, a wait no longer looked at let go")
+    None => panic("settled")
+  }
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }

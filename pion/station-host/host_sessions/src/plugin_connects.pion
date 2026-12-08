@@ -103,29 +103,10 @@ fn settle_plugin_connects(w : World, s : Scope, data : String, tools : host_plug
       }
     }
   }
-  let paused = plugin_connects_paused()
-  let now = plugin_claim_now()
-  let want : Map[String, (String, String, Bool)] = Map::new()
-  let asks : Array[(String, String, String)] = []
-  let looked : Array[String] = []
-  for x in found {
-    let (ws, id, sha, signals) = x
-    if signals {
-      want.set(plugin_connect_key(ws, id, sha), (ws, id, true))
-      continue
-    }
-    if paused.contains(plugin_connect_key(ws, id, "")) { continue }
-    looked.push(plugin_connect_key(ws, id, ""))
-    match plugin_claim_local(data, here, ws, id, waits, now) {
-      Some(r) => plugin_claimed(w, s, plane, here, ws, id, sha, r, want)
-      None => asks.push((ws, id, sha))
-    }
-  }
-  // (one no longer looked at here waits for nothing)
-  for k in waits.keys() {
-    if !looked.contains(k) {
-      let _ = waits.remove(k)
-    }
+  // (this station's id not had just now: nothing changed, the next settling settles it)
+  let (want, asks) = match plugin_connects_local(data, here, found, plugin_connects_paused(), waits, plugin_claim_now()) {
+    Some(x) => x
+    None => return
   }
   plugin_connects_apply(w, s, data, tools, inbound, vault, here, want, true)
   if asks.length() == 0 { return }
@@ -139,6 +120,38 @@ fn settle_plugin_connects(w : World, s : Scope, data : String, tools : host_plug
     }
   }
   plugin_connects_apply(w, s, data, tools, inbound, vault, here, more, false)
+}
+
+// What this station's directory settles at once of the connect plugins `found` here (`<ws, id, sha, signals>`): those
+// to run (each by its key: `ws`, `id`, whether a signal provider) and those to ask the other stations of
+// (`settle_plugin_claim`); a wait of one no longer looked at let go. None, nothing changed (not even a wait), where
+// this station's id is not known.
+fn plugin_connects_local(data : String, here : String, found : Array[(String, String, String, Bool)], paused : Array[String], waits : Map[String, PluginClaimWait], now : Int64) -> Option[(Map[String, (String, String, Bool)], Array[(String, String, String)])] {
+  if here == "" { return None }
+  let want : Map[String, (String, String, Bool)] = Map::new()
+  let asks : Array[(String, String, String)] = []
+  let looked : Array[String] = []
+  for x in found {
+    let (ws, id, sha, signals) = x
+    if signals {
+      want.set(plugin_connect_key(ws, id, sha), (ws, id, true))
+      continue
+    }
+    if paused.contains(plugin_connect_key(ws, id, "")) { continue }
+    looked.push(plugin_connect_key(ws, id, ""))
+    // (what the directory settles at once makes no claim and wakes nothing)
+    match plugin_claim_local(data, here, ws, id, waits, now) {
+      Some(PluginClaimed::Held(_)) => want.set(plugin_connect_key(ws, id, sha), (ws, id, false))
+      Some(_) => ()
+      None => asks.push((ws, id, sha))
+    }
+  }
+  for k in waits.keys() {
+    if !looked.contains(k) {
+      let _ = waits.remove(k)
+    }
+  }
+  Some((want, asks))
 }
 
 // What was settled of plugin `id`'s connect of `ws` taken: one held here wanted, a claim made here told, a wait woken.
@@ -235,9 +248,9 @@ fn drained_within(w : World, runs : Array[PluginConnectRun]) -> Unit {
     host_runtime::cancel(r.stop)
     r.inbox.nudge()
   }
-  let until = clock_now_ms(w) + host_plugins::STOP_BUDGET_MS
+  let until = plugin_claim_now() + host_plugins::STOP_BUDGET_MS
   for r in runs {
-    let left = until - clock_now_ms(w)
+    let left = until - plugin_claim_now()
     match r.drained.recv_timeout(if left > 0L { left } else { 0L }) {
       Ok(Some(_)) => ()
       _ => io_eprintln(w, "plugins: a connect not drained in time: ended")
@@ -262,12 +275,6 @@ fn plugin_connect_ended(key : String, r : PluginConnectRun) -> Unit {
 
 // One connect's driver, on this thread until drained; each of its sockets read on a thread of its own.
 fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String, ws : String, id : String, r : PluginConnectRun, inbound : Channel[host_connects::ConnectInboundEvent], vault : Option[host_vault::VaultDoor], may_run : () -> Bool) -> Unit {
-  // (let go or paused between being started and running: nothing dialed)
-  if !may_run() {
-    plugin_connect_ended(key, r)
-    let _ = r.drained.send(id)
-    return
-  }
   let loaded = match tools.policy(w, ws) {
     Some(policy) => tools.connect_module(ws, policy, id)
     None => Err("this is no full station of the workspace now")
@@ -280,6 +287,12 @@ fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String
       let _ = r.drained.send(id)
       return
     }
+  }
+  // (let go, paused or stopped since it was started, its module loading meanwhile: nothing dialed)
+  if !may_run() || host_runtime::cancelled(r.stop) || host_runtime::cancelled(PLUGIN_CONNECTS_STOP) {
+    plugin_connect_ended(key, r)
+    let _ = r.drained.send(id)
+    return
   }
   let wake = host_runtime::subscribe(r.hard)
   scope(w, fn(ls : Scope) -> Unit {
