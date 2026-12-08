@@ -113,6 +113,8 @@ fn w15_start_sub_fake_slack(w : World, s : Scope, st_mu : Mutex[W15SubState], st
           Source(_, _) => {
             let fd = tcp_accept(w, listener)
             if fd < 0 { continue }
+            // Darwin accept() inherits O_NONBLOCK from the listener; restore blocking mode for synchronous test reads.
+            let _ = tcp_set_nonblock(w, fd, false)
             spawn(s, fn() -> Unit {
               let mut raw = ""
               let mut reads = 0
@@ -222,6 +224,8 @@ fn w15_start_hello_ws(w : World, s : Scope, connected_ev : Channel[Bool], stop :
           Source(_, _) => {
             let fd = tcp_accept(w, listener)
             if fd < 0 { continue }
+            // Darwin accept() inherits O_NONBLOCK from the listener; restore blocking mode for synchronous test reads.
+            let _ = tcp_set_nonblock(w, fd, false)
             spawn(s, fn() -> Unit {
               let req = tcp_read(w, fd, 4096)
               let mut ws_key = ""
@@ -470,6 +474,7 @@ fn test_wave15_slack_socket_mode_e2e(w : World, base : String) -> Result[Unit, S
             Source(_, _) => {
               let fd = tcp_accept(w, ws_listener)
               if fd < 0 { continue }
+              let _ = tcp_set_nonblock(w, fd, false)
               let sock_idx = sock_count.fetch_add(1) + 1
               spawn(s, fn() -> Unit {
                 let req = tcp_read(w, fd, 4096)
