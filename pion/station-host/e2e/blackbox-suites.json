@@ -208,6 +208,14 @@
       ]
     },
     {
+      "ts_file": "station/test/door.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-door.test.ts",
+      "status": "ported_new",
+      "test_names": [
+        "blackbox QUIC door: backpressured control-stream write-queue drain, deaf-peer refusal fail-open close, and clean shutdown"
+      ]
+    },
+    {
       "ts_file": "station/test/drive-helper.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-drive-helper.test.ts",
       "status": "partial",
@@ -238,6 +246,15 @@
       ],
       "missing_assertions": [
         "Last-Event-ID header replay, ring-buffer eviction overflow missed-event, and handover events.json replay"
+      ]
+    },
+    {
+      "ts_file": "station/test/events.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-events.test.ts",
+      "status": "ported_new",
+      "test_names": [
+        "blackbox HTTP: GET /events SSE streams live deltas, isolates viewers & workspaces, and replays via ?since=",
+        "blackbox HTTP: GET /events fans out chat-shared, viewer-scoped muted/read/pin/draft marks, delta ordering, and handover display names"
       ]
     },
     {

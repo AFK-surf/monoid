@@ -61,3 +61,21 @@ fn told_session(owner : TurnOwner, key : String) -> Unit {
     None => ()
   }
 }
+
+// Notifies member SSE listeners when a local session (and any threads deleted with it) is removed.
+fn tell_removed_events(owner : TurnOwner, db : sql_db::Db, key : String, gone : (String, Array[Int64])) -> Unit {
+  let f = match owner.told {
+    Some(cb) => cb
+    None => return
+  }
+  let (ws, threads) = gone
+  let ws_json = if ws != "" { base_codec::json_str(ws) } else { base_codec::json_null() }
+  let rows : Array[base_codec::Json] = [base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(key))])]
+  for t in threads {
+    match db.first("SELECT 1 AS x FROM threads WHERE id=?1", [sql_db::int64_to_json(t)]) {
+      Ok(Some(_)) => ()
+      _ => rows.push(base_codec::json_obj([("type", base_codec::json_str("threadRemoved")), ("id", sql_db::int64_to_json(t)), ("ws", ws_json)]))
+    }
+  }
+  f(rows)
+}

@@ -252,6 +252,7 @@ test "parity(local-status): session rename, archive, and manual unarchive all in
     status_sink: None,
     status_procs: Some(sp),
     last_rows_made_with: None,
+    shared: SharedEventsState::new(),
   }
   let owner = TurnOwner::{
     ..wt_test_owner(dir),

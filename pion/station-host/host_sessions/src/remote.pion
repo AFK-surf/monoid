@@ -727,3 +727,16 @@ fn Remoting::close(self : Remoting) -> Unit {
   match self.spool_check { Some(ch) => { ch.close(); self.spool_check = None }; None => () }
   self.logins.stop()
 }
+
+fn Remoting::install_waits(self : Remoting, waits : WaitPool) -> Unit {
+  self.jobs_ends.waits = Some(waits)
+  self.events.attach_pool(waits, self.box)
+}
+
+fn Remoting::open_member_events(self : Remoting, ask : host_mesh::MemberAsk, overview_of : (host_mesh::Viewer) -> Option[String]) -> Unit {
+  self.events.open(ask, overview_of, on_opened=fn(token : Int64) -> Unit { self.event_samples_opened(token) })
+}
+
+fn Remoting::shared_events_done(self : Remoting, done : SharedOfDone, overview_of : (host_mesh::Viewer) -> Option[String]) -> Unit {
+  self.events.shared_read_done(done, overview_of, fn(token : Int64) -> Unit { self.event_samples_opened(token) })
+}
