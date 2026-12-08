@@ -57,6 +57,15 @@ pub fn HookFault::kind(self : HookFault) -> String {
   self.kind
 }
 
+///| The plugin that faulted ("" for the host's own note, `candidate_skipped`).
+pub fn HookFault::plugin(self : HookFault) -> String {
+  self.plugin
+}
+
+pub fn HookFault::message(self : HookFault) -> String {
+  self.message
+}
+
 pub fn HookFault::fuel_used(self : HookFault) -> Int64 {
   self.fuel_used
 }

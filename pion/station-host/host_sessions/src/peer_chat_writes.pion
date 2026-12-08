@@ -78,7 +78,8 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
   let home = field(cloud,"workspace")
   let args = [base_codec::json_str(peer),base_codec::json_str(parent),base_codec::json_str(key)]
   let now = clock_now_ms(w)
-  r.db.tx(fn(db : sql_db::Db) -> Result[base_codec::Json,sql_db::SqlError] {
+  let made : Array[String] = []
+  let out = r.db.tx(fn(db : sql_db::Db) -> Result[base_codec::Json,sql_db::SqlError] {
     if given != "" {
       match db.first("SELECT child FROM opened_chats WHERE parent_station=?1 AND parent=?2 AND key=?3 AND child_station=''",args)? {
         Some(row) => {
@@ -146,8 +147,12 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
       if root == "" || !station_sys::write_file_atomic(root+"/.stillfail-preset.json",(base_codec::json_stringify(peer_preset_copy(copy,peer))+"\n").to_bytes()) { return Err(reject("could not save the chat preset")) }
     }
     let thread = peer_thread(db,cloud,ws,child)?
+    made.push(child)
     peer_opened_answer(db,cloud,ws,child,thread,opener)
   })
+  // (a chat made here, its rows committed: the plugins' `chat.created`)
+  if out is Ok(_) { for k in made { r.hooks.made(k,now) } }
+  out
 }
 
 fn peer_preset_copy(copy : base_codec::Json, peer : String) -> base_codec::Json {

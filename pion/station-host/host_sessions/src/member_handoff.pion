@@ -352,7 +352,7 @@ fn handoff_open(w : World, db : sql_db::Db, owner : TurnOwner, events : MemberEv
       let made = db.tx(fn(t : sql_db::Db) -> Result[(String, Int64), sql_db::SqlError] {
         new_chat(w, t, owner.data, field(o, "title"), base_codec::json_str(by), base_codec::json_str(pick.0), base_codec::json_str(prof.id), model_j, base_codec::json_null(), match ws { Some(x) => base_codec::json_str(x); None => base_codec::json_null() }, clock_now_ms(w), fixed_id=id)
       })
-      match made { Ok(p) => { told_session(owner, p.0); p }; Err(e) => return fail(0, e.message) }
+      match made { Ok(p) => { told_session(owner, p.0); chat_made(owner, p.0, owner.wall_ms(w)); p }; Err(e) => return fail(0, e.message) }
     }
   }
   // (said by the member only into a chat with nothing said yet: a retry says it once)

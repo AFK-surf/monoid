@@ -696,6 +696,7 @@ fn MachineDoor::going_on(self : MachineDoor, w : World, s : Scope, db : sql_db::
       Ok((key, thread, n)) => {
         match staged { Some(st) => { let _ = self.schedule_agy_cleanup(w, s, owner, ticket, st, false, false) }; None => () }
         told_session(owner, key)
+        chat_made(owner, key, clock_now_ms(w))
         events.changed([base_codec::json_obj([("type", base_codec::json_str("thread")), ("id", sql_db::int64_to_json(thread))]), base_codec::json_obj([("type", base_codec::json_str("read")), ("viewer", base_codec::json_str(viewer.email)), ("thread", sql_db::int64_to_json(thread)), ("n", sql_db::int64_to_json(n))])])
         finish(session_made(w, db, owner.data, ask, key, thread), false)
       }

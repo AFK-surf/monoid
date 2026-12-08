@@ -216,7 +216,7 @@ fn sched_task_said(input : base_codec::Json, station : String) -> (Double,Bool) 
 }
 
 fn SchedTaskJob::run(self : SchedTaskJob, w : World, cache : host_plugins::CompiledSchedCache) -> Unit {
-  let plugins = sched_plugins_load(w,self.plugins,self.ws,cache)
+  let plugins = sched_plugins_live(w,self.plugins,self.ws,cache)
   self.run_with(plugins)
   sched_plugins_done(w,plugins)
 }

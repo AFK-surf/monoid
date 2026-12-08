@@ -17,7 +17,7 @@ fn tar_owner(d : String) -> TurnOwner {
     told: None,
     connect_bots: Map::new(),
     projects_told: Map::new(),
-    failover: FailoverState::new(),
+    failover: FailoverState::new(), chat_made: None,
     site_instructions: "",
     rooms: RoomUses::new(), inbox_changed: false, assets: "",
     notices: InboxNotices::new(), failed_input: Map::new(), quota_generation: Map::new(), warm: Map::new(), left: Map::new(),

@@ -133,7 +133,7 @@ struct SchedPlaceJob {
 fn SchedPlaceJob::run(self : SchedPlaceJob, w : World, cache : host_plugins::CompiledSchedCache) -> Unit {
   let j = fn(text : String) -> base_codec::Json { match base_codec::json_parse(text) { Ok(v) => v; Err(_) => base_codec::json_null() } }
   let request = j(self.request)
-  let plugins = sched_plugins_load(w,self.plugins,self.ws,cache)
+  let plugins = sched_plugins_live(w,self.plugins,self.ws,cache)
   self.run_with(request,plugins)
   sched_plugins_done(w,plugins)
 }

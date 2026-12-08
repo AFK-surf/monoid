@@ -498,7 +498,9 @@ pub fn audit_wasm(m : Manifest, wasm : Bytes, actual_sha256 : String) -> AuditRe
       return AuditReport::{ ok: false, issues, module: None, wasm_bytes: wasm.length(), sha256: actual_sha256, sha256_match: sha_ok }
     }
   }
-  let sched_only = is_sched_only(m.contributes)
+  // (a plugin also contributing a point this build does not know does more than schedule; its schedule hooks are held
+  // pure as they run all the same: `import_allowed_in`)
+  let sched_only = is_sched_only(m.contributes) && m.unknown_points.length() == 0
   for im in module.imports {
     let what = "`" + im.module + "." + im.name + "`"
     if im.module == "pion_rt" {

@@ -41,10 +41,24 @@ pub struct PluginTools {
   tally : DiskTally
   // (what its plugins signalled to the scheduler: signals.pion)
   pub signals : SignalStore
+  // (a test's ear: each op's request as a plugin was handed it; None in production)
+  heard : Option[Mutex[Array[(Int, String)]]]
 }
 
 pub fn PluginTools::new(data : String, box : SyncBox) -> PluginTools {
-  PluginTools::{ data, box, kv: Mutex::new(Map::new()), tally: DiskTally::new(), signals: SignalStore::new() }
+  PluginTools::{ data, box, kv: Mutex::new(Map::new()), tally: DiskTally::new(), signals: SignalStore::new(), heard: None }
+}
+
+// What a test listening hears of op `op`'s request (`req`, as the plugin is handed it).
+fn PluginTools::hear(self : PluginTools, op : Int, req : proto::Json) -> Unit {
+  match self.heard {
+    Some(h) => {
+      let xs = h.lock()
+      xs.push((op, proto::json_text(req)))
+      h.unlock()
+    }
+    None => ()
+  }
 }
 
 /// The policy in force here for workspace `ws` (`policy_of`), or None where this is not a full station of it now.
@@ -405,10 +419,20 @@ fn Run::drive(self : Run, inst : wasm_vm::WasmInstance, op_req : proto::Json) ->
       let all = fs.copy()
       all.push(("nowMs", proto::ji(self.env.now_ms)))
       all.push(("config", proto::obj([])))
+      // (the op that begins a surface's work is told what it runs under here: fields a plugin built before ignores)
+      match proto::op_wire(self.op) {
+        Some(w) if w.request.contains("hostApi") => {
+          for f in handshake(self.m, self.op) {
+            all.push(f)
+          }
+        }
+        _ => ()
+      }
       self.with_conns(proto::Json::Obj(all))
     }
     j => j
   }
+  self.tools.hear(self.op, req)
   let mut answer = match self.invoke(inst, "monoid_plugin_invoke", [self.op.to_int64()], req) {
     Ok(a) => a
     Err(r) => return r

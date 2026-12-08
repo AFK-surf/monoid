@@ -31,3 +31,34 @@ test "grants: effective_manifest, only what was granted is left of the manifest"
   ck(effective_manifest(twins, ["ui.view:message_card:A"]).contributes.views.length() == 0, "two views of one slot and title: neither")
   ck(granted_keys("{}") is Err(_), "a granted_caps that is no array is refused")
 }
+
+fn mixed_of(text : String) -> Manifest {
+  match parse_manifest(text) {
+    Ok(m) => m
+    Err(xs) => panic(xs[0].path + " " + xs[0].message)
+  }
+}
+
+let MIXED : String = "{\"schema\":1,\"id\":\"acme.mixed\",\"version\":\"1.0.0\",\"name\":\"Mixed\",\"abi\":\"monoid-plugin-v1\"," +
+"\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}," +
+"\"contributes\":{\"tools\":[{\"name\":\"ping\",\"description\":\"d\"}],\"views\":[{\"slot\":\"future_slot\",\"title\":\"F\"}]," +
+"\"hooks\":{\"events\":[\"turn.completed\",\"chat.archived\"]},\"future_panel\":{\"x\":1}}}"
+
+test "grants: a newer host's grants of points this build does not know are passed over and grant nothing" {
+  let m = mixed_of(MIXED)
+  // (as a host that knows every point grants it: its views and events, and a key of its own)
+  let newer = "[{\"key\":\"ui.view\",\"params\":[\"future_slot\",\"F\"]},{\"key\":\"tool\",\"params\":[\"ping\"]}," +
+  "{\"key\":\"hooks.events\",\"params\":[\"turn.completed\",\"chat.archived\"]},{\"key\":\"panel\",\"params\":[\"x\"]}]"
+  ck(grants_within(m, newer) is Ok(_), "taken")
+  let eff = effective_manifest(m, match granted_keys(newer) { Ok(k) => k; Err(_) => panic("keys") })
+  ck(eff.contributes.tools.length() == 1 && eff.contributes.views.length() == 0 && eff.contributes.hook_events == ["turn.completed"], "only what this build knows")
+  ck(eff.capabilities.http.outbound.length() == 0 && eff.capabilities.kv.is_none() && eff.capabilities.secrets.length() == 0, "nothing else")
+  // (what this build knows is still held exactly: an ungranted known permission is refused, as is a known key's
+  // parameter the manifest never named)
+  ck(grants_within(m, "[{\"key\":\"net.http\",\"params\":[\"https://evil.example.com/*\"]}]") is Err(_), "a known grant not asked for")
+  ck(grants_within(m, "[{\"key\":\"tool\",\"params\":[\"rm\"]}]") is Err(_), "a tool not asked for")
+  ck(grants_within(m, "[{\"key\":\"tool\",\"params\":[\"ping\"]}, {\"key\":\"panel\",\"params\":[]}]") is Err(_), "canonical form held")
+  // (with no unknown point a key this build does not know is refused, as before)
+  let plain = mixed_of(TOOLS_MANIFEST)
+  ck(grants_within(plain, "[{\"key\":\"panel\",\"params\":[\"x\"]}]") is Err(_), "no point unknown: refused")
+}

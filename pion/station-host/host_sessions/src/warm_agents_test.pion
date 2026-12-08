@@ -393,7 +393,7 @@ test "evict_idle_runner cancels idle warm runner without dropping pending notice
     names: Map::new(),
     connect_bots: Map::new(),
     projects_told: Map::new(),
-    failover: FailoverState::new(),
+    failover: FailoverState::new(), chat_made: None,
   }
   debug_assert(owner.notices.push(db, skey, "pending job notice", 1000L) is Ok(true), "queue notice")
   let wbox_r : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(2)

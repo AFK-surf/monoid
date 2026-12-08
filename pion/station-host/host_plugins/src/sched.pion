@@ -7,9 +7,13 @@
 // compiled once while it stays the one a reckoning finds usable and `lstat` says its file is unchanged, never again
 // for each decision; whether it may run is asked of every reckoning all the same. A plugin that fails to load, compile or start is left out and every fault
 // it makes as it runs is no opinion (`sched_plugin`): the decision goes on as without it, at worst `decide_json`'s
-// own bytes. Only a module that fails as it loads while it is still the one installed and usable here is recorded as
-// a trap through the box (`install.pion`); what a plugin does as it runs is said in the answer alone
-// (`pluginFaults`), so no member's evaluation, whatever world it gives, can quarantine a sound plugin.
+// own bytes. A module that fails as it loads while it is still the one installed and usable here is recorded as a trap
+// through the box (`install.pion`), and so is a plugin faulting as it runs (a trap, its fuel spent, an answer not the
+// protocol's: its first fault a decision, one trap) in a decision the station makes of the stations as they are and acts
+// on (`keep_faults`: a chat placed, a task placed, a connect's chat placed), a clean run there ending a run of traps,
+// so three such decisions within a minute quarantine it here (`local-state.json`) and the next takes it no more. What a
+// plugin does in a member's evaluation (`/scheduling/explain`, `/simulate`) is said in the answer alone
+// (`pluginFaults`), so no member's evaluation, whatever world or request it gives, can quarantine a sound plugin.
 //
 // The same reckoning says whose schedule signals a live decision reads (`soft`: plugins usable here and granted
 // `sched.signal`, signals.pion).
@@ -79,6 +83,12 @@ pub struct SchedPlugins {
   rt : sched_plugin::SchedPluginRuntime
   /// The live schedule signals of the plugins that may signal now (signals.pion), for a live decision alone.
   pub soft : Array[SoftTaint]
+  // (each plugin's module this decision runs, by id)
+  shas : Map[String, String]
+  // (where what each plugin came to as it ran is kept: plugin id, module, why it faulted, "" for a clean run)
+  ran : Option[(String, String, String) -> Unit]
+  // (whether its decisions keep what each plugin came to: `keep_faults`)
+  mut keep : Bool
 }
 
 /// The schedule plugins of workspace `ws` usable here, started for one decision; compiled modules kept in `cache`,
@@ -91,7 +101,17 @@ pub fn PluginTools::sched_plugins(self : PluginTools, w : World, ws : String, ca
 pub fn PluginTools::sched_plugins_at(self : PluginTools, ws : String, policy : reg::SafeModePolicy, now_ms : Int64, cache : CompiledSchedCache) -> SchedPlugins {
   let mut signalling : Array[String] = []
   let sp = sched_plugins_with(self.data, ws, policy, fn(id, sha, why) { self.trap(ws, id, sha, why) }, cache=Some(cache), tally=Some(self.tally), seen=fn(rk) { signalling = rk.signalling() })
-  SchedPlugins::{ ..sp, soft: if signalling.length() == 0 { [] } else { self.signals.live(ws, now_ms, of=Some(signalling)) } }
+  SchedPlugins::{
+    ..sp,
+    soft: if signalling.length() == 0 { [] } else { self.signals.live(ws, now_ms, of=Some(signalling)) },
+    ran: Some(fn(id, sha, why) { self.ran_sched(ws, id, sha, why) }),
+  }
+}
+
+/// What schedule plugin `id`'s module `sha` came to as it ran in a decision kept (`keep_faults`): a trap (`why`), or a
+/// clean run ("").
+fn PluginTools::ran_sched(self : PluginTools, ws : String, id : String, sha : String, why : String) -> Unit {
+  let _ = self.box.trap(ws, TrapRec::{ id, wasm_sha256: sha, at_ms: host_shim::wall_ms(), reason: why, ok: why == "" })
 }
 
 /// Whether `e` schedules as the workspace granted it (`effective_manifest`: no `sched.hooks` granted, no hooks), at a
@@ -130,6 +150,7 @@ pub fn sched_plugins_with(
   seen~ : (Reckoning) -> Unit = fn(_rk) { () },
 ) -> SchedPlugins {
   let compiled : Array[sched_plugin::CompiledSchedPlugin] = []
+  let shas : Map[String, String] = Map::new()
   match reckon(data, ws, policy, tally~) {
     Ok(rk) => {
       seen(rk)
@@ -138,6 +159,7 @@ pub fn sched_plugins_with(
           Ok(e) if sched_granted(ws, e) => e
           _ => continue
         }
+        shas.set(e.id, e.wasm_sha256)
         // (a module is taken from the cache only while `lstat` says its file is as it was compiled from: one changed on
         // disk is read and checked again, as `BlobCache` serves one)
         let seen = match station_sys::lstat_raw(blob_path(data, ws, e.wasm_sha256)) {
@@ -184,7 +206,7 @@ pub fn sched_plugins_with(
     Ok(rt) => rt
     Err(_) => sched_plugin::SchedPluginRuntime::empty()
   }
-  SchedPlugins::{ rt, soft: [] }
+  SchedPlugins::{ rt, soft: [], shas, ran: None, keep: false }
 }
 
 /// The ids of the plugins this decision runs.
@@ -192,9 +214,38 @@ pub fn SchedPlugins::ids(self : SchedPlugins) -> Array[String] {
   self.rt.ids()
 }
 
-/// One decision with the plugins (`decide_json`'s bytes with none, else with `pluginFaults`).
+/// One decision with the plugins (`decide_json`'s bytes with none, else with `pluginFaults`); what each plugin came
+/// to kept where its decisions keep it (`keep_faults`).
 pub fn SchedPlugins::decide(self : SchedPlugins, input : form::Json) -> form::Json {
-  sched_plugin::decide_json_with_plugins(input, self.rt)
+  let out = sched_plugin::decide_json_with_plugins(input, self.rt)
+  if self.keep {
+    self.kept()
+  }
+  out
+}
+
+/// Makes every decision of these plugins from here on keep what each came to as it ran: its first fault a trap, else
+/// a clean run. Only for a decision the station makes of the stations as they are and acts on, never a member's
+/// evaluation.
+pub fn SchedPlugins::keep_faults(self : SchedPlugins) -> Unit {
+  self.keep = true
+}
+
+// What each plugin of the decision just made came to, kept.
+fn SchedPlugins::kept(self : SchedPlugins) -> Unit {
+  let f = match self.ran {
+    Some(f) => f
+    None => return
+  }
+  let why : Map[String, String] = Map::new()
+  for x in self.rt.faults() {
+    if x.plugin() != "" && !why.contains(x.plugin()) {
+      why.set(x.plugin(), x.kind() + ": " + x.message())
+    }
+  }
+  for id in self.rt.ids() {
+    f(id, self.shas.get(id).unwrap_or(""), why.get(id).unwrap_or(""))
+  }
 }
 
 /// Lets every instance's memory go; the plugins that still hold any (none, as it should be).

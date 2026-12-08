@@ -51,6 +51,7 @@ test "providers: the committed module is the build its manifest names" {
 }
 
 test "credentials provider: its token reaches a connect's handshake, and nothing the server echoes of it the connect" {
+  set_station_alpha_for_test(Some(true))
   let c = TestClock::{ now: 1000L }
   let d = temp_data("prov-connect")
   install_tools(d, cred_manifest(), cred_wasm(), fn(_k) { true })
@@ -85,6 +86,7 @@ test "credentials provider: its token reaches a connect's handshake, and nothing
   // (nothing of either secret is on disk)
   ck(!on_disk(d, MINTED) && !on_disk(d, BROKER_KEY), "neither secret is written")
   remove_tree(d)
+  set_station_alpha_for_test(None)
 }
 
 // Whether any file under `path` holds `what`.
@@ -104,6 +106,7 @@ fn on_disk(path : String, what : String) -> Bool {
 }
 
 test "credentials provider: only one granted, usable here and not the asker itself gives a secret; a failing one is passed over" {
+  set_station_alpha_for_test(Some(true))
   let c = TestClock::{ now: 1000L }
   let asked : Array[String] = []
   let gave = fn(d : String, policy : reg::SafeModePolicy, plugin : String, host : String, token : String) -> String {
@@ -146,9 +149,11 @@ test "credentials provider: only one granted, usable here and not the asker itse
   install_tools(ungranted, cred_manifest(), cred_wasm(), fn(k) { k != "provider" })
   ck(gave(ungranted, locked(), ECHO_ID, "echo.example.com", MINTED) == "none", "installed without the provider's grant: none")
   remove_tree(ungranted)
+  set_station_alpha_for_test(None)
 }
 
 test "credentials provider: what a provider says of a failure is never repeated, and its time is bounded by the clock" {
+  set_station_alpha_for_test(Some(true))
   let c = TestClock::{ now: 1000L }
   let d = temp_data("prov-said")
   let wasm = answering_module("{\"status\":\"error\",\"code\":\"" + MINTED + "\",\"message\":\"" + MINTED + "\"}")
@@ -169,9 +174,11 @@ test "credentials provider: what a provider says of a failure is never repeated,
   }
   ck(PluginTools::new(slow, SyncBox::new()).provider_secret(WS, fn() { Some(locked()) }, ECHO_ID, "bot_token", "echo.example.com", broker_env(net, [], c), fn(_s) { () }) is None, "past its time: none")
   remove_tree(slow)
+  set_station_alpha_for_test(None)
 }
 
 test "signal provider: its signals are read by a live decision until their time, and it looks again by its own timer alone" {
+  set_station_alpha_for_test(Some(true))
   let c = TestClock::{ now: 1000L }
   let d = temp_data("prov-signal")
   install_tools(d, signal_provider_manifest(), cred_wasm(), fn(_k) { true })
@@ -200,9 +207,11 @@ test "signal provider: its signals are read by a live decision until their time,
   drv.drain()
   ck(drv.pending_timers() == 0 && drv.next_due() < 0L, "stopped: nothing due")
   remove_tree(d)
+  set_station_alpha_for_test(None)
 }
 
 test "signal provider: one that fails with nothing due is started again after a backoff; one not granted to signal is not run" {
+  set_station_alpha_for_test(Some(true))
   let c = TestClock::{ now: 0L }
   let d = temp_data("prov-signal-fail")
   let wasm = answering_module("{\"status\":\"error\",\"code\":\"down\",\"message\":\"\"}")
@@ -220,6 +229,7 @@ test "signal provider: one that fails with nothing due is started again after a 
   install_tools(bare, manifest, wasm, fn(k) { k != "sched.signal" })
   ck(PluginTools::new(bare, SyncBox::new()).connect_plugins(WS, locked()).length() == 0, "not run")
   remove_tree(bare)
+  set_station_alpha_for_test(None)
 }
 
 fn claimed_manifest(mode : String) -> String {
@@ -228,6 +238,7 @@ fn claimed_manifest(mode : String) -> String {
 }
 
 test "claimed identities: a plugin claims them only where its manifest asks and an owner granted it; a grant taken back runs it anew" {
+  set_station_alpha_for_test(Some(true))
   let claiming = fn(tag : String, mode : String, grant : (String) -> Bool, policy : reg::SafeModePolicy) -> Array[String] {
     let d = temp_data(tag)
     install_tools(d, claimed_manifest(mode), echo_wasm(), grant)
@@ -247,6 +258,7 @@ test "claimed identities: a plugin claims them only where its manifest asks and 
   let after = tools.connect_plugins(WS, locked())
   ck(before.length() == 1 && after.length() == 1 && before[0].1 != after[0].1, "the same module granted less runs as another")
   remove_tree(d)
+  set_station_alpha_for_test(None)
 }
 
 test "connect: an open socket's secret is watched for however many others are given since; a closed one's is let go in turn" {
@@ -284,6 +296,7 @@ fn gate_cloud(data : String) -> station_cloud::CloudStore {
 }
 
 test "claimed identities: only under a lock, for the members it names that may write, closed as it changes" {
+  set_station_alpha_for_test(Some(true))
   let now = 1800000000.0
   let data = temp_data("gates")
   install_tools(data, claimed_manifest("claimed"), echo_wasm(), fn(_k) { true })
@@ -329,9 +342,11 @@ test "claimed identities: only under a lock, for the members it names that may w
   settle_gates_at(store, data, signals, WS, now)
   ck(!open_to("sub_lin"), "a lock being taken up claims nobody")
   remove_tree(data)
+  set_station_alpha_for_test(None)
 }
 
 test "providers and claims: one built for an API this station does not speak is not run, its module unread, and no trap" {
+  set_station_alpha_for_test(Some(true))
   let c = TestClock::{ now: 1000L }
   let says = fn(manifest : String, point : String) -> String {
     let at = manifest.index_of("\"apiVersions\": {")
@@ -366,4 +381,5 @@ test "providers and claims: one built for an API this station does not speak is 
   install_tools(dx, says(claimed_manifest("claimed"), "provider.signal"), echo_wasm(), fn(_k) { true })
   ck(must(reckon(dx, WS, locked()), "reckon").claiming() == [ECHO_ID], "a connect is judged by the connect's")
   remove_tree(dx)
+  set_station_alpha_for_test(None)
 }

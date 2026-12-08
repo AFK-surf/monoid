@@ -31,7 +31,9 @@ stations keep their registries level with. Clients and stations both link it; it
 - An offered copy is weighed before any module is asked for, a pulled module checked against every entry naming it
   (`verify_blob_for`, never the approval) before it is kept, and the copy committed only by `commit_offer`. A copy
   synced from another station holds a module to its hash and size alone, so an entry this station cannot read (a
-  newer manifest or import) never stops the plugins beside it syncing and is `Invalid` as it loads; a member's own
+  newer manifest or import) never stops the plugins beside it syncing and is `Invalid` as it loads; one whose manifest
+  names points this build does not know loads for the surfaces it knows, a newer host's grants of those points passed
+  over and its tier said no lower than this build reads (`entry_static`); a member's own
   install (`strict`) is checked whole (`entry_module`: the manifest and `audit_wasm`). The same body under a head the policy takes replaces one it no longer takes. Pieces are exactly `MAX_CHUNK` but the last, `MAX_PIECES`
   at most. Every hash on the wire is checked as 64 lowercase hex before it names anything.
 
