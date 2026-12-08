@@ -20,6 +20,10 @@ export const RETRY_MAX_MS = 60_000;
 
 type Anchor = { wallMs: number; monoMs: number };
 
+const ZERO_TRACE = new Uint8Array(16);
+const ZERO_SPAN = new Uint8Array(8);
+const ZERO_ANCHOR: Anchor = { wallMs: 0, monoMs: 0 };
+
 /// Where a span sits: its trace, itself, and whether the trace is recorded.
 export class SpanContext {
   readonly trace: Uint8Array;
@@ -143,6 +147,12 @@ export class Tracer {
 
   root(name: string, kind: Kind): Span {
     return this.#start(name, kind, null);
+  }
+
+  /// A root span that is never recorded (for local `client.*` calls that emit their own telemetry spans).
+  unsampled(name: string, kind: Kind): Span {
+    const context = new SpanContext(ZERO_TRACE, ZERO_SPAN, false, ZERO_ANCHOR, { spans: 0 }, false);
+    return new Span(this, this.#host, context, null, name, kind, 0);
   }
 
   /// The root of a new trace that is always recorded (unless this device sends no traces).
