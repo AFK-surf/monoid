@@ -161,3 +161,141 @@ test "parity(autoarchive-last-bounded): timer-enqueued ReadIndexBuilder complete
   db2.close()
   db.close()
 }
+
+test "parity(autoarchive-jobs-bounded): manual archive_chat_at asynchronously awaits ReadIndexBuilder before stopping exited services and falls back on failure" {
+  let d = scratch("abp-async-putaway")
+  let db = wt_setup_db(d)
+  let db_path = d + "/stillfail.db"
+  let jobs = abp_jobs(d)
+  let owner = wt_test_owner(d)
+  abp_seed_session(db, "mine")
+  abp_seed_job(db, "mine-job", "mine", "exited", Some(9000))
+  for i in 0..<40 {
+    abp_seed_job(db, "other-" + i.to_string(), "other-" + i.to_string(), "exited", Some(10000 + i))
+  }
+  debug_assert(station_store::install_session_up_jobs(db).is_ok(), "install session_up_jobs")
+  debug_assert(
+    db.exec("DELETE FROM session_up_job_rows; DELETE FROM session_up_job_scopes; UPDATE session_up_job_meta SET fresh=0").is_ok(),
+    "makeOld",
+  )
+
+  let stop = host_runtime::CancelToken::new()
+  let builder = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  set_active_read_index_builder(Some(builder))
+  let opened_box : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match opened_box { Ok(b) => b; Err(e) => panic(e) }
+  register_workspace_activity_sink(db_path, box)
+
+  // 1) Manual archive_chat_at returns immediately without stopping exited DB services until ReadIndexBuilder prepares session_up_job_rows.
+  debug_assert(archive_chat_at(db, jobs, owner, None, "mine", 5000L).is_ok(), "archive_chat_at ok")
+  debug_assert(abp_count(db, "SELECT COUNT(*) AS n FROM sessions WHERE key='mine' AND archived_by='manual'") == 1L, "mine archived")
+  debug_assert(abp_count(db, "SELECT COUNT(*) AS n FROM jobs WHERE id='mine-job' AND state='exited'") == 1L, "mine-job not stopped before prep finishes")
+  debug_assert(box.receive() is None, "no ArchivedSessionUpJobsDone before prep completes")
+
+  // Drive ReadIndexBuilder until SessionUp("mine") finishes -> Request::ArchivedSessionUpJobsDone arrives on actor mailbox.
+  for _ in 0..<40 {
+    match builder.step_one(db) {
+      Ok(true) => ()
+      Ok(false) => break
+      Err(e) => panic("builder.step_one failed: " + step_error_text(e))
+    }
+  }
+  let (got_key, got_at, got_stopped) = match box.receive() {
+    Some(Request::ArchivedSessionUpJobsDone(k, at, s)) => (k, at, s)
+    _ => panic("expected Request::ArchivedSessionUpJobsDone after SessionUp completes")
+  }
+  debug_assert(got_key == "mine" && got_at == 5000L, "exact deferred key and timestamp")
+  debug_assert(readops_chats::session_up_jobs_ready(db, base_codec::json_str("mine")).unwrap_or(false), "session_up_job_rows ready")
+
+  // Dispatch actor handler with query observer -> stops mine-job using session_up_job_rows index (SEARCH i, non-zero bounded vm_steps).
+  let mut up_sql = ""
+  let mut up_steps = 0
+  db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, vm_steps : Int) -> Unit {
+    if sql.contains("SELECT j.id FROM session_up_job_rows") {
+      up_sql = sql
+      up_steps += vm_steps
+    }
+  }))
+  debug_assert(finish_archived_session_job_stops(db, jobs, got_key, got_at, got_stopped).is_ok(), "finish_archived_session_job_stops ok")
+  db.set_query_observer(None)
+  debug_assert(abp_count(db, "SELECT COUNT(*) AS n FROM jobs WHERE id='mine-job' AND state='stopped'") == 1L, "mine-job stopped after prep")
+  debug_assert(up_steps > 0 && up_sql != "", "used session_up_job_rows index after async prep")
+  let eqp_rows = match db.all("EXPLAIN QUERY PLAN " + up_sql, [base_codec::json_str("mine")]) { Ok(rs) => rs; Err(e) => panic(e.message) }
+  let mut saw_seek = false
+  for er in eqp_rows {
+    let detail = text_column(er, "detail")
+    debug_assert(!detail.contains("SCAN jobs"), "must not scan jobs: " + detail)
+    if detail.contains("SEARCH i") && detail.contains("session=?") { saw_seek = true }
+  }
+  debug_assert(saw_seek, "EXPLAIN QUERY PLAN uses SEARCH i on session_up_job_rows")
+
+  // 2) Prep failure still dispatches ArchivedSessionUpJobsDone and falls back to up_job_ids;
+  //    already-stopped IDs passed via stopped_ids_csv are skipped without duplicate stop calls (P2-5).
+  abp_seed_session(db, "mine-fail")
+  abp_seed_job(db, "mine-fail-job", "mine-fail", "exited", Some(9001))
+  abp_seed_job(db, "mine-fail-already", "mine-fail", "exited", Some(9004))
+  debug_assert(
+    db.exec("DELETE FROM session_up_job_rows; DELETE FROM session_up_job_scopes; UPDATE session_up_job_meta SET fresh=0").is_ok(),
+    "makeOld fail",
+  )
+  debug_assert(archive_chat_at(db, jobs, owner, None, "mine-fail", 6000L).is_ok(), "archive_chat_at fail case ok")
+  debug_assert(abp_count(db, "SELECT COUNT(*) AS n FROM jobs WHERE id='mine-fail-job' AND state='exited'") == 1L, "mine-fail-job deferred")
+  builder.finish_work_with(ReadIndexWork::SessionUp("mine-fail"), Err("preparation failed"))
+  let (fail_key, fail_at, _) = match box.receive() {
+    Some(Request::ArchivedSessionUpJobsDone(k, at, s)) => (k, at, s)
+    _ => panic("expected Request::ArchivedSessionUpJobsDone on prep failure")
+  }
+  debug_assert(fail_key == "mine-fail" && fail_at == 6000L, "exact fail key/ts")
+  let called_stops : Array[String] = []
+  debug_assert(
+    finish_archived_session_job_stops(
+      db,
+      jobs,
+      fail_key,
+      fail_at,
+      "mine-fail-already",
+      stop_db_job=Some(fn(id : String) -> Result[Unit, String] { called_stops.push(id); Ok(()) }),
+    ).is_ok(),
+    "fallback stop ok",
+  )
+  debug_assert(called_stops == ["mine-fail-job"], "P2-5: already-stopped ID skipped, remaining exited service stopped")
+
+  // 3) P2-1: If a session is unarchived while SessionUp is preparing, finish_archived_session_job_stops
+  //    MUST NOT stop its services (prevents killing newly started services after unarchive).
+  abp_seed_session(db, "mine-unarchived")
+  abp_seed_job(db, "mine-unarchived-job", "mine-unarchived", "exited", Some(9003))
+  debug_assert(
+    db.exec("DELETE FROM session_up_job_rows; DELETE FROM session_up_job_scopes; UPDATE session_up_job_meta SET fresh=0").is_ok(),
+    "makeOld unarchived",
+  )
+  debug_assert(archive_chat_at(db, jobs, owner, None, "mine-unarchived", 6500L).is_ok(), "archive mine-unarchived")
+  debug_assert(db.exec("UPDATE sessions SET archived_at=NULL, archived_by=NULL WHERE key='mine-unarchived'").is_ok(), "unarchive during prep")
+  builder.finish_work_with(ReadIndexWork::SessionUp("mine-unarchived"), Ok(()))
+  match box.receive() {
+    Some(Request::ArchivedSessionUpJobsDone(k, at, s)) => {
+      debug_assert(finish_archived_session_job_stops(db, jobs, k, at, s).is_ok(), "finish returns Ok for unarchived session")
+    }
+    _ => panic("expected ArchivedSessionUpJobsDone for unarchived session")
+  }
+  debug_assert(abp_count(db, "SELECT COUNT(*) AS n FROM jobs WHERE id='mine-unarchived-job' AND state='exited'") == 1L, "P2-1: unarchived session service untouched")
+
+  // 4) Builder stop flushes pending deferred stops AND marks stopped so subsequent deferrals fall back
+  //    synchronously instead of stranding in pending_archived_stops (P2-4).
+  abp_seed_session(db, "mine-stop")
+  abp_seed_job(db, "mine-stop-job", "mine-stop", "exited", Some(9002))
+  debug_assert(archive_chat_at(db, jobs, owner, None, "mine-stop", 7000L).is_ok(), "archive_chat_at stop case ok")
+  builder.stop()
+  match box.receive() {
+    Some(Request::ArchivedSessionUpJobsDone(k, at, s)) => {
+      debug_assert(k == "mine-stop" && at == 7000L, "stop flushed deferred session")
+      debug_assert(finish_archived_session_job_stops(db, jobs, k, at, s).is_ok(), "stop fallback ok")
+    }
+    _ => panic("expected builder.stop() to flush pending ArchivedSessionUpJobsDone")
+  }
+  debug_assert(abp_count(db, "SELECT COUNT(*) AS n FROM jobs WHERE id='mine-stop-job' AND state='stopped'") == 1L, "mine-stop-job stopped on builder stop")
+  debug_assert(!defer_archived_session_up_jobs(db_path, "after-stop", 8000L, ""), "P2-4: defer refuses after builder stop")
+
+  clear_active_read_index_builder(db_path)
+  drain_and_unregister_sessions_sinks(db, jobs, db_path)
+  db.close()
+}

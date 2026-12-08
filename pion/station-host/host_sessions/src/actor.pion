@@ -1078,11 +1078,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(EvictAllIdle(ch)) => { let _ = ch.send(evict_all_idle(w, owner)) }
               Some(IsSessionRunning(key,ch)) => { let _ = ch.send(owner.active.contains(key)) }
               Some(WorkspaceBack(ws)) => handle_workspace_back(w, s, engine, db, owner, connects, awaiting_workspace_activity, ws)
-              Some(WorkspaceActivityReady) => {
-                let _ = take_undelivered_workspace_activity_ready(data + "/stillfail.db")
-                let waiting_ws : Array[String] = []
-                for ws in awaiting_workspace_activity.keys() { waiting_ws.push(ws) }
-                for ws in waiting_ws { handle_workspace_back(w, s, engine, db, owner, connects, awaiting_workspace_activity, ws) }
+              Some(WorkspaceActivityReady) => handle_workspace_activity_ready(w, s, engine, db, owner, connects, awaiting_workspace_activity, data + "/stillfail.db")
+              Some(ArchivedSessionUpJobsDone(key, at, stopped_csv)) => {
+                let _ = finish_archived_session_job_stops(db, jobs, key, at, stopped_csv)
               }
               Some(TierDecided(d)) => { tier_decided(w,db,owner,d); match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
               Some(TaskPlaced(p)) => remoting.task_placed(p)
@@ -1204,7 +1202,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       drain_mcp_traces(traces, mcp_trace_done)
       traces.close()
       trace_tx.close()
-      owner.once.stopping(); schedule.stop_pending_replies(); unregister_session_counts_sink(data + "/stillfail.db"); unregister_workspace_activity_sink(data + "/stillfail.db"); profiles.pending_overviews.drain(overview_for, "station stopping")
+      owner.once.stopping(); schedule.stop_pending_replies(); drain_and_unregister_sessions_sinks(db, jobs, data + "/stillfail.db"); profiles.pending_overviews.drain(overview_for, "station stopping")
       for p in owner.rooms.drain_close_waiters_stopping() { p.answer(reply(503, "station stopping")) }
       // Wait for any active archive/restore/command room leases to finish writing and release before returning.
       while owner.rooms.has_active_leases() {

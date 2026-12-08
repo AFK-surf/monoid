@@ -579,7 +579,7 @@ test "parity(autoarchive-jobs-bounded): manual archive prepares unready session_
     jobs,
     "mine",
     1000L,
-    prepare_up_jobs=fn(k : String) -> Result[Unit, String] {
+    prepare_up_jobs=Some(fn(k : String) -> Result[Unit, String] {
       prep_called_for = k
       stopped_before_prep = stopped.length()
       while !(readops_chats::session_up_jobs_ready(db, base_codec::json_str(k)).unwrap_or(false)) {
@@ -589,7 +589,7 @@ test "parity(autoarchive-jobs-bounded): manual archive prepares unready session_
         }
       }
       Ok(())
-    },
+    }),
     stop_db_job=Some(fn(id : String) -> Result[Unit, String] { stopped.push(id); Ok(()) }),
   )
   db.set_query_observer(None)
@@ -643,7 +643,7 @@ test "parity(autoarchive-jobs-bounded): manual archive prepares unready session_
     jobs,
     "mine",
     2000L,
-    prepare_up_jobs=fn(_k : String) -> Result[Unit, String] { Err("preparation failed") },
+    prepare_up_jobs=Some(fn(_k : String) -> Result[Unit, String] { Err("preparation failed") }),
     stop_db_job=Some(fn(id : String) -> Result[Unit, String] { stopped2.push(id); Ok(()) }),
   )
   debug_assert(res2.is_ok(), "failed prep does not abort manual archive stop")

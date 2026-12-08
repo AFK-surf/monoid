@@ -1,8 +1,10 @@
 import "builders_core"
 import "builders_legacy"
+import "host_connects"
 import "host_runtime"
 import "readops_core"
 import "sql_db"
+import "station_jobs"
 
 // Workspace-activity readiness sinks, module-level enqueue entrypoints, and legacy-said/login step
 // helpers for `ReadIndexBuilder`.
@@ -10,19 +12,37 @@ import "sql_db"
 struct WorkspaceActivitySinkState {
   sinks : Map[String, host_runtime::Mailbox[Request]]
   undelivered : Map[String, Bool]
+  stopped : Map[String, Bool]
+  pending_archived_stops : Map[String, Map[String, (Int64, String)]]
+  undelivered_archived_stops : Map[String, Array[(String, Int64, String)]]
 }
 
 let WORKSPACE_ACTIVITY_SINKS : Mutex[WorkspaceActivitySinkState] = Mutex::new(
-  WorkspaceActivitySinkState::{ sinks: Map::new(), undelivered: Map::new() },
+  WorkspaceActivitySinkState::{
+    sinks: Map::new(),
+    undelivered: Map::new(),
+    stopped: Map::new(),
+    pending_archived_stops: Map::new(),
+    undelivered_archived_stops: Map::new(),
+  },
 )
+
+fn clear_archived_job_stops_stopped(db_path : String) -> Unit {
+  let key = canonical_db_path(db_path)
+  let st = WORKSPACE_ACTIVITY_SINKS.lock()
+  let _ = st.stopped.remove(key)
+  WORKSPACE_ACTIVITY_SINKS.unlock()
+}
 
 fn register_workspace_activity_sink(db_path : String, box : host_runtime::Mailbox[Request]) -> Unit {
   let key = canonical_db_path(db_path)
   let st = WORKSPACE_ACTIVITY_SINKS.lock()
   st.sinks.set(key, box)
+  let _ = st.stopped.remove(key)
   let pending = st.undelivered.get(key).unwrap_or(false)
+  let has_archived = match st.undelivered_archived_stops.get(key) { Some(xs) => xs.length() > 0; None => false }
   WORKSPACE_ACTIVITY_SINKS.unlock()
-  if pending {
+  if pending || has_archived {
     let _ = flush_workspace_activity_ready(key)
   }
 }
@@ -32,7 +52,58 @@ fn unregister_workspace_activity_sink(db_path : String) -> Unit {
   let st = WORKSPACE_ACTIVITY_SINKS.lock()
   let _ = st.sinks.remove(key)
   let _ = st.undelivered.remove(key)
+  let _ = st.stopped.remove(key)
+  let _ = st.pending_archived_stops.remove(key)
+  let _ = st.undelivered_archived_stops.remove(key)
   WORKSPACE_ACTIVITY_SINKS.unlock()
+}
+
+fn drain_and_unregister_sessions_sinks(db : sql_db::Db, jobs : station_jobs::JobManager, db_path : String) -> Unit {
+  let key = canonical_db_path(db_path)
+  let st = WORKSPACE_ACTIVITY_SINKS.lock()
+  st.stopped.set(key, true)
+  let to_stop : Array[(String, Int64, String)] = []
+  match st.undelivered_archived_stops.get(key) {
+    Some(xs) => {
+      for item in xs { to_stop.push(item) }
+      let _ = st.undelivered_archived_stops.remove(key)
+    }
+    None => ()
+  }
+  match st.pending_archived_stops.get(key) {
+    Some(per_db) => {
+      for skey in per_db.keys() {
+        let (at, stopped_csv) = per_db[skey]
+        to_stop.push((skey, at, stopped_csv))
+      }
+      let _ = st.pending_archived_stops.remove(key)
+    }
+    None => ()
+  }
+  let _ = st.sinks.remove(key)
+  let _ = st.undelivered.remove(key)
+  WORKSPACE_ACTIVITY_SINKS.unlock()
+  unregister_session_counts_sink(db_path)
+  for item in to_stop {
+    let (skey, at, stopped_csv) = item
+    let _ = finish_archived_session_job_stops(db, jobs, skey, at, stopped_csv)
+  }
+}
+
+fn handle_workspace_activity_ready(
+  w : World,
+  s : Scope,
+  engine : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  connects : Option[host_connects::ConnectsHandle],
+  awaiting : Map[String, Bool],
+  db_path : String,
+) -> Unit {
+  let _ = take_undelivered_workspace_activity_ready(db_path)
+  let waiting_ws : Array[String] = []
+  for ws in awaiting.keys() { waiting_ws.push(ws) }
+  for ws in waiting_ws { handle_workspace_back(w, s, engine, db, owner, connects, awaiting, ws) }
 }
 
 fn has_undelivered_workspace_activity_ready(db_path : String) -> Bool {
@@ -46,7 +117,9 @@ fn has_undelivered_workspace_activity_ready(db_path : String) -> Bool {
 fn should_retry_workspace_activity_ready(db_path : String) -> Bool {
   let key = canonical_db_path(db_path)
   let st = WORKSPACE_ACTIVITY_SINKS.lock()
-  let retry = st.undelivered.get(key).unwrap_or(false) && st.sinks.contains(key)
+  let has_wa = st.undelivered.get(key).unwrap_or(false)
+  let has_arch = match st.undelivered_archived_stops.get(key) { Some(xs) => xs.length() > 0; None => false }
+  let retry = (has_wa || has_arch) && st.sinks.contains(key)
   WORKSPACE_ACTIVITY_SINKS.unlock()
   retry
 }
@@ -65,25 +138,157 @@ fn take_undelivered_workspace_activity_ready(db_path : String) -> Bool {
 fn flush_workspace_activity_ready(db_path : String) -> Bool {
   let key = canonical_db_path(db_path)
   let st = WORKSPACE_ACTIVITY_SINKS.lock()
-  if !st.undelivered.get(key).unwrap_or(false) {
+  let need_wa = st.undelivered.get(key).unwrap_or(false)
+  let queued_arch : Array[(String, Int64, String)] = match st.undelivered_archived_stops.get(key) {
+    Some(xs) => xs
+    None => []
+  }
+  if !need_wa && queued_arch.length() == 0 {
     WORKSPACE_ACTIVITY_SINKS.unlock()
     return true
   }
   let sink = st.sinks.get(key)
+  if sink.is_none() {
+    WORKSPACE_ACTIVITY_SINKS.unlock()
+    return false
+  }
+  // Atomically take pending items under lock so concurrent callers never duplicate-send or clobber new appends.
+  if need_wa { let _ = st.undelivered.remove(key) }
+  if queued_arch.length() > 0 { let _ = st.undelivered_archived_stops.remove(key) }
   WORKSPACE_ACTIVITY_SINKS.unlock()
-  match sink {
-    Some(box) => {
-      if box.try_send(Request::WorkspaceActivityReady) {
-        wake()
-        let st2 = WORKSPACE_ACTIVITY_SINKS.lock()
-        let _ = st2.undelivered.remove(key)
-        WORKSPACE_ACTIVITY_SINKS.unlock()
-        true
+  let box = match sink { Some(b) => b; None => return false }
+  let mut all_ok = true
+  let mut sent_any = false
+  let mut wa_failed = false
+  if need_wa {
+    if box.try_send(Request::WorkspaceActivityReady) {
+      sent_any = true
+    } else {
+      wa_failed = true
+      all_ok = false
+    }
+  }
+  let failed_arch : Array[(String, Int64, String)] = []
+  if queued_arch.length() > 0 {
+    let mut blocked = false
+    for item in queued_arch {
+      if blocked {
+        failed_arch.push(item)
+        continue
+      }
+      let (skey, at, stopped_csv) = item
+      if box.try_send(Request::ArchivedSessionUpJobsDone(skey, at, stopped_csv)) {
+        sent_any = true
       } else {
-        false
+        blocked = true
+        all_ok = false
+        failed_arch.push(item)
       }
     }
-    None => false
+  }
+  if wa_failed || failed_arch.length() > 0 {
+    let st2 = WORKSPACE_ACTIVITY_SINKS.lock()
+    if wa_failed { st2.undelivered.set(key, true) }
+    if failed_arch.length() > 0 {
+      let existing = st2.undelivered_archived_stops.get(key).unwrap_or([])
+      for item in existing { failed_arch.push(item) }
+      st2.undelivered_archived_stops.set(key, failed_arch)
+    }
+    WORKSPACE_ACTIVITY_SINKS.unlock()
+  }
+  if sent_any { wake() }
+  all_ok
+}
+
+fn defer_archived_session_up_jobs(db_path : String, session_key : String, now : Int64, stopped_ids_csv : String) -> Bool {
+  let key = canonical_db_path(db_path)
+  let st = WORKSPACE_ACTIVITY_SINKS.lock()
+  if !st.sinks.contains(key) || st.stopped.get(key).unwrap_or(false) {
+    WORKSPACE_ACTIVITY_SINKS.unlock()
+    return false
+  }
+  let per_db = match st.pending_archived_stops.get(key) {
+    Some(m) => m
+    None => {
+      let m : Map[String, (Int64, String)] = Map::new()
+      st.pending_archived_stops.set(key, m)
+      m
+    }
+  }
+  per_db.set(session_key, (now, stopped_ids_csv))
+  WORKSPACE_ACTIVITY_SINKS.unlock()
+  true
+}
+
+fn notify_archived_session_up_jobs_done(db_path : String, session_key : String) -> Unit {
+  let key = canonical_db_path(db_path)
+  let st = WORKSPACE_ACTIVITY_SINKS.lock()
+  let due_entry = match st.pending_archived_stops.get(key) {
+    Some(per_db) => {
+      let found = per_db.get(session_key)
+      let _ = per_db.remove(session_key)
+      if per_db.keys().length() == 0 { let _ = st.pending_archived_stops.remove(key) }
+      found
+    }
+    None => None
+  }
+  match due_entry {
+    Some((at, stopped_csv)) => {
+      let q = st.undelivered_archived_stops.get(key).unwrap_or([])
+      q.push((session_key, at, stopped_csv))
+      st.undelivered_archived_stops.set(key, q)
+      WORKSPACE_ACTIVITY_SINKS.unlock()
+      let _ = flush_workspace_activity_ready(key)
+    }
+    None => WORKSPACE_ACTIVITY_SINKS.unlock()
+  }
+}
+
+fn flush_archived_job_stops_on_stop(db_path : String) -> Unit {
+  let key = canonical_db_path(db_path)
+  let st = WORKSPACE_ACTIVITY_SINKS.lock()
+  st.stopped.set(key, true)
+  let mut added = false
+  match st.pending_archived_stops.get(key) {
+    Some(per_db) => {
+      let q = st.undelivered_archived_stops.get(key).unwrap_or([])
+      for skey in per_db.keys() {
+        let (at, stopped_csv) = per_db[skey]
+        q.push((skey, at, stopped_csv))
+        added = true
+      }
+      st.undelivered_archived_stops.set(key, q)
+      let _ = st.pending_archived_stops.remove(key)
+    }
+    None => ()
+  }
+  WORKSPACE_ACTIVITY_SINKS.unlock()
+  if added {
+    let _ = flush_workspace_activity_ready(key)
+  }
+}
+
+fn on_read_index_work_finished(db_path : String, work : ReadIndexWork, result : Result[Unit, String]) -> Unit {
+  match work {
+    SessionBindings | ArchiveMarks | ArchiveLast(_) => {
+      if result.is_ok() {
+        let _ = AUTOARCHIVE_BINDINGS_GEN.fetch_add(1)
+      } else {
+        let _ = AUTOARCHIVE_BINDINGS_FAIL_GEN.fetch_add(1)
+      }
+      wake()
+    }
+    SessionUp(session_key) => {
+      if result.is_ok() {
+        let _ = AUTOARCHIVE_BINDINGS_GEN.fetch_add(1)
+      } else {
+        let _ = AUTOARCHIVE_BINDINGS_FAIL_GEN.fetch_add(1)
+      }
+      notify_archived_session_up_jobs_done(db_path, session_key)
+      wake()
+    }
+    WorkspaceActivity if result.is_ok() => notify_workspace_activity_ready(db_path)
+    _ => ()
   }
 }
 

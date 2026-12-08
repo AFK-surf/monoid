@@ -438,40 +438,15 @@ fn default_prepare_session_up_jobs(key : String) -> Result[Unit, String] {
   }
 }
 
-/// Stops all running/restarting jobs and DB-recorded up jobs (including exited services) for a
-/// manually archived session, preparing `session_up_job_rows` first when unready and falling back
-/// to `station_store::up_job_ids` even if preparation fails (matching Node `actor.putAway()`).
-fn stop_archived_session_jobs(
+fn stop_archived_session_db_jobs(
   db : sql_db::Db,
   jobs : station_jobs::JobManager,
   archived : String,
   now : Int64,
-  prepare_up_jobs : (String) -> Result[Unit, String] = default_prepare_session_up_jobs,
+  stopped_ids : Map[String, Bool],
+  use_up_index : Bool,
   stop_db_job : Option[(String) -> Result[Unit, String]] = None,
 ) -> Result[Unit, sql_db::SqlError] {
-  let stopped_ids : Map[String, Bool] = Map::new()
-  for j in jobs.list(Some(archived)) {
-    if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() {
-      match jobs.stop(j.id, now, true) {
-        Ok(_) => {
-          stopped_ids.set(j.id, true)
-          let _ = station_sys::write_file_mode(j.log_path, "\n[still.fail] stopped: its chat ended\n".to_bytes(), 384, true)
-        }
-        Err(e) => return Err(reject(e))
-      }
-    }
-  }
-  let mut use_up_index = false
-  if db.has_schema("table", "session_up_job_meta").unwrap_or(false) {
-    match readops_chats::session_up_jobs_ready(db, base_codec::json_str(archived)) {
-      Ok(true) => use_up_index = true
-      Ok(false) => {
-        let _ = prepare_up_jobs(archived)
-        use_up_index = readops_chats::session_up_jobs_ready(db, base_codec::json_str(archived)).unwrap_or(false)
-      }
-      Err(_) => ()
-    }
-  }
   let db_ids : Array[String] = if use_up_index {
     match db.all(
       "SELECT j.id FROM session_up_job_rows i JOIN jobs j ON j.rowid = i.job_rowid WHERE i.session = ?1",
@@ -511,6 +486,100 @@ fn stop_archived_session_jobs(
     }
   }
   Ok(())
+}
+
+/// Completes deferred DB up-job stopping once `ReadIndexBuilder` finishes (or fails) preparing
+/// `session_up_job_rows` for a manually archived session (matching Node `actor.putAway()`).
+/// Re-verifies the session is still manually archived at `now` so unarchiving during prep never
+/// stops newly started services, and skips job IDs already stopped synchronously.
+fn finish_archived_session_job_stops(
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  archived : String,
+  now : Int64,
+  stopped_ids_csv : String = "",
+  stop_db_job : Option[(String) -> Result[Unit, String]] = None,
+) -> Result[Unit, sql_db::SqlError] {
+  let still_archived = match db.first("SELECT archived_at, archived_by FROM sessions WHERE key = ?1", [base_codec::json_str(archived)])? {
+    Some(row) => {
+      let by = text_column(row, "archived_by")
+      let at_ok = match sql_db::row_val(row, "archived_at") {
+        Num(n, _) => n.to_int64() == now
+        _ => false
+      }
+      by == "manual" && at_ok
+    }
+    None => false
+  }
+  if !still_archived { return Ok(()) }
+  let stopped_ids : Map[String, Bool] = Map::new()
+  if stopped_ids_csv != "" {
+    for id in stopped_ids_csv.split("\n") {
+      let trimmed = id.trim()
+      if trimmed != "" { stopped_ids.set(trimmed, true) }
+    }
+  }
+  let use_up_index = db.has_schema("table", "session_up_job_meta").unwrap_or(false) &&
+  readops_chats::session_up_jobs_ready(db, base_codec::json_str(archived)).unwrap_or(false)
+  stop_archived_session_db_jobs(db, jobs, archived, now, stopped_ids, use_up_index, stop_db_job=stop_db_job)
+}
+
+/// Stops all running/restarting jobs and DB-recorded up jobs (including exited services) for a
+/// manually archived session, preparing `session_up_job_rows` first when unready (asynchronously
+/// via `ReadIndexBuilder` + `Request::ArchivedSessionUpJobsDone` when handover gate is open and
+/// the actor sink is registered, without blocking the sessions actor) and falling back to
+/// `station_store::up_job_ids` when handover-gated or if preparation fails (matching Node `actor.putAway()`).
+fn stop_archived_session_jobs(
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  archived : String,
+  now : Int64,
+  prepare_up_jobs : Option[(String) -> Result[Unit, String]] = None,
+  stop_db_job : Option[(String) -> Result[Unit, String]] = None,
+) -> Result[Unit, sql_db::SqlError] {
+  let stopped_ids : Map[String, Bool] = Map::new()
+  for j in jobs.list(Some(archived)) {
+    if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() {
+      match jobs.stop(j.id, now, true) {
+        Ok(_) => {
+          stopped_ids.set(j.id, true)
+          let _ = station_sys::write_file_mode(j.log_path, "\n[still.fail] stopped: its chat ended\n".to_bytes(), 384, true)
+        }
+        Err(e) => return Err(reject(e))
+      }
+    }
+  }
+  let mut use_up_index = false
+  if db.has_schema("table", "session_up_job_meta").unwrap_or(false) {
+    match readops_chats::session_up_jobs_ready(db, base_codec::json_str(archived)) {
+      Ok(true) => use_up_index = true
+      Ok(false) => {
+        match prepare_up_jobs {
+          Some(prep_fn) => {
+            let _ = prep_fn(archived)
+            use_up_index = readops_chats::session_up_jobs_ready(db, base_codec::json_str(archived)).unwrap_or(false)
+          }
+          None => {
+            let stopped_list : Array[String] = []
+            for id in stopped_ids.keys() { stopped_list.push(id) }
+            let stopped_csv = stopped_list.join("\n")
+            match active_read_index_builder() {
+              Some(b) if b.handover_open.load() != 0 && defer_archived_session_up_jobs(b.db_path, archived, now, stopped_csv) => {
+                b.enqueue_keys([KEY_SESSION_PREFIX + archived])
+                return Ok(())
+              }
+              _ => {
+                let _ = default_prepare_session_up_jobs(archived)
+                use_up_index = readops_chats::session_up_jobs_ready(db, base_codec::json_str(archived)).unwrap_or(false)
+              }
+            }
+          }
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  stop_archived_session_db_jobs(db, jobs, archived, now, stopped_ids, use_up_index, stop_db_job=stop_db_job)
 }
 
 fn archive_chat(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, caller : Option[String], key : String) -> Result[String,sql_db::SqlError] {
