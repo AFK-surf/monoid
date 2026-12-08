@@ -17,8 +17,9 @@ on:
       - "pion/base/packages/base_codec/**"
       - "pion/plugin_registry/packages/plugin_registry/**"
       - "pion/plugin_sdk/packages/plugin_proto/**"
-      - "pion/sched/packages/sched_core/**"
       - "pion/sched/packages/sched_plugin/**"
+      - "shared/lock.ts"
+      - "station/test/fixtures/refusal-routes.json"
       - "pion/plugin_sdk/examples/tool_linear_demo/manifest.json"
       - "client/shell/**"
       - "client/Cargo.toml"
@@ -1253,7 +1254,6 @@ jobs:
           echo "$(dirname "$PIONC")" >> "$GITHUB_PATH"
           echo "PIONC=$PIONC" >> "$GITHUB_ENV"
           "$PIONC" --version
-
       - name: Pion fmt, check, and unit tests
         if: steps.plan.outputs.main_unit == 'true'
         run: |
@@ -1265,13 +1265,13 @@ jobs:
           "$PIONC" fmt --check pion/station-main
           "$PIONC" check --json pion/station-main
           "$PIONC" test --json pion/station-main
-
+          "$PIONC" fmt --check pion/station-main/tests/verify_native_diff
+          PIONC="$PIONC" node --test pion/station-main/scripts/verify-native-diff.test.ts
       - name: Save Pion CAS & git checkouts
         if: always() && !cancelled() && steps.plan.outputs.main_unit == 'true'
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
         with: { mode: save, slot: main-unit-linux-x64, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
-
       - name: Run station_sys C11 tests on Linux (Plain, ASan+UBSan, TSan)
         if: ${{ always() && !cancelled() && steps.plan.outcome == 'success' && steps.plan.outputs.c_shims == 'true' }}
         run: |

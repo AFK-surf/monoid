@@ -524,6 +524,14 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertIn("/usr/include/sqlite3.h", sqlite_action)
         self.assertIn("libsqlite3-dev", sqlite_action)
 
+    def test_shared_lock_and_refusal_fixture_single_file_plans(self) -> None:
+        lock_plan = planner.plan_paths(["shared/lock.ts"])
+        self.assertTrue(lock_plan["main_unit"])
+        self.assertFalse(lock_plan["host_e2e"])
+        fixture_plan = planner.plan_paths(["station/test/fixtures/refusal-routes.json"])
+        self.assertTrue(fixture_plan["host_e2e"])
+        self.assertFalse(fixture_plan["main_unit"])
+
 
 if __name__ == "__main__":
     unittest.main()

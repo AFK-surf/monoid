@@ -73,7 +73,7 @@ fn parse_profile_config(cfg : base_codec::Json, data : String, id : String, runt
   }
   for j in entries {
     if field(j,"id") != id { continue }
-    if field(j,"runtime") != runtime && !has_name(string_items(prop(j,"runtimes")),runtime) { return Err("session profile has a different runtime") }
+    if !resolved_profile_runtimes(j).contains(runtime) { return Err("session profile has a different runtime") }
     match prop(j,"enabled") { Bool(false) => return Err("session profile disabled"); _ => () }
     // (a borrowed copy runs on the login its host lends each process: borrow.pion)
     let access = prop(j,"access")

@@ -234,6 +234,14 @@ def plan_paths(paths: list[str], force_all: bool = False, main_mode: bool = Fals
         if is_doc_only(p):
             continue
 
+        if p == "shared/lock.ts":
+            out["main_unit"] = True
+            continue
+
+        if p == "station/test/fixtures/refusal-routes.json":
+            out["host_e2e"] = True
+            continue
+
         if p.startswith("pion/station-main/scripts/test_ci_plan_pion_station_main.py"):
             out["main_unit"] = True
             continue

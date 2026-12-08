@@ -359,7 +359,7 @@ fn helper_drive_remove(
   Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
 }
 
-fn collect_zip_files_helper(
+fn plan_zip_files_helper(
   backend : HelperBackend,
   hf : HelperFiles,
   full : String,
@@ -368,9 +368,10 @@ fn collect_zip_files_helper(
   roots : Array[String],
   prot : Array[String],
   words : host_upkeep::Words,
-  acc : Array[ZipEntry],
+  out : Array[ZipPlanEntry],
   budget : ZipBudget = ZipBudget::{ read: 0L },
   depth : Int = 0,
+  most : Int64 = ZIP_MOST,
 ) -> Result[Unit, DriveErr] {
   let cancelled_fn = backend.is_cancelled
   if cancelled_fn() { return Err(d_err(500, "io", "station stopping")) }
@@ -385,25 +386,101 @@ fn collect_zip_files_helper(
   if !path_within(real, root_real) {
     return Err(d_err(403, "path_escape", "path escapes root while zipping"))
   }
-  if acc.length() >= ZIP_ENTRIES || depth > ZIP_DEPTH { return Err(zip_too_big()) }
+  if out.length() >= ZIP_ENTRIES || depth > ZIP_DEPTH { return Err(zip_too_big()) }
   if lst.is_dir {
     let xs = hf.fs_names(backend, full, roots, prot, words)?
-    acc.push(ZipEntry::{ name: prefix + "/", data: Bytes::new(0), mtime_ms: lst.mtime_ms })
+    out.push(ZipPlanEntry::{ full: full, name: prefix + "/", is_dir: true, size: 0L, mtime_ms: lst.mtime_ms })
     for name in zip_sorted(xs) {
       if cancelled_fn() { return Err(d_err(500, "io", "station stopping")) }
       if name.starts_with(".stillfail-up-") { continue }
-      collect_zip_files_helper(backend, hf, full + "/" + name, prefix + "/" + name, root_real, roots, prot, words, acc, budget=budget, depth=depth + 1)?
+      plan_zip_files_helper(backend, hf, full + "/" + name, prefix + "/" + name, root_real, roots, prot, words, out, budget=budget, depth=depth + 1, most=most)?
     }
   } else {
-    if budget.read + lst.size > ZIP_MOST { return Err(zip_too_big()) }
-    let (b, total, _) = hf.fs_read(backend, full, 0L, lst.size, roots, prot, words)?
-    if b.length().to_int64() != total || total != lst.size {
-      return Err(d_err(409, "io_error", "a file changed while zipping: try again"))
-    }
-    budget.read = budget.read + total
-    acc.push(ZipEntry::{ name: prefix, data: b, mtime_ms: lst.mtime_ms })
+    if budget.read + lst.size > most { return Err(zip_too_big()) }
+    budget.read = budget.read + lst.size
+    out.push(ZipPlanEntry::{ full: full, name: prefix, is_dir: false, size: lst.size, mtime_ms: lst.mtime_ms })
   }
   Ok(())
+}
+
+fn stream_planned_file_helper(
+  backend : HelperBackend,
+  hf : HelperFiles,
+  path : String,
+  expected_size : Int64,
+  roots : Array[String],
+  prot : Array[String],
+  words : host_upkeep::Words,
+  on_chunk : (Bytes) -> Result[Unit, DriveErr],
+) -> Result[Unit, DriveErr] {
+  let cancelled_fn = backend.is_cancelled
+  let mut off = 0L
+  let mut total_seen = 0L
+  while true {
+    if cancelled_fn() { return Err(d_err(500, "io", "station stopping")) }
+    let req_len = if expected_size - off > ZIP_CHUNK { ZIP_CHUNK } else { expected_size - off }
+    if req_len <= 0L && expected_size > 0L { break }
+    let mut got_this = 0L
+    let mut cb_err : Option[DriveErr] = None
+    let res = hf.stream_read_op(backend, path, off, if expected_size == 0L { 0L } else { req_len }, roots, prot, fn(chunk : Bytes) -> Result[Unit, HelperRefusal] {
+      if chunk.length() == 0 { return Ok(()) }
+      got_this = got_this + chunk.length().to_int64()
+      match on_chunk(chunk) {
+        Ok(_) => Ok(())
+        Err(e) => {
+          cb_err = Some(e)
+          Err(HelperRefusal::{ message: e.message, code: "io", grant: "", state: "", top: "", pid: 0L, on: None })
+        }
+      }
+    })
+    match cb_err { Some(e) => return Err(e); None => () }
+    let (head, _) = match res {
+      Ok(v) => v
+      Err(r) => return Err(hf.to_drive_err(backend, r, words))
+    }
+    let total = station_common::json_int64_field(head, "size").unwrap_or(0L)
+    if total != expected_size {
+      return Err(d_err(409, "io_error", "a file changed while zipping: try again"))
+    }
+    off = off + got_this
+    total_seen = total_seen + got_this
+    if got_this == 0L || off >= total { break }
+  }
+  if total_seen != expected_size {
+    return Err(d_err(409, "io_error", "a file changed while zipping: try again"))
+  }
+  Ok(())
+}
+
+fn write_zip_plan_helper(
+  backend : HelperBackend,
+  hf : HelperFiles,
+  plan : Array[ZipPlanEntry],
+  dest : String,
+  roots : Array[String],
+  prot : Array[String],
+  words : host_upkeep::Words,
+  most : Int64 = ZIP_MOST,
+) -> Result[Int64, DriveErr] {
+  let writer = ZipStreamWriter::open(dest)?
+  let budget = ZipBudget::{ read: 0L }
+  for entry in plan {
+    let step = if entry.is_dir {
+      writer.write_dir(entry.name, entry.mtime_ms)
+    } else {
+      writer.write_file_stream(entry.name, entry.mtime_ms, budget, most, fn(on_chunk) {
+        stream_planned_file_helper(backend, hf, entry.full, entry.size, roots, prot, words, on_chunk)
+      })
+    }
+    match step {
+      Ok(_) => ()
+      Err(e) => {
+        writer.abort()
+        return Err(e)
+      }
+    }
+  }
+  writer.finish(dest)
 }
 
 fn helper_drive_zip(
@@ -423,21 +500,24 @@ fn helper_drive_zip(
   let name = drive_base_name(place.found) + ".zip"
   let zips = tmp + "/stillfail-zips-" + hc_euid().to_string()
   zips_sweep(zips, now)
-  let files : Array[ZipEntry] = []
-  collect_zip_files_helper(backend, hf, place.found, drive_base_name(place.found), place.top_real, roots, prot, words, files)?
-  let raw = build_zip_bytes(files)
+  let plan : Array[ZipPlanEntry] = []
+  plan_zip_files_helper(backend, hf, place.found, drive_base_name(place.found), place.top_real, roots, prot, words, plan)?
   if !zips_private(zips) { return Err(d_err(500, "io", "the temporary files' zips folder is not this station's own")) }
   let dir = zips + "/" + random_hex_str(16)
   if hc_path_mkdir(dir.as_cstr(), 448) != 0 { return Err(d_err(500, "io", "cannot make a folder for the zip")) }
-  if !write_atomic_bytes(dir + "/" + name, raw) {
-    zips_drop(dir)
-    return Err(d_err(500, "io", "cannot write zip"))
+  let dest = dir + "/" + name
+  let total_sz = match write_zip_plan_helper(backend, hf, plan, dest, roots, prot, words) {
+    Ok(n) => n
+    Err(e) => {
+      zips_drop(dir)
+      return Err(e)
+    }
   }
   Ok(base_codec::json_obj([
     ("root", base_codec::json_str(dir)),
     ("path", base_codec::json_str(name)),
     ("name", base_codec::json_str(name)),
-    ("size", base_codec::json_int(raw.length())),
+    ("size", base_codec::json_int64(total_sz)),
   ]))
 }
 
@@ -456,19 +536,23 @@ fn helper_drive_stage(
     return Err(d_err(409, "is_a_directory", "that is a folder"))
   }
   let base = drive_base_name(place.found)
-  let raw = if st.is_dir {
-    let files : Array[ZipEntry] = []
-    collect_zip_files_helper(backend, hf, place.found, base, place.top_real, roots, prot, words, files)?
-    build_zip_bytes(files)
-  } else {
-    if st.size > ZIP_MOST { return Err(zip_too_big()) }
-    let (b, total, _) = hf.fs_read(backend, place.found, 0L, st.size, roots, prot, words)?
-    if b.length().to_int64() != total || total != st.size {
-      return Err(d_err(409, "io_error", "the file changed while staging: try again"))
-    }
-    b
+  if st.is_dir {
+    let plan : Array[ZipPlanEntry] = []
+    plan_zip_files_helper(backend, hf, place.found, base, place.top_real, roots, prot, words, plan)?
+    let (shown, dest) = match into(base + ".zip") { Ok(p) => p; Err(e) => return Err(d_err(500, "io", e)) }
+    let total_sz = write_zip_plan_helper(backend, hf, plan, dest, roots, prot, words)?
+    return Ok(base_codec::json_obj([
+      ("name", base_codec::json_str(shown)),
+      ("path", base_codec::json_str(dest)),
+      ("size", base_codec::json_int64(total_sz)),
+    ]))
   }
-  let (shown, dest) = match into(if st.is_dir { base + ".zip" } else { base }) { Ok(p) => p; Err(e) => return Err(d_err(500, "io", e)) }
+  if st.size > ZIP_MOST { return Err(zip_too_big()) }
+  let (raw, total, _) = hf.fs_read(backend, place.found, 0L, st.size, roots, prot, words)?
+  if raw.length().to_int64() != total || total != st.size {
+    return Err(d_err(409, "io_error", "the file changed while staging: try again"))
+  }
+  let (shown, dest) = match into(base) { Ok(p) => p; Err(e) => return Err(d_err(500, "io", e)) }
   if !write_atomic_bytes(dest, raw) {
     return Err(d_err(500, "io_error", "cannot write staged file"))
   }
@@ -477,16 +561,14 @@ fn helper_drive_stage(
     ("path", base_codec::json_str(dest)),
     ("size", base_codec::json_int(raw.length())),
   ]
-  if !st.is_dir {
-    match base_codec::media_facts_bytes(raw) {
-      Some(facts) => {
-        fields.push(("width", base_codec::json_int(facts.width)))
-        fields.push(("height", base_codec::json_int(facts.height)))
-        match facts.duration { Some(d) => fields.push(("duration", base_codec::json_int64(d))); None => () }
-        match facts.frames { Some(n) => fields.push(("frames", base_codec::json_int64(n))); None => () }
-      }
-      None => ()
+  match base_codec::media_facts_bytes(raw) {
+    Some(facts) => {
+      fields.push(("width", base_codec::json_int(facts.width)))
+      fields.push(("height", base_codec::json_int(facts.height)))
+      match facts.duration { Some(d) => fields.push(("duration", base_codec::json_int64(d))); None => () }
+      match facts.frames { Some(n) => fields.push(("frames", base_codec::json_int64(n))); None => () }
     }
+    None => ()
   }
   Ok(base_codec::json_obj(fields))
 }
