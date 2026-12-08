@@ -457,7 +457,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   }
   // (a runtime kept warm runs its turns on its process under a runner: warm_agents.pion)
   if is_warm_kind(spec.runtime) {
-    match runner_binary(w,owner.assets) {
+    match runner_binary(w,owner.assets,data=owner.data) {
       Some(bin) if bin != "" => {
         let claude = spec.runtime is Claude
         let fresh = afresh_note.is_some() || owner.read_back.contains(key)

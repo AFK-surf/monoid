@@ -1,0 +1,186 @@
+// Windows runner copy staging and stale-copy pruning (platform/processes.ts `RunnerCopies`,
+// `keepRunnerIn`). Copies `stillfail-runner.exe` (and sibling `ghostty-vt.dll` when present)
+// into `<data>/bin` under a content-hashed name so the desktop NSIS installer's sweep of the
+// release directory leaves running agent runners untouched.
+
+import "crypto"
+import "host_shim"
+import "station_sys"
+
+let RUNNER_DLL_NAME : String = "ghostty-vt.dll"
+
+fn runner_exe_name(is_windows : Bool) -> String {
+  if is_windows { "stillfail-runner.exe" } else { "stillfail-runner" }
+}
+
+fn runner_parent_dir(path : String) -> String {
+  let mut last = -1
+  for i in 0..<path.length() {
+    let c = path.code_unit_at(i)
+    if c == 47 || c == 92 { last = i }
+  }
+  if last <= 0 { "." } else { path.slice(0, last) }
+}
+
+fn rc_is_hex(s : String) -> Bool {
+  if s.length() == 0 { return false }
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+    if !ok { return false }
+  }
+  true
+}
+
+fn rc_is_digits(s : String) -> Bool {
+  if s.length() == 0 { return false }
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 { return false }
+  }
+  true
+}
+
+fn rc_strip_part_suffix(s : String) -> String {
+  if !s.ends_with(".part") { return s }
+  let stem = s.slice(0, s.length() - 5)
+  let mut dot = -1
+  for i in 0..<stem.length() {
+    if stem.code_unit_at(i) == 46 { dot = i }
+  }
+  if dot <= 0 { return s }
+  let pid_str = stem.slice(dot + 1, stem.length())
+  if rc_is_digits(pid_str) { stem.slice(0, dot) } else { s }
+}
+
+// Matches `^stillfail-runner-[0-9a-f]+\.exe(\.\d+\.part)?$`.
+fn is_stale_runner_copy_file(name : String) -> Bool {
+  let base = rc_strip_part_suffix(name)
+  if !base.starts_with("stillfail-runner-") || !base.ends_with(".exe") { return false }
+  let hex = base.slice(17, base.length() - 4)
+  rc_is_hex(hex)
+}
+
+// Matches `^stillfail-runner-[0-9a-f]+(\.\d+\.part)?$`.
+fn is_stale_runner_copy_dir(name : String) -> Bool {
+  let base = rc_strip_part_suffix(name)
+  if !base.starts_with("stillfail-runner-") || base.ends_with(".exe") { return false }
+  let hex = base.slice(17, base.length())
+  rc_is_hex(hex)
+}
+
+fn rc_rm_tree(path : String) -> Unit {
+  if station_sys::read_dir(path) is Some(names) {
+    for name in names {
+      let child = path + "/" + name
+      match station_sys::lstat_raw(child) {
+        Some(st) if st.starts_with("dir|") => rc_rm_tree(child)
+        _ => { let _ = station_sys::unlink(child) }
+      }
+    }
+    let _ = station_sys::rmdir(path)
+  } else {
+    let _ = station_sys::unlink(path)
+  }
+}
+
+fn rc_copy_with_dll(bin_dir : String, source : String, dll : String) -> Result[String, String] {
+  let src_bytes = match station_sys::read_file_strict(source) {
+    Ok(b) => b
+    Err(_) => return Err("read runner source failed")
+  }
+  let dll_bytes = match station_sys::read_file_strict(dll) {
+    Ok(b) => b
+    Err(_) => return Err("read runner dll failed")
+  }
+  let combined = Bytes::new(src_bytes.length() + dll_bytes.length())
+  for i in 0..<src_bytes.length() { combined[i] = src_bytes[i] }
+  for i in 0..<dll_bytes.length() { combined[src_bytes.length() + i] = dll_bytes[i] }
+  let hash = crypto::sha256_hex(combined).slice(0, 16)
+  let home = bin_dir + "/stillfail-runner-" + hash
+  let copy = home + "/stillfail-runner.exe"
+  if station_sys::stat_raw_err(copy).is_ok() { return Ok(copy) }
+  let part = home + "." + host_shim::pid().to_string() + ".part"
+  rc_rm_tree(part)
+  if !station_sys::mkdir_p(part) { return Err("mkdir part failed") }
+  if !station_sys::write_file_mode(part + "/stillfail-runner.exe", src_bytes, 493, false) {
+    rc_rm_tree(part)
+    return Err("write runner exe failed")
+  }
+  if !station_sys::write_file_mode(part + "/" + RUNNER_DLL_NAME, dll_bytes, 420, false) {
+    rc_rm_tree(part)
+    return Err("write runner dll failed")
+  }
+  if !station_sys::rename(part, home) {
+    if station_sys::stat_raw_err(copy).is_err() {
+      rc_rm_tree(part)
+      return Err("rename runner dir failed")
+    }
+    rc_rm_tree(part)
+  }
+  Ok(copy)
+}
+
+// Copies `source` (and sibling `ghostty-vt.dll` if present) into `bin_dir` under a content-hashed
+// path. Returns `source` unchanged on any I/O failure (matching `RunnerCopies::copyOf`).
+fn copy_runner_into(bin_dir : String, source : String) -> String {
+  let dll = runner_parent_dir(source) + "/" + RUNNER_DLL_NAME
+  if station_sys::stat_raw_err(dll).is_ok() {
+    return match rc_copy_with_dll(bin_dir, source, dll) {
+      Ok(p) => p
+      Err(_) => source
+    }
+  }
+  let src_bytes = match station_sys::read_file_strict(source) {
+    Ok(b) => b
+    Err(_) => return source
+  }
+  let hash = crypto::sha256_hex(src_bytes).slice(0, 16)
+  let copy = bin_dir + "/stillfail-runner-" + hash + ".exe"
+  if station_sys::stat_raw_err(copy).is_ok() { return copy }
+  if !station_sys::mkdir_p(bin_dir) { return source }
+  let part = copy + "." + host_shim::pid().to_string() + ".part"
+  if !station_sys::write_file_mode(part, src_bytes, 493, false) {
+    let _ = station_sys::unlink(part)
+    return source
+  }
+  if !station_sys::rename(part, copy) {
+    if station_sys::stat_raw_err(copy).is_err() {
+      let _ = station_sys::unlink(part)
+      return source
+    }
+    let _ = station_sys::unlink(part)
+  }
+  copy
+}
+
+// Removes stale runner copies from `bin_dir` (except `keep_path` when non-empty).
+// For directory copies (`stillfail-runner-<hex>/`), unlinks `stillfail-runner.exe` first so on
+// Windows a running executable's directory stays intact (matching `RunnerCopies::prune`).
+fn prune_runner_copies(bin_dir : String, keep_path : String = "") -> Unit {
+  let names = match station_sys::read_dir(bin_dir) {
+    Some(xs) => xs
+    None => return
+  }
+  let keep_dir = if keep_path != "" { runner_parent_dir(keep_path) } else { "" }
+  for name in names {
+    let full = bin_dir + "/" + name
+    if full == keep_path || (keep_dir != "" && full == keep_dir) { continue }
+    if is_stale_runner_copy_file(name) {
+      let _ = station_sys::unlink(full)
+    } else if is_stale_runner_copy_dir(name) {
+      let exe = full + "/stillfail-runner.exe"
+      if station_sys::stat_raw_err(exe).is_ok() {
+        if !station_sys::unlink(exe) { continue }
+      }
+      rc_rm_tree(full)
+    }
+  }
+}
+
+// Prunes stale copies in `bin_dir` and stages `source` there (for Windows NSIS update safety).
+fn keep_runner_in(bin_dir : String, source : String) -> String {
+  let staged = copy_runner_into(bin_dir, source)
+  prune_runner_copies(bin_dir, keep_path=staged)
+  staged
+}

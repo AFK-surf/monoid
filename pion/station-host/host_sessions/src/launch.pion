@@ -36,14 +36,26 @@ fn has_name(names : Array[String], name : String) -> Bool {
   false
 }
 
-fn runner_binary(w : World, assets : String) -> Option[String] {
-  match env_get(w,"STILLFAIL_RUNNER") { Some(path) if path!="" => return Some(path); _ => () }
-  if fs_exists(w,assets+"/stillfail-runner") { return Some(assets+"/stillfail-runner") }
-  let exe = station_sys::readlink("/proc/self/exe").unwrap_or("")
-  if !exe.starts_with("/") { return None }
-  let parts = exe.split("/")
-  let sibling = exe.slice(0,exe.length()-parts[parts.length()-1].length())+"stillfail-runner"
-  if fs_exists(w,sibling) { Some(sibling) } else { None }
+fn runner_binary(w : World, assets : String, data : String = "") -> Option[String] {
+  let is_win = station_sys::os_name() == "win32"
+  let name = runner_exe_name(is_win)
+  let found = match env_get(w,"STILLFAIL_RUNNER") {
+    Some(path) if path != "" => Some(path)
+    _ => if fs_exists(w,assets + "/" + name) {
+      Some(assets + "/" + name)
+    } else {
+      let exe = station_sys::readlink("/proc/self/exe").unwrap_or("")
+      if !exe.starts_with("/") { None } else {
+        let parts = exe.split("/")
+        let sibling = exe.slice(0,exe.length()-parts[parts.length()-1].length()) + name
+        if fs_exists(w,sibling) { Some(sibling) } else { None }
+      }
+    }
+  }
+  match found {
+    Some(path) if is_win && data != "" => Some(keep_runner_in(data + "/bin", path))
+    other => other
+  }
 }
 
 fn optional(s : String) -> Option[String] { if s == "" { None } else { Some(s) } }
