@@ -57,7 +57,7 @@ test("a code is made once, as asked for, and read back in any case, with spaces 
     const first = await referral(bob);
     assert.match(first.code, /^[A-HJ-NP-Z2-9]{8}$/, "eight letters, none that read alike");
     assert.equal(first.url, `${h.origin}/?ref=${first.code}`);
-    assert.deepEqual([first.activated, first.pending, first.claimed_by_me, first.claimed_activated], [0, 0, false, false]);
+    assert.deepEqual([first.activated, first.pending, first.claimed_by_me, first.claimed_activated, first.steps], [0, 0, false, false, 0]);
     assert.deepEqual([first.plan, first.limits, first.cap], ["free", { workspaces: 2, members: 2, stations: 3, rigs: 3 }, { workspaces: 5, members: 5, stations: 10, rigs: 10 }]);
     assert.equal((await referral(bob)).code, first.code, "the same code each time");
     assert.notEqual((await referral(carol)).code, first.code);
@@ -137,6 +137,8 @@ test("give and get: a rig counts nothing; the invitee's first whole station rais
     // Carol's first whole station: both up a step, at once.
     assert.equal(await enroll(h, await key(), await token(carol, carolWs)), 200);
     assert.deepEqual([(await referral(bob)).activated, (await referral(bob)).pending, (await referral(carol)).claimed_activated], [1, 0, true]);
+    // (each side a step: bob's for carol, carol's for her own claim)
+    assert.deepEqual([(await referral(bob)).steps, (await referral(carol)).steps], [1, 1]);
     assert.deepEqual(await limits(bob), ["free", 3, 3, 6, 6]);
     assert.deepEqual(await limits(carol), ["free", 3, 3, 6, 6]);
     assert.deepEqual(await seats(bobWs), ["free", 3, 6, 6]);
@@ -219,6 +221,7 @@ test("three counted make the standard plan; a fourth goes no further; the consol
       ["standard", 5, 5, 10, 10],
     ]);
     assert.equal((await referral(bob)).activated, 4);
+    assert.equal((await referral(bob)).steps, 3, "at most the steps to the standard plan");
     const users = ((await (await aliceAdmin("GET", "/v1/admin/users")).json()) as any).users;
     const listed = users.find((u: any) => u.sub === bobSub);
     assert.deepEqual([listed.admission, listed.plan, listed.may_create], ["referral", "standard", true]);
@@ -328,6 +331,7 @@ test("the admin turning an account's standard plan off stops its referrals raisi
     assert.equal((await aliceAdmin("POST", `/v1/admin/users/${bobTokens.subject}/may-create`, { on: false })).status, 200);
     assert.deepEqual([await limits(bob), await seats()], [["free", 2, 2, 3, 3], ["free", 2, 3, 3]]);
     assert.deepEqual(await limits(carol), ["free", 3, 3, 6, 6], "carol keeps the step bob gave her");
+    assert.deepEqual([(await referral(bob)).activated, (await referral(bob)).steps, (await referral(carol)).steps], [1, 0, 1], "bob's steps none while his standard plan is off");
     // What refuses is what is listed: a second person's link fills bob's two seats.
     assert.equal((await bob("POST", `/v1/workspaces/${bobWs}/invitations`, { role: "member" })).status, 200);
     assert.deepEqual(await said(await bob("POST", `/v1/workspaces/${bobWs}/invitations`, { role: "member" })), [429, "too_many_members"]);

@@ -51,6 +51,9 @@ export type ReferralView = {
   /** Whether this account claimed someone's code, and whether that counted. */
   claimed_by_me: boolean;
   claimed_activated: boolean;
+  /** The steps the account's referrals made, both sides counted and at most REFERRALS_TO_STANDARD (referralSteps: none
+   * while the admin has turned its standard plan off). */
+  steps: number;
   plan: Plan;
   limits: { workspaces: number; members: number; stations: number; rigs: number };
   cap: typeof PLANS.standard;
@@ -79,6 +82,7 @@ export class DirectoryReferrals {
       pending: counts.pending as number,
       claimed_by_me: mine !== undefined,
       claimed_activated: mine !== undefined && mine.activated_at !== null,
+      steps: Math.min(REFERRALS_TO_STANDARD, referralSteps(this.#db, sub)),
       plan,
       limits,
       cap: PLANS.standard,
