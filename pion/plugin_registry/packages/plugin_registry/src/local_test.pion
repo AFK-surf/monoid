@@ -43,3 +43,14 @@ test "local: its text round-trips and every other spelling is refused" {
   refused(parse_local(text.replace("\"traps\":[5]", "\"traps\":[5,6,7,8]")), "too many", "too many traps")
   refused(parse_local(text.replace("\"traps\":[5]", "\"traps\":[-5]")), "natural", "negative time")
 }
+
+test "local: traps told out of order are judged from the latest of them, the window's edge alike" {
+  let near = record_trap(record_trap(record_trap(empty_local(WS), ID, 1002L, "x"), ID, 1001L, "x"), ID, 1003L, "x")
+  ck(quarantine_of(near, ID).is_some(), "1002, 1001, 1003: three within the window")
+  let edge = record_trap(record_trap(record_trap(empty_local(WS), ID, 1002L, "x"), ID, 1001L, "x"), ID, 61001L, "x")
+  ck(quarantine_of(edge, ID).is_none() && local_of(edge, ID).traps == [1002L, 61001L], "1002, 1001, 61001: 1001 is past the latest's window")
+  let late = record_trap(record_trap(empty_local(WS), ID, 61001L, "x"), ID, 1001L, "x")
+  ck(local_of(late, ID).traps == [61001L], "one told past the window of one kept counts nothing")
+  let st = forget_local(near, ID)
+  ck(quarantine_of(st, ID).is_none() && local_of(st, ID).traps.length() == 0, "forgotten")
+}

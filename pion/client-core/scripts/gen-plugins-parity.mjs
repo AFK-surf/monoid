@@ -278,6 +278,8 @@ const registries = [
     JSON.stringify({ ...JSON.parse(manifest), schema: 2 }),
     JSON.stringify({ ...JSON.parse(manifest), abi: "monoid-plugin-v2" }),
     JSON.stringify({ ...JSON.parse(manifest), capabilities: { gpu: { cores: 1 } } }),
+    JSON.stringify({ ...JSON.parse(manifest), capabilities: { kv: { scope: "workspace", maxBytes: 64, futureMode: 1 } } }),
+    JSON.stringify({ ...JSON.parse(manifest), capabilities: { kv: { scope: "region", maxBytes: 64 } } }),
   ]) {
     const fSha = hex(sha(Buffer.from(future)));
     const fAgain = { ...again, manifest_json: future, manifest_sha256: fSha };

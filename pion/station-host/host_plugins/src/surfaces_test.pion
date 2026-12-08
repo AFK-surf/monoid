@@ -528,14 +528,53 @@ test "local traps: an old module's run ending late never touches the new module'
   remove_tree(d)
 }
 
-test "local traps: runs ending out of order still count, three quarantine" {
-  let d = trap_filter_installed("lt-order")
+test "local traps: runs ending out of order count by the latest of them, the window's edge alike" {
   let sha = crypto::sha256_hex(repo_file("pion/sched/packages/sched_plugin/testdata/trap_filter.wasm"))
+  let d = trap_filter_installed("lt-order")
   let base = host_shim::wall_ms()
   for at in [base + 2L, base + 1L, base + 3L] {
     let _ = ran_here(d, WS, TRAP_FILTER, sha, "trap: x", false, at)
   }
-  ck(is_quarantined_here(d, WS, TRAP_FILTER, sha), "the third quarantines")
+  ck(is_quarantined_here(d, WS, TRAP_FILTER, sha), "+2, +1, +3: the third quarantines")
+  remove_tree(d)
+  let e = trap_filter_installed("lt-edge")
+  for at in [base + 2L, base + 1L, base + 1L + reg::TRAP_WINDOW_MS] {
+    let _ = ran_here(e, WS, TRAP_FILTER, sha, "trap: x", false, at)
+  }
+  ck(!is_quarantined_here(e, WS, TRAP_FILTER, sha), "+2, +1, +1+window: the second is out of the latest's window")
+  remove_tree(e)
+}
+
+test "local traps: what could not be written is taken again after a backoff, never at once" {
+  let box = SyncBox::new()
+  box.traps_due(WS)
+  ck(box.claim_traps(now_ms=1000L) == Some(WS), "due")
+  // (not written: taken again RETRY's time on, not before, whatever looks)
+  box.traps_retry(WS, 1000L)
+  box.release(WS)
+  ck(box.claim_traps(now_ms=1000L) is None && box.claim_traps(now_ms=5999L) is None, "not before its time")
+  ck(box.wait_ms(false, 1000L) == 5000L && box.next_wait(1000L) == 5000L, "a wait until then, not a spin")
+  ck(box.claim_traps(now_ms=6000L) == Some(WS), "taken again")
+  box.release(WS)
+  // (a new run's word takes it at once)
+  box.traps_retry(WS, 7000L)
+  box.traps_due(WS)
+  ck(box.claim_traps(now_ms=7000L) == Some(WS), "at once")
+}
+
+test "local traps: a plugin upgraded to another module keeps none of the old one's quarantine" {
+  let d = temp_data("lt-upgrade")
+  let w1 = plugin_module("up-1", 16)
+  let id = "monoid.test.up"
+  ck(status_of(install_here(d, WS, reg::canonical_json(next_registry(d, hook_manifest(id, w1), w1, 0, "")), blobs_of([w1]), 0L, open_policy(), admitted(), BlobCache::new())) == 200, "installed")
+  keep_traps(d, WS, [run_of(id, crypto::sha256_hex(w1), false, 1L), run_of(id, crypto::sha256_hex(w1), false, 1L), run_of(id, crypto::sha256_hex(w1), false, 1L)])
+  ck(reg::quarantine_of(must(load_local(d, WS), "local"), id).is_some(), "the old module quarantined on disk")
+  let w2 = plugin_module("up-2", 32)
+  let up = hook_manifest(id, w2).replace("\"version\":\"0.1.0\"", "\"version\":\"0.2.0\"")
+  let epoch = must(load_registry(d, WS), "r").epoch
+  ck(status_of(install_here(d, WS, reg::canonical_json(next_registry(d, up, w2, 0, "")), blobs_of([w2]), epoch, open_policy(), admitted(), BlobCache::new())) == 200, "upgraded")
+  ck(reg::quarantine_of(must(load_local(d, WS), "local"), id).is_none(), "the new module starts clean on disk")
+  ck(must(reckon(d, WS, reg::SafeModePolicy::Open), "rk").usable(id) is Ok(_), "and runs")
   remove_tree(d)
 }
 

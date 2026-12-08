@@ -147,6 +147,28 @@ const CAPABILITY_KEYS = ["http", "ws", "kv", "secrets", "workspaceRead", "schedS
 const WORKSPACE_READ = ["projects", "chats.meta", "members.public", "stations.meta"];
 /// The ABI every plugin of schema 1 speaks (`manifest.pion` `ABI_V1`).
 const ABI_V1 = "monoid-plugin-v1";
+/// The keys of what a manifest's parts hold, as this core knows them (`manifest.pion` `parse_wasm`, `parse_net`,
+/// `parse_capabilities`, `parse_limits`), and the most a plugin's store may hold (`MAX_KV_BYTES`).
+const WASM_KEYS = ["file", "sha256", "profile"];
+const NET_KEYS = ["outbound", "allowPrivateIp"];
+const KV_KEYS = ["scope", "maxBytes"];
+const SECRET_KEYS = ["key", "label", "mode", "inject"];
+const INJECT_KEYS = ["hosts", "header", "prefix"];
+const LIMIT_KEYS = ["maxMemoryPages", "fuelPerCall", "maxAsyncSteps", "maxConcurrentOps"];
+const MAX_KV_BYTES = 16777216;
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+/// Whether `v` is absent, or an object of `keys` alone.
+const keysIn = (v: unknown, keys: string[]): boolean => v === undefined || (isObj(v) && Object.keys(v).every((k) => keys.includes(k)));
+
+// Whether capabilities `caps` name only what this core knows, each part with the keys and values it takes.
+function knowsCapabilities(caps: Record<string, unknown>): boolean {
+  if (!keysIn(caps, CAPABILITY_KEYS) || !keysIn(caps.http, NET_KEYS) || !keysIn(caps.ws, NET_KEYS) || !keysIn(caps.kv, KV_KEYS)) return false;
+  if (isObj(caps.kv) && (!["station", "workspace"].includes(caps.kv.scope as string) || !Number.isInteger(caps.kv.maxBytes) || (caps.kv.maxBytes as number) <= 0 || (caps.kv.maxBytes as number) > MAX_KV_BYTES)) return false;
+  if (caps.secrets !== undefined && (!Array.isArray(caps.secrets) || !caps.secrets.every((s) => keysIn(s, SECRET_KEYS) && isObj(s) && (s.mode === undefined || s.mode === "inject" || s.mode === "raw") && keysIn(s.inject, INJECT_KEYS)))) return false;
+  if (!keysIn(caps.schedSignal, ["taintPrefix"]) || (caps.identityClaim !== undefined && typeof caps.identityClaim !== "boolean")) return false;
+  return caps.workspaceRead === undefined || (Array.isArray(caps.workspaceRead) && caps.workspaceRead.every((w) => typeof w === "string" && WORKSPACE_READ.includes(w)));
+}
 
 /// Whether manifest `text` contributes only what this core knows (`unknown_points` empty in the Pion core's reading); a
 /// manifest it cannot read, of a schema or ABI other than this core's, or naming a key or capability it does not know,
@@ -158,13 +180,9 @@ export function knowsEveryPoint(text: string): boolean {
   } catch {
     return false;
   }
-  const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
   if (!isObj(m) || m.schema !== 1 || m.abi !== ABI_V1 || !Object.keys(m).every((k) => MANIFEST_KEYS.includes(k)) || !isObj(m.contributes)) return false;
-  if (m.capabilities !== undefined) {
-    const caps = m.capabilities;
-    if (!isObj(caps) || !Object.keys(caps).every((k) => CAPABILITY_KEYS.includes(k))) return false;
-    if (caps.workspaceRead !== undefined && (!Array.isArray(caps.workspaceRead) || !caps.workspaceRead.every((w) => typeof w === "string" && WORKSPACE_READ.includes(w)))) return false;
-  }
+  if (!keysIn(m.wasm, WASM_KEYS) || !keysIn(m.limits, LIMIT_KEYS)) return false;
+  if (m.capabilities !== undefined && (!isObj(m.capabilities) || !knowsCapabilities(m.capabilities))) return false;
   const c = m.contributes;
   if (!Object.keys(c).every((k) => POINTS.includes(k))) return false;
   if (c.views !== undefined && (!Array.isArray(c.views) || !c.views.every((v) => isObj(v) && typeof v.slot === "string" && VIEW_SLOTS.includes(v.slot)))) return false;

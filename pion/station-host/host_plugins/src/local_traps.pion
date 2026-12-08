@@ -71,14 +71,8 @@ pub fn ran_here(data : String, ws : String, id : String, sha : String, why : Str
     (None, Some(k)) => k
     (None, None) => LocalKept::{ plugin: reg::LocalPlugin::{ id, traps: [], quarantined: None }, sha, dirty: false, rev: 0 }
   }
-  // (runs ending on several threads come in any order: none is counted as earlier than one kept already)
-  let mut at = at_ms
-  for t in base.plugin.traps {
-    if t > at {
-      at = t
-    }
-  }
-  let next = step(ws, base.plugin, why, ok, at)
+  // (runs ending on several threads come in any order: `reg::record_trap` judges the window from the latest of them)
+  let next = step(ws, base.plugin, why, ok, at_ms)
   let changed = !same_local(next, base.plugin)
   let rev = if changed { LOCAL_REV.fetch_add(1) + 1 } else { base.rev }
   m.set(key, LocalKept::{ plugin: next, sha, dirty: base.dirty || changed, rev })
@@ -186,8 +180,9 @@ pub fn flush_traps(data : String, ws : String) -> Bool {
     if !key.starts_with(prefix) {
       continue
     }
+    // (a module no longer installed is never written, whatever ran since it was let go)
     match m.get(key) {
-      Some(k) if k.dirty => {
+      Some(k) if k.dirty && installed_key(r, prefix, key) => {
         st = with_local(st, k.plugin)
         taken.push((key, k.rev))
       }
@@ -245,5 +240,7 @@ pub fn lift_quarantine(data : String, ws : String, id : String) -> Result[Unit, 
     }
   }
   LOCAL_TRAPS.unlock()
+  // (the connects told again once the memory says it is lifted: what `save_local` told them read it before)
+  connects_changed()
   Ok(())
 }

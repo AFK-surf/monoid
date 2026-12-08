@@ -156,19 +156,28 @@ fn with_plugin(st : LocalState, p : LocalPlugin) -> LocalState {
 }
 
 /// A trap of plugin `id` at `now_ms`: the third within `TRAP_WINDOW_MS` quarantines it here. A quarantined plugin
-/// counts no more traps.
+/// counts no more traps. Traps may be told out of order (runs ending on several threads): the window is judged from
+/// the latest of them, so one told a moment late still counts, and one past the window of the latest does not.
 pub fn record_trap(st : LocalState, id : String, now_ms : Int64, reason : String) -> LocalState {
   let p = local_of(st, id)
   if p.quarantined.is_some() {
     return st
   }
+  let mut latest = now_ms
+  for t in p.traps {
+    if t > latest {
+      latest = t
+    }
+  }
   let recent : Array[Int64] = []
   for t in p.traps {
-    if t <= now_ms && now_ms - t < TRAP_WINDOW_MS {
+    if latest - t < TRAP_WINDOW_MS {
       recent.push(t)
     }
   }
-  recent.push(now_ms)
+  if latest - now_ms < TRAP_WINDOW_MS {
+    recent.push(now_ms)
+  }
   let kept : Array[Int64] = []
   let from = if recent.length() > QUARANTINE_TRAPS { recent.length() - QUARANTINE_TRAPS } else { 0 }
   for i in from..<recent.length() {
@@ -199,6 +208,11 @@ pub fn clear_quarantine(st : LocalState, id : String) -> Result[LocalState, Stri
     return Err(id + " is not quarantined on this station")
   }
   Ok(with_plugin(st, LocalPlugin::{ id, traps: [], quarantined: None }))
+}
+
+/// Forgets what is kept of plugin `id` (its module replaced: what the old one came to is not the new one's).
+pub fn forget_local(st : LocalState, id : String) -> LocalState {
+  with_plugin(st, LocalPlugin::{ id, traps: [], quarantined: None })
 }
 
 /// Forgets what is kept of plugins the registry no longer names.
