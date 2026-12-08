@@ -17,6 +17,7 @@ struct HubStream {
   mut read_wire_credit : Int
   mut send_wakeup : effect::Deferred[Unit]
   mut sent_open : Bool
+  mut opened_at : Int64
   mut sent_fin : Bool
   mut received_head : Bool
   mut received_fin : Bool
@@ -193,6 +194,9 @@ fn SharedHubLink::dispatch_binary(self : SharedHubLink, data : Bytes) -> Bool {
   } else {
     if frame.kind == HUB_RES {
       st.received_head = true
+      if self.probe_sent_at >= 0L && st.opened_at >= self.probe_sent_at {
+        self.note_roundtrip(self.sh.rt.now())
+      }
     }
     st.queued_bytes += bytes
   }
@@ -466,6 +470,7 @@ fn SharedHubLink::exchange_k(
   started : Array[Bool],
   may_send : () -> Bool,
   k : (effect::Exit[Unit]) -> Unit,
+  head_timeout_ms : Option[Int] = None,
 ) -> Unit {
   if self.closed || self.next_sid == HUB_U32_MAX {
     k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
@@ -488,6 +493,7 @@ fn SharedHubLink::exchange_k(
     read_wire_credit: HUB_WINDOW,
     send_wakeup: effect::Deferred::new(),
     sent_open: false,
+    opened_at: -1L,
     sent_fin: false,
     received_head: false,
     received_fin: false,
@@ -520,11 +526,20 @@ fn SharedHubLink::exchange_k(
   // releases `outgoing` independently on delayed write acks.)
   let deadline = self.sh.rt.fork_quiet_named("hub-head-deadline", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
     // timer: a deadline for one stream's response head.
-    effect::sleep_k(HUB_REQ_TIMEOUT_MS, fn(ex : effect::Exit[Unit]) -> Unit {
+    let eff_head_ms = match head_timeout_ms {
+      Some(ms) => if ms > 0 { ms } else { 1 }
+      None => self.req_timeout_ms
+    }
+    effect::sleep_k(eff_head_ms, fn(ex : effect::Exit[Unit]) -> Unit {
       match ex {
         effect::Exit::Succeeded(_) => if !st.received_head && !read.headed && st.error.is_none() && !st.remote_ended && !aborted[0] {
           timed_out[0] = true
           st.stop(hub_error(HUB_TIMEOUT))
+          if self.welcomed && !self.closed && self.probe_sent_at < 0L {
+            let now = self.sh.rt.now()
+            self.probe_sent_at = now
+            self.send_probe(now)
+          }
           if open_finished[0] {
             self.reset_stream(st, HUB_CANCEL)
           } else {
@@ -646,6 +661,7 @@ fn SharedHubLink::exchange_k(
         st.sent_fin = all_sent
         started[0] = true
         st.sent_open = true
+        st.opened_at = self.sh.rt.now()
         let frame = HubFrame::{ kind: HUB_OPEN, flags: st.lane | (if all_sent { HUB_FIN } else { 0 }), sid: st.sid, payload: initial }
         match hub_encode(frame) {
           None => {

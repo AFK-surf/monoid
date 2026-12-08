@@ -612,3 +612,15 @@ pub fn ClientCore::set_on_prefs_saved(
 ) -> Unit {
   self.on_prefs_saved = Some(hook)
 }
+
+pub fn ClientCore::set_prefs_override(
+  self : ClientCore,
+  prefs : Option[base_codec::Json],
+) -> Unit {
+  self.prefs_override = prefs
+}
+
+pub fn ClientCore::refresh_prefs_topic(self : ClientCore) -> Unit {
+  self.device_touch("prefs")
+  self.push_topic_changes("prefs")
+}

@@ -185,7 +185,7 @@ fn FakeHub::drain(self : FakeHub) -> Unit {
           } else {
             self.opened += 1
             self.last_open_sid = 0L
-            hub_must(j_bool(call.args, "binary") && j_bool(call.args, "duplex"), "mixed frames and duplex transport enabled")
+            hub_must(j_bool(call.args, "binary") && !j_bool(call.args, "duplex"), "mixed frames enabled without blocking duplex ws.send")
             self.sh.answer(call.id, base_codec::json_obj([("id", base_codec::json_int(17))]))
           }
         }
@@ -2341,5 +2341,128 @@ test "hub wire failed ws_send ack after link close maps to HUB_UNAVAILABLE and f
   hub_must(hub_test_status(out, 0) == 200, "request must fall back to P2P with 200")
   hub_must(h.fallback.contains("/after-close") && h.fallback_codes.contains("hub_down"),
     "failed ws.send ack on closed link must map to HUB_UNAVAILABLE (hub_down) fallback")
+  h.stop()
+}
+
+test "hub wire + station_request: non-JSON image GET survives 20s and falls back to P2P at 30s, while body stall still times out at 20s" {
+  let h = FakeHub::new()
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/warm", warm)
+  h.welcome()
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+
+  // Scenario A: non-JSON image GET stalls on Hub (never gets HUB_RES).
+  // Must NOT die at BODY_IDLE_MS (20s); at HUB_REQ_TIMEOUT_MS (30s) Hub times out and falls back to P2P.
+  let img_done : Array[effect::Exit[Unit]] = []
+  let img_status : Array[Int] = []
+  let img_bytes : Array[Bytes] = []
+  let _ = h.rt.fork_quiet_named("img-get", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    read_within_k(
+      h.station.streams(),
+      "GET",
+      "/sessions/s1/files?path=shot.png",
+      [],
+      Bytes::new(0),
+      fn(st, _hs) { img_status.push(st) },
+      fn(b) { img_bytes.push(b) },
+      fn(ex) { img_done.push(ex); done(effect::Exit::Succeeded(())) },
+      json=false,
+    )
+  })
+  h.drain()
+  // Advance past BODY_IDLE_MS (20s): request must still be waiting on Hub, NOT killed by premature head timeout.
+  h.rt.advance(BODY_IDLE_MS + 1000)
+  h.drain()
+  hub_must(img_done.length() == 0, "non-JSON GET must still be alive past BODY_IDLE_MS (20s)")
+  // Advance past HUB_REQ_TIMEOUT_MS (30s): Hub times out with hub_timeout and falls back to P2P cleanly.
+  h.rt.advance(HUB_REQ_TIMEOUT_MS - BODY_IDLE_MS)
+  h.drain()
+  hub_must(img_done.length() == 1 && img_done[0] is effect::Exit::Succeeded(_), "image GET must succeed via P2P fallback at 30s")
+  hub_must(img_status.length() == 1 && img_status[0] == 200, "image GET fallback returned 200")
+  hub_must(h.fallback.contains("/sessions/s1/files?path=shot.png") && h.fallback_codes.contains("hub_timeout"),
+    "image GET must fall back to P2P with hub_timeout")
+
+  // Scenario B: non-JSON GET receives HUB_RES head early (at t+1s), then body stalls with no HUB_FIN.
+  // idle_watch_k must cap sleep to BODY_IDLE_MS (20s) even though head_ms is JSON_IDLE_MS (60s).
+  // Answer any pending probe ping first so the link stays healthy.
+  if h.text.length() > 0 && j_str(h.text[h.text.length() - 1], "type") == "ping" {
+    let pid = j_str(h.text[h.text.length() - 1], "id")
+    h.control("{\"type\":\"pong\",\"id\":\"" + pid + "\"}")
+  }
+  let body_done : Array[effect::Exit[Unit]] = []
+  let body_status : Array[Int] = []
+  let _ = h.rt.fork_quiet_named("body-stall", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    read_within_k(
+      h.station.streams(),
+      "GET",
+      "/sessions/s1/files?path=stalled.png",
+      [],
+      Bytes::new(0),
+      fn(st, _hs) { body_status.push(st) },
+      fn(_b) {},
+      fn(ex) { body_done.push(ex); done(effect::Exit::Succeeded(())) },
+      json=false,
+    )
+  })
+  h.drain()
+  let stall_sid = h.sent[h.sent.length() - 1].sid
+  h.rt.advance(1000)
+  h.drain()
+  // Deliver head (flags=0, no HUB_FIN) so headed=true, then stall body forever.
+  h.frame(hub_test_res(stall_sid, 0, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  hub_must(body_status.length() == 1 && body_status[0] == 200, "body-stall test received head")
+  h.rt.advance(BODY_IDLE_MS - 1000)
+  h.drain()
+  hub_must(body_done.length() == 0, "body stall must not time out before BODY_IDLE_MS")
+  h.rt.advance(1500)
+  h.drain()
+  hub_must(body_done.length() == 1 && body_done[0] is effect::Exit::Failed(_),
+    "body stall after early head must time out at BODY_IDLE_MS (20s), not wait for JSON_IDLE_MS (60s)")
+  h.stop()
+}
+
+test "hub wire r4 P1-4: ninth cold /events stream falls back inside head budget without leaking permits" {
+  let h = FakeHub::new()
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/warm", warm)
+  h.welcome()
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  let link = match h.pool.link("a") {
+    Some(l) => l
+    None => panic("missing hub link")
+  }
+  hub_must(link.cold_events.available() == 8, "cold_events starts with 8 permits")
+  // Open 8 cold /events streams whose snapshots stall (HUB_SSE_PRIO head received, no `event: made` or FIN).
+  let held_sids : Array[Int64] = []
+  let held_fibers : Array[effect::Fiber[Unit]] = []
+  for _ in 0..<8 {
+    let f = h.events("/events", [], [])
+    held_fibers.push(f)
+    h.drain()
+    let sid = h.sent[h.sent.length() - 1].sid
+    held_sids.push(sid)
+    h.frame(hub_test_res(sid, HUB_SSE_PRIO, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  }
+  hub_must(link.cold_events.available() == 0, "all 8 cold_events permits must be held")
+  // Open a 9th cold /events stream: blocked on cold_events admission.
+  let opens_before_9 = h.sent.length()
+  let ninth = h.events("/events", [], [])
+  h.drain()
+  hub_must(h.sent.length() == opens_before_9, "9th cold stream must wait behind cold_events gate")
+  // Advance past HUB_REQ_TIMEOUT_MS (30s): 9th stream must time out cold admission and fall back to P2P cleanly.
+  h.rt.advance(HUB_REQ_TIMEOUT_MS + 1000)
+  h.drain()
+  hub_must(
+    h.fallback.contains("/events") && h.fallback_codes.contains("hub_timeout"),
+    "9th cold stream must fall back to P2P with hub_timeout instead of hanging forever",
+  )
+  // Finish all 8 stalled streams with HUB_DATA+HUB_FIN: late permit wake for the timed-out 9th waiter must release immediately (0 leak).
+  for i in 0..<held_sids.length() {
+    h.frame(hub_test_frame(HUB_DATA, held_sids[i], HUB_SSE_PRIO | HUB_FIN, Bytes::new(0)))
+  }
+  h.drain()
+  hub_must(link.cold_events.available() == 8, "all 8 cold_events permits must be restored with zero leak, got " + link.cold_events.available().to_string())
+  for f in held_fibers { f.interrupt() }
+  ninth.interrupt()
   h.stop()
 }

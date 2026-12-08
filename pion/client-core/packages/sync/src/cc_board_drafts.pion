@@ -356,7 +356,7 @@ fn ClientCore::board_take_kept(self : ClientCore, ws : String) -> Result[Unit, S
     Some(s) => s
     None => return Ok(())
   }
-  let prefs = match store::get_device_prefs(self.db) {
+  let prefs = match self.current_prefs_doc() {
     sql::SqlResult::Ok(p) => p
     sql::SqlResult::Err(e) => return Err(e.to_string())
   }
@@ -377,16 +377,7 @@ fn ClientCore::board_take_kept(self : ClientCore, ws : String) -> Result[Unit, S
     match kept_map {
       base_codec::Json::Obj(_) => {
         // (a map's key set to null is let go of: the prefs' others kept as they are)
-        match store::set_device_prefs(self.db, base_codec::json_obj([("boardDrafts", base_codec::json_obj([(ws, base_codec::json_null())]))]), false, self.rt.now()) {
-          Ok(saved) =>
-          match self.on_prefs_saved {
-            Some(hook) => {
-              let _ = hook(saved)
-            }
-            None => ()
-          }
-          Err(_) => ()
-        }
+        let _ = self.patch_prefs_doc(base_codec::json_obj([("boardDrafts", base_codec::json_obj([(ws, base_codec::json_null())]))]), false)
       }
       _ => ()
     }

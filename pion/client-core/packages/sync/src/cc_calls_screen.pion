@@ -131,7 +131,7 @@ fn screen_verdict(lang : String, r : DuplexOpen, outdated : Bool) -> Option[(Str
 
 /// The device this view is on, as its prefs say (`deviceName`, `deviceApp`).
 fn ClientCore::device_said(self : ClientCore, field : String) -> Option[String] {
-  let prefs = match store::get_device_prefs(self.db) {
+  let prefs = match self.current_prefs_doc() {
     sql::SqlResult::Ok(p) => p
     sql::SqlResult::Err(_) => return None
   }

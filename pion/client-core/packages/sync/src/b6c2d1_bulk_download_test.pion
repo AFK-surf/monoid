@@ -183,7 +183,7 @@ test "bulk download: lanes reset for sequential parts and switch on a streamed h
   foreground_part(core, 3, 2L * n, n, mode=streamed)
   let _ = rt.run_ready()
   expect_stripe(wire.reads[2], 2L * n, n, None)
-  rq_step(rt, BODY_IDLE_MS + 1)
+  rq_step(rt, JSON_IDLE_MS + 1)
   let _ = rt.run_ready()
   dl_must(wire.reads.length() == 4, "a head timeout started another request")
   expect_stripe(wire.reads[3], 2L * n, n, Some("1"))

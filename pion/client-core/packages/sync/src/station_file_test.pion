@@ -547,3 +547,63 @@ test "call_wire_gens: duplicate in-flight id rejected before dispatch, verify_ca
   let _ = core.take_call_wire_gen(42L)
   sx_must(core.call_wire_gen_count() == 0, "slot A cleaned")
 }
+
+fn review_thumbnail_via_hub(head : Bool) -> Unit {
+  let rt = effect::Runtime::new()
+  let h = FakeHub::new(rt=rt)
+  let core = dl_core(rt, FileStation::new(), KeptSim::new(rt))
+  core.attach_station_transport(DL_ST, h.station.transport(), workspace=OPS_WS, streams=Some(h.station.streams()))
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/warm", warm)
+  h.welcome()
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  let _ = sf_ask(core, 1203, sf_params(",\"thumb\":true"))
+  h.drain()
+  let path = "/sessions/chat%3Ac-1/files?name=shot.png&thumb=1"
+  hub_must(j_str(h.meta(h.sent.length() - 1), "path").ends_with(path), "thumbnail crossed Hub")
+  if head {
+    h.frame(hub_test_res(h.last_open_sid, 0, "{\"status\":200,\"headers\":[[\"content-length\",\"4\"]]}", Bytes::new(0)))
+  }
+  for _ in 0..<65 {
+    rt.advance(1000)
+    h.drain()
+    if h.text.length() > 0 && j_str(h.text[h.text.length() - 1], "type") == "ping" {
+      h.control("{\"type\":\"pong\",\"id\":\"" + j_str(h.text[h.text.length() - 1], "id") + "\"}")
+    }
+  }
+  let (reply, bytes) = sf_last(sf_said(core, 1203))
+  hub_must(sf_has(bytes, "mesh".to_bytes()), "thumbnail reply=" + reply + " mesh=" + h.fallback.join(","))
+  h.stop()
+}
+
+test "review R12 station.file recovers a thumbnail whose Hub head never arrives" {
+  review_thumbnail_via_hub(false)
+}
+
+test "review R12 station.file recovers a thumbnail whose Hub head arrives but first body byte never does" {
+  review_thumbnail_via_hub(true)
+}
+
+test "review R12 a whole image body timing out takes the one bulk retry" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let cut = [0]
+  let reads = [0]
+  let streams = StationStreams::{
+    bulk_lanes: fn() -> Int { 1 },
+    read_k: fn(m, path, headers, body, head, piece, k) -> Unit {
+      reads[0] += 1
+      let wait = if reads[0] == 1 { 60000 } else { 1 }
+      let inner = rq_streams(1, [wait], cut)
+      (inner.read_k)(m, path, headers, body, head, piece, k)
+    },
+    duplex_k: None,
+    screen_k: None,
+  }
+  let core = dl_core(rt, st, KeptSim::new(rt))
+  core.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS, streams=Some(streams))
+  let _ = sf_ask(core, 1204, sf_params(""))
+  for _ in 0..<30 { rq_step(rt, 1000) }
+  let (reply, bytes) = sf_last(sf_said(core, 1204))
+  sx_must(reads[0] == 2 && sf_has(bytes, "x".to_bytes()), "bulk reads=" + reads[0].to_string() + " reply=" + reply)
+}

@@ -274,7 +274,7 @@ fn ClientCore::call_chat_tabs(self : ClientCore, action : String, params : base_
   if action == "replace" && param_str(p, "was") == "" {
     return Err(pk_missing(self.lang, "was"))
   }
-  let prefs = match store::get_device_prefs(self.db) {
+  let prefs = match self.current_prefs_doc() {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => return Err(protocol::CoreError::{ code: "storage_error", message: e.to_string() })
   }
@@ -292,15 +292,9 @@ fn ClientCore::call_chat_tabs(self : ClientCore, action : String, params : base_
   }
   match views::tabs_changed(kept, agents, false, session, change) {
     Some(next) => {
-      match store::set_device_prefs(self.db, base_codec::json_obj([("chatTabs", base_codec::json_obj([(chat, next)]))]), false, self.rt.now()) {
-        Err(msg) => return Err(protocol::CoreError::{ code: "bad_params", message: msg })
-        Ok(saved) => match self.on_prefs_saved {
-          Some(hook) => match hook(saved) {
-            Err(msg) => return Err(protocol::CoreError::{ code: "storage_error", message: msg })
-            Ok(_) => ()
-          }
-          None => ()
-        }
+      match self.patch_prefs_doc(base_codec::json_obj([("chatTabs", base_codec::json_obj([(chat, next)]))]), false) {
+        Err((code, msg)) => return Err(protocol::CoreError::{ code, message: msg })
+        Ok(_) => ()
       }
       // (the prefs and the chat its tabs are of told again: the device's, whatever station the key names)
       self.device_touch("prefs")
@@ -333,7 +327,7 @@ fn ClientCore::with_chat_tabs(self : ClientCore, v : base_codec::Json, topic : p
       None => return v
     }
   }
-  let kept = match store::get_device_prefs(self.db) {
+  let kept = match self.current_prefs_doc() {
     sql::SqlResult::Ok(prefs) => match base_codec::json_get(prefs, "chatTabs") {
       Some(m) => base_codec::json_get(m, key)
       None => None

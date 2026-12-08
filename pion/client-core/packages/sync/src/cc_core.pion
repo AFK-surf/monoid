@@ -378,6 +378,8 @@ pub struct ClientCore {
   station_workloads_seq : Map[String, Int]
   station_usage : StationUsageState
   mut on_prefs_saved : Option[(base_codec::Json) -> Result[Unit, String]]
+  mut prefs_override : Option[base_codec::Json]
+  mut pending_device_meta : Option[(base_codec::Json, String)]
   // (the other accounts signed in here beside this one, each with its own core: their `workspaces` entries put in
   // with this one's, `cc_slots.pion`)
   mut workspaces_merge : Option[(base_codec::Json) -> base_codec::Json]
@@ -695,6 +697,8 @@ pub fn ClientCore::new(
     station_workloads_seq: Map::new(),
     station_usage: StationUsageState::new(),
     on_prefs_saved: None,
+    prefs_override: None,
+    pending_device_meta: None,
     workspaces_merge: None,
     slot_peers: None,
     auth_listener: -1,

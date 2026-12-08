@@ -60,7 +60,7 @@ fn account_doc_json(db : sql::Sql, name : String) -> Option[base_codec::Json] {
 
 /// Whether the device follows every workspace (`prefs.otherWorkspaces` is not `"off"`).
 pub fn ClientCore::other_workspaces_on(self : ClientCore) -> Bool {
-  let prefs = match store::get_device_prefs(self.db) {
+  let prefs = match self.current_prefs_doc() {
     sql::SqlResult::Ok(p) => p
     sql::SqlResult::Err(_) => return true
   }
@@ -91,7 +91,7 @@ fn ClientCore::links_workspace(self : ClientCore, prefs : base_codec::Json, ws :
 
 /// Whether `ws` is currently linked under the device's `otherWorkspaces` preference (`station/sync.ts` `linksWorkspace`).
 pub fn ClientCore::links_workspace_now(self : ClientCore, ws : String) -> Bool {
-  let prefs = match store::get_device_prefs(self.db) {
+  let prefs = match self.current_prefs_doc() {
     sql::SqlResult::Ok(p) => p
     sql::SqlResult::Err(_) => base_codec::json_obj([])
   }
@@ -110,7 +110,7 @@ pub fn ClientCore::linked_workspaces(self : ClientCore) -> Array[String] {
     Some(j) => j
     None => return out
   }
-  let prefs = match store::get_device_prefs(self.db) {
+  let prefs = match self.current_prefs_doc() {
     sql::SqlResult::Ok(p) => p
     sql::SqlResult::Err(_) => base_codec::json_obj([])
   }

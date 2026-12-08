@@ -157,7 +157,7 @@ fn fill_sent_whole(kept : DriveKept, p : FillPart, size : Int64) -> Bool {
 
 /// How sure a file is to be brought (`bounds`): on (`prefs.fillOff` not so) and up to how big (`prefs.fillMax`: 0 none).
 fn ClientCore::fill_bounds(self : ClientCore) -> (Bool, Int64) {
-  let prefs = match store::get_device_prefs(self.db) {
+  let prefs = match self.current_prefs_doc() {
     sql::SqlResult::Ok(p) => p
     sql::SqlResult::Err(_) => base_codec::json_obj([])
   }

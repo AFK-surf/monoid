@@ -635,3 +635,699 @@ test "b6e1a attend live: a chat's end laid out reads past a letter after it, nev
   let body = st.body_of("PUT", "/threads/7/read")
   b6e1a_att_must(body.contains("4") && !body.contains("3"), "read past the letter to 4, not left at 3 for good: " + body)
 }
+
+test "already-read open chat receiving live SSE message keeps unreadLine absent even with phone clock ahead" {
+  let rt = effect::Runtime::new()
+  // Phone clock starts at 10_000ms (ahead of station entry timestamps at=1000..5000).
+  rt.advance(10000)
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-b6e1a-clock-skew") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = ChStation::new()
+  let station = ch_st("st1")
+  let core = ClientCore::new(CH_WS, station, rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("alice@example.com", sub="u-alice", role="member")
+  core.set_online(true)
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"member\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}",
+  )
+  core.attach_station_transport(station, st.transport())
+  core.note_station_link(station, ConnectionState::Connected)
+  // Thread starts completely read (read=2, last=2).
+  sim.threads.set(station + ":7", "{\"id\":7,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}],\"title\":\"Chat 7\",\"read\":2,\"last\":2}")
+  sim.sessions.set(station + ":k1", "{\"key\":\"k1\",\"runtime\":\"claude\",\"process\":\"idle\",\"status\":\"idle\"}")
+  sim.thread_reads.set(station + ":7", (2, 0))
+  sim.put_entry_row(station, 7, 1, "{\"thread\":7,\"n\":1,\"kind\":\"message\",\"ts\":\"1\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"one\",\"at\":1000}")
+  sim.put_entry_row(station, 7, 2, "{\"thread\":7,\"n\":2,\"kind\":\"message\",\"ts\":\"2\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"two\",\"at\":2000}")
+  let _ = core.handle_wire(
+    "{\"id\":1,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + station + "\",\"thread\":7,\"end\":true,\"endSeq\":2,\"seen\":2}}}",
+  )
+  let sub1 = match core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":7}}") {
+    Some((t, _)) => t
+    None => ""
+  }
+  b6e1a_att_must(!sub1.contains("\"unreadLine\""), "already-read chat must have no unreadLine on open: " + sub1)
+  // Live SSE message n=3 arrives BEFORE PUT /read completes; its station timestamp at=5000 is OLDER than phone visit_at=10000!
+  // Mark live entry n=3 as received via live SSE (just like SSE entry handler does).
+  sim.threads.set(station + ":7", "{\"id\":7,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}],\"title\":\"Chat 7\",\"read\":2,\"last\":3}")
+  sim.thread_reads.set(station + ":7", (2, 1))
+  sim.put_entry_row(station, 7, 3, "{\"thread\":7,\"n\":3,\"kind\":\"message\",\"ts\":\"3\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"live reply\",\"at\":5000}")
+  core.note_live_thread_entries(station, 7, [3])
+  let p7 = ChatPage::new(false)
+  p7.first = Some(1)
+  p7.last = None
+  core.chat_pages.set(chat_page_key(station, 7), p7)
+  core.pending_wire_events.clear()
+  core.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chat" })
+  b6e1a_att_must(core.pending_wire_events.length() > 0, "expected chat re-emission")
+  for ev in core.pending_wire_events {
+    b6e1a_att_must(ev.json.contains("\"text\":\"live reply\""), "live reply must appear in chat view: " + ev.json)
+    b6e1a_att_must(!ev.json.contains("\"unreadLine\""),
+      "live SSE message on already-read open chat must NOT flash unreadLine even with phone clock ahead: " + ev.json)
+  }
+  // Hiding the window clears said_seqs (entrance animation), but MUST NOT resurrect unreadLine for a live message.
+  let _ = core.handle_wire(
+    "{\"id\":12,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false,\"chat\":{\"station\":\"" + station + "\",\"thread\":7,\"end\":true,\"seen\":2}}}",
+  )
+  let hidden_view = match core.handle_wire("{\"id\":13,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":7}}") {
+    Some((t, _)) => t
+    None => ""
+  }
+  b6e1a_att_must(hidden_view.contains("\"text\":\"live reply\""), "hidden chat view must still include live reply: " + hidden_view)
+  b6e1a_att_must(!hidden_view.contains("\"said\":true"), "hiding window clears said animation flag: " + hidden_view)
+  b6e1a_att_must(!hidden_view.contains("\"unreadLine\""),
+    "hiding window after live skewed message must NOT resurrect unreadLine: " + hidden_view)
+}
+
+test "unread open chat keeps unreadLine pinned to initial unread seq when read advances and new SSE arrives" {
+  let rt = effect::Runtime::new()
+  rt.advance(5000)
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-b6e1a-pinned") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = ChStation::new()
+  let station = ch_st("st1")
+  let core = ClientCore::new(CH_WS, station, rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("alice@example.com", sub="u-alice", role="member")
+  core.set_online(true)
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"member\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}",
+  )
+  core.attach_station_transport(station, st.transport())
+  core.note_station_link(station, ConnectionState::Connected)
+  // Thread opens with read=1, messages 1 and 2 (so initial unreadLine is 2).
+  sim.threads.set(station + ":8", "{\"id\":8,\"session\":\"k2\",\"sessions\":[{\"session\":\"k2\"}],\"title\":\"Chat 8\",\"read\":1,\"last\":2}")
+  sim.sessions.set(station + ":k2", "{\"key\":\"k2\",\"runtime\":\"claude\",\"process\":\"idle\",\"status\":\"idle\"}")
+  sim.thread_reads.set(station + ":8", (1, 1))
+  sim.put_entry_row(station, 8, 1, "{\"thread\":8,\"n\":1,\"kind\":\"message\",\"ts\":\"1\",\"authorKind\":\"agent\",\"author\":\"k2\",\"text\":\"old\",\"at\":1000}")
+  sim.put_entry_row(station, 8, 2, "{\"thread\":8,\"n\":2,\"kind\":\"message\",\"ts\":\"2\",\"authorKind\":\"agent\",\"author\":\"k2\",\"text\":\"unread\",\"at\":2000}")
+  // Focus thread 8 (not at end yet so visit starts with visit_read = 1).
+  let _ = core.handle_wire(
+    "{\"id\":9,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + station + "\",\"thread\":8,\"end\":false,\"seen\":1}}}",
+  )
+  let sub1 = match core.handle_wire("{\"id\":10,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":8}}") {
+    Some((t, _)) => t
+    None => ""
+  }
+  b6e1a_att_must(sub1.contains("\"unreadLine\":2"), "initial open must pin unreadLine at 2: " + sub1)
+  // Read advances to 2 and a new live SSE message n=3 arrives at t=6000.
+  sim.threads.set(station + ":8", "{\"id\":8,\"session\":\"k2\",\"sessions\":[{\"session\":\"k2\"}],\"title\":\"Chat 8\",\"read\":2,\"last\":3}")
+  sim.thread_reads.set(station + ":8", (2, 1))
+  sim.put_entry_row(station, 8, 3, "{\"thread\":8,\"n\":3,\"kind\":\"message\",\"ts\":\"3\",\"authorKind\":\"agent\",\"author\":\"k2\",\"text\":\"fresh\",\"at\":6000}")
+  core.note_live_thread_entries(station, 8, [3])
+  let p8 = ChatPage::new(false)
+  p8.first = Some(1)
+  p8.last = None
+  core.chat_pages.set(chat_page_key(station, 8), p8)
+  core.pending_wire_events.clear()
+  core.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chat" })
+  b6e1a_att_must(core.pending_wire_events.length() > 0, "expected chat re-emission")
+  for ev in core.pending_wire_events {
+    b6e1a_att_must(ev.json.contains("\"text\":\"fresh\""), "fresh reply must appear: " + ev.json)
+    b6e1a_att_must(ev.json.contains("\"unreadLine\":2") && !ev.json.contains("\"unreadLine\":3"),
+      "unreadLine must stay pinned at 2 and never jump to 3 on live SSE: " + ev.json)
+  }
+}
+
+test "session-only client.focus clears attend_failed and retries PUT /read" {
+  let rt = effect::Runtime::new()
+  rt.advance(5000)
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-b6e1a-session-focus") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = ChStation::new()
+  let station = ch_st("st1")
+  let core = ClientCore::new(CH_WS, station, rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("alice@example.com", sub="u-alice", role="member")
+  core.set_online(true)
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"member\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}",
+  )
+  core.attach_station_transport(station, st.transport())
+  core.note_station_link(station, ConnectionState::Connected)
+  sim.threads.set(station + ":9", "{\"id\":9,\"session\":\"k9\",\"sessions\":[{\"session\":\"k9\"}],\"title\":\"Chat 9\",\"read\":1,\"last\":2}")
+  sim.sessions.set(station + ":k9", "{\"key\":\"k9\",\"thread\":9,\"runtime\":\"claude\",\"process\":\"idle\",\"status\":\"idle\"}")
+  sim.chats.set(station + ":0:k9", SimChatRow::{
+    station,
+    archived: 0,
+    id: "k9",
+    ord: 2000.0,
+    thread: Some(9),
+    session: Some("k9"),
+    pinned_at: None,
+    last_active: 2000L,
+    unread: 1,
+    tone: None,
+    asks: 0,
+    json: "{\"id\":\"k9\",\"thread\":9,\"session\":\"k9\",\"sessions\":[{\"session\":\"k9\"}],\"title\":\"Chat 9\"}",
+  })
+  sim.thread_reads.set(station + ":9", (1, 1))
+  sim.put_entry_row(station, 9, 1, "{\"thread\":9,\"n\":1,\"kind\":\"message\",\"ts\":\"1\",\"authorKind\":\"agent\",\"author\":\"k9\",\"text\":\"one\",\"at\":1000}")
+  sim.put_entry_row(station, 9, 2, "{\"thread\":9,\"n\":2,\"kind\":\"message\",\"ts\":\"2\",\"authorKind\":\"agent\",\"author\":\"k9\",\"text\":\"two\",\"at\":2000}")
+  // First PUT /read fails with 500 -> marks thread 9 in attend_failed.
+  let _ = core.handle_wire(
+    "{\"id\":20,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + station + "\",\"session\":\"k9\",\"end\":true,\"endSeq\":2,\"seen\":2}}}",
+  )
+  let _ = core.handle_wire("{\"id\":21,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"session\":\"k9\"}}")
+  rt.advance(5)
+  let _ = rt.run_ready()
+  b6e1a_att_must(st.count("PUT", "/threads/9/read") == 1, "first PUT /read attempted")
+  st.answer("PUT", "/threads/9/read", 500, "{\"error\":\"boom\"}")
+  let _ = rt.run_ready()
+  // Now station recovers and app sends another session-only client.focus (no thread id!).
+  let _ = core.handle_wire(
+    "{\"id\":22,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + station + "\",\"session\":\"k9\",\"end\":true,\"endSeq\":2,\"seen\":2}}}",
+  )
+  rt.advance(5)
+  let _ = rt.run_ready()
+  b6e1a_att_must(st.count("PUT", "/threads/9/read") == 2,
+    "session-only client.focus must clear attend_failed and retry PUT /read")
+}
+
+test "b6e1a attend r3 P2-8: live message while hidden preserves visit unreadLine and stays un-animated on return" {
+  let rt = effect::Runtime::new()
+  // Phone clock starts at 10_000ms (ahead of station entry timestamps at=1000..5000).
+  rt.advance(10000)
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-b6e1a-clock-skew") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = ChStation::new()
+  let station = ch_st("st1")
+  let core = ClientCore::new(CH_WS, station, rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("alice@example.com", sub="u-alice", role="member")
+  core.set_online(true)
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"member\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}",
+  )
+  core.attach_station_transport(station, st.transport())
+  core.note_station_link(station, ConnectionState::Connected)
+  // Thread starts completely read (read=2, last=2).
+  sim.threads.set(station + ":7", "{\"id\":7,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}],\"title\":\"Chat 7\",\"read\":2,\"last\":2}")
+  sim.sessions.set(station + ":k1", "{\"key\":\"k1\",\"runtime\":\"claude\",\"process\":\"idle\",\"status\":\"idle\"}")
+  sim.thread_reads.set(station + ":7", (2, 0))
+  sim.put_entry_row(station, 7, 1, "{\"thread\":7,\"n\":1,\"kind\":\"message\",\"ts\":\"1\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"one\",\"at\":1000}")
+  sim.put_entry_row(station, 7, 2, "{\"thread\":7,\"n\":2,\"kind\":\"message\",\"ts\":\"2\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"two\",\"at\":2000}")
+  let _ = core.handle_wire(
+    "{\"id\":1,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + station + "\",\"thread\":7,\"end\":true,\"endSeq\":2,\"seen\":2}}}",
+  )
+  let sub1 = match core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":7}}") {
+    Some((t, _)) => t
+    None => ""
+  }
+  b6e1a_att_must(!sub1.contains("\"unreadLine\""), "already-read chat must have no unreadLine on open: " + sub1)
+  // Live SSE message n=3 arrives BEFORE PUT /read completes; its station timestamp at=5000 is OLDER than phone visit_at=10000!
+  // Mark live entry n=3 as received via live SSE (just like SSE entry handler does).
+  sim.threads.set(station + ":7", "{\"id\":7,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}],\"title\":\"Chat 7\",\"read\":2,\"last\":3}")
+  sim.thread_reads.set(station + ":7", (2, 1))
+  // Hide window while keeping the same chat visit open.
+  let _ = core.handle_wire(
+    "{\"id\":32,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false,\"chat\":{\"station\":\"" + station + "\",\"thread\":7,\"end\":true,\"seen\":2}}}",
+  )
+  sim.put_entry_row(station, 7, 3, "{\"thread\":7,\"n\":3,\"kind\":\"message\",\"ts\":\"3\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"live reply\",\"at\":5000}")
+  core.note_live_thread_entries(station, 7, [3])
+  let p7 = ChatPage::new(false)
+  p7.first = Some(1)
+  p7.last = None
+  core.chat_pages.set(chat_page_key(station, 7), p7)
+  core.pending_wire_events.clear()
+  core.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chat" })
+  // Return to foreground: message 3 arrived while hidden, so `said` must stay absent AND `unreadLine` must stay absent.
+  let _ = core.handle_wire(
+    "{\"id\":33,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + station + "\",\"thread\":7,\"end\":true,\"seen\":2}}}",
+  )
+  let shown_view = match core.handle_wire("{\"id\":34,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":7}}") {
+    Some((t, _)) => t
+    None => ""
+  }
+  b6e1a_att_must(shown_view.contains("\"text\":\"live reply\""), "returned view must contain live reply: " + shown_view)
+  b6e1a_att_must(!shown_view.contains("\"said\":true"),
+    "live message arriving while hidden must NOT animate as said after return: " + shown_view)
+  b6e1a_att_must(!shown_view.contains("\"unreadLine\""),
+    "live message arriving while hidden must NOT create unreadLine on return to foreground: " + shown_view)
+}
+
+test "b6e1a attend r4 P2-8: first projection on resume preserves live event without marking said" {
+  let rt = effect::Runtime::new()
+  // Phone clock starts at 10_000ms (ahead of station entry timestamps at=1000..5000).
+  rt.advance(10000)
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-b6e1a-clock-skew") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = ChStation::new()
+  let station = ch_st("st1")
+  let core = ClientCore::new(CH_WS, station, rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("alice@example.com", sub="u-alice", role="member")
+  core.set_online(true)
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"member\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}",
+  )
+  core.attach_station_transport(station, st.transport())
+  core.note_station_link(station, ConnectionState::Connected)
+  // Thread starts completely read (read=2, last=2).
+  sim.threads.set(station + ":7", "{\"id\":7,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}],\"title\":\"Chat 7\",\"read\":2,\"last\":2}")
+  sim.sessions.set(station + ":k1", "{\"key\":\"k1\",\"runtime\":\"claude\",\"process\":\"idle\",\"status\":\"idle\"}")
+  sim.thread_reads.set(station + ":7", (2, 0))
+  sim.put_entry_row(station, 7, 1, "{\"thread\":7,\"n\":1,\"kind\":\"message\",\"ts\":\"1\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"one\",\"at\":1000}")
+  sim.put_entry_row(station, 7, 2, "{\"thread\":7,\"n\":2,\"kind\":\"message\",\"ts\":\"2\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"two\",\"at\":2000}")
+  let _ = core.handle_wire(
+    "{\"id\":1,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + station + "\",\"thread\":7,\"end\":true,\"endSeq\":2,\"seen\":2}}}",
+  )
+  let sub1 = match core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":7}}") {
+    Some((t, _)) => t
+    None => ""
+  }
+  b6e1a_att_must(!sub1.contains("\"unreadLine\""), "already-read chat must have no unreadLine on open: " + sub1)
+  // Live SSE message n=3 arrives BEFORE PUT /read completes; its station timestamp at=5000 is OLDER than phone visit_at=10000!
+  // Mark live entry n=3 as received via live SSE (just like SSE entry handler does).
+  sim.threads.set(station + ":7", "{\"id\":7,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}],\"title\":\"Chat 7\",\"read\":2,\"last\":3}")
+  sim.thread_reads.set(station + ":7", (2, 1))
+  // Hide window while keeping the same chat visit open.
+  let _ = core.handle_wire(
+    "{\"id\":32,\"call\":\"client.focus\",\"params\":{\"visible\":false,\"focused\":false,\"chat\":{\"station\":\"" + station + "\",\"thread\":7,\"end\":true,\"seen\":2}}}",
+  )
+  sim.put_entry_row(station, 7, 3, "{\"thread\":7,\"n\":3,\"kind\":\"message\",\"ts\":\"3\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"live reply\",\"at\":5000}")
+  core.note_live_thread_entries(station, 7, [3])
+  let p7 = ChatPage::new(false)
+  p7.first = Some(1)
+  p7.last = None
+  core.chat_pages.set(chat_page_key(station, 7), p7)
+  // No chat projection while the window was hidden.
+  // Return to foreground: message 3 arrived while hidden, so `said` must stay absent AND `unreadLine` must stay absent.
+  let _ = core.handle_wire(
+    "{\"id\":33,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + station + "\",\"thread\":7,\"end\":true,\"seen\":2}}}",
+  )
+  let shown_view = match core.handle_wire("{\"id\":34,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":7}}") {
+    Some((t, _)) => t
+    None => ""
+  }
+  b6e1a_att_must(shown_view.contains("\"text\":\"live reply\""), "returned view must contain live reply: " + shown_view)
+  b6e1a_att_must(!shown_view.contains("\"said\":true"),
+    "live message arriving while hidden must NOT animate as said after return: " + shown_view)
+  b6e1a_att_must(!shown_view.contains("\"unreadLine\""),
+    "live message arriving while hidden must NOT create unreadLine on return to foreground: " + shown_view)
+}
+
+test "b6e1a attend r4 P2-9: visit_live_seqs stays bounded and counted in attend_tracked_entry_count" {
+  let rt = effect::Runtime::new()
+  rt.advance(10000)
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-b6e1a-visit-live-bound") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = ChStation::new()
+  let station = ch_st("st1")
+  let core = ClientCore::new(CH_WS, station, rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("alice@example.com", sub="u-alice", role="member")
+  core.set_online(true)
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"member\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}",
+  )
+  core.attach_station_transport(station, st.transport())
+  core.note_station_link(station, ConnectionState::Connected)
+  sim.threads.set(station + ":9", "{\"id\":9,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}],\"title\":\"Chat 9\",\"read\":1,\"last\":1}")
+  sim.sessions.set(station + ":k1", "{\"key\":\"k1\",\"runtime\":\"claude\",\"process\":\"idle\",\"status\":\"idle\"}")
+  sim.thread_reads.set(station + ":9", (1, 0))
+  sim.put_entry_row(station, 9, 1, "{\"thread\":9,\"n\":1,\"kind\":\"message\",\"ts\":\"1\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"one\",\"at\":1000}")
+  let _ = core.handle_wire(
+    "{\"id\":1,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + station + "\",\"thread\":9,\"end\":true,\"endSeq\":1,\"seen\":1}}}",
+  )
+  let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":9}}")
+  // Feed 650 skewed live messages (at=5000 <= visit_at=10000) in batches of 50.
+  for batch in 0..<13 {
+    let seqs : Array[Int] = []
+    for j in 0..<50 {
+      let s = 2 + batch * 50 + j
+      seqs.push(s)
+      sim.put_entry_row(station, 9, s, "{\"thread\":9,\"n\":" + s.to_string() + ",\"kind\":\"message\",\"ts\":\"" + s.to_string() + "\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"m\",\"at\":5000}")
+    }
+    let last_s = 2 + (batch + 1) * 50 - 1
+    sim.threads.set(station + ":9", "{\"id\":9,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}],\"title\":\"Chat 9\",\"read\":1,\"last\":" + last_s.to_string() + "}")
+    core.note_live_thread_entries(station, 9, seqs)
+    let p9 = ChatPage::new(false)
+    p9.first = Some(last_s - 49)
+    p9.last = None
+    core.chat_pages.set(chat_page_key(station, 9), p9)
+    core.pending_wire_events.clear()
+    core.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chat" })
+  }
+  b6e1a_att_must(core.attend_tracked_entry_count() <= 3 * 512, "attend_tracked_entry_count must stay bounded <= 1536, got " + core.attend_tracked_entry_count().to_string())
+}
+
+test "b6e1a attend r5 P2-9: evicted live message stays on live side when scrolling back" {
+  let rt = effect::Runtime::new()
+  rt.advance(10000)
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-b6e1a-visit-live-evict") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = ChStation::new()
+  let station = ch_st("st1")
+  let core = ClientCore::new(CH_WS, station, rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("alice@example.com", sub="u-alice", role="member")
+  core.set_online(true)
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"member\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}",
+  )
+  core.attach_station_transport(station, st.transport())
+  core.note_station_link(station, ConnectionState::Connected)
+  sim.threads.set(station + ":9", "{\"id\":9,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}],\"title\":\"Chat 9\",\"read\":1,\"last\":1}")
+  sim.sessions.set(station + ":k1", "{\"key\":\"k1\",\"runtime\":\"claude\",\"process\":\"idle\",\"status\":\"idle\"}")
+  sim.thread_reads.set(station + ":9", (1, 0))
+  sim.put_entry_row(station, 9, 1, "{\"thread\":9,\"n\":1,\"kind\":\"message\",\"ts\":\"1\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"one\",\"at\":1000}")
+  let _ = core.handle_wire(
+    "{\"id\":1,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + station + "\",\"thread\":9,\"end\":true,\"endSeq\":1,\"seen\":1}}}",
+  )
+  let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":9}}")
+  for batch in 0..<13 {
+    let seqs : Array[Int] = []
+    for j in 0..<50 {
+      let s = 2 + batch * 50 + j
+      seqs.push(s)
+      sim.put_entry_row(station, 9, s, "{\"thread\":9,\"n\":" + s.to_string() + ",\"kind\":\"message\",\"ts\":\"" + s.to_string() + "\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"m\",\"at\":5000}")
+    }
+    let last_s = 2 + (batch + 1) * 50 - 1
+    sim.threads.set(station + ":9", "{\"id\":9,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}],\"title\":\"Chat 9\",\"read\":1,\"last\":" + last_s.to_string() + "}")
+    core.note_live_thread_entries(station, 9, seqs)
+    let p9 = ChatPage::new(false)
+    p9.first = Some(last_s - 49)
+    p9.last = None
+    core.chat_pages.set(chat_page_key(station, 9), p9)
+    core.pending_wire_events.clear()
+    core.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chat" })
+  }
+  b6e1a_att_must(core.attend_tracked_entry_count() <= 3 * 512, "tracked entries must stay bounded")
+  // Scroll back to seq 1..5 (seq 2 was evicted from visit_live_seqs): unreadLine must still be null!
+  let p_back = ChatPage::new(false)
+  p_back.first = Some(1)
+  p_back.last = Some(5)
+  core.chat_pages.set(chat_page_key(station, 9), p_back)
+  core.pending_wire_events.clear()
+  core.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chat" })
+  let mut saw_chat = false
+  for ev in core.pending_wire_events {
+    if ev.json.contains("\"messages\"") {
+      saw_chat = true
+      b6e1a_att_must(!ev.json.contains("\"unreadLine\"") || ev.json.contains("\"unreadLine\":null"), "evicted live seq 2 must not trigger unreadLine on scroll-back: " + ev.json)
+    }
+  }
+  b6e1a_att_must(saw_chat, "expected emitted chat view on scroll-back")
+}
+
+test "r6 P2-7: a historical hole between evicted live messages retains its divider" {
+  let rt = effect::Runtime::new()
+  rt.advance(10000)
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-b6e1a-visit-live-hole") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = ChStation::new()
+  let station = ch_st("st1")
+  let core = ClientCore::new(CH_WS, station, rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("alice@example.com", sub="u-alice", role="member")
+  core.set_online(true)
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"member\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}",
+  )
+  core.attach_station_transport(station, st.transport())
+  core.note_station_link(station, ConnectionState::Connected)
+  sim.threads.set(station + ":9", "{\"id\":9,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}],\"title\":\"Chat 9\",\"read\":1,\"last\":1}")
+  sim.sessions.set(station + ":k1", "{\"key\":\"k1\",\"runtime\":\"claude\",\"process\":\"idle\",\"status\":\"idle\"}")
+  sim.thread_reads.set(station + ":9", (1, 0))
+  sim.put_entry_row(station, 9, 1, "{\"thread\":9,\"n\":1,\"kind\":\"message\",\"ts\":\"1\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"one\",\"at\":1000}")
+  let _ = core.handle_wire(
+    "{\"id\":1,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + station + "\",\"thread\":9,\"end\":true,\"endSeq\":1,\"seen\":1}}}",
+  )
+  let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":9}}")
+  for batch in 0..<13 {
+    let seqs : Array[Int] = []
+    for j in 0..<50 {
+      let s = 2 + batch * 50 + j
+      if s == 3 { continue }
+      seqs.push(s)
+      sim.put_entry_row(station, 9, s, "{\"thread\":9,\"n\":" + s.to_string() + ",\"kind\":\"message\",\"ts\":\"" + s.to_string() + "\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"m\",\"at\":5000}")
+    }
+    let last_s = 2 + (batch + 1) * 50 - 1
+    sim.threads.set(station + ":9", "{\"id\":9,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}],\"title\":\"Chat 9\",\"read\":1,\"last\":" + last_s.to_string() + "}")
+    core.note_live_thread_entries(station, 9, seqs)
+    let p9 = ChatPage::new(false)
+    p9.first = Some(last_s - 49)
+    p9.last = None
+    core.chat_pages.set(chat_page_key(station, 9), p9)
+    core.pending_wire_events.clear()
+    core.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chat" })
+  }
+  b6e1a_att_must(core.attend_tracked_entry_count() <= 3 * 512, "tracked entries must stay bounded")
+  sim.put_entry_row(station, 9, 3, "{\"thread\":9,\"n\":3,\"kind\":\"message\",\"ts\":\"3\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"historical\",\"at\":1000}")
+  let p_back = ChatPage::new(false)
+  p_back.first = Some(1)
+  p_back.last = Some(5)
+  core.chat_pages.set(chat_page_key(station, 9), p_back)
+  core.pending_wire_events.clear()
+  core.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chat" })
+  let mut saw_chat = false
+  for ev in core.pending_wire_events {
+    if ev.json.contains("\"messages\"") {
+      saw_chat = true
+      b6e1a_att_must(ev.json.contains("\"unreadLine\":3"), "missing divider at historical seq 3: " + ev.json)
+    }
+  }
+  b6e1a_att_must(saw_chat, "expected emitted chat view on scroll-back")
+}
+
+test "r7 P2-7: sparse live messages keep the original divider throughout one visit" {
+  let rt = effect::Runtime::new()
+  rt.advance(10000)
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-b6e1a-visit-live-sparse") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = ChStation::new()
+  let station = ch_st("st1")
+  let core = ClientCore::new(CH_WS, station, rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("alice@example.com", sub="u-alice", role="member")
+  core.set_online(true)
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"member\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}",
+  )
+  core.attach_station_transport(station, st.transport())
+  core.note_station_link(station, ConnectionState::Connected)
+  sim.threads.set(station + ":9", "{\"id\":9,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}],\"title\":\"Chat 9\",\"read\":1,\"last\":1}")
+  sim.sessions.set(station + ":k1", "{\"key\":\"k1\",\"runtime\":\"claude\",\"process\":\"idle\",\"status\":\"idle\"}")
+  sim.thread_reads.set(station + ":9", (1, 0))
+  sim.put_entry_row(station, 9, 1, "{\"thread\":9,\"n\":1,\"kind\":\"message\",\"ts\":\"1\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"one\",\"at\":1000}")
+  let _ = core.handle_wire(
+    "{\"id\":1,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + station + "\",\"thread\":9,\"end\":true,\"endSeq\":1,\"seen\":1}}}",
+  )
+  let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":9}}")
+  for i in 0..<513 {
+    let s = 2 + i * 2
+    sim.put_entry_row(station, 9, s, "{\"thread\":9,\"n\":" + s.to_string() + ",\"kind\":\"message\",\"ts\":\"" + s.to_string() + "\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"m\",\"at\":5000}")
+    sim.threads.set(station + ":9", "{\"id\":9,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}],\"title\":\"Chat 9\",\"read\":1,\"last\":" + s.to_string() + "}")
+    core.note_live_thread_entries(station, 9, [s])
+    let ps = ChatPage::new(false)
+    ps.first = Some(s)
+    ps.last = None
+    core.chat_pages.set(chat_page_key(station, 9), ps)
+    core.pending_wire_events.clear()
+    core.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chat" })
+  }
+  let p_back = ChatPage::new(false)
+  p_back.first = Some(1)
+  p_back.last = Some(2)
+  core.chat_pages.set(chat_page_key(station, 9), p_back)
+  core.pending_wire_events.clear()
+  core.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chat" })
+  let mut saw_chat = false
+  for ev in core.pending_wire_events {
+    if ev.json.contains("\"messages\"") {
+      saw_chat = true
+      b6e1a_att_must(!ev.json.contains("\"unreadLine\":"), "sparse seq 2 must stay on live side: " + ev.json)
+    }
+  }
+  b6e1a_att_must(saw_chat, "expected emitted chat view on scroll-back")
+}
+
+test "review R7 scrolled chat remembers live messages not projected on their arrival" {
+  let rt = effect::Runtime::new()
+  rt.advance(10000)
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-b6e1a-visit-live-sparse") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = ChStation::new()
+  let station = ch_st("st1")
+  let core = ClientCore::new(CH_WS, station, rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("alice@example.com", sub="u-alice", role="member")
+  core.set_online(true)
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"member\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}",
+  )
+  core.attach_station_transport(station, st.transport())
+  core.note_station_link(station, ConnectionState::Connected)
+  sim.threads.set(station + ":9", "{\"id\":9,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}],\"title\":\"Chat 9\",\"read\":1,\"last\":1}")
+  sim.sessions.set(station + ":k1", "{\"key\":\"k1\",\"runtime\":\"claude\",\"process\":\"idle\",\"status\":\"idle\"}")
+  sim.thread_reads.set(station + ":9", (1, 0))
+  sim.put_entry_row(station, 9, 1, "{\"thread\":9,\"n\":1,\"kind\":\"message\",\"ts\":\"1\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"one\",\"at\":1000}")
+  let _ = core.handle_wire(
+    "{\"id\":1,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + station + "\",\"thread\":9,\"end\":true,\"endSeq\":1,\"seen\":1}}}",
+  )
+  let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":9}}")
+  for s in [2, 3, 4] {
+    sim.put_entry_row(station, 9, s, "{\"thread\":9,\"n\":" + s.to_string() + ",\"kind\":\"message\",\"ts\":\"" + s.to_string() + "\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"m\",\"at\":5000}")
+    sim.threads.set(station + ":9", "{\"id\":9,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}],\"title\":\"Chat 9\",\"read\":1,\"last\":" + s.to_string() + "}")
+    core.note_live_thread_entries(station, 9, [s])
+    if s != 4 { continue }
+    let ps = ChatPage::new(false)
+    ps.first = Some(s)
+    ps.last = None
+    core.chat_pages.set(chat_page_key(station, 9), ps)
+    core.pending_wire_events.clear()
+    core.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chat" })
+  }
+  let p_back = ChatPage::new(false)
+  p_back.first = Some(1)
+  p_back.last = Some(3)
+  core.chat_pages.set(chat_page_key(station, 9), p_back)
+  core.pending_wire_events.clear()
+  core.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chat" })
+  let mut saw_chat = false
+  for ev in core.pending_wire_events {
+    if ev.json.contains("\"messages\"") {
+      saw_chat = true
+      b6e1a_att_must(!ev.json.contains("\"unreadLine\":"), "late-projected seq 2 must stay on live side: " + ev.json)
+    }
+  }
+  b6e1a_att_must(saw_chat, "expected emitted chat view on scroll-back")
+}
+
+test "review R8 older page keeps the divider after 513 live arrivals" {
+  let rt = effect::Runtime::new()
+  rt.advance(10000)
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-b6e1a-visit-live-sparse") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = ChStation::new()
+  let station = ch_st("st1")
+  let core = ClientCore::new(CH_WS, station, rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("alice@example.com", sub="u-alice", role="member")
+  core.set_online(true)
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"member\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}",
+  )
+  core.attach_station_transport(station, st.transport())
+  core.note_station_link(station, ConnectionState::Connected)
+  sim.threads.set(station + ":9", "{\"id\":9,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}],\"title\":\"Chat 9\",\"read\":1,\"last\":1}")
+  sim.sessions.set(station + ":k1", "{\"key\":\"k1\",\"runtime\":\"claude\",\"process\":\"idle\",\"status\":\"idle\"}")
+  sim.thread_reads.set(station + ":9", (1, 0))
+  sim.put_entry_row(station, 9, 1, "{\"thread\":9,\"n\":1,\"kind\":\"message\",\"ts\":\"1\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"one\",\"at\":1000}")
+  let _ = core.handle_wire(
+    "{\"id\":1,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + station + "\",\"thread\":9,\"end\":true,\"endSeq\":1,\"seen\":1}}}",
+  )
+  let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":9}}")
+  for s in 2..<515 {
+    sim.put_entry_row(station, 9, s, "{\"thread\":9,\"n\":" + s.to_string() + ",\"kind\":\"message\",\"ts\":\"" + s.to_string() + "\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"m\",\"at\":5000}")
+    sim.threads.set(station + ":9", "{\"id\":9,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}],\"title\":\"Chat 9\",\"read\":1,\"last\":" + s.to_string() + "}")
+    core.note_live_thread_entries(station, 9, [s])
+    if s != 514 { continue }
+    let ps = ChatPage::new(false)
+    ps.first = Some(s)
+    ps.last = None
+    core.chat_pages.set(chat_page_key(station, 9), ps)
+    core.pending_wire_events.clear()
+    core.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chat" })
+  }
+  let p_back = ChatPage::new(false)
+  p_back.first = Some(1)
+  p_back.last = Some(3)
+  core.chat_pages.set(chat_page_key(station, 9), p_back)
+  core.pending_wire_events.clear()
+  core.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "chat" })
+  let mut saw_chat = false
+  for ev in core.pending_wire_events {
+    if ev.json.contains("\"messages\"") {
+      saw_chat = true
+      b6e1a_att_must(!ev.json.contains("\"unreadLine\":"), "late-projected seq 2 must stay on live side: " + ev.json)
+    }
+  }
+  b6e1a_att_must(saw_chat, "expected emitted chat view on scroll-back")
+}
+
+test "review R9 chat subscribed before focus retains unread arrivals at the start of the visit" {
+  let rt = effect::Runtime::new()
+  rt.advance(10000)
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-b6e1a-visit-live-sparse") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = ChStation::new()
+  let station = ch_st("st1")
+  let core = ClientCore::new(CH_WS, station, rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("alice@example.com", sub="u-alice", role="member")
+  core.set_online(true)
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"member\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}",
+  )
+  core.attach_station_transport(station, st.transport())
+  core.note_station_link(station, ConnectionState::Connected)
+  sim.threads.set(station + ":9", "{\"id\":9,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}],\"title\":\"Chat 9\",\"read\":1,\"last\":1}")
+  sim.sessions.set(station + ":k1", "{\"key\":\"k1\",\"runtime\":\"claude\",\"process\":\"idle\",\"status\":\"idle\"}")
+  sim.thread_reads.set(station + ":9", (1, 0))
+  sim.put_entry_row(station, 9, 1, "{\"thread\":9,\"n\":1,\"kind\":\"message\",\"ts\":\"1\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"one\",\"at\":1000}")
+  let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":9}}")
+  sim.threads.set(station + ":9", "{\"id\":9,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}],\"read\":1,\"last\":2}")
+  sim.put_entry_row(station, 9, 2, "{\"thread\":9,\"n\":2,\"kind\":\"message\",\"ts\":\"2\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"before entering\",\"at\":5000}")
+  let view = base_codec::json_obj([("messages", base_codec::Json::Arr([
+    base_codec::json_obj([("seq", base_codec::json_int(1)), ("createdAt", base_codec::json_int(1000))]),
+    base_codec::json_obj([("seq", base_codec::json_int(2)), ("createdAt", base_codec::json_int(5000))]),
+  ]))])
+  core.note_live_thread_entries(station, 9, [2])
+  let before = core.attend_chat_view(station, 9, None, view, known_read=1)
+  b6e1a_att_must(base_codec::json_stringify(before).contains("\"unreadLine\":2"), "before opening: " + base_codec::json_stringify(before))
+  let _ = core.handle_wire("{\"id\":3,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + station + "\",\"thread\":9,\"end\":false,\"endSeq\":1,\"seen\":1}}}")
+  let after = core.attend_chat_view(station, 9, None, view, known_read=1)
+  b6e1a_att_must(base_codec::json_stringify(after).contains("\"unreadLine\":2"), "after opening: " + base_codec::json_stringify(after))
+  let next = core.attend_chat_view(station, 9, None, view, known_read=1)
+  b6e1a_att_must(base_codec::json_stringify(next).contains("\"unreadLine\":2"), "following projection: " + base_codec::json_stringify(next))
+}

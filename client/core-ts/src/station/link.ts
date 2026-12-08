@@ -24,7 +24,7 @@ import { Back, BACK_AWAY_MS, BACK_WATCH_MS } from "./back.ts";
 import { coalesced } from "./burst.ts";
 import { Cursor, upTo } from "./cursor.ts";
 import { type Keeper, Memory } from "./memory.ts";
-import { LIVE_RATES, HEAD, RESUMED, type Requests } from "./requests.ts";
+import { LIVE_RATES, HEAD, REPLAY_END, RESUMED, type Requests } from "./requests.ts";
 import { BUILD_HEADER } from "./oldest.ts";
 import { SseParser } from "../sse.ts";
 import { replyHeader } from "./wire.ts";
@@ -1118,7 +1118,16 @@ export class Links {
             // the instant the app unfreezes, before Mesh can probe or deliver queued keepalives on the surviving QUIC
             // connection. Keep body.take and replaced running across a bounded post-freeze grace window instead of
             // calling lost() immediately; normal unfrozen 40 s silence still drops at STREAM_IDLE_MS.
-            const idle = viaHub ? Effect.never : Effect.gen(function* () {
+            // A Hub-carried stream is established only once SSE body delivery proves its initial commitment:
+            // - resumed with `stillfail-replay-end: 1`: waits strictly for the station's zero-cursor `event: replay-end`;
+            // - resumed from a pre-checkpoint station (no `stillfail-replay-end`): waits for the first SSE event/cursor frame
+            //   (such as `made`), since older stations emit no cursor when all replayed entries belong to other readers;
+            // - cold (`!resumed`): initial log cursor `id:` on stations with `stillfail-build` (never `made`/`missed`/`login-screen`),
+            //   or first parsed event on unversioned legacy fixtures.
+            const hasBuild = replyHeader(opened.success, BUILD_HEADER) !== undefined;
+            const hasReplayEnd = replyHeader(opened.success, REPLAY_END) === "1";
+            let established = false;
+            const idleWait = Effect.gen(function* () {
               const sleepStarted = core.host.nowMs();
               const monoSleepStarted = core.host.monotonicMs();
               const sleepWakeGen = link.wakeGen;
@@ -1140,9 +1149,10 @@ export class Links {
               return { idle: true, postFreeze: false } as const;
             });
             const preferred = opened.success.preferred?.pipe(Effect.as({ preferred: true } as const)) ?? Effect.never;
-            const lost = () => (opened.success.drop ? opened.success.drop() : self.#requests.wire.reset?.(link.addr));
+            const lost = (why?: string) => (opened.success.drop ? opened.success.drop(why) : self.#requests.wire.reset?.(link.addr));
             for (;;) {
               const pull = Effect.result(Effect.mapError(body.take, asCoreError)).pipe(Effect.map((r) => ({ chunk: r }) as const));
+              const idle = viaHub && established ? Effect.never : idleWait;
               const next = yield* Effect.raceAllFirst([pull, gone, replaced, idle, preferred]);
               if ("preferred" in next) {
                 handing = true;
@@ -1161,18 +1171,22 @@ export class Links {
               if ("idle" in next) {
                 // Silent past its keepalive: the way it came on is taken for gone too, not asked again on the same (the
                 // other ways to the station that answer stay: `WireReply.drop`).
-                lost();
+                lost(viaHub && !established ? "first_event_timeout" : undefined);
                 why = t("station.core.streamIdle");
                 postFreezeIdle = next.postFreeze;
                 break;
               }
               if (next.chunk._tag === "Failure") {
+                if (viaHub && !established) lost("first_event_timeout");
                 why = next.chunk.failure.message;
                 break;
               }
               if (self.#links.get(address) !== link) return { done: true } as const;
               const chunk = next.chunk.success;
-              if (chunk === null) break;
+              if (chunk === null) {
+                if (viaHub && !established) lost("first_event_timeout");
+                break;
+              }
               heard = core.host.nowMs();
               link.heard = heard;
               self.#noteContact(link, heard);
@@ -1183,6 +1197,24 @@ export class Links {
               let authStale = false;
               let left = false;
               const burst = parser.feed(chunk);
+              if (!established) {
+                for (const [evName, , evId] of burst) {
+                  if (resumed) {
+                    if (hasReplayEnd) {
+                      if (evName === "replay-end") {
+                        established = true;
+                        break;
+                      }
+                    } else if (evName !== "" || (evId !== undefined && evId !== "")) {
+                      established = true;
+                      break;
+                    }
+                  } else if ((evId !== undefined && evId !== "") || (!hasBuild && evName !== "")) {
+                    established = true;
+                    break;
+                  }
+                }
+              }
               // (what a later event of the burst makes nothing of is not told: burst.ts)
               const told = coalesced(burst);
               let sliceAt = core.host.monotonicMs();

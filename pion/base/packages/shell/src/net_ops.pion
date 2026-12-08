@@ -320,6 +320,7 @@ pub fn Shell::ws_open_k(
   protocols : Array[String],
   k : (effect::Exit[Int64]) -> Unit,
   binary : Bool = false,
+  duplex : Bool = false,
   control : Bool = false,
   timeout_ms : Option[Int64] = None,
   called : (Int64) -> Unit = fn(_ : Int64) -> Unit {},
@@ -329,7 +330,7 @@ pub fn Shell::ws_open_k(
     ("headers", headers_to_json(headers)),
     ("protocols", str_array_to_json(protocols)),
     ("binary", base_codec::json_bool(binary)),
-    ("duplex", base_codec::json_bool(binary)),
+    ("duplex", base_codec::json_bool(duplex)),
     ("control", base_codec::json_bool(control)),
   ]
   match timeout_ms {

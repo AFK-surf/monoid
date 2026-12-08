@@ -337,6 +337,8 @@ fn ClientCore::station_file_stream(
   no_hedge : Bool = false,
   bulk : Bool = false,
   lane : Option[Int] = None,
+  bypass_hub : Bool = false,
+  via_hub : Option[Array[Bool]] = None,
 ) -> () -> Unit {
   let none = fn() -> Unit { () }
   if !self.station_is_accounts(st) {
@@ -377,6 +379,11 @@ fn ClientCore::station_file_stream(
   if bulk {
     headers.push((BULK_HEADER, "1"))
     match lane { Some(n) => headers.push((BULK_LANE_HEADER, n.to_string())); None => () }
+  }
+  if bypass_hub {
+    headers.push((HUB_BYPASS_HEADER, "1"))
+  } else if via_hub.is_some() {
+    headers.push((HUB_PROBE_HEADER, "1"))
   }
   let waiting : Array[StatusWaiting] = []
   if !quiet {
@@ -435,8 +442,17 @@ fn ClientCore::station_file_stream(
           Some(trace) => self.file_exchange_head(trace, st, s)
           None => ()
         }
-        head_said[0] = h
-        on_head(s, h)
+        let clean_h = if header_said(h, HUB_VIA_HEADER) == Some("hub") {
+          match via_hub {
+            Some(flag) => { flag[0] = true }
+            None => ()
+          }
+          wire_only_stripped(h)
+        } else {
+          h
+        }
+        head_said[0] = clean_h
+        on_head(s, clean_h)
       },
       fn(piece : Bytes) -> Unit {
         if over[0] {
@@ -471,7 +487,12 @@ fn ClientCore::station_file_stream(
               None =>
               match station_mesh_refusal_json(e) {
                 Some(refusal) => protocol::CoreError::{ code: j_str(refusal, "code"), message: effect_error_text(e) }
-                None => host_failure(self.lang, effect_error_text(e))
+                None =>
+                if effect_error_text(e) == IDLE_TIMEOUT {
+                  protocol::CoreError::{ code: "timeout", message: i18n::tr(self.lang, "core-logic.mesh.timed_out") }
+                } else {
+                  host_failure(self.lang, effect_error_text(e))
+                }
               }
             }
             end(Err(file_fail(error, 0)))

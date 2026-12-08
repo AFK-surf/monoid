@@ -65,6 +65,10 @@ struct RuntimeSession {
   refresh_coord : sync::AccountRefreshCoordinator
   accounts : Array[AccountInfo]
   prefs : Map[String, base_codec::Json]
+  prefs_unread : Array[Bool]
+  prefs_pending_calls : Array[(RuntimeSession, protocol::CoreRequest, Bool)]
+  prefs_reread_in_flight : Array[Bool]
+  prefs_reread_gen : Array[Int]
   station_online : Map[String, Bool]
   runtime_subs : Array[RuntimeSub]
   md_stores : Map[String, store::MdStore]
@@ -450,6 +454,7 @@ fn new_runtime_session(
   checked_db : Bool = false,
   device_writes : Option[DeviceWrites] = None,
   cred_disk_delete_failed : Option[Map[String, Bool]] = None,
+  prefs_unread : Array[Bool] = [false],
 ) -> RuntimeSession {
   wire_request_wakes(sh)
   wire_former_chat_places(core, sh)
@@ -469,6 +474,10 @@ fn new_runtime_session(
     refresh_coord: refresh_coord,
     accounts: accounts,
     prefs: prefs_map,
+    prefs_unread: prefs_unread,
+    prefs_pending_calls: [],
+    prefs_reread_in_flight: [false],
+    prefs_reread_gen: [0],
     station_online: Map::new(),
     runtime_subs: [],
     md_stores: Map::new(),

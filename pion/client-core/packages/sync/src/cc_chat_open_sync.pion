@@ -37,15 +37,18 @@ struct ChatOpenSlot {
   mut view_short : Bool
   /// The last entry its view loaded, its page at its end (`attend.ts` `tail`): what its end laid out reads to.
   mut view_tail : Int
-  mut view_initial_unread_candidate : Option[Int]
+  mut view_thread_read : Int
+  mut view_now_ms : Int64
   mut visit_started : Bool
   mut visit_visible : Bool
   mut visit_again : Bool
   mut visit_made : Bool
   mut visit_settled_epoch : Option[Int]
   mut visit_top : Int
-  mut initial_unread_line : Option[Int]
+  mut visit_read : Int
+  mut visit_at : Int64
   said_seqs : Map[Int, Bool]
+  visit_live_ranges : Array[(Int, Int)]
   live_seqs : Map[Int, Bool]
   agent_statuses : Map[String, String]
   agent_turns : Map[String, SlotTurnSeen]
@@ -73,15 +76,18 @@ fn ChatOpenSlot::new(slot_id : Int64, station : String, thread : Int) -> ChatOpe
     view_shown_newest: 0,
     view_short: false,
     view_tail: 0,
-    view_initial_unread_candidate: None,
+    view_thread_read: 0,
+    view_now_ms: 0L,
     visit_started: false,
     visit_visible: true,
     visit_again: false,
     visit_made: false,
     visit_settled_epoch: None,
     visit_top: 0,
-    initial_unread_line: None,
+    visit_read: 0,
+    visit_at: 0L,
     said_seqs: Map::new(),
+    visit_live_ranges: [],
     live_seqs: Map::new(),
     agent_statuses: Map::new(),
     agent_turns: Map::new(),

@@ -77,12 +77,15 @@ export class HubTransfer {
     this.#wroteMore();
   }
 
+  /// Synchronously close this stream and return a best-effort `RST` send effect (used by non-blocking `drop()`).
+  beginReset(code: HubResetCode, reason: string): Effect.Effect<void> {
+    if (this.finished()) return Effect.void;
+    this.fail(new CoreError(resetCodes[code]!, reason || resetCodes[code]!));
+    return Effect.ignore(this.#send({ kind: "RST", id: this.id, flags: this.priority, code, reason }));
+  }
+
   reset(code: HubResetCode, reason: string): Effect.Effect<void> {
-    return Effect.suspend(() => {
-      if (this.finished()) return Effect.void;
-      this.fail(new CoreError(resetCodes[code]!, reason || resetCodes[code]!));
-      return Effect.ignore(this.#send({ kind: "RST", id: this.id, flags: this.priority, code, reason }));
-    });
+    return Effect.suspend(() => this.beginReset(code, reason));
   }
 
   abort(error: CoreError): Effect.Effect<void> {

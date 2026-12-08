@@ -2,9 +2,11 @@
 // resource keys.
 
 import "base_codec"
+import "effect"
 import "protocol"
 import "sql"
 import "store"
+import "sync"
 
 /// The runtime topic a call answered by `sess.core` changes, refreshed after it.
 fn affected_topic_for_call(call_name : String) -> Option[String] {
@@ -134,7 +136,7 @@ fn call_refresh_followers(tname : String) -> Array[String] {
 /// Hand one parsed request the runtime does not answer itself to `sess.core`, then refresh the
 /// runtime topics the call changed (`affected_topic_for_call`, `call_refresh_followers`). `quiet`: a device call
 /// told to another account's slot beside the primary (`tell_other_slots`), its answer said by the primary's alone.
-fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : Bool = false) -> Unit {
+fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : Bool = false, reread_tried : Bool = false) -> Unit {
   // Which account's database is mounted is the runtime's to change (account_switch.pion): another account switched
   // to, or one signed out, before the core answers anything of it.
   match req {
@@ -162,6 +164,9 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       handle_wake_call(sess, id, params)
       let _ = drain_and_emit(sess)
       return
+    } else if !reread_tried && is_device_prefs_write_call(call_name, params) && (slot_dev(sess).prefs_unread[0] || slot_dev(sess).prefs_reread_in_flight[0]) {
+      enqueue_prefs_reread_call(sess, req, quiet)
+      return
     }
     _ => ()
   }
@@ -188,10 +193,14 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
   let previous_lang = sess.core.lang
   let prev_net_prefs : Option[(Bool, Option[Int])] = match req {
     protocol::CoreRequest::Call(_, "prefs.set", params, _) if !quiet && (base_codec::json_get(params, "dht").is_some() || base_codec::json_get(params, "meshDscp").is_some()) =>
-      Some((store::prefs_dht_on(slot_dev(sess).db), store::prefs_mesh_dscp(slot_dev(sess).db)))
+    Some((slot_dev(sess).core.prefs_dht_on(), slot_dev(sess).core.prefs_mesh_dscp()))
     _ => None
   }
   let call_ok = match sess.core.handle_request(req) {
+    Some(protocol::CoreEvent::Err(_, err)) if !reread_tried && err.code == "storage_error" && err.message == "device/prefs unreadable" && slot_dev(sess).prefs_unread[0] => {
+      enqueue_prefs_reread_call(sess, req, quiet)
+      return
+    }
     Some(ev) if quiet => match ev {
       protocol::CoreEvent::Ok(_, _, _) => true
       _ => false
@@ -236,8 +245,8 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       }
       match prev_net_prefs {
         Some((was_dht, was_dscp)) => {
-          let dht_changed = store::prefs_dht_on(slot_dev(sess).db) != was_dht
-          let dscp_changed = pion_core_dscp_supported() != 0 && store::prefs_mesh_dscp(slot_dev(sess).db) != was_dscp
+          let dht_changed = slot_dev(sess).core.prefs_dht_on() != was_dht
+          let dscp_changed = pion_core_dscp_supported() != 0 && slot_dev(sess).core.prefs_mesh_dscp() != was_dscp
           if dht_changed || dscp_changed {
             match sess.slots.station_mesh {
               Some(sm) => if !sm.is_closed() { sm.relook() }
@@ -292,4 +301,66 @@ fn emit_auth_key_confirmed_refresh(sess : RuntimeSession, ws : String, key : Str
   for i in 0..<topics.length() {
     emit_topic_refresh(sess, topics[i])
   }
+}
+
+fn is_device_prefs_write_call(call_name : String, params : base_codec::Json) -> Bool {
+  call_name == "prefs.set" ||
+  call_name == "files.tabs" ||
+  call_name == "keys.set" ||
+  call_name.starts_with("chat.tabs.") ||
+  (call_name == "station.updateNotice" &&
+    base_codec::json_get(params, "action") is Some(base_codec::Json::Str("dismiss")))
+}
+
+fn drain_pending_prefs_calls(dev : RuntimeSession) -> Unit {
+  dev.prefs_reread_in_flight[0] = false
+  dev.prefs_reread_gen[0] = dev.prefs_reread_gen[0] + 1
+  if dev.prefs_pending_calls.length() == 0 {
+    return
+  }
+  let queued : Array[(RuntimeSession, protocol::CoreRequest, Bool)] = []
+  for i in 0..<dev.prefs_pending_calls.length() {
+    queued.push(dev.prefs_pending_calls[i])
+  }
+  dev.prefs_pending_calls.clear()
+  for i in 0..<queued.length() {
+    let (q_sess, q_req, q_quiet) = queued[i]
+    dispatch_to_core(q_sess, q_req, quiet=q_quiet, reread_tried=true)
+  }
+}
+
+fn enqueue_prefs_reread_call(sess : RuntimeSession, req : protocol::CoreRequest, quiet : Bool) -> Unit {
+  let dev = slot_dev(sess)
+  dev.prefs_pending_calls.push((sess, req, quiet))
+  if dev.prefs_reread_in_flight[0] {
+    return
+  }
+  dev.prefs_reread_in_flight[0] = true
+  let my_gen = dev.prefs_reread_gen[0] + 1
+  dev.prefs_reread_gen[0] = my_gen
+  let _ = dev.core.rt.fork_quiet_named("prefs-reread", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    let _ = dev.core.rt.fork_quiet_named("prefs-reread-timeout", fn(tdone : (effect::Exit[Unit]) -> Unit) -> Unit {
+      // timer: a timeout
+      effect::sleep_k(2000, fn(_ : effect::Exit[Unit]) -> Unit {
+        if dev.prefs_reread_gen[0] == my_gen && dev.prefs_reread_in_flight[0] {
+          drain_pending_prefs_calls(dev)
+        }
+        tdone(effect::Exit::Succeeded(()))
+      })
+    })
+    read_storage_json_state_k(dev.sh, "device/prefs", fn(r : sync::HostStorageRead) -> Unit {
+      if dev.prefs_reread_gen[0] == my_gen {
+        match r {
+          sync::HostStorageRead::ReadError(_) => drain_pending_prefs_calls(dev)
+          _ => apply_late_device_prefs(dev, r)
+        }
+      } else if dev.prefs_unread[0] {
+        match r {
+          sync::HostStorageRead::ReadError(_) => ()
+          _ => apply_late_device_prefs(dev, r)
+        }
+      }
+      done(effect::Exit::Succeeded(()))
+    })
+  })
 }

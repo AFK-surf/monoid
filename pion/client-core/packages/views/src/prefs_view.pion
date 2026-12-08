@@ -127,10 +127,14 @@ pub fn project_prefs(
   now_ms : Int64 = 0L,
   own_built_at : Int64 = 0L,
   traced : Bool = false,
+  stored_override : Option[base_codec::Json] = None,
 ) -> sql::SqlResult[base_codec::Json] {
-  let stored = match store::get_device_prefs(db) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(j) => j
+  let stored = match stored_override {
+    Some(j) => j
+    None => match store::get_device_prefs(db) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(j) => j
+    }
   }
   let prefs_m : Map[String, base_codec::Json] = Map::new()
   match stored {

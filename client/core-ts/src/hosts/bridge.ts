@@ -99,6 +99,7 @@ export class Bridge {
   readonly #waiting = new Map<number, Waiting>();
   readonly #orphanedBinds = new Set<number>();
   readonly #orphanedStreams = new Set<number>();
+  readonly #orphanedWs = new Set<number>();
 
   constructor(native: Native) {
     this.native = native;
@@ -123,6 +124,7 @@ export class Bridge {
             if (op === "fetch" || op === "iroh.connect") cancel();
             else if (op === "iroh.bind") this.#orphanedBinds.add(id);
             else if (op === "conn.openBi" || op === "conn.openUni" || op === "conn.acceptBi") this.#orphanedStreams.add(id);
+            else if (op === "ws.open") this.#orphanedWs.add(id);
           }
         });
       });
@@ -162,6 +164,15 @@ export class Bridge {
           }
         } catch {
           // Ignore malformed JSON from a late orphaned stream answer.
+        }
+      } else if (this.#orphanedWs.delete(id) && error === null && json !== null && json !== "") {
+        try {
+          const parsed = JSON.parse(json) as { id?: unknown };
+          if (typeof parsed?.id === "number") {
+            this.native.call(this.#next++, "ws.close", JSON.stringify({ id: parsed.id }), null);
+          }
+        } catch {
+          // Ignore malformed JSON from a late orphaned ws.open answer.
         }
       }
       return;
@@ -354,9 +365,10 @@ export class BridgeHost implements Host {
 
   websocketDuplex(url: string, protocols: string[]): Effect.Effect<DuplexSocket, HostError, Scope.Scope> {
     const bridge = this.#bridge;
-    return Effect.gen(function* () {
-      const opened = yield* Effect.acquireRelease(bridge.call("ws.open", { url, protocols, binary: true }), (a) => Effect.ignore(bridge.call("ws.close", { id: (a.json as J).id }), { log: "Unhandled", message: "socket closed" }));
+    return Effect.uninterruptibleMask((restore) => Effect.gen(function* () {
+      const opened = yield* restore(bridge.call("ws.open", { url, protocols, binary: true }));
       const id = (opened.json as J).id as number;
+      yield* Effect.addFinalizer(() => Effect.ignore(bridge.call("ws.close", { id }), { log: "Unhandled", message: "socket closed" }));
       return {
         take: Effect.map(bridge.call("ws.next", { id }), ({ json, bytes }) => {
           const frame = json as J;
@@ -366,7 +378,7 @@ export class BridgeHost implements Host {
         }),
         send: (frame) => Effect.asVoid(typeof frame === "string" ? bridge.call("ws.send", { id, text: frame }) : bridge.call("ws.send", { id }, frame)),
       };
-    });
+    }));
   }
 
   resetConnections(): void {

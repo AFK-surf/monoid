@@ -410,7 +410,7 @@ fn ClientCore::lock_workspace_view(self : ClientCore, ws : String) -> Option[bas
 
 /// This device's name as its person called it (prefs `device.name`), "" for none.
 fn ClientCore::lock_device_name(self : ClientCore) -> String {
-  match store::get_device_prefs(self.db) {
+  match self.current_prefs_doc() {
     sql::SqlResult::Ok(p) =>
     match base_codec::json_get(p, "device") {
       Some(dv) => j_str(dv, "name")

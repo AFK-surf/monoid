@@ -759,6 +759,7 @@ pub struct StationEvents {
   // the stream open came by the Hub (`link.ts` `Link.viaHub`): kept alive by the Hub's own pings (`noping=1`), so
   // `hub_alive`, not `heard_at`, says whether it lives; false while none is open
   mut hub_live : Bool
+  mut next_hub_bypass : Bool
   // whether the Hub carrying the station is heard now (`HubWrappedStation::hub_alive`); none: no Hub wraps it
   pub mut hub_alive : Option[() -> Bool]
   // the same on the wall clock (`station_events_wake.pion`: a freeze the runtime's clock may not show)
@@ -896,6 +897,7 @@ pub fn StationEvents::new(
     reopening: false,
     heard_at: -1L,
     hub_live: false,
+    next_hub_bypass: false,
     hub_alive: None,
     heard_wall_at: -1L,
     woke: StreamWoke::new(),
@@ -1419,4 +1421,35 @@ fn StationEvents::set_state(self : StationEvents, next : ConnectionState) -> Uni
   self.outbox.tell(CoreEvent::ConnectionChanged(self.station, next))
   let cb = self.on_state_changed
   cb(next)
+}
+
+fn sse_event_establishes_stream(
+  ev : wire::Event,
+  stream_resumed : Bool,
+  has_build_header : Bool,
+  has_replay_end : Bool,
+  saw_made : Bool,
+) -> Bool {
+  if stream_resumed {
+    if has_replay_end {
+      ev.name == "replay-end"
+    } else {
+      ev.name.length() > 0 || match ev.id {
+        Some(id) => id.length() > 0
+        None => false
+      }
+    }
+  } else {
+    match ev.id {
+      Some(ev_id) if ev_id.length() > 0 => true
+      _ =>
+      !has_build_header &&
+      !saw_made &&
+      ev.name.length() > 0 &&
+      ev.name != "made" &&
+      ev.name != "missed" &&
+      ev.name != "login-screen" &&
+      ev.name != "log"
+    }
+  }
 }

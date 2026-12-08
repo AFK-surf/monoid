@@ -258,7 +258,7 @@ fn new_slot_session(dev : RuntimeSession) -> Result[RuntimeSession, String] {
   let core = sync::ClientCore::new("", "", dev.core.rt, db, transport, fn() -> Unit {}, shared_auth=Some(dev.core.auth))
   core.utc_offset_min = dev.core.utc_offset_min
   core.utc_offset_at = Some(fn(at : Int64) -> Int { pion_core_utc_offset_min(at) })
-  let account_prefs = seed_core_prefs(db, dev.prefs, core)
+  let account_prefs = if dev.prefs_unread[0] { seed_core_prefs(db, dev.prefs, core, prefs_read=StorageRead::ReadError("unread"), prefs_unread=true) } else { sync_device_prefs_into_account_db(db, dev.prefs, core_opt=Some(core), preserve_unmentioned_ws=true) }
   core.asks_follow_app(startup_own_app(dev.prefs, db, cached=Some(account_prefs)))
   match dev.core.device_choice_doc() {
     Some(doc) => core.set_device_choice(doc)
@@ -268,7 +268,7 @@ fn new_slot_session(dev : RuntimeSession) -> Result[RuntimeSession, String] {
     Some(doc) => StorageRead::Found(doc)
     None => StorageRead::ReadError("not read")
   }
-  wire_places_and_prefs(core, dev.sh, dev.prefs, dev.device_writes, place)
+  wire_places_and_prefs(core, dev.sh, dev.prefs, dev.device_writes, place, prefs_unread=dev.prefs_unread)
   core.membership.set_host_pending_purges_async_writer(fn(key : String, doc : base_codec::Json, done : (Result[Unit, String]) -> Unit) -> Unit {
     write_storage_json_k(dev.sh, key, doc, done)
   })
@@ -311,7 +311,26 @@ fn new_slot_session(dev : RuntimeSession) -> Result[RuntimeSession, String] {
   // (the device's preferences written by the primary's core alone, each slot's told the same calls: a slot's own
   // database may hold an older copy of them)
   core.set_on_prefs_saved(fn(next_prefs : base_codec::Json) -> Result[Unit, String] {
+    let d = slot_dev(slot)
+    if d.prefs_unread[0] {
+      return Err("device/prefs unreadable")
+    }
     if !is_primary_slot(slot) {
+      let prev_prefs = match slot.core.current_prefs_doc() {
+        sql::SqlResult::Ok(j) => j
+        sql::SqlResult::Err(e) => return Err("sql_error:" + e.to_string())
+      }
+      if merge_secondary_prefs_into_device(d, prev_prefs, next_prefs) {
+        let dev_doc = prefs_map_to_json(d.prefs)
+        let _ = sync_device_prefs_into_account_db(
+          d.db,
+          d.prefs,
+          core_opt=Some(d.core),
+          preserve_unmentioned_ws=true,
+          keep_foreign_ws=d.accounts.length() > 1 || slots_multi(d),
+        )
+        d.device_writes.queue(d.sh, "device/prefs", device_prefs_table_doc(d.device_writes.prefs_siblings, dev_doc))
+      }
       return Ok(())
     }
     match next_prefs {
@@ -323,7 +342,7 @@ fn new_slot_session(dev : RuntimeSession) -> Result[RuntimeSession, String] {
       }
       _ => ()
     }
-    slot.device_writes.queue(slot.sh, "device/prefs", base_codec::json_obj([("device", next_prefs)]))
+    slot.device_writes.queue(slot.sh, "device/prefs", device_prefs_table_doc(slot.device_writes.prefs_siblings, next_prefs))
     Ok(())
   })
   wire_slot_identity(slot)
@@ -514,19 +533,8 @@ fn wire_shared_resolvers(dev : RuntimeSession) -> Unit {
 /// them says what the device said.
 fn replay_device_calls(slot : RuntimeSession) -> Unit {
   let dev = slot_dev(slot)
-  if !slot.db.is_read_only() && dev.prefs.keys().length() > 0 {
-    let pairs : Array[(String, base_codec::Json)] = []
-    for k in dev.prefs.keys() {
-      match dev.prefs.get(k) {
-        Some(v) => pairs.push((k, v))
-        None => ()
-      }
-    }
-    let _ = store::put_account_doc(slot.db, "prefs", base_codec::json_stringify(base_codec::json_obj(pairs)))
-    match dev.prefs.get("lang") {
-      Some(base_codec::Json::Str(l)) => slot.core.set_row_language(i18n::normalize_lang(l))
-      _ => ()
-    }
+  if !dev.prefs_unread[0] {
+    let _ = sync_device_prefs_into_account_db(slot.db, dev.prefs, core_opt=Some(slot.core), preserve_unmentioned_ws=true)
   }
   for name in TOLD_CALLS {
     for key in dev.slots.told.keys() {
@@ -946,4 +954,110 @@ fn is_held_by(sess : RuntimeSession, id : Int64) -> Bool {
     }
   }
   sess.core.router.active_sub_topic(id).is_some()
+}
+
+fn prefs_map_to_json(m : Map[String, base_codec::Json]) -> base_codec::Json {
+  let pairs : Array[(String, base_codec::Json)] = []
+  for k in m.keys() {
+    match m.get(k) {
+      Some(v) => pairs.push((k, v))
+      None => ()
+    }
+  }
+  base_codec::json_obj(pairs)
+}
+
+fn key_belongs_to_workspaces(key : String, ws_rows : Array[store::WorkspaceRow]) -> Bool {
+  for i in 0..<ws_rows.length() {
+    let id = ws_rows[i].id
+    if key == id || key.starts_with(id + "/") {
+      return true
+    }
+  }
+  false
+}
+
+/// Merge ONLY the preference keys actually modified/added/removed by this secondary slot write
+/// (`prev_prefs -> next_prefs`) into the authoritative device `prefs` map. Because it merges the exact
+/// delta of THIS write without querying `workspaces`, it never rolls back shared workspaces updated by
+/// another account and never drops acknowledged secondary writes during transient workspace-table errors.
+fn merge_secondary_prefs_into_device(
+  dev : RuntimeSession,
+  prev_prefs : base_codec::Json,
+  next_prefs : base_codec::Json,
+) -> Bool {
+  let before = prefs_map_to_json(dev.prefs)
+  match next_prefs {
+    base_codec::Json::Obj(pairs) => {
+      for i in 0..<pairs.length() {
+        let (k, v) = pairs[i]
+        if k == "workspace" {
+          continue
+        }
+        let prev_v_opt = base_codec::json_get(prev_prefs, k)
+        match v {
+          base_codec::Json::Obj(next_sub_pairs) => {
+            let prev_sub_pairs = match prev_v_opt {
+              Some(base_codec::Json::Obj(ps)) => ps
+              _ => []
+            }
+            let prev_map : Map[String, base_codec::Json] = Map::new()
+            for j in 0..<prev_sub_pairs.length() {
+              prev_map.set(prev_sub_pairs[j].0, prev_sub_pairs[j].1)
+            }
+            let next_map : Map[String, base_codec::Json] = Map::new()
+            let changed_or_added : Array[(String, base_codec::Json)] = []
+            let touched : Map[String, Bool] = Map::new()
+            for j in 0..<next_sub_pairs.length() {
+              let (nk, nv) = next_sub_pairs[j]
+              next_map.set(nk, nv)
+              let changed = match prev_map.get(nk) {
+                Some(pv) => !json_value_equal(pv, nv)
+                None => true
+              }
+              if changed {
+                touched.set(nk, true)
+                changed_or_added.push((nk, nv))
+              }
+            }
+            for j in 0..<prev_sub_pairs.length() {
+              let pk = prev_sub_pairs[j].0
+              if next_map.get(pk).is_none() {
+                touched.set(pk, true)
+              }
+            }
+            if touched.length() == 0 {
+              continue
+            }
+            let existing_pairs = match dev.prefs.get(k) {
+              Some(base_codec::Json::Obj(ep)) => ep
+              _ => []
+            }
+            let merged : Array[(String, base_codec::Json)] = []
+            for j in 0..<existing_pairs.length() {
+              let (ek, ev) = existing_pairs[j]
+              if touched.get(ek) != Some(true) {
+                merged.push((ek, ev))
+              }
+            }
+            for j in 0..<changed_or_added.length() {
+              merged.push(changed_or_added[j])
+            }
+            dev.prefs.set(k, base_codec::json_obj(merged))
+          }
+          _ => {
+            let changed = match prev_v_opt {
+              Some(pv) => !json_value_equal(pv, v)
+              None => true
+            }
+            if changed {
+              dev.prefs.set(k, v)
+            }
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  !json_value_equal(before, prefs_map_to_json(dev.prefs))
 }

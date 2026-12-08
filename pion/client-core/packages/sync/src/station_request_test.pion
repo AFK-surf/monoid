@@ -178,14 +178,14 @@ test "4H-24 read within: a read silent BODY_IDLE_MS between pieces fails idle_ti
   rq_must(cut[0] == 1, "its request let go of as its task is interrupted")
   rq_step(rt, 60000)
   rq_must(out.length() == 1 && pieces[0] == 3, "nothing after")
-  // (a read whose head never comes: BODY_IDLE_MS for a GET)
+  // (a read whose head never comes: JSON_IDLE_MS for a non-JSON GET so 30s Hub timeout can fall back to P2P)
   let out2 : Array[String] = []
   rq_read(rt, rq_streams(-1, [], cut), "GET", "/files/b", false, out2, pieces)
   let _ = rt.run_ready()
-  rq_step(rt, BODY_IDLE_MS - 1)
-  rq_must(out2.length() == 0, "a GET waits BODY_IDLE_MS for its head")
+  rq_step(rt, JSON_IDLE_MS - 1)
+  rq_must(out2.length() == 0, "a GET waits JSON_IDLE_MS for its head")
   rq_step(rt, 2)
-  rq_must(out2 == [IDLE_TIMEOUT] && cut[0] == 2, "no head in BODY_IDLE_MS")
+  rq_must(out2 == [IDLE_TIMEOUT] && cut[0] == 2, "no head in JSON_IDLE_MS")
   // (a read that ends well: done, nothing failed after)
   let out3 : Array[String] = []
   rq_read(rt, rq_streams(10, [10, 20], cut), "GET", "/files/c", false, out3, pieces)
@@ -218,7 +218,7 @@ test "4H-24 read within: a write waits for its head as long as it takes, a JSON 
   rq_must(out2 == [IDLE_TIMEOUT] && cut[0] == 2, "silent JSON_IDLE_MS")
   // (a preview's page: no bound on its head)
   rq_must(read_idle_bounds("GET", "/preview/3000/", false) == (0, BODY_IDLE_MS), "a preview's head waits")
-  rq_must(read_idle_bounds("head", "/files", false) == (BODY_IDLE_MS, BODY_IDLE_MS), "HEAD is a read")
+  rq_must(read_idle_bounds("head", "/files", false) == (JSON_IDLE_MS, BODY_IDLE_MS), "HEAD is a read")
   rq_must(read_idle_bounds("PUT", "/x", true) == (JSON_IDLE_MS, JSON_IDLE_MS), "JSON either way")
 }
 

@@ -153,7 +153,7 @@ fn ClientCore::brands_in_lock_view(self : ClientCore, ws : String, v : base_code
   let owner = base_codec::json_get(v, "owner") is Some(base_codec::Json::Bool(true))
   let signs = base_codec::json_get(v, "signs") is Some(base_codec::Json::Bool(true))
   if available && owner && !locked {
-    let dismissed = match store::get_device_prefs(self.db) {
+    let dismissed = match self.current_prefs_doc() {
       sql::SqlResult::Ok(p) => match base_codec::json_get(p, "lockNotice") {
         Some(ln) => base_codec::json_get(ln, ws_now) is Some(base_codec::Json::Bool(true))
         None => false

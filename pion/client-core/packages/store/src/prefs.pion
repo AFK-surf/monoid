@@ -1175,11 +1175,8 @@ pub fn set_device_prefs(
 
 /// `prefs.ts` `dismissStationUpdate`: a station's update `version` let be on this device (its notice not shown again
 /// for it), put into the prefs' `stationUpdatesDismissed` as kept, no field checked.
-pub fn dismiss_station_update(db : sql::Sql, station : String, version : String) -> Result[base_codec::Json, String] {
-  let cur = match get_device_prefs(db) {
-    sql::SqlResult::Err(e) => return Err("sql_error:" + e.to_string())
-    sql::SqlResult::Ok(j) => j
-  }
+/// Pure variant of `dismiss_station_update` operating on an already-loaded prefs document.
+pub fn dismiss_station_update_in(cur : base_codec::Json, station : String, version : String) -> base_codec::Json {
   let (prefs, _) = obj_to_map(cur)
   let (by, _) = match prefs.get("stationUpdatesDismissed") {
     Some(base_codec::Json::Obj(fs)) => obj_to_map(base_codec::json_obj(fs))
@@ -1226,6 +1223,15 @@ pub fn dismiss_station_update(db : sql::Sql, station : String, version : String)
     fields.push(("stationUpdatesDismissed", base_codec::json_obj(by_fields)))
   }
   let next = base_codec::json_obj(fields)
+  next
+}
+
+pub fn dismiss_station_update(db : sql::Sql, station : String, version : String) -> Result[base_codec::Json, String] {
+  let cur = match get_device_prefs(db) {
+    sql::SqlResult::Err(e) => return Err("sql_error:" + e.to_string())
+    sql::SqlResult::Ok(j) => j
+  }
+  let next = dismiss_station_update_in(cur, station, version)
   match put_account_doc(db, PREFS_DOC_NAME, base_codec::json_stringify(next)) {
     sql::SqlResult::Err(e) => Err("sql_error:" + e.to_string())
     sql::SqlResult::Ok(_) => Ok(next)
@@ -1244,22 +1250,27 @@ pub fn prefs_dht_on(db : sql::Sql) -> Bool {
 }
 
 /// Canonical DSCP value (1..63) configured on this device (`prefs.meshDscp`), or `None` when off (`prefs.ts` `meshDscpOf`).
+/// Pure variant of `prefs_mesh_dscp` operating on an already-loaded prefs document.
+pub fn prefs_mesh_dscp_in(p : base_codec::Json) -> Option[Int] {
+  match base_codec::json_get(p, "meshDscp") {
+    Some(base_codec::Json::Str(s)) => {
+      if !is_valid_mesh_dscp(s) {
+        return None
+      }
+      let bs = s.to_bytes()
+      let mut v = 0
+      for i in 0..<bs.length() {
+        v = v * 10 + (bs[i].to_int() - 48)
+      }
+      Some(v)
+    }
+    _ => None
+  }
+}
+
 pub fn prefs_mesh_dscp(db : sql::Sql) -> Option[Int] {
   match get_device_prefs(db) {
-    sql::SqlResult::Ok(p) => match base_codec::json_get(p, "meshDscp") {
-      Some(base_codec::Json::Str(s)) => {
-        if !is_valid_mesh_dscp(s) {
-          return None
-        }
-        let bs = s.to_bytes()
-        let mut v = 0
-        for i in 0..<bs.length() {
-          v = v * 10 + (bs[i].to_int() - 48)
-        }
-        Some(v)
-      }
-      _ => None
-    }
+    sql::SqlResult::Ok(p) => prefs_mesh_dscp_in(p)
     sql::SqlResult::Err(_) => None
   }
 }

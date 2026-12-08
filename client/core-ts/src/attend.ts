@@ -14,6 +14,67 @@ import { ofAddress } from "./workspace.ts";
 // deno-lint-ignore no-explicit-any
 type J = any;
 
+/// Sorted disjoint closed integer intervals `[lo, hi]` capped at 512 intervals: keeps O(1) memory for
+/// Sorted disjoint inclusive `[lo, hi]` ranges of sequence numbers for one open visit (O(1) append/merge at monotonic tail, O(log k) lookup, O(k) mid-array insert; exact fidelity for sparse sequences, cleared on visit end).
+class SeqRanges {
+  readonly #ranges: [number, number][] = [];
+  clear(): void {
+    this.#ranges.length = 0;
+  }
+  get size(): number {
+    return this.#ranges.length;
+  }
+  has(n: number): boolean {
+    let lo = 0;
+    let hi = this.#ranges.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >>> 1;
+      const r = this.#ranges[mid]!;
+      if (n < r[0]) hi = mid - 1;
+      else if (n > r[1]) lo = mid + 1;
+      else return true;
+    }
+    return false;
+  }
+  add(n: number): void {
+    const r = this.#ranges;
+    const len = r.length;
+    if (len > 0) {
+      const last = r[len - 1]!;
+      if (n > last[1] + 1) {
+        r.push([n, n]);
+        return;
+      }
+      if (n === last[1] + 1) {
+        last[1] = n;
+        return;
+      }
+      if (n >= last[0]) return;
+    }
+    let lo = 0;
+    let hi = len;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (r[mid]![1] < n) lo = mid + 1;
+      else hi = mid;
+    }
+    const i = lo;
+    if (i < len && r[i]![0] <= n && n <= r[i]![1]) return;
+    const mergePrev = i > 0 && r[i - 1]![1] + 1 === n;
+    const mergeNext = i < len && n + 1 === r[i]![0];
+    if (mergePrev && mergeNext) {
+      r[i - 1]![1] = r[i]![1];
+      r.splice(i, 1);
+    } else if (mergePrev) {
+      r[i - 1]![1] = n;
+    } else if (mergeNext) {
+      r[i]![0] = n;
+    } else {
+      r.splice(i, 0, [n, n]);
+    }
+  }
+}
+
 /// Where the settings are kept (host storage).
 const KEY = "notify";
 /// A notice no page took this long is not shown any more.
@@ -65,7 +126,9 @@ type Visit = {
   read: number;
   session: string | null;
   top: number;
+  openTop: number;
   said: Set<number>;
+  liveSeen: SeqRanges;
   visible: boolean;
   /// Come into view again: what it holds by then came while it was not (`top` is taken up to it as it is next made).
   again: boolean;
@@ -362,9 +425,9 @@ export class Attend {
     const endSeq = (m: J) => (typeof m?.notice?.lastSeq === "number" ? m.notice.lastSeq : seq(m));
     const now = this.#host.nowMs();
     const more = value.more === true;
-    const unreadLine = (read: number, opened: number) => {
+    const unreadLine = (read: number, opened: number, liveSeen?: SeqRanges) => {
       if (more && (messages.length === 0 || seq(messages[0]) > read + 1)) return null;
-      const m = messages.find((x) => endSeq(x) > read && typeof x.createdAt === "number" && x.createdAt <= opened && x.mine !== true);
+      const m = messages.find((x) => endSeq(x) > read && typeof x.createdAt === "number" && x.createdAt <= opened && x.mine !== true && !(liveSeen?.has(seq(x)) ?? false));
       return m === undefined ? null : seq(m);
     };
     const out: J = { ...value, unreadAbove: false };
@@ -385,7 +448,9 @@ export class Attend {
         read: known,
         session,
         top: newest,
+        openTop: Math.max(newest, ...(Array.isArray(value.told) ? value.told.filter((x: unknown): x is number => typeof x === "number") : [])),
         said: new Set(),
+        liveSeen: new SeqRanges(),
         visible: shown.some((f) => f.visible),
         again: false,
         settledEpoch: !offline && !catching ? epoch : null,
@@ -399,6 +464,7 @@ export class Attend {
     // Said: what its station's stream told as it happened (`caught` stops before it: station/topics.ts) after what the
     // chat held as it came into view. What a stream told again as it resumed, a read caught up on, or what came while it
     // was out of view is not; told by the stream's own facts, never by the station's clock against this device's.
+    const livePrevTop = visit.top;
     if (visit.again) {
       visit.top = Math.max(visit.top, newest);
       visit.again = false;
@@ -409,9 +475,15 @@ export class Attend {
     let anyLiveMessage = false;
     for (const m of messages) {
       const n = seq(m);
-      if (visit.visible && n > prevTop && n > caught && (told === null || told.has(n))) {
-        visit.said.add(n);
-        anyLiveMessage = true;
+      const explicitlyTold = told !== null && told.has(n);
+      if (n > caught && n > visit.openTop && (explicitlyTold || (told === null && n > livePrevTop))) {
+        if (typeof m.createdAt === "number" && m.createdAt <= visit.at) {
+          visit.liveSeen.add(n);
+        }
+        if (n > livePrevTop && n > prevTop && visit.visible) {
+          visit.said.add(n);
+          anyLiveMessage = true;
+        }
       }
     }
     visit.top = Math.max(visit.top, newest);
@@ -451,7 +523,7 @@ export class Attend {
       if (visit.started.has(k)) started.push(a);
     }
     if (started.length > 0) out.agents = agents.map((a) => (started.includes(a) ? { ...a, started: true } : a));
-    out.unreadLine = unreadLine(visit.read, visit.at);
+    out.unreadLine = unreadLine(visit.read, visit.at, visit.liveSeen);
     // Read only on a page in front (shown and focused): a window left open on the chat behind others, or on another
     // screen, is not being looked at. Read up to its newest while its end shows, and up to a message shown whole
     // (`seen`) whether the end does or not: a message seen whole is read.
