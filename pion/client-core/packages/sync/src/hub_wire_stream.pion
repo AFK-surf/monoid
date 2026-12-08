@@ -470,6 +470,54 @@ fn SharedHubLink::exchange_k(
     sent_fin: false,
     received_fin: false,
   }
+  let timed_out : Array[Bool] = [false]
+  let finished : Array[Bool] = [false]
+  let open_done : Array[Bool] = [false]
+  let deadline_ref : Array[Option[effect::Fiber[Unit]]] = [None]
+  let on_head_cancel = fn(code : Int, headers : Array[(String, String)]) -> Bool {
+    match deadline_ref[0] {
+      Some(f) => f.interrupt()
+      None => ()
+    }
+    on_head(code, headers)
+  }
+  let read = HubRead::{ link: self, stream: st, may_send: may_send, on_head: on_head_cancel, on_piece: on_piece, headed: false }
+  let finish = fn(ex : effect::Exit[Unit]) -> Unit {
+    if finished[0] {
+      return
+    }
+    finished[0] = true
+    k(ex)
+  }
+  // (a stream's own deadline for its response head, `hub-wire.ts` `HUB_REQ_TIMEOUT_MS`: started before waiting for the
+  // outgoing write turn so write queueing counts toward the 30 s budget; none come by then, it is given up `hub_timeout`,
+  // which the P2P link may carry instead; a head come, or the stream ended, lets it go)
+  let deadline = self.sh.rt.fork_quiet_named("hub-head-deadline", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // timer: a deadline for one stream's response head.
+    effect::sleep_k(HUB_REQ_TIMEOUT_MS, fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(_) => if !read.headed && st.error.is_none() && !st.remote_ended && !finished[0] {
+          timed_out[0] = true
+          st.stop(hub_error(HUB_TIMEOUT))
+          if open_done[0] {
+            self.reset_stream(st, HUB_CANCEL)
+          } else {
+            if st.sid != 0L {
+              self.streams.remove(st.sid)
+              self.stream_ended()
+              self.reset_stream(st, HUB_CANCEL)
+            }
+            st.inbox.shutdown()
+            finish(effect::Exit::Failed(hub_error(HUB_TIMEOUT)))
+          }
+        }
+        _ => ()
+      }
+      done(effect::Exit::Succeeded(()))
+    })
+  })
+  deadline_ref[0] = Some(deadline)
+  let may_open = fn() -> Bool { !timed_out[0] && may_send() }
   self.send_binary_made_k(fn() -> Result[HubFrame, effect::EffectError] {
     if self.next_sid == HUB_U32_MAX {
       self.close(HUB_UNAVAILABLE)
@@ -509,9 +557,20 @@ fn SharedHubLink::exchange_k(
     started[0] = true
     st.sent_open = true
     Ok(HubFrame::{ kind: HUB_OPEN, flags: st.lane | (if all_sent { HUB_FIN } else { 0 }), sid: st.sid, payload: initial })
-  }, may_send, fn(ex : effect::Exit[Unit]) -> Unit {
+  }, may_open, fn(ex : effect::Exit[Unit]) -> Unit {
+    if finished[0] {
+      deadline.interrupt()
+      if st.sid != 0L && self.streams.contains(st.sid) {
+        self.streams.remove(st.sid)
+        self.stream_ended()
+        self.reset_stream(st, HUB_CANCEL)
+      }
+      st.inbox.shutdown()
+      return
+    }
     match ex {
       effect::Exit::Succeeded(_) => {
+        open_done[0] = true
         let upload = if st.sent_fin { None } else {
           let run = HubUpload::{ link: self, stream: st, body: req.body, may_send: may_send }
           Some(self.sh.rt.fork_quiet_named("hub-upload", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -524,22 +583,6 @@ fn SharedHubLink::exchange_k(
             })
           }))
         }
-        let read = HubRead::{ link: self, stream: st, may_send: may_send, on_head: on_head, on_piece: on_piece, headed: false }
-        // (a stream's own deadline for its response head, `hub-wire.ts` `HUB_REQ_TIMEOUT_MS`: none come by then, it is
-        // given up `hub_timeout`, which the P2P link may carry instead; a head come, or the stream ended, lets it go)
-        let deadline = self.sh.rt.fork_quiet_named("hub-head-deadline", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-          // timer: a deadline for one stream's response head.
-          effect::sleep_k(HUB_REQ_TIMEOUT_MS, fn(ex : effect::Exit[Unit]) -> Unit {
-            match ex {
-              effect::Exit::Succeeded(_) => if !read.headed && st.error.is_none() && !st.remote_ended {
-                st.stop(hub_error(HUB_TIMEOUT))
-                self.reset_stream(st, HUB_CANCEL)
-              }
-              _ => ()
-            }
-            done(effect::Exit::Succeeded(()))
-          })
-        })
         read.next_k(fn(end : effect::Exit[Unit]) -> Unit {
           deadline.interrupt()
           self.streams.remove(st.sid)
@@ -552,17 +595,18 @@ fn SharedHubLink::exchange_k(
           if st.error.is_none() && (!st.sent_fin || !st.received_fin) {
             self.reset_stream(st, HUB_CANCEL)
           }
-          k(end)
+          finish(end)
         })
       }
       other => {
+        deadline.interrupt()
         if st.sid != 0L {
           self.streams.remove(st.sid)
         }
         self.stream_ended()
         st.inbox.shutdown()
         self.reset_stream(st, HUB_CANCEL)
-        k(other)
+        finish(other)
       }
     }
   })

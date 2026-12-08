@@ -318,6 +318,7 @@ fn ClientCore::read_job_log(self : ClientCore, st : String, job : String, lines 
       } else {
         self.station_cards.logs.remove(key)
         self.station_cards.log_errors.set(key, self.station_refusal(status, said))
+        self.station_cards.log_read.remove(key)
         self.station_cards.log_opened(st, key)
         self.station_cards.touch("jobLog")
       }

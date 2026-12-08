@@ -207,9 +207,11 @@ export function registerHubTests({ Core, viewOf, WS, BUILD }) {
         no: conns.length + 1,
         opens: 0,
         outOfOrder: 0,
+        protocolErrors: 0,
         lastSid: 0,
         sseStations: new Set(),
         httpStations: new Set(),
+        streamPaths: new Set(),
       };
       conns.push(conn);
       sendWsText(socket, JSON.stringify({ type: "challenge", nonce: `nonce-${conn.no}` }));
@@ -247,6 +249,16 @@ export function registerHubTests({ Core, viewOf, WS, BUILD }) {
         const st = bin.subarray(at, at + stLen).toString("utf8"); at += stLen;
         const metaLen = bin.readUInt32BE(at); at += 4;
         const meta = JSON.parse(bin.subarray(at, at + metaLen).toString("utf8"));
+        const rawRoute = String(meta.path || "").split("?", 1)[0];
+        const route = rawRoute.startsWith("/admin/api/") ? rawRoute.slice(10) : rawRoute;
+        const wantsSse = meta.sse === true || (flags & 4) !== 0;
+        // Mirror production Node/Pion station (`hub-stream-bridge.ts:178`, `hub_member.pion:157`):
+        // only GET /events may carry `sse: true` or the SSE priority flag; any other route gets RST 7.
+        if (wantsSse && !(String(meta.method || "").toUpperCase() === "GET" && route === "/events")) {
+          conn.protocolErrors = (conn.protocolErrors || 0) + 1;
+          sendWsBin(socket, encodeRst(sid, flags & 4, 7));
+          return;
+        }
         if (meta.sse) {
           conn.sseStations.add(st);
           sendWsBin(socket, encodeRes(sid, 4, 200, [["content-type", "text/event-stream"], ["stillfail-build", BUILD]], Buffer.alloc(0)));
@@ -272,6 +284,13 @@ export function registerHubTests({ Core, viewOf, WS, BUILD }) {
             "utf8",
           );
           sendWsBin(socket, encodeData(sid, 6, zstdCompressSync(sse)));
+        } else if (route === "/resources" || route === "/drive/watch") {
+          conn.streamPaths.add(route);
+          sendWsBin(socket, encodeRes(sid, 0, 200, [["content-type", "text/event-stream"], ["stillfail-build", BUILD]], Buffer.alloc(0)));
+          const ev = route === "/resources"
+            ? `event: sample\ndata: ${JSON.stringify({ at: Date.now(), cpu: { cores: 4, percent: 12 }, mem: { used: 1024, total: 4096 } })}\n\n`
+            : `event: changed\ndata: ${JSON.stringify({ path: "" })}\n\n`;
+          sendWsBin(socket, encodeData(sid, 2, zstdCompressSync(Buffer.from(ev, "utf8"))));
         } else {
           conn.httpStations.add(st);
           const body = meta.path.includes("/peek")
@@ -307,20 +326,26 @@ export function registerHubTests({ Core, viewOf, WS, BUILD }) {
       fs.rmSync(dataDir, { recursive: true, force: true });
     });
 
-    // Subscribe to `hub` BEFORE the Hub pool attaches (startup race), plus `stations` and `chats`.
+    // Subscribe to `hub` BEFORE the Hub pool attaches (startup race), plus `stations`, `chats`, `stationResources`, and `drive`.
     core.send({ id: 7, call: "prefs.set", params: { workspace: WS } });
     core.send({ id: 10, subscribe: { topic: "hub", scope: WS } });
     core.send({ id: 11, subscribe: { topic: "stations", scope: WS } });
     core.send({ id: 14, subscribe: { topic: "chats", scope: WS } });
+    core.send({ id: 15, subscribe: { topic: "stationResources", station: `${WS}/${stations[0]}` } });
+    core.send({ id: 16, subscribe: { topic: "drive", station: `${WS}/${stations[0]}`, root: "", path: "" } });
 
     await core.waitFor(() => {
       const hub = viewOf(core, 10);
-      return hub != null && hub.online === true && hub.routedStations === stations.length;
+      return hub != null && hub.online === true && hub.routedStations === stations.length &&
+        conns[0]?.streamPaths.has("/resources") && conns[0]?.streamPaths.has("/drive/watch");
     });
     await conn1Served;
 
     assert.equal(conns.length, 1);
     assert.equal(conns[0].outOfOrder, 0, "zero out-of-order OPEN frames on conn #1");
+    assert.equal(conns[0].protocolErrors, 0, "zero RST 7 protocol errors for /resources and /drive/watch");
+    assert.ok(conns[0].streamPaths.has("/resources"), "/resources opened without sse/priority flags");
+    assert.ok(conns[0].streamPaths.has("/drive/watch"), "/drive/watch opened without sse/priority flags");
     assert.ok(conns[0].opens >= stations.length * 2, `expected >=20 OPEN streams on conn #1, got ${conns[0].opens}`);
     assert.equal(conns[0].sseStations.size, stations.length, "all 10 stations opened /events over Hub conn #1");
     assert.equal(conns[0].httpStations.size, stations.length, "all 10 stations served HTTP reads over Hub conn #1");

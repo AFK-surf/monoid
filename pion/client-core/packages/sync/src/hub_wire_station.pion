@@ -519,7 +519,7 @@ fn HubWrappedStation::route_k(
           return
         }
         let cold = req.sse && hub_route(req.path) == "/events" && !hub_query_has(req.path, "since")
-        let gate = self.pool.cold_events
+        let gate = link.cold_events
         if cold {
           gate.acquire_k(fn(acquired : effect::Exit[Unit]) -> Unit {
             match acquired {
@@ -708,7 +708,10 @@ fn HubWrappedStation::events_k(
   let mut too_old = false
   let err_chunks : Array[Bytes] = []
   let mut err_size = 0
-  self.route_k(self.request_of("GET", path, headers, Bytes::new(0), true),
+  // Only GET /events carries Hub SSE/priority flags (matching client/core-ts hub-wire.ts `isEventsRequest`
+  // and station `hub-stream-bridge.ts` / `hub_member.pion`, which RST 7 any other path marked `sse: true`).
+  let is_events = hub_route(path) == "/events"
+  self.route_k(self.request_of("GET", path, headers, Bytes::new(0), is_events),
     fn(code : Int, hs : Array[(String, String)]) -> Bool {
       too_old = station_too_old(hs, path)
       status = if too_old { 426 } else { code }
