@@ -188,6 +188,20 @@ test("a folder filtered by name: its rows, the keys over them and ⌘A only what
   const seen = await watch(5, { topic: "driveBrowse", ...narrowed });
   assert.deepEqual(seen().chosen, { folder: "", names: ["note-10.md"] }, "the hidden ones let go, the lead and anchor too");
   assert.deepEqual((await ask("drive.browse", { ...narrowed, act: "key", key: "mod+Backspace" })).remove.map((x: { name: string }) => x.name), ["note-10.md"]);
+  // A tree's folder open under the one shown, a file in it chosen: a filter that hides that folder lets it go too.
+  const treeAt = place("tw", "tree", "", { write: true });
+  await ask("drive.browse", { ...treeAt, act: "tree", folder: "A", open: true });
+  await ask("drive.browse", { ...treeAt, act: "press", folder: "A", name: "x.txt" });
+  for (const filter of ["note", "zzz"]) {
+    const hidden = { ...treeAt, filter };
+    const t = await watch(filter === "note" ? 6 : 7, { topic: "driveBrowse", ...hidden });
+    assert.deepEqual(t().chosen, { folder: "A", names: [] }, `${filter}: nothing under a hidden folder chosen`);
+    assert.equal((await ask("drive.browse", { ...hidden, act: "key", key: "mod+Backspace" })).remove, undefined, `${filter}: nothing to delete`);
+    await ask("drive.browse", { ...treeAt, act: "press", folder: "A", name: "x.txt" });
+  }
+  // (a filter that keeps that folder keeps what is chosen in it)
+  const kept = await watch(8, { topic: "driveBrowse", ...treeAt, filter: "a" });
+  assert.deepEqual(kept().chosen.names, ["x.txt"]);
   // Nothing matching: no rows, as an empty folder has none (its count still the folder's).
   const none = await watch(2, { topic: "driveBrowse", ...place("g", "list", "", { filter: "zzz" }) });
   assert.deepEqual(none().folders, { "": [] });

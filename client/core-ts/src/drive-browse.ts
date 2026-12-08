@@ -670,8 +670,15 @@ export class Browsing {
   /// unseen): the one the keys move from and the one ⇧ goes from none where they are not shown. As it is where nothing
   /// filters it, or its folder is not read.
   #shownOnly(at: At, place: Place & { read: (folder: string) => Ordered[] | null }, chosen: Chosen): Chosen {
-    if (at.filter === "" || chosen.folder !== at.path || place.read(at.path) === null) return chosen;
+    if (at.filter === "" || place.read(at.path) === null) return chosen;
     const shown = new Set(place.entries(at.path).map((e) => e.name));
+    if (chosen.folder !== at.path) {
+      // (a tree's folder under one the filter hides: none of it chosen; columns show the folders before theirs whole)
+      if (at.view !== "tree") return chosen;
+      const prefix = at.path === "" ? "" : `${at.path}/`;
+      const top = chosen.folder.startsWith(prefix) ? (chosen.folder.slice(prefix.length).split("/")[0] ?? "") : "";
+      return top !== "" && shown.has(top) ? chosen : chosen.names.length === 0 && chosen.anchor === null && chosen.lead === null ? chosen : { folder: chosen.folder, names: [], anchor: null, lead: null };
+    }
     const names = chosen.names.filter((n) => shown.has(n));
     const anchor = chosen.anchor !== null && shown.has(chosen.anchor) ? chosen.anchor : null;
     const lead = chosen.lead !== null && shown.has(chosen.lead) ? chosen.lead : null;

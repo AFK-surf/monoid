@@ -276,7 +276,7 @@ fn BrowseHeld::place_of(self : BrowseHeld, at : BrowseAt, a : Arrangement, d : B
 /// `#shownOnly`: what is chosen in the folder shown, of what its filter leaves shown alone; the one the keys move from
 /// and the one ⇧ goes from none where they are not shown. As it is where nothing filters it, or its folder is not read.
 fn db_shown_only(at : BrowseAt, place : Place, shown : (String) -> Option[Array[BrowseEntry]], chosen : Chosen) -> Chosen {
-  if at.filter == "" || chosen.folder != at.path || shown(at.path).is_none() {
+  if at.filter == "" || shown(at.path).is_none() {
     return chosen
   }
   let visible : Map[String, Bool] = Map::new()
@@ -284,6 +284,24 @@ fn db_shown_only(at : BrowseAt, place : Place, shown : (String) -> Option[Array[
     visible.set(e.name, true)
   }
   let has = fn(n : String) -> Bool { visible.get(n).is_some() }
+  if chosen.folder != at.path {
+    // (a tree's folder under one the filter hides: none of it chosen; columns show the folders before theirs whole)
+    if at.view != "tree" {
+      return chosen
+    }
+    // (its folder's step under the folder shown, as `startsWith(prefix)` and the first part after it read it)
+    let under = db_parts(at.path)
+    let parts = db_parts(chosen.folder)
+    let mut inside = parts.length() > under.length()
+    for i in 0..<under.length() {
+      if !inside || parts[i] != under[i] {
+        inside = false
+        break
+      }
+    }
+    let top = if inside { parts[under.length()] } else { "" }
+    return if top != "" && has(top) { chosen } else { db_none(chosen.folder) }
+  }
   let names : Array[String] = []
   for n in chosen.names {
     if has(n) {
