@@ -2,11 +2,12 @@
 # The client core's test files of one slice, I/N (scripts/check.sh's core-tests, CI's check-core), dealt by what each
 # costs a runner's cores: the long files at their seconds below, the longest first, then every other file at one, each
 # onto the slice with the least so far (the lowest among equals). Run in client/core-ts/.
-# Calibrated from live CI `[timing]` across all 3 check-core shards on ubuntu-24.04 (2026-12-08, runs 47988232582 and
-# 47987296442, 334 files): after #11038 (1d968061ad) wired linear_js into inForce(), lock-handover-crowd grew from 26 s
-# to 146 s while weighted at 26 s, pushing slice 2/3 to sum=414 s (185 s test / 231 s job on 47988232582 and >300 s
-# timeout on 47987296442) vs 316 s on 0/3 and 292 s on 1/3. Reweighting puts topic-work (150 s) on 0/3,
-# lock-handover-crowd (146 s) on 1/3, and topic-bytes/real-size-app/mesh on 2/3 for ~397 s/slice balance.
+# Calibrated from the per-file max across live CI `[timing]` runs 47988232582 and 47987296442 on ubuntu-24.04
+# (2026-12-08, 334 files): after #11038 (1d968061ad) wired linear_js into inForce(), lock-handover-crowd grew from
+# 26 s to 146 s while weighted at 26 s, pushing slice 2/3 to sum=414 s (185 s test / 231 s job on 47988232582 and
+# >300 s timeout on 47987296442) vs 316 s on 0/3 and 292 s on 1/3. Reweighting puts topic-work (150 s) on 0/3,
+# lock-handover-crowd (146 s) on 1/3, and topic-bytes/real-size-app/mesh on 2/3 (397 s/slice on the two-run max weights;
+# live run 47993418075 measured sums 364 / 358 / 325 s and test wall 171 / 179 / 157 s).
 s=${1:-0/1}
 case "$s" in
   *[!/0-9]*|*/*/*|/*|*/) echo "core-slice.sh: invalid slice '$s' (expected I/N with 0 <= I < N)" >&2; exit 2 ;;
