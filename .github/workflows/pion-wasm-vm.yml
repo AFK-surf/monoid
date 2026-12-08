@@ -132,7 +132,7 @@ jobs:
               > "$RUNNER_TEMP/vmbench_base_pkg/pion.toml"
             printf '%s\n' 'bec1de0f2d339506bc37bad778c25e523b38447b' > "$RUNNER_TEMP/baseline_toolchain"
             (
-              unset PIONC PION_QBE PION_RT_DIR PION_RT_LIB PION_BUILD_SHA
+              unset PIONC PION_QBE PION_TOOLCHAIN_DIR PION_RT_DIR PION_RT_LIB PION_PINNED_SHA PION_BUILD_SHA
               eval "$(PION_TOOLCHAIN_FILE="$RUNNER_TEMP/baseline_toolchain" sh pion/station/scripts/ensure-pionc.sh --print-env)"
               "$PIONC" build --release -o "$VMBENCH_BASE" "$RUNNER_TEMP/vmbench_base_pkg"
             )
