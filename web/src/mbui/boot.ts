@@ -25,6 +25,11 @@ function lang(): Lang {
 function offerReload(failed: boolean): void {
   const b = boot();
   if (!b || b.querySelector(".again")) return;
+  const mark = b.querySelector<HTMLElement>(".mark");
+  if (mark && mark.classList.contains("still")) {
+    mark.style.transition = "";
+    mark.style.opacity = "1";
+  }
   const l = lang();
   // (the product this host is: monoid on monoid's, client/i18n/brand.ts)
   const product = productOf(location.hostname).name;

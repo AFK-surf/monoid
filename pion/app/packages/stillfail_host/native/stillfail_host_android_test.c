@@ -1094,10 +1094,14 @@ int main(void) {
   assert(g_core_beta == 1);
   assert(g_adb_bound_val == JNI_TRUE);
   assert(Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_TRUE);
+  /* Second concurrent holder (e.g. FCM overlapping AdbShare/Push): core stays up until both release. */
   assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, cloud11, JNI_TRUE) == JNI_TRUE);
   assert(g_core_starts == 1);
   core_says("{\"id\":3,\"ok\":{}}", NULL, 0);
   assert(g_app_calls == 0 && g_says_calls == 0);
+  Java_dev_mbui_CoreHost_stopAlone(&g_fake_env, NULL);
+  assert(g_core_stops == 0 && g_adb_bound_val == JNI_TRUE);
+  assert(Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_TRUE);
   Java_dev_mbui_CoreHost_stopAlone(&g_fake_env, NULL);
   assert(g_core_stops == 1 && g_adb_bound_val == JNI_FALSE);
   assert(Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_FALSE);
@@ -1256,6 +1260,8 @@ int main(void) {
     for (int i = 0; i < 3; i++) assert(pthread_join(racers[i], NULL) == 0);
     assert(g_enter_mt_calls == 1 && g_init_consts_calls == 1 && g_attach_runtime_calls == 1);
     assert(g_entry_calls == 1 && g_order_bad == 0 && g_core_starts == 1);
+    Java_dev_mbui_CoreHost_stopAlone(&g_fake_env, NULL);
+    assert(g_core_stops == 0);
     Java_dev_mbui_CoreHost_stopAlone(&g_fake_env, NULL);
     assert(g_core_stops == 1);
   }
@@ -1554,6 +1560,33 @@ int main(void) {
     assert(dual_kept(dd).want == CORE_WANT_TS && g_build_calls == 1);
     assert(dual_tell("core_mode_status", 0) == (CORE_MODE_SUPPORTED | CORE_MODE_FORCED));
     fk_delete_local_ref(&g_fake_env, cloud_d8);
+
+    /* D9. Background-only startAlone (AdbShare/LiveWatch, no invar_main): answering a live AdbCore message clears
+     *     disk `pending` so OS background kill never misclassifies Pion as crashed, while later `fatal` still falls
+     *     back and later foreground adoption still re-arms `pending` + 8 s hang watchdog. */
+    snprintf(dd, sizeof dd, "%s/dual-bg-ready", base);
+    dual_process(dd, 1);
+    dual_opt_in_pion(dd, 0);
+    g_data_dir_val = dd;
+    jstring cloud_d9 = fk_string("https://app.youdid.wtf");
+    assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, cloud_d9, JNI_TRUE) == JNI_TRUE);
+    assert(dual_kept(dd).pending == 1);
+    core_says("{\"id\":1000000001,\"value\":{\"on\":true,\"known\":true}}", NULL, 0);
+    assert(dual_kept(dd).pending == 0 && dual_kept(dd).fallback_ver[0] == '\0');
+    fk_delete_local_ref(&g_fake_env, cloud_d9);
+    /* Simulate OS background kill without stopAlone: next process still chooses Pion. */
+    dual_process(dd, 1);
+    g_data_dir_val = dd;
+    jstring cloud_d9b = fk_string("https://app.youdid.wtf");
+    assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, cloud_d9b, JNI_TRUE) == JNI_TRUE);
+    assert(g_core_starts == 1 && g_h_start_alone == 0);
+    core_says("{\"id\":1000000002,\"value\":{\"on\":true,\"known\":true}}", NULL, 0);
+    assert(dual_kept(dd).pending == 0);
+    /* Foreground adoption still re-arms pending + hang watchdog until boot_ready + 10 s. */
+    stillfail_host_android_core_start(dd, "https://app.youdid.wtf", 1, app_on_message, &g_app_tag);
+    assert(dual_kept(dd).pending == 1);
+    stillfail_host_android_core_stop();
+    fk_delete_local_ref(&g_fake_env, cloud_d9b);
   }
 #endif
 

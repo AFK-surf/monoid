@@ -1226,8 +1226,17 @@ final class CoreHost {
         File files = StillfailApp.app.getFilesDir();
         File d = new File(files, "core");
         File before = new File(files, "stillfail-core");
-        if (!d.exists() && before.isDirectory()) {
-            Host.log("core: still.fail's Android app's files taken " + (before.renameTo(d) ? "as they are" : "FAILED"));
+        if (before.isDirectory()) {
+            String[] legacy = before.list();
+            if (legacy != null && legacy.length > 0) {
+                if (d.isDirectory()) {
+                    String[] cur = d.list();
+                    if (cur != null && cur.length == 0) d.delete();
+                }
+                if (!d.exists()) {
+                    Host.log("core: still.fail's Android app's files taken " + (before.renameTo(d) ? "as they are" : "FAILED"));
+                }
+            }
         }
         d.mkdirs();
         return d.getAbsolutePath();

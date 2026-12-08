@@ -533,6 +533,18 @@ void core_mode_rt_pion_started(int foreground) {
   pthread_mutex_unlock(&R.lock);
 }
 
+void core_mode_rt_background_ready(void) {
+  pthread_mutex_lock(&R.lock);
+  if (core_mode_rt_tracked() && !R.armed && !R.done && R.pending_on) {
+    core_mode_state s;
+    if (core_mode_rt_load(&s) == 0) {
+      core_mode_unpend(&s);
+      if (core_mode_store(R.dir, &s) == 0) R.pending_on = 0;
+    }
+  }
+  pthread_mutex_unlock(&R.lock);
+}
+
 void core_mode_rt_boot_ready(void) {
   pthread_mutex_lock(&R.lock);
   if (core_mode_rt_tracked() && !R.ready) {

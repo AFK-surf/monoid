@@ -617,24 +617,30 @@ JNIEXPORT jboolean JNICALL MB_CORE_JNI(startAlone)(JNIEnv *env, jclass c, jstrin
     const char *origin = (*env)->GetStringUTFChars(env, cloud, NULL);
     if (dir && origin) {
       core_start(dir, origin, beta ? 1 : 0, NULL, NULL);
-      A.alone = A.engine != NULL;
+      if (A.engine != NULL) A.alone = 1;
     }
     if (origin) (*env)->ReleaseStringUTFChars(env, cloud, origin);
+  } else if (!atomic_load_explicit(&A.on_message, memory_order_acquire)) {
+    A.alone++;
   }
   jboolean running = A.engine != NULL;
   pthread_mutex_unlock(&A_lock);
   return running;
 }
 
-// The push handled: the core started for it stopped, unless the app has taken it.
+// The push handled: release one background holder; stop the core only when the last holder leaves and no app adopted it.
 #ifdef STILLFAIL_CORE_DUAL
 void hermes_android_stop_alone(void) {
 #else
 JNIEXPORT void JNICALL MB_CORE_JNI(stopAlone)(JNIEnv *env, jclass c) {
 #endif
   pthread_mutex_lock(&A_lock);
-  if (A.engine && A.alone && !atomic_load_explicit(&A.on_message, memory_order_acquire)) core_stop();
-  A.alone = 0;
+  if (A.engine && A.alone > 0 && !atomic_load_explicit(&A.on_message, memory_order_acquire)) {
+    A.alone--;
+    if (A.alone == 0) core_stop();
+  } else if (!A.engine || atomic_load_explicit(&A.on_message, memory_order_acquire)) {
+    A.alone = 0;
+  }
   pthread_mutex_unlock(&A_lock);
 }
 

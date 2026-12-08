@@ -103,6 +103,8 @@ void core_mode_rt_place(const char *dir, const char *build);
 int core_mode_rt_needs_place(void);
 /* The Pion core started (`foreground`: by the app itself, which then must say `boot_ready`). */
 void core_mode_rt_pion_started(int foreground);
+/* Background-only Pion core answered a live request: clear disk `pending` while keeping `fatal`/foreground checks armed. */
+void core_mode_rt_background_ready(void);
 void core_mode_rt_boot_ready(void);
 void core_mode_rt_fatal(void);
 /* The Pion core stopped cleanly. */
