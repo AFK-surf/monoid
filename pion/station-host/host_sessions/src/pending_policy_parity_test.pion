@@ -673,3 +673,95 @@ test "parity(pending-existence): has_any_pending_db uses pending indexes and ski
   let _ = db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+// Mirrors `station/test/pending-existence.test.ts:178-253`:
+// 1. Leaving a workspace (`cancel_waiting_for_downgrade`) inspects only live waiting keys via `SELECT ws FROM sessions WHERE key=?1`,
+//    never scanning 200 unrelated sessions, and cancels only the departed workspace's timers.
+// 2. Restart take-up with only a shared runtime host (`runner_takeup_sessions(db, [])`) reads only running Codex sessions without scanning 200 idle sessions.
+// 3. Resuming an idle session (`has_pending_delivery` + `retry_prompt_words`) checks pending existence without loading message bodies.
+test "parity(pending-existence): leftWorkspace timer cancel, shared-host takeUp, and idle goOn avoid scanning history or loading bodies" {
+  let st = jpi_open_mem()
+  let db = st.db
+  jno_must_tx(db, fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<200 {
+      let k = "old" + i.to_string()
+      let _ = t.run(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,ws) VALUES(?1,'ember','thread','claude','cc',?2,?1,0,1,1,'W1')",
+        [base_codec::json_str(k), base_codec::json_str("/w/" + i.to_string())],
+      )?
+    }
+    for pair in [("here", "W2"), ("elsewhere", "W1"), ("timer-here", "W2"), ("timer-elsewhere", "W1")] {
+      let _ = t.run(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,ws) VALUES(?1,'ember','thread','claude','cc',?2,?1,0,1,1,?3)",
+        [base_codec::json_str(pair.0), base_codec::json_str("/w/" + pair.0), base_codec::json_str(pair.1)],
+      )?
+      let _ = t.run(
+        "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds) VALUES(?1,?2,'user',1,2,'completed','waiting',30)",
+        [base_codec::json_str("t-" + pair.0), base_codec::json_str(pair.0)],
+      )?
+    }
+    Ok(())
+  })
+
+  // 1) leftWorkspace ("W2"): only checks the 4 live waiting keys, never scans the 200 old sessions.
+  let owner = wt_test_owner("")
+  for k in ["here", "elsewhere", "timer-here", "timer-elsewhere"] {
+    owner.waiting.set(k, WaitingTimer::{ due_mono_ms: 50000L, seconds: 30L })
+  }
+  let checked : Array[String] = []
+  let mut full_session_scans = 0
+  db.set_query_observer(
+    Some(fn(sql : String, params : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+      if sql == "SELECT ws FROM sessions WHERE key=?1" {
+        if params.length() > 0 {
+          if let Str(k) = params[0] { checked.push(k) }
+        }
+      } else if sql.contains("FROM sessions") {
+        full_session_scans = full_session_scans + 1
+      }
+    }),
+  )
+  cancel_waiting_for_downgrade(db, owner, ["W2"], "W1", false)
+  db.set_query_observer(None)
+  debug_assert(full_session_scans == 0, "leftWorkspace must not scan session history")
+  debug_assert(!owner.waiting.contains("here") && !owner.waiting.contains("timer-here"), "W2 timers cancelled")
+  debug_assert(owner.waiting.contains("elsewhere") && owner.waiting.contains("timer-elsewhere"), "W1 timers preserved")
+  debug_assert(checked.length() == 4, "checked exactly the 4 live timer keys, got " + checked.length().to_string())
+  for k in ["elsewhere", "here", "timer-elsewhere", "timer-here"] {
+    debug_assert(checked.contains(k), "expected key checked: " + k)
+  }
+
+  // 2) Restart takeUp with only a shared runtime host (empty per-session runner parts):
+  //    reads only running Codex sessions without scanning the 200 idle sessions.
+  jno_must_run(
+    db,
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,ws) VALUES('running-codex','ember','thread','codex','cx','/w/codex','running-codex',1,1,1,'W1')",
+    [],
+  )
+  let mut takeup_scans = 0
+  let mut takeup_indexed = 0
+  db.set_query_observer(
+    Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+      if sql == RUNNER_TAKEUP_SESSIONS_SQL {
+        takeup_indexed = takeup_indexed + 1
+      } else if sql.contains("FROM sessions") {
+        takeup_scans = takeup_scans + 1
+      }
+    }),
+  )
+  let taken = match runner_takeup_sessions(db, []) {
+    Ok(Some(rows)) => rows
+    Ok(None) => panic("expected Some from runner_takeup_sessions(db, [])")
+    Err(e) => panic("runner_takeup_sessions failed: " + e.message)
+  }
+  db.set_query_observer(None)
+  debug_assert(takeup_scans == 0 && takeup_indexed == 1, "shared-host takeUp uses RUNNER_TAKEUP_SESSIONS_SQL only")
+  debug_assert(taken.length() == 1 && text_column(taken[0], "key") == "running-codex", "only running-codex taken up")
+
+  // 3) Idle session pending existence check and RESUME_AFTER_RESTART prompt selection.
+  debug_assert(!has_pending_delivery(db, "elsewhere"), "idle session has no pending work")
+  let prompt = retry_prompt_words(Some("aborted"), None, Some("cut_off: restart"))
+  debug_assert(prompt.contains("Check where you were"), "resume prompt must match RESUME_AFTER_RESTART: " + prompt)
+
+  st.close()
+}

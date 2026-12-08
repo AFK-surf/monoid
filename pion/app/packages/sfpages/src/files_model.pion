@@ -355,8 +355,7 @@ pub fn act_said(what : String, done? : String) -> (Result[codec::Json, codec::Js
 ///|
 /// A path copied, said so.
 pub fn copy_path(abs : String) -> Unit {
-  ui::clipboard_set(abs)
-  sfbase::toast_later(sf::t("web-pages.drive.pathCopied"))
+  sfbase::copy_then(abs, fn() { sfbase::toast_later(sf::t("web-pages.drive.pathCopied")) })
 }
 
 ///|

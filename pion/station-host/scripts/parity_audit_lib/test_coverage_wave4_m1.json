@@ -19,7 +19,7 @@
         "station/test/accept.test.ts:118-126 AcceptLoop custom failed callback on served connection error",
         "station/test/accept.test.ts:128-137 AcceptLoop stops on non-recoverable accept error and closes active served connections"
       ],
-      "notes": "mesh_accept::accept_test covers ALPN routing, unbounded default, handler close preservation, and normal on_served close directives."
+      "notes": "mesh_accept::accept_test covers ALPN routing, unbounded default, handler close preservation, and normal on_served close directives; kept partial because station-host does not route mesh accept through mesh_accept::AcceptLoop."
     },
     {
       "ts_file": "station/test/actions-run.test.ts",
@@ -220,7 +220,7 @@
     },
     {
       "ts_file": "station/test/agents-door.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-agents-door.test.ts",
@@ -231,11 +231,11 @@
           "test": "hub-rig(agents-door): MCP Bearer auth 401/200, JobNotify token rejection, tools/list declaration"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Client disconnect AbortSignal cancellation of an in-flight tool call and graceful 503 + Connection: close drain of wedged/keep-alive requests on door.close"
+      "bugs_fixed": [
+        "pion/station-host/host_runtime/src/cancel.pion + host_http/src/{body,server}.pion + host_main/src/main.pion + host_sessions/src/{mcp,peer_chat_tools,pool}.pion: wired Pending::cancel_token on held Later requests (cancelled on client TCP FIN/disconnect in Server::client_ready/drop_client) combined with owner.stop via CancelToken::any in mcp_request_stop -> StationTool.stop -> PlaneInbox::ask_cancel, and drained Door::Agents with a dedicated agents_token BEFORE cancelling session_stop (rejecting post-close/half-sent requests with 503 + Connection: close, exiting once has_held/has_flushing reach 0, and aborting wedged calls with 503 on grace expiry)"
       ],
-      "notes": "Live AgentsDoor /health, 404, /mcp 401 auth & JSON-RPC initialize/tools/list/tools/call, /jobs/notify unknown-token/oversized/valid delivery, and clean shutdown verified in blackbox-http-agents-door.test.ts; disconnect cancellation and drain 503 remain partial."
+      "missing_assertions": [],
+      "notes": "Full agents-door.test.ts parity verified across blackbox-http-agents-door.test.ts, hub-rig(agents-door), and live loopback TCP/HTTP tests in pion/station-host/tests/runtime/src/agents_door_parity.pion (mid-wait CancelToken::any wakeup on client TCP disconnect and on owner_stop shutdown, 503 + Connection: close on half-sent requests during drain, wedged call 503 abort on grace expiry, and immediate idle socket close)."
     },
     {
       "ts_file": "station/test/android-screen.test.ts",
@@ -469,7 +469,7 @@
     },
     {
       "ts_file": "station/test/bus.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_mesh/src/bus_parity_test.pion",
@@ -478,15 +478,22 @@
         {
           "file": "pion/station-host/host_mesh/src/bus_parity_test.pion",
           "test": "parity(bus): ask waits for transport answer and times out cleanly when transport is absent"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/bus_parity_test.pion",
+          "test": "parity(bus): ask before transport attach waits for attach and times out with not ready"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/bus_parity_test.pion",
+          "test": "parity(bus): detach releases only its own transport identity and re-queues asks"
         }
       ],
       "bugs_fixed": [
-        "Added empty-string fallback sink score (0, below exact and prefix matches) in Sink::match_score in pion/station-host/host_mesh/src/peer_rpc.pion"
+        "Added empty-string fallback sink score (0, below exact and prefix matches) in Sink::match_score in pion/station-host/host_mesh/src/peer_rpc.pion",
+        "pion/station-host/host_mesh/src/{peer_bus,peer_rpc,peer_rpc_serve,presence}.pion: implemented PeerBus pre-attach ask queuing + deadline timeout ('station mesh is not ready') and identity-checked detach_transport wired into Plane using PeerTransport.endpoint as single source of truth"
       ],
-      "missing_assertions": [
-        "station/test/bus.test.ts:23-31 PeerBus.ask pre-attach queuing until PeerBus.attach() and whenAttached() callback"
-      ],
-      "notes": "Verified exact-method vs prefix vs fallback sink dispatch, outside_admits refusal before handler registration, and wait_peer_reply queued delivery vs timeout."
+      "missing_assertions": [],
+      "notes": "Full bus.test.ts parity verified on host_mesh Plane + PeerBus: exact/prefix/fallback sink dispatch, outside refusal before registration, pre-attach ask queuing until attach or 'not ready' timeout (after resolve_ask_target target validation and mesh_bind_eligible() gating so offline/unpaired stations fail fast), and identity-checked detach leaving newer transports intact (no standalone when_attached callback needed in Pion's actor-driven mesh startup)."
     },
     {
       "ts_file": "station/test/carry-walk-bounded.test.ts",

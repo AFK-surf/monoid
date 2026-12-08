@@ -996,7 +996,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     needs: [pion-unit, build-linux]
-    if: ${{ !cancelled() && needs.pion-unit.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux.result) && needs.pion-unit.outputs.gate_data_2 == 'true' }}
+    if: ${{ !cancelled() && needs.pion-unit.result == 'success' && (needs.build-linux.result == 'success' || (needs.build-linux.result == 'skipped' && needs.pion-unit.outputs.run_build_linux != 'true')) && needs.pion-unit.outputs.gate_data_2 == 'true' }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -1122,7 +1122,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     needs: [pion-unit, build-linux]
-    if: ${{ !cancelled() && needs.pion-unit.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux.result) && needs.pion-unit.outputs.gate_data_1_replica == 'true' }}
+    if: ${{ !cancelled() && needs.pion-unit.result == 'success' && (needs.build-linux.result == 'success' || (needs.build-linux.result == 'skipped' && needs.pion-unit.outputs.run_build_linux != 'true')) && needs.pion-unit.outputs.gate_data_1_replica == 'true' }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -1393,7 +1393,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     needs: [pion-unit, build-linux]
-    if: ${{ !cancelled() && needs.pion-unit.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux.result) && needs.pion-unit.outputs.gate_workers_sqlite == 'true' }}
+    if: ${{ !cancelled() && needs.pion-unit.result == 'success' && (needs.build-linux.result == 'success' || (needs.build-linux.result == 'skipped' && needs.pion-unit.outputs.run_build_linux != 'true')) && needs.pion-unit.outputs.gate_workers_sqlite == 'true' }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -1578,7 +1578,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     needs: [pion-unit, build-linux, gate-natives]
-    if: ${{ !cancelled() && needs.pion-unit.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.gate-natives.result) && needs.pion-unit.outputs.gate_w8_sessions_1 == 'true' }}
+    if: ${{ !cancelled() && needs.pion-unit.result == 'success' && (needs.build-linux.result == 'success' || (needs.build-linux.result == 'skipped' && needs.pion-unit.outputs.run_build_linux != 'true')) && contains(fromJSON('["success","skipped"]'), needs.gate-natives.result) && needs.pion-unit.outputs.gate_w8_sessions_1 == 'true' }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -1688,7 +1688,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     needs: [pion-unit, build-linux, gate-natives]
-    if: ${{ !cancelled() && needs.pion-unit.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux.result) && contains(fromJSON('["success","skipped"]'), needs.gate-natives.result) && needs.pion-unit.outputs.gate_w7_w8_sessions == 'true' }}
+    if: ${{ !cancelled() && needs.pion-unit.result == 'success' && (needs.build-linux.result == 'success' || (needs.build-linux.result == 'skipped' && needs.pion-unit.outputs.run_build_linux != 'true')) && contains(fromJSON('["success","skipped"]'), needs.gate-natives.result) && needs.pion-unit.outputs.gate_w7_w8_sessions == 'true' }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"

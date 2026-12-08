@@ -34,6 +34,7 @@ fn hss_plane(id : String, ws : String, peers_json : String) -> Plane {
   store.reached = true
   let fl = FrontLink::new(root + "/front.sock", 99)
   let net = PeerTransport::{
+    ..PeerTransport::new(),
     endpoint: -1L,
     binding: 0L, bind_asked: 0L, bind_late: [],
     accepting: 0L,
@@ -47,6 +48,7 @@ fn hss_plane(id : String, ws : String, peers_json : String) -> Plane {
     rig_ips: Map::new(),
     relay_sample: RelaySample::new(),
     outside: None,
+    bus: PeerBus::new(),
   }
   let p = Plane::{
     hub: HubRuntime::new("", "", "", store.fs, 0L, dscp_env=None),

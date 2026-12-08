@@ -1,5 +1,6 @@
 import "cellbuf"
 import "unicode_segment"
+import "unicode_width"
 
 pub struct Terminal {
   cols : Int,
@@ -46,7 +47,7 @@ fn Terminal::empty(self : Terminal, i : Int) -> Unit {
 fn Terminal::print_text(self : Terminal, text : String) -> Bool {
   for span in unicode_segment::grapheme_indices(text) {
     let glyph = unicode_segment::slice_span(text, span)
-    let w = cellbuf::width(glyph)
+    let w = unicode_width::grapheme_width(glyph)
     if w < 1 || self.x + w > self.cols {
       return false
     }

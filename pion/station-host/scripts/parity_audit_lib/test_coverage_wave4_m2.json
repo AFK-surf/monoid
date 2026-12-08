@@ -120,13 +120,25 @@
         {
           "file": "pion/station-host/host_mesh/src/cloud_entry_test.pion",
           "test": "cloudEntry read from config.json as it is now: a malformed one refused, a corrected one taken"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/cloud_transport_parity_test.pion",
+          "test": "parity(cloud-transport): live TLS direct-vs-entry 1s hedge race (fast direct, hung direct, refused direct)"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/cloud_transport_parity_test.pion",
+          "test": "parity(cloud-transport): certificate rejection never hands candidate to HTTP"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/cloud_transport_parity_test.pion",
+          "test": "parity(cloud-transport): blackholes share one deadline and cancel destroys pending dials immediately"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "Live TLS direct-vs-entry 1s hedge race, certificate rejection before HTTP handoff, blackhole deadline sharing, and cancel/shutdown destroying pending dials"
+        "HTTP pool abort/reuse/close and post-write non-replay (cloud-transport.test.ts:115,131,180), and live ws.open presence Upgrade header/deadline/cancel parity (cloud-transport.test.ts:144,158,171)"
       ],
-      "notes": "cloudEntry config parsing and origin scoping tested in host_mesh/src/cloud_entry_test.pion; live TLS race is checked by host_upkeep/tests/integration.mjs."
+      "notes": "cloudEntry config parsing, origin scoping, and live TLS direct-vs-entry 1s hedge race (fast direct, hung direct, refused direct), certificate/SAN rejection before HTTP handoff, shared blackhole deadline, and deterministic cancel destroying pending dials verified through CloudEntry::race_fields and host_shim::shell_call(fetch/fetch.cancel); HTTP pool and ws.open presence cases remain partial."
     },
     {
       "ts_file": "station/test/cmft-host-isolation.test.ts",
@@ -283,7 +295,7 @@
     },
     {
       "ts_file": "station/test/colab-service.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/colab_config_rows_parity_test.pion",
@@ -320,17 +332,24 @@
         {
           "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
           "test": "hub-rig(wave8-colab-actor-waitpool): live host_sessions actor loop wakes WaitPool to exchange OAuth code and persist Colab profile"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/colab_full_parity_test.pion",
+          "test": "parity(colab-service): closing an open Chrome login page (closedKey) end-to-end when WaitPool finishes OAuth code exchange"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/browser_farview_parity_test.pion",
+          "test": "parity(colab-cdp): LoginPageLife::mark_closed and ChromeHost::take_closed_login_tab close only the settled login tab key"
         }
       ],
       "bugs_fixed": [
         "host_sessions: wired service==\"colab\" into ProfileLogins::start_login, ProfileDoor::login_profile, ProfileLogins::submit_code, InteractiveLoginKind::Colab, and run_interactive_finish_and_settle; wired LoginPageLife::arm_url_wake/take_url and ProfileLogins::on_login_page_url for browser callback auto-capture; deleted dead launch_interactive_login.",
         "host_sessions/src/colab_service.pion: added COLAB_AUTH_LOCK + generation/refresh_token/non-existence CAS guard (write_colab_auth_if_unchanged) preventing stale token refresh from overwriting newer re-login credentials or resurrecting deleted colab-auth.json, and distinguished StrictReadErr::NotFound from non-ENOENT read errors (fail-closed state=failed).",
-        "host_connects/src/chrome_login_passkeys.pion: passed navigation event callback as heard to chrome_cdp_exchange so Page.frameNavigated/Page.navigatedWithinDocument arriving before WebAuthn command replies are never dropped."
+        "host_connects/src/chrome_login_passkeys.pion: passed navigation event callback as heard to chrome_cdp_exchange so Page.frameNavigated/Page.navigatedWithinDocument arriving before WebAuthn command replies are never dropped.",
+        "host_connects/src/chrome_login_page.pion: added LoginPageLife::mark_closed (disarming url_wake, recording home_at_end, and cancelling stop) and ChromeHost::take_closed_login_tab so ConnectsHandle::close_login_page sweeps and disposes only the settled login tab context."
       ],
-      "missing_assertions": [
-        "Closing an open Chrome login page (closedKey) end-to-end when WaitPool finishes OAuth code exchange"
-      ],
-      "notes": "Colab OAuth2 PKCE start_login, state-mismatch 400 without abort, submit_code, drain_login_page_urls WaitPool queueing, run_interactive_finish_and_settle_with, 0600 colab-auth.json, refresh-vs-relogin and deleted-file CAS guard, non-ENOENT fail-closed read error, check/quota, existing profile login_profile, CDP nav-before-reply capture, stillfail-profile-services overview compat, and live host_sessions actor loop waking WaitPool to exchange OAuth code and persist profile (hub-rig wave8-colab-actor-waitpool) verified; closing an open Chrome login page (closedKey) end-to-end remains partial."
+      "missing_assertions": [],
+      "notes": "Colab OAuth2 PKCE start_login, state-mismatch 400 without abort, submit_code, drain_login_page_urls WaitPool queueing, run_interactive_finish_and_settle_with, 0600 colab-auth.json, refresh-vs-relogin and deleted-file CAS guard, non-ENOENT fail-closed read error, check/quota, existing profile login_profile, CDP nav-before-reply capture, stillfail-profile-services overview compat, live host_sessions actor loop WaitPool exchange (hub-rig wave8-colab-actor-waitpool), and live with_connects ConnectsHandle::close_login_page -> SweepLoginPages -> sweep_login_tabs -> Target.disposeBrowserContext (host_connects/tests --colab-closed-key) verified."
     },
     {
       "ts_file": "station/test/compress.test.ts",
@@ -374,13 +393,20 @@
         {
           "file": "pion/station-host/host_sessions/src/computer_full_parity_test.pion",
           "test": "parity(computer): screen_tool_list shapes screen views/links and ScreenViews enforces human takeover vs watch_only"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/computer_full_parity_test.pion",
+          "test": "parity(computer): per-session view reuse, idle timer close, session archive, shutdown, ended-source reopen, and human-leave unblocking"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Per-session browser screen view reuse and idle timer close (station/test/computer.test.ts:230-262; host_sessions computer_pixels.pion currently supports desktop/simulator screens and leaves view after each call)"
+      "bugs_fixed": [
+        "host_connects/src/screen_views.pion: fixed ScreenViews::join so agent views always join with control=1 (never locked out by another agent or a human who later leaves), while computer_pixels_gate checks views.acting(screen, false) in real time.",
+        "host_sessions/src/computer_views.pion + computer_pixels.pion + remote.pion: wired per-(session, screen) ComputerViews reuse with 60s idle timer sweep (Remoting::fire), session archive cleanup (Remoting::archived), station shutdown cleanup (Remoting::close), and ended-source reopen."
       ],
-      "notes": "Pixel-to-unit coordinate scaling/bounds, button/key/modifier mapping, screen listing/links, and ScreenViews human-takeover vs watch_only gating are verified; per-session browser view reuse and idle timer close remain partial."
+      "missing_assertions": [
+        "Browser screen (browser:*) capture/input dispatch in host_sessions/src/computer_pixels.pion (currently supports desktop and simulator screens only)"
+      ],
+      "notes": "Pixel-to-unit coordinate scaling/bounds, button/key/modifier mapping, screen listing/links, ScreenViews human-takeover vs watch_only gating, real-time human-leave unblocking, and per-session view reuse/60s idle close/archive/shutdown/ended-source reopen are verified; browser:* capture/input in computer_pixels.pion remains partial."
     },
     {
       "ts_file": "station/test/config-file.test.ts",
@@ -605,14 +631,24 @@
         {
           "file": "pion/station-main/packages/station_cli/src/station_cli_test.pion",
           "test": "parity(cpu-profile): parse_cpu_profile_seconds validates defaults, bounds, flags, and rejects invalid arguments"
+        },
+        {
+          "file": "pion/station-host/host_main/src/cpu_profile_parity_test.pion",
+          "test": "parity(cpu-profile): parse_cpu_profile_request validates id, rejects non-finite numbers, and clamps out-of-range seconds"
+        },
+        {
+          "file": "pion/station-host/host_main/src/cpu_profile_parity_test.pion",
+          "test": "parity(cpu-profile): single-flight concurrency guard refuses second request, enforces 0600 latest-only retention, and aborts on stop"
         }
       ],
-      "bugs_fixed": [],
+      "bugs_fixed": [
+        "host_main/src/cpu_profile.pion + commands.pion + lifecycle.pion: wired station-side cpu-profile.request atomic claim, id validation, non-finite-safe seconds clamping (1..300), single-flight concurrency guard, 0600 latest-only retention, lifecycle.pion shutdown mark_stopping, and explicit Node-only V8 capture error."
+      ],
       "missing_assertions": [
         "station/test/cpu-profile.test.ts:86-146,207-328 V8 node:inspector CPU sampling capture (Node-only)",
-        "station/test/cpu-profile.test.ts:148-205,330-431 station-side cpu-profile.request concurrency guard, 0600 retention, and EMFILE handling"
+        "station/test/cpu-profile.test.ts:357-431 Node fs.watch EMFILE watcher error/close resilience (Pion host_main uses lifecycle.pion directory watch + answer_requests)"
       ],
-      "notes": "V8 node:inspector CPU profiler (.cpuprofile); explicitly classified as V8-only / Node-only in station/AGENTS.md, parity_audit_lib/part_a_map.py:462, and part_b.py NODE_ONLY_NAMES."
+      "notes": "Station-side cpu-profile.request dispatch, id validation, non-finite-safe seconds clamping, single-flight concurrency guard, 0600 latest-only retention, and station-stopping abort verified in host_main/src/cpu_profile_parity_test.pion; V8 node:inspector capture and Node fs.watch EMFILE remain Node-only."
     },
     {
       "ts_file": "station/test/credential-lease.test.ts",

@@ -286,7 +286,40 @@ test "parity(packed-stream): 4 MiB single-frame early stop returns bounded prefi
   debug_assert(first.length() > 0 && first.length() <= 1048576, "first decompressed piece must be <= 1 MiB, got " + first.length().to_string())
   debug_assert(first == original.slice(0, first.length()), "first piece must match original prefix byte-for-byte")
 
+  // Corrupt the tail of the compressed frame past 512 KiB: early stop after 1st piece MUST still
+  // succeed (proving compressed bytes read < packed.length without reading the rest of the frame),
+  // whereas reading the whole frame MUST fail on the corrupted tail.
+  let corrupt_packed = Bytes::new(packed.length())
+  for i in 0..<packed.length() {
+    corrupt_packed[i] = if i >= 524288 { 0xFF as Byte } else { packed[i] }
+  }
+  let corrupt_path = dir + "/history-4m-corrupt-tail.zst"
+  let corrupt_archive = unarchive_concat([corrupt_packed, unarchive_seek_table([(corrupt_packed.length().to_int64(), orig_len.to_int64())])])
+  debug_assert(station_sys::write_file_atomic(corrupt_path, corrupt_archive, 384), "write corrupt tail archive")
+  let mut corrupt_piece : Option[Bytes] = None
+  let mut corrupt_pieces = 0
+  let corrupt_early = transcript_io::packed_read_segments(
+    client,
+    corrupt_path,
+    0L,
+    None,
+    true,
+    fn(chunk : Bytes) -> Result[Bool, String] {
+      corrupt_pieces += 1
+      corrupt_piece = Some(chunk)
+      Ok(false)
+    },
+  )
+  debug_assert(corrupt_early is Ok(true) && corrupt_pieces == 1, "early stop must not read past first chunk into corrupted tail")
+  match corrupt_piece {
+    Some(b) => debug_assert(b.length() > 0 && b.length() <= 1048576 && b == original.slice(0, b.length()), "corrupt-tail early prefix must match original")
+    None => panic("corrupt-tail early stop must yield first piece")
+  }
+  let corrupt_full = transcript_io::packed_read_segments(client, corrupt_path, 0L, None, true, fn(_ : Bytes) -> Result[Bool, String] { Ok(true) })
+  debug_assert(corrupt_full.is_err(), "full read of tail-corrupted 4 MiB frame must fail")
+
   host_native::release_shell()
   let _ = station_sys::unlink(path)
+  let _ = station_sys::unlink(corrupt_path)
   let _ = station_sys::rmdir(dir)
 }

@@ -1,13 +1,12 @@
 import "codec"
 import "collections"
 import "plugin_proto" as proto
-import "plugin_registry" as reg
 
 // An agent's ask to install a plugin in the workspace, or to have an installed one approved again, as what its card
 // shows (plugin_ask_node.pion): worked out on this device alone, from the manifest's text the core read and hashed
 // against the ask (`plugin.inspectAsk`), never from anything a station says a plugin may do. What it may do is
 // `plugin_proto::permissions` of that manifest, its tier `classify_tier`'s, the grants an approval names
-// `plugin_registry::full_grants`'; approved again, the grants and tier the installed entry has (the core read them of
+// `plugin_proto::full_grants`'; approved again, the grants and tier the installed entry has (the core read them of
 // a registry an owner signed), each shown only where the manifest asks for it. The words of each grant are the app's,
 // by its key.
 
@@ -218,7 +217,7 @@ pub fn plugin_inspected_of(r : codec::Json, card : PluginCard) -> Result[PluginI
       Some(ps) => ps
       Option::None => return bad
     }
-    if reg::grants_within(m, granted) is Err(_) {
+    if proto::grants_within(m, granted) is Err(_) {
       return bad
     }
     let kept : Array[proto::Permission] = []
@@ -236,7 +235,7 @@ pub fn plugin_inspected_of(r : codec::Json, card : PluginCard) -> Result[PluginI
     }
     (granted, text(v, "tier"), kept)
   } else {
-    (reg::full_grants(m), proto::tier_name(proto::classify_tier(m)), asked)
+    (proto::full_grants(m), proto::tier_name(proto::classify_tier(m)), asked)
   }
   let grants = plugin_by_rank(collections::arr_map(kept, fn(p) { PluginGrant::{ key: p.key, params: p.params, rank: proto::tier_rank(p.tier), words: plugin_grant_words(p.key, p.params) } }))
   Ok(PluginInspected::{

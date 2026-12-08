@@ -32,7 +32,11 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
       let _ = host_sessions::read_indexes(db)
       let _ = db.run("DELETE FROM card_post_scopes WHERE thread=1", [])
 
+      // The pending legacy edits are prepared by the coordinator, held until the handover: without one a reader
+      // prepares them itself and may answer before it is cancelled.
+      let prev_handover = host_sessions::legacy_edits_handover_ready()
       let parent = host_runtime::CancelToken::new()
+      let coord = host_sessions::LegacyEditsCoordinator::start(s, path, parent, false)
       let b = host_sessions::ReadIndexBuilder::start_with_gate(w, s, path, parent, false)
       let c_ab = host_runtime::CancelToken::new()
       let c_kp = host_runtime::CancelToken::new()
@@ -63,10 +67,13 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
       let ab = match ch_ab.recv_timeout(5000L) { Ok(Some(r)) => r; _ => panic("timeout waiting for abandoned stateQuestion") }
       rig_assert(ab.status == 503 && ab.body.contains("read cancelled"), "abandoned stateQuestion cancelled: " + ab.body)
 
+      host_sessions::set_legacy_edits_handover_ready(true)
       b.release_handover()
       let kp = match ch_kp.recv_timeout(5000L) { Ok(Some(r)) => r; _ => panic("timeout waiting for kept stateQuestion") }
       rig_assert(kp.status == 200 && kp.body.contains("\"kind\":\"found\"") && kp.body.contains("\"about\":[1,1,\"1.1\"]"), "kept stateQuestion resolved: status=" + kp.status.to_string() + " body=" + kp.body)
       b.stop()
+      coord.stop()
+      host_sessions::set_legacy_edits_handover_ready(prev_handover)
       db.close()
       let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
     }

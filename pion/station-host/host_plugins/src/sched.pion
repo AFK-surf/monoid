@@ -15,6 +15,7 @@
 // `sched.signal`, signals.pion).
 
 import "form"
+import "plugin_proto" as proto
 import "plugin_registry" as reg
 import "sched_plugin"
 import "station_sys"
@@ -96,9 +97,9 @@ pub fn PluginTools::sched_plugins_at(self : PluginTools, ws : String, policy : r
 /// Whether `e` schedules as the workspace granted it (`effective_manifest`: no `sched.hooks` granted, no hooks), at a
 /// schedule API this station speaks (`api_refusal`: one of another is left out before its module is read, never a trap).
 fn sched_granted(ws : String, e : reg::InstalledPlugin) -> Bool {
-  match (reg::entry_static(ws, e), reg::granted_keys(e.granted_caps)) {
+  match (reg::entry_static(ws, e), proto::granted_keys(e.granted_caps)) {
     (Ok(m), Ok(keys)) => {
-      let eff = reg::effective_manifest(m, keys)
+      let eff = proto::effective_manifest(m, keys)
       eff.contributes.sched.is_some() && api_refusal(eff, "sched") == ""
     }
     _ => false

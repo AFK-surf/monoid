@@ -15,11 +15,9 @@
   step's 3.8 at 3): a step that
   must end some seconds before its job, for the caches saved after it, runs under `scripts/with-timeout.sh`
   `@$((JOB_END - 35))` (by what follows it), JOB_END written by the
-  job's first step, less its 5 s of setting up (preview's ios and windows 8). The units' stores of GitHub's Linux and iOS (`xcode-27`)
-  images are keyed by their compiler (`IMG`, `cc` and 12 hex digits of clang, its `--version` and the C standard headers it
-  preprocesses — plus the SDK build version on iOS — not `linux-libc-dev`'s version or `ImageVersion`): two compilers in
-  turn kept only the last run's units in one, while multiple runner images carrying the same clang and headers tore main's
-  store apart and left a push's image's units hours behind main's.
+  job's first step, less its 5 s of setting up (preview's ios and windows 8). Linux and iOS (`xcode-27`) unit stores
+  key on compiler (`IMG`: `cc`, 12 hex of clang `--version`, preprocessed C standard headers, plus iOS SDK build — not
+  `linux-libc-dev` or `ImageVersion`) to avoid mixed-compiler overwrites and same-compiler store splits.
 - Jobs that build or test the Pion station keep pionc's CAS (`~/.cache/pion/cas`) per job slot (`pion-cas-v2-*`) and
   share `pion.lock` checkouts (`~/.cache/pion/git`, bare `repos/` mirrors pruned before save because pionc never reads
   `repos/` on checkout hits; lockfile bumps re-clone once on main) once per scope across slots
@@ -61,7 +59,8 @@
   `--publish`. Android release builds and `station-update` use Mini1; Mac app and station signing use `macos-26`.
 - A job that needs another job's output says that job's result in its `if:` (`contains(fromJSON('["success","skipped"]'),
   needs.natives.result)`): one cut at its `timeout-minutes` is `cancelled`, not `failure`, so `!cancelled() && !failure()`
-  alone runs downstream jobs without the readers.
+  alone runs downstream jobs without the readers. A `skipped` upstream with `needs:` of its own may be skipped by their
+  failure: distinguish planned vs cascading skips via the planner output (`pion-station.yml`'s gates).
 - A check that failed and passed on the same commit is never rerun green (the root AGENTS.md): a branch's `gate`, in a
   run attempted again, fails unless every job that failed or was cancelled before failed for GitHub's or the network's
   sake (`scripts/gate-rerun-check.mjs`). The gate also allows a job stopped only by `native.ts`'s exact missing-prebuild

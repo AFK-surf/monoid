@@ -147,7 +147,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     if traces.enabled {
       traces.export_to(fn(batch : Array[base_codec::Json]) -> Result[Unit, String] {
         let spans_json = base_codec::json_stringify(base_codec::json_arr(batch))
-        if trace_tx.try_push(spans_json, clock_now_ms(w)) { Ok(()) } else { Err("trace export queue full") }
+        if trace_tx.try_push(spans_json, batch.length(), clock_now_ms(w)) { Ok(()) } else { Err("trace export queue full") }
       })
     }
     let mcp_trace_done = host_http::TraceObserver::new(cap=256)
@@ -224,27 +224,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
       connects_door.start_registrar(w,s)
       if traces.enabled {
-        spawn(s, fn() -> Unit {
-          while true {
-            match trace_tx.recv() {
-              None => break
-              Some((spans_json, ts_ms)) => {
-                if host_runtime::cancelled(stop) { continue }
-                match host_mesh::post_cloud_traces_json(data, spans_json, "", ts_ms) {
-                  Ok(_) => ()
-                  Err(e) => {
-                    if !e.contains("answered 4") && !host_runtime::cancelled(stop) {
-                      match host_mesh::post_cloud_traces_json(data, spans_json, "", clock_now_ms(w)) {
-                        Ok(_) => ()
-                        Err(e2) => io_eprintln(w, "WARN telemetry: traces export failed: " + e2)
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        })
+        spawn(s, fn() -> Unit { run_trace_export_loop(w, data, trace_tx, stop) })
       }
       spawn(s,fn() -> Unit { counter.serve(w,data,started,stop) })
       spawn(s,fn() -> Unit { run_usage_cache_fill(w,data + "/stillfail.db",stop,counter.cache_wake) })
@@ -1222,7 +1202,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       awake.release(w)
       jobs.detach_all_for_handover()
       drain_mcp_traces(traces, mcp_trace_done)
-      traces.flush()
       traces.close()
       trace_tx.close()
       owner.once.stopping(); schedule.stop_pending_replies(); unregister_session_counts_sink(data + "/stillfail.db"); unregister_workspace_activity_sink(data + "/stillfail.db"); profiles.pending_overviews.drain(overview_for, "station stopping")

@@ -1,6 +1,6 @@
 //! Same-machine `wasmi` 0.45 reference runner for `pion/wasm_vm/bench`.
 //! Usage: wasm_vm_wasmi_ref <bench.wasm> [fuel|nofuel] [samples]
-//!        wasm_vm_wasmi_ref e2e <tests/e2e/plugin.wasm>   (prints the parity transcript)
+//!        wasm_vm_wasmi_ref e2e <plugin.wasm>   (prints the parity transcript)
 //! Prints `name<TAB>median_ms<TAB>min_ms<TAB>checksum` per workload; the workloads,
 //! inner repeat counts and checksums match `bench/runner` (pion/wasm_vm).
 
@@ -69,7 +69,7 @@ fn time<F: FnMut() -> u64>(samples: usize, inner: usize, mut f: F) -> (f64, f64,
     (times[times.len() / 2], times[0], sum)
 }
 
-/// The `tests/e2e` transcript: the same calls `wasm_vm`'s `e2e_test.pion` makes.
+/// The `tests/e2e` transcript of pion-packages' `packages/wasm_vm`: the same calls its `e2e_test.pion` makes.
 fn e2e(path: &str) {
     struct St {
         logs: Vec<String>,

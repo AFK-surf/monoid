@@ -89,11 +89,9 @@ jobs:
           "$PIONC" fmt --check pion/wasm_vm
           "$PIONC" check --json pion/wasm_vm
           "$PIONC" test --release --json pion/wasm_vm
-          # The committed plugin binaries are what their sources build to.
+          # The committed plugin binary is what its source builds to.
           "$PIONC" build --release --target wasm32 --wasm-plugin pion/wasm_vm/bench/plugin -o "$RUNNER_TEMP/bench.wasm"
-          "$PIONC" build --release --target wasm32 --wasm-plugin pion/wasm_vm/tests/e2e/plugin -o "$RUNNER_TEMP/plugin.wasm"
           cmp "$RUNNER_TEMP/bench.wasm" pion/wasm_vm/bench/bench.wasm
-          cmp "$RUNNER_TEMP/plugin.wasm" pion/wasm_vm/tests/e2e/plugin.wasm
 
       - name: Save Pion CAS
         if: always() && !cancelled() && github.ref == 'refs/heads/main' && steps.cas.outputs.cache-hit != 'true'

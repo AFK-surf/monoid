@@ -260,7 +260,7 @@ test "usage-card-index: answering new cards seeks past old answered cards and up
   let trig_sql = uc_str(db2, "SELECT sql AS s FROM sqlite_master WHERE type='trigger' AND name='card_outcomes_answered'")
   debug_assert(trig_sql.contains("INDEXED BY entries_people_by_n"), "upgraded trigger uses entries_people_by_n")
   let upd_start = trig_sql.index_of("UPDATE card_outcomes SET")
-  let upd_end = trig_sql.index_of(";", upd_start)
+  let upd_end = upd_start + trig_sql.slice(upd_start, trig_sql.length()).index_of(";")
   let raw_upd = host_shim::str_slice_bytes(trig_sql, upd_start, upd_end)
   let explain_sql = uc_replace_all(uc_replace_all(uc_replace_all(raw_upd, "NEW.thread", "?1"), "NEW.n", "?2"), "NEW.text", "?3")
   let plan = uc_plan(db2, explain_sql, [sql_db::int64_to_json(thread), base_codec::json_int(2004), base_codec::json_str("yes")])

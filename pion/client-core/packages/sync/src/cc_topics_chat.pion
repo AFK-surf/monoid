@@ -1015,6 +1015,7 @@ fn ClientCore::chat_whole_row_shown(
   let briefs = self.station_briefs_for_scope(dest_ws)
   let part = self.overview_part(final_st, "part").unwrap_or(base_codec::Json::Null)
   let marks = self.viewer_marks.with_station_slack_users([(final_st, part)]).with_members(self.live_members(dest_ws))
+  let from_record = raw.is_none()
   // (`raw`: a row its station said of it, `peekChatRow` of the read's row, unread as it says, `views.ts` `#chatRow`
   // whole: not where the viewer's marks read its thread to; else its record as held)
   let made = match raw {
@@ -1034,6 +1035,14 @@ fn ClientCore::chat_whole_row_shown(
         present::cj_without(present::cj_without(row, "swipeArchive"), "swipeAsk")
       } else { row }
       shown = with_row_origin_links(shown, raw, part)
+      if from_record {
+        let mv = present::cj_get(part, "move").unwrap_or(base_codec::Json::Null)
+        if present::cj_arr(mv, "failed").length() > 0 {
+          let dismissed = self.move_failed_dismissed(final_st)
+          let named = fn(id : String) -> String { self.chat_station_name(dest_ws + "/" + id) }
+          shown = views::move_failed_row(shown, mv, named, fn(k : String) -> Double { dismissed.get(k).unwrap_or(0.0) })
+        }
+      }
       // (its times in words, as `output.ts` says each: its record's `lastActiveAt` the whole row keeps, `#wholeOf`;
       // what only the chat's own row says, `ListedChat` none)
       match base_codec::json_get(raw, "lastActiveAt") {

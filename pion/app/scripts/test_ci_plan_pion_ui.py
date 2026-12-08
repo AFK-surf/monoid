@@ -61,7 +61,7 @@ class PlanPionUiTest(unittest.TestCase):
         self.assertEqual(res, {k: False for k in ALL_KEYS})
 
     def test_wasm_vm_outside_its_package_runs_nothing_here(self) -> None:
-        # (its spec runner, benches and fixtures are pion-wasm-vm.yml's; the app links packages/wasm_vm alone)
+        # (its spec runner, benches and fixtures are pion-wasm-vm.yml's; the app links pion-packages' wasm_vm)
         res = plan_paths([
             "pion/wasm_vm/packages/wasm_spec/src/spec.pion",
             "pion/wasm_vm/bench/runner/src/main.pion",
@@ -129,12 +129,6 @@ class PlanPionUiTest(unittest.TestCase):
                 },
                 msg=p,
             )
-
-    def test_wasm_vm_package_runs_the_app_and_the_scheduler(self) -> None:
-        # (sfbase's path dependency, the VM mini-programs run on, and pion/sched's sched_plugin's)
-        for p in ("pion/wasm_vm/packages/wasm_vm/src/exec.pion", "pion/wasm_vm/packages/wasm_vm/pion.toml"):
-            res = plan_paths([p])
-            self.assertEqual(res, {k: k != "client_core_contract" for k in ALL_KEYS}, msg=p)
 
     def test_sf_assets_data_also_runs_client_core_test(self) -> None:
         res = plan_paths(["pion/ui/packages/sf_assets_data/src/math_glyphs.pion"])
