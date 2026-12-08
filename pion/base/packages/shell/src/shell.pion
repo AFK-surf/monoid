@@ -317,12 +317,9 @@ fn read_le_i64(b : Bytes, at : Int, n : Int) -> Int64 {
   out
 }
 
+/// `b`'s bytes as they are (no UTF-8 check or replacement), copied at once.
 fn bytes_to_utf8_str(b : Bytes) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    sb.write_byte(b[i])
-  }
-  sb.to_string()
+  b.to_string()
 }
 
 /// Unpack one framed C-bridge answer `[id:u64_le][kind:u8][text_len:u32_le][text][bytes]`.

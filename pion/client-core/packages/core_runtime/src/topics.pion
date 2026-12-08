@@ -154,7 +154,7 @@ fn emit_topic_refresh(
     let (topic, ev) = deltas[i]
     clear_runtime_kept_tokens(sess, topic)
     let (dj, db) = sess.core.encode_sub_event(topic, ev)
-    emit_wire(dj, payload=db)
+    emit_event_wire(ev, dj, db)
   }
   let chat_work = if topic_name == "chats" { sess.core.start_chat_list_work() } else { None }
   for i in 0..<sess.runtime_subs.length() {
@@ -255,7 +255,7 @@ fn emit_topic_refresh(
                     protocol::CoreEvent::Delta(sub.id, ops, None, false)
                   }
                   let (dj, db) = sess.core.encode_sub_event(sub.topic, ev)
-                  emit_wire(dj, payload=db)
+                  emit_event_wire(ev, dj, db)
                 }
               } else if topic_name == "chat" {
                 // The chat can be large. Use the same ordinary delta and size test as store.ts #flush.
@@ -266,10 +266,11 @@ fn emit_topic_refresh(
                   protocol::CoreEvent::Delta(sub.id, ops, None, false)
                 }
                 let (j, b) = sess.core.encode_sub_event(sub.topic, ev)
-                emit_wire(j, payload=b)
+                emit_event_wire(ev, j, b)
               } else {
-                let (vj, vb) = sess.core.encode_sub_event(sub.topic, protocol::CoreEvent::Value(sub.id, new_val, None))
-                emit_wire(vj, payload=vb)
+                let vev = protocol::CoreEvent::Value(sub.id, new_val, None)
+                let (vj, vb) = sess.core.encode_sub_event(sub.topic, vev)
+                emit_event_wire(vev, vj, vb)
               }
             }
           }
@@ -282,11 +283,12 @@ fn emit_topic_refresh(
               Some((have, from_id)) => runtime_first_of(sess, sub, new_val, have, from_id)
               None => None
             }
-            let (vj, vb) = sess.core.encode_sub_event(sub.topic, match first {
+            let fev = match first {
               Some(f) => f
               None => protocol::CoreEvent::Value(sub.id, new_val, None)
-            })
-            emit_wire(vj, payload=vb)
+            }
+            let (vj, vb) = sess.core.encode_sub_event(sub.topic, fev)
+            emit_event_wire(fev, vj, vb)
             pool_chats_sent(sess, sub.topic)
           }
         }

@@ -6,8 +6,17 @@
 // the disk are the core's own and hold anywhere.
 //
 //   node pion/client-core/scripts/core-perf-bench.mjs [--mode=both|ts|pion] [--runs=5] [--json] [--big]
-//        [--out=<dir>] [--pion-bin=<core_runtime_stdio>] [--keep] [--small]
+//        [--out=<dir>] [--pion-bin=<core_runtime_stdio>] [--keep] [--small] [--st]
 //   node pion/client-core/scripts/core-perf-bench.mjs --from=<report.json>   (a `--json` report as Markdown)
+//   node pion/client-core/scripts/core-perf-bench.mjs --self-test           (its own checks; no core is run)
+//
+// The Pion core runs as the shipped Android app runs it, its runtime multi-threaded (`core_runtime_stdio --mt`: atomic
+// reference counts, the shared slab); `--st` runs it single-threaded instead, to set the two side by side. Every
+// report says which.
+//
+// A figure that could not be measured is never left out quietly: a wait that ran out, an `error` where a value was
+// waited for, a line of the core's that is not JSON, a delta that does not apply, a value with no rows or messages
+// where they were waited for. Each is listed under the report and the bench exits 1, whatever the medians say.
 //
 // Each core first syncs the workspace from cold once (its data directory then the template every run starts from, so
 // every run opens a database already holding the workspace: what a phone opening the app again has). Then `--runs`
@@ -31,7 +40,8 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 import { applyKeyed } from "../../../client/core-ts/src/collections.ts";
-import { BIG, ST, WS, makeWorkspace, overviewOf, startLoopback } from "./core-perf-station.mjs";
+// (the loopback cloud and station, taken as a bench runs: `--self-test` reads only the TypeScript core's `collections`)
+let BIG, ST, WS, makeWorkspace, overviewOf, startLoopback;
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const arg = (name, dflt) => {
@@ -45,6 +55,7 @@ const BIG_SIZE = arg("big", false) === true;
 const JSON_OUT = arg("json", false) === true;
 const KEEP = arg("keep", false) === true;
 const OUT = arg("out", null);
+const PION_MT = arg("st", false) !== true;
 const SIZE = arg("small", false) === true ? { chats: 60, per: 10, big: 300, transcript: 300 } : BIG_SIZE ? { chats: 1200, per: 30, big: 6000, transcript: 6000 } : { chats: 400, per: 25, big: 3000, transcript: 3000 };
 const TOKEN = "acc-pion-bench";
 const log = (...a) => process.stderr.write(`${a.join(" ")}\n`);
@@ -96,7 +107,7 @@ class CoreProc {
     this.kind = kind;
     this.dir = dir;
     const env = { ...process.env, LD_LIBRARY_PATH: `${pion?.libDir ?? ""}:${process.env.LD_LIBRARY_PATH ?? ""}`, DYLD_LIBRARY_PATH: `${pion?.libDir ?? ""}:${process.env.DYLD_LIBRARY_PATH ?? ""}` };
-    const [cmd, args] = kind === "pion" ? [pion.bin, [dir, origin]] : [process.execPath, [path.join(repoRoot, "pion/client-core/scripts/core-perf-ts-host.mjs"), dir, origin]];
+    const [cmd, args] = kind === "pion" ? [pion.bin, [...(pion.mt ? ["--mt"] : []), dir, origin]] : [process.execPath, [path.join(repoRoot, "pion/client-core/scripts/core-perf-ts-host.mjs"), dir, origin]];
     this.t0 = now();
     this.proc = spawn(cmd, args, { stdio: ["pipe", "pipe", "pipe"], env });
     this.messages = [];
@@ -107,6 +118,8 @@ class CoreProc {
     this.stderr = "";
     this.dead = null;
     this.closing = false;
+    /// What came that could not be read: lines that are not JSON, deltas that do not apply.
+    this.unreadable = [];
     let buf = "";
     this.proc.stderr.on("data", (d) => (this.stderr = (this.stderr + d).slice(-4000)));
     // (a core that dies or cannot start fails every wait on it, now and later, with its exit and what it said)
@@ -126,35 +139,7 @@ class CoreProc {
       for (let nl; (nl = buf.indexOf("\n")) >= 0; ) {
         const line = buf.slice(0, nl);
         buf = buf.slice(nl + 1);
-        if (!line.trim()) continue;
-        let m;
-        try {
-          m = JSON.parse(line);
-        } catch {
-          continue;
-        }
-        const at = now();
-        const size = Buffer.byteLength(line);
-        this.bytes += size;
-        this.lastAt = at;
-        if (typeof m.id === "number") {
-          if ("value" in m) this.state.set(m.id, m.value);
-          else if ("delta" in m && this.state.has(m.id)) {
-            try {
-              this.state.set(m.id, applyKeyed(structuredClone(this.state.get(m.id)), m.delta));
-            } catch {}
-          }
-        }
-        const rec = { at, size, m };
-        this.messages.push(rec);
-        for (let i = this.waiters.length - 1; i >= 0; i--) {
-          const w = this.waiters[i];
-          if (w.pred(rec, this)) {
-            this.waiters.splice(i, 1);
-            clearTimeout(w.timer);
-            w.resolve(rec);
-          }
-        }
+        ingest(this, line, now());
       }
     });
   }
@@ -208,6 +193,45 @@ class CoreProc {
   }
 }
 
+/// One line the core wrote: kept, its subscription's value made current (a delta applied to the value held), and every
+/// wait it ends ended. A line that is not JSON, or a delta that cannot be applied, is noted as unreadable, never dropped.
+function ingest(core, line, at) {
+  if (!line.trim()) return;
+  let m;
+  try {
+    m = JSON.parse(line);
+  } catch (e) {
+    core.unreadable.push(`not JSON (${e.message}): ${line.slice(0, 120)}`);
+    return;
+  }
+  const size = Buffer.byteLength(line);
+  core.bytes += size;
+  core.lastAt = at;
+  if (typeof m.id === "number") {
+    if ("value" in m) core.state.set(m.id, m.value);
+    else if ("delta" in m) {
+      if (!core.state.has(m.id)) core.unreadable.push(`delta for ${m.id} with no value before it`);
+      else {
+        try {
+          core.state.set(m.id, applyKeyed(structuredClone(core.state.get(m.id)), m.delta));
+        } catch (e) {
+          core.unreadable.push(`delta for ${m.id} does not apply (${e.message})`);
+        }
+      }
+    }
+  }
+  const rec = { at, size, m };
+  core.messages.push(rec);
+  for (let i = core.waiters.length - 1; i >= 0; i--) {
+    const w = core.waiters[i];
+    if (w.pred(rec, core)) {
+      core.waiters.splice(i, 1);
+      clearTimeout(w.timer);
+      w.resolve(rec);
+    }
+  }
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const rowsOf = (v) => (v?.days ?? []).reduce((n, d) => n + (d.items?.length ?? 0), 0);
 const msgsOf = (v) => (Array.isArray(v?.messages) ? v.messages.length : 0);
@@ -216,7 +240,9 @@ const msgsOf = (v) => (Array.isArray(v?.messages) ? v.messages.length : 0);
 // them (`ws1/st1`); the Pion core's `station.connect` over its loopback link keeps the station as `st-local` in its
 // own `ws-default` (core_runtime's loopback transport), whatever it was asked.
 const NAMES = {
-  ts: { scope: WS, station: `${WS}/${ST}` },
+  get ts() {
+    return { scope: WS, station: `${WS}/${ST}` };
+  },
   pion: { scope: "", station: "st-local" },
 };
 
@@ -309,9 +335,13 @@ async function seed(kind, data, pion, root) {
   await core.stop();
   await lb.close();
   const disk = diskOf(dir);
-  return { dir, syncedMs, allRows, mem, sentKb: sent / 1024, byKind, asked: lb.station.asked.length, stationKb: lb.station.sentBytes / 1024, disk };
+  const failures = core.unreadable.map((u) => `unreadable: ${u}`);
+  if (!(allRows > 0)) failures.push("cold sync showed no chats rows");
+  return { dir, syncedMs, allRows, mem, sentKb: sent / 1024, byKind, asked: lb.station.asked.length, stationKb: lb.station.sentBytes / 1024, disk, failures };
 }
 
+/// P50 / P90 / Max of the samples that were measured; `failed` counts the ones that were not (every one of them is also
+/// a failure of its run, `failuresOf`).
 const stat = (xs) => {
   const v = xs.filter((x) => Number.isFinite(x)).sort((a, b) => a - b);
   if (v.length === 0) return { n: 0, p50: NaN, p90: NaN, max: NaN, failed: xs.length };
@@ -413,7 +443,8 @@ async function run(kind, template_data, pion, root, template, r) {
   const hist = core.waitFor((m, c) => m.m.id === histId && ("error" in m.m || JSON.stringify(c.state.get(histId) ?? null).length > 2048), 30_000);
   core.send({ id: histId, subscribe: { topic: "history", station: names.station, key } });
   const h = await hist;
-  out.historyMs = h ? h.at - at : NaN;
+  // (an `error` ended the wait: it is no time of a first value, but a failure)
+  out.historyMs = h && !("error" in h.m) ? h.at - at : NaN;
   out.historyKb = core.messages.filter((x) => x.m.id === histId).reduce((n, x) => n + x.size, 0) / 1024;
   out.historyError = h?.m?.error?.code ?? null;
   out.historyPeek = JSON.stringify(core.state.get(histId) ?? null).slice(0, 160);
@@ -421,7 +452,7 @@ async function run(kind, template_data, pion, root, template, r) {
   const live = core.waitFor((m) => m.m.id === liveId && ("value" in m.m || "error" in m.m), 30_000);
   core.send({ id: liveId, subscribe: { topic: "live", station: names.station, key } });
   const lv = await live;
-  out.liveMs = lv ? lv.at - at : NaN;
+  out.liveMs = lv && !("error" in lv.m) ? lv.at - at : NaN;
   out.liveError = lv?.m?.error?.code ?? null;
   close(histId);
   close(liveId);
@@ -459,11 +490,39 @@ async function run(kind, template_data, pion, root, template, r) {
   out.uiMessagesTotal = core.messages.length;
   out.stationAsked = st.asked.length;
   out.memEnd = core.memory();
+  out.unreadable = core.unreadable.slice();
   await core.stop();
   await lb.close();
   if (!KEEP) fs.rmSync(dir, { recursive: true, force: true });
-  log(`  ${kind} run ${r}: first ${out.firstPageMs.toFixed(0)} ms, cold open ${out.coldOpenMs.toFixed(1)} ms, burst open ${out.burstOpenMs.toFixed(1)} ms`);
+  out.failures = failuresOf(out);
+  log(`  ${kind} run ${r}: first ${out.firstPageMs.toFixed(0)} ms, cold open ${out.coldOpenMs.toFixed(1)} ms, burst open ${out.burstOpenMs.toFixed(1)} ms${out.failures.length ? ` — ${out.failures.length} failed` : ""}`);
   return out;
+}
+
+/// Every figure of a run that should have been measured and was not, said: a sample that is not a number (a wait that
+/// ran out, an error where a value was waited for), an error the core answered, a line it wrote that could not be
+/// read, a chat opened with no messages. `stormMs` alone may be none: a storm that made the core say nothing.
+/// (RSS is read from `/proc`: on a system without it, it is not measured, and not a failure.)
+function failuresOf(out, platform = process.platform) {
+  const fails = [];
+  const memory = platform === "linux";
+  const samples = {
+    bootMs: out.bootMs, firstPageMs: out.firstPageMs, firstPageFromSubMs: out.firstPageFromSubMs, firstPageFromBootMs: out.firstPageFromBootMs,
+    coldOpenMs: out.coldOpenMs, coldOpenKb: out.coldOpenKb, coldOpenMessages: out.coldOpenMessages, hotSwitchMs: out.hotSwitchMs,
+    backToBigMs: out.backToBigMs, burstOpenMs: out.burstOpenMs, burstDigestMs: out.burstDigestMs, historyMs: out.historyMs,
+    historyKb: out.historyKb, liveMs: out.liveMs, replyMs: out.replyMs, stormWalKb: out.stormWalKb, chatsBytes: out.chatsBytes,
+    ...(memory ? { rssFirstMb: out.memFirst?.rssMb, rssOpenedMb: out.memOpened?.rssMb, rssAfterMb: out.memAfter?.rssMb, hwmEndMb: out.memEnd?.hwmMb } : {}),
+  };
+  for (const [key, v] of Object.entries(samples)) {
+    const xs = [].concat(v);
+    const bad = xs.filter((x) => !Number.isFinite(x)).length;
+    if (bad > 0) fails.push(`${key}: ${bad} of ${xs.length} not measured`);
+  }
+  if (out.historyError) fails.push(`history answered error ${out.historyError}`);
+  if (out.liveError) fails.push(`live answered error ${out.liveError}`);
+  if (Number.isFinite(out.coldOpenMessages) && out.coldOpenMessages <= 0) fails.push("chat.open cold showed no messages");
+  for (const u of out.unreadable ?? []) fails.push(`unreadable: ${u}`);
+  return fails;
 }
 
 function summarize(runs) {
@@ -537,10 +596,13 @@ function markdown(report) {
   const lines = [];
   lines.push(`### TS core vs Pion core (${report.runs} runs each, alternating; P50 / P90 / Max)`);
   lines.push("");
+  if (report.pion) lines.push(`Pion runtime: **${report.pionMode ?? "ST"}** (${report.pionMode === "MT" ? "multi-threaded, as the Android app runs it: `--mt`" : "single-threaded: `--st`"}).`);
+  if (report.pion) lines.push("");
   lines.push(`Workspace: ${report.size.chats} chats, ${report.entries} entries (big chat ${report.size.big}), transcript ${report.size.transcript} items. Machine: ${report.machine}.`);
   lines.push("");
   const both = report.ts && report.pion;
-  lines.push(both ? "| Measure | TS (Node V8) | Pion (--release) | Pion / TS (P50) |" : "| Measure | Result |");
+  const pionHead = `Pion (--release, ${report.pionMode ?? "ST"})`;
+  lines.push(both ? `| Measure | TS (Node V8) | ${pionHead} | Pion / TS (P50) |` : `| Measure | ${report.pion ? pionHead : "Result"} |`);
   lines.push(both ? "| --- | --- | --- | --- |" : "| --- | --- |");
   for (const [label, key] of ROWS) {
     const t = report.ts?.summary[key];
@@ -570,13 +632,34 @@ function markdown(report) {
   }
   lines.push("");
   lines.push("Process start includes each runtime's own start: Node loading the TypeScript core's sources (no Hermes bytecode here) against a native binary. `first message → chats rows` leaves that out.");
+  const fails = reportFailures(report);
+  lines.push("");
+  if (fails.length === 0) lines.push("Every figure was measured: no wait ran out, no error, nothing unreadable.");
+  else {
+    lines.push(`**${fails.length} not measured** (the bench fails):`);
+    lines.push("");
+    for (const f of fails) lines.push(`- ${f}`);
+  }
   return lines.join("\n");
+}
+
+/// Every failure of a report, by core and run.
+function reportFailures(report) {
+  const out = [];
+  for (const k of ["ts", "pion"]) {
+    const r = report[k];
+    if (!r) continue;
+    for (const f of r.seed?.failures ?? []) out.push(`${k} cold sync: ${f}`);
+    for (const x of r.runs ?? []) for (const f of x.failures ?? failuresOf(x)) out.push(`${k} run ${x.run}: ${f}`);
+  }
+  return out;
 }
 
 async function main() {
   // (`--from=<report.json>`: a report written with `--json`, said again as Markdown)
   const from = arg("from", null);
   if (typeof from === "string") return void process.stdout.write(`${markdown(JSON.parse(fs.readFileSync(from, "utf8")))}\n`);
+  ({ BIG, ST, WS, makeWorkspace, overviewOf, startLoopback } = await import("./core-perf-station.mjs"));
   const root = OUT ? path.resolve(OUT) : fs.mkdtempSync(path.join(os.tmpdir(), "core-perf-bench-"));
   fs.mkdirSync(root, { recursive: true });
   const kinds = MODE === "both" ? ["ts", "pion"] : [MODE];
@@ -590,8 +673,10 @@ async function main() {
       log("building core_runtime_stdio --release …");
       pion = buildPion(root);
     }
+    pion.mt = PION_MT;
+    log(`pion runtime: ${PION_MT ? "MT (--mt)" : "ST (--st)"}`);
   }
-  const report = { runs: RUNS, size: SIZE, entries: data.entriesTotal, machine: `${os.cpus()[0]?.model ?? "?"} ×${os.cpus().length}, ${(os.totalmem() / 2 ** 30).toFixed(0)} GB, ${process.platform}-${process.arch}, Node ${process.version}` };
+  const report = { runs: RUNS, size: SIZE, entries: data.entriesTotal, pionMode: kinds.includes("pion") ? (PION_MT ? "MT" : "ST") : undefined, machine: `${os.cpus()[0]?.model ?? "?"} ×${os.cpus().length}, ${(os.totalmem() / 2 ** 30).toFixed(0)} GB, ${process.platform}-${process.arch}, Node ${process.version}` };
   const seeds = {};
   for (const k of kinds) {
     log(`seeding ${k} (cold sync) …`);
@@ -607,7 +692,54 @@ async function main() {
   if (!KEEP && !OUT) fs.rmSync(root, { recursive: true, force: true });
   if (JSON_OUT) process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   else process.stdout.write(`${markdown(report)}\n`);
+  const fails = reportFailures(report);
+  if (fails.length > 0) {
+    log(`${fails.length} figure(s) not measured:`);
+    for (const f of fails) log(`  ${f}`);
+    process.exitCode = 1;
+  }
 }
 
-await main();
-process.exit(0);
+/// The bench's own checks, with no core run: a sample that is not a number, an error frame, an unreadable line and a
+/// delta that does not apply each fail a run, and a run with all of its figures does not.
+function selfTest() {
+  const assert = (ok, what) => {
+    if (!ok) throw new Error(`self-test: ${what}`);
+  };
+  const good = {
+    run: 1, bootMs: 30, firstPageMs: 40, firstPageFromSubMs: 40, firstPageFromBootMs: 6, coldOpenMs: 6, coldOpenKb: 45, coldOpenMessages: 46,
+    hotSwitchMs: [4, 4, 5], backToBigMs: 4, burstOpenMs: 4, burstDigestMs: 4, historyMs: 10, historyKb: 64, liveMs: 0.3, replyMs: [3, 4],
+    stormMs: NaN, stormWalKb: 0, chatsBytes: 22000, historyError: null, liveError: null, unreadable: [],
+    memFirst: { rssMb: 50, hwmMb: 50 }, memOpened: { rssMb: 55, hwmMb: 55 }, memAfter: { rssMb: 57, hwmMb: 57 }, memEnd: { rssMb: 57, hwmMb: 57 },
+  };
+  assert(failuresOf(good, "linux").length === 0, `a whole run fails: ${failuresOf(good, "linux")}`);
+  assert(failuresOf({ ...good, replyMs: [3, NaN, 4] }, "linux").some((f) => f.startsWith("replyMs: 1 of 3")), "a NaN reply passes");
+  assert(failuresOf({ ...good, coldOpenMs: NaN }, "linux").length === 1, "a NaN cold open passes");
+  assert(failuresOf({ ...good, memAfter: { rssMb: NaN, hwmMb: NaN } }, "linux").length === 1, "an unread RSS passes on Linux");
+  assert(failuresOf({ ...good, memAfter: { rssMb: NaN, hwmMb: NaN } }, "darwin").length === 0, "RSS fails where it is not measured");
+  assert(failuresOf({ ...good, coldOpenMessages: 0 }, "linux").length === 1, "a chat with no messages passes");
+  const s = stat([1, NaN, 3]);
+  assert(s.n === 2 && s.failed === 1 && s.p50 === 3, `stat ${JSON.stringify(s)}`);
+  // (frames as a core writes them: an error ends history's wait, and is a failure, never its time)
+  const core = { unreadable: [], bytes: 0, lastAt: 0, state: new Map(), messages: [], waiters: [] };
+  let ended = null;
+  core.waiters.push({ pred: (m) => m.m.id === 7 && ("error" in m.m || "value" in m.m), resolve: (r) => (ended = r), timer: null });
+  ingest(core, '{"id":7,"error":{"code":"not_found","message":"x"}}', 5);
+  assert(ended && "error" in ended.m, "an error frame does not end the wait");
+  const h = ended;
+  const historyMs = h && !("error" in h.m) ? h.at : NaN;
+  assert(failuresOf({ ...good, historyMs, historyError: h.m.error.code }, "linux").length === 2, "an error frame times history");
+  ingest(core, "{not json", 6);
+  ingest(core, '{"id":9,"delta":[["patch"]]}', 7);
+  ingest(core, '{"id":8,"value":{"a":[1]}}', 8);
+  ingest(core, '{"id":8,"delta":"not ops"}', 9);
+  assert(core.unreadable.length === 3, `unreadable lines: ${core.unreadable.join(" | ")}`);
+  assert(failuresOf({ ...good, unreadable: core.unreadable }, "linux").length === 3, "unreadable lines pass");
+  const report = { ts: { runs: [good] }, pion: { seed: { failures: ["cold sync showed no chats rows"] }, runs: [{ ...good, liveMs: NaN }] } };
+  assert(reportFailures(report).length === 2, `report failures: ${reportFailures(report)}`);
+  log("core-perf-bench self-test: ok");
+}
+
+if (arg("self-test", false) === true) selfTest();
+else await main();
+process.exit(process.exitCode ?? 0);

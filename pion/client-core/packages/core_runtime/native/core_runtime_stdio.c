@@ -2,6 +2,12 @@
 // real Pion `packages/core_runtime` + real Rust `libstillfail_shell`.
 // Used by `pion/client-core/test/sfreplay-core-traces.test.mjs` to replay real
 // `apps/mbui/e2e/traces/*.trace` flows through the compiled native engine.
+//
+//   core_runtime_stdio [--mt] <data_dir> <cloud_origin>
+//
+// `--mt` (or `PION_CORE_MT=1`) puts the Pion runtime in its multi-threaded mode before anything of the core is made,
+// as the Android app's host does (`pion/app/packages/stillfail_host/native/stillfail_host_android.c`): atomic
+// reference counts and the shared slab, what the shipped core runs on. Without it the runtime stays single-threaded.
 
 #include <pthread.h>
 #include <stdint.h>
@@ -12,6 +18,7 @@
 #include "core_api.h"
 
 extern void mb_core_attach_pion_runtime(void);
+extern void pion_enter_mt(void);
 
 static pthread_mutex_t g_out_mu = PTHREAD_MUTEX_INITIALIZER;
 
@@ -32,9 +39,26 @@ static void on_host_message(
 }
 
 int main(int argc, char **argv) {
-    if (argc < 3) {
-        fprintf(stderr, "usage: %s <data_dir> <cloud_origin>\n", argv[0]);
+    const char *pos[2] = {NULL, NULL};
+    int npos = 0;
+    const char *mt_env = getenv("PION_CORE_MT");
+    int mt = mt_env != NULL && strcmp(mt_env, "1") == 0;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--mt") == 0) {
+            mt = 1;
+        } else if (npos < 2) {
+            pos[npos++] = argv[i];
+        } else {
+            npos = 3;
+        }
+    }
+    if (npos != 2) {
+        fprintf(stderr, "usage: %s [--mt] <data_dir> <cloud_origin>\n", argv[0]);
         return 2;
+    }
+    if (mt) {
+        /* (before any object is made, as the Android host enters it) */
+        pion_enter_mt();
     }
     mb_core_attach_pion_runtime();
     int beta = 1;
@@ -42,7 +66,7 @@ int main(int argc, char **argv) {
     if (beta_env != NULL && beta_env[0] != '\0') {
         beta = (beta_env[0] == '1') ? 1 : 0;
     }
-    mb_core_start(argv[1], argv[2], beta, on_host_message, NULL);
+    mb_core_start(pos[0], pos[1], beta, on_host_message, NULL);
 
     char *line = NULL;
     size_t cap = 0;
