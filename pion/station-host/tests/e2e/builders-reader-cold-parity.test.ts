@@ -472,6 +472,91 @@ test("subprocess(builders-front): live --builder mesh Unix control socket listen
   const parsed = JSON.parse(reply);
   assert.equal(parsed.id, 1);
   assert.ok(typeof parsed.error === "string" && parsed.error.length > 0, `unknown op refused cleanly: ${reply}`);
+
+  // Live --builder mesh control-socket parity: bind + ALPN in-place update, lone-surrogate close drop,
+  // wrong-key refusal, dscp 10 rebind + dscp 10.0 reuse, and 1e20 numeric id serialization.
+  const openMeshCtl = async () => {
+    const c = createConnection(sock);
+    await new Promise<void>((res, rej) => c.once("connect", res).once("error", rej));
+    const lines: string[] = [];
+    const waiters: Array<() => void> = [];
+    let buf = "";
+    c.on("data", (chunk: Buffer) => {
+      buf += chunk.toString("utf8");
+      for (let at = buf.indexOf("\n"); at >= 0; at = buf.indexOf("\n")) {
+        const line = buf.slice(0, at);
+        buf = buf.slice(at + 1);
+        if (!line.startsWith('{"event":')) lines.push(line);
+      }
+      while (waiters.length > 0) waiters.shift()!();
+    });
+    const waitN = async (n: number) => {
+      while (lines.length < n) await new Promise<void>((r) => waiters.push(r));
+      return lines.slice(0, n);
+    };
+    return { c, lines, waitN };
+  };
+
+  const keyA = "11".repeat(32);
+  const keyForeign = "22".repeat(32);
+  const alpnMain = Buffer.from("stillfail/1").toString("hex");
+  const alpnExtra = Buffer.from("stillfail/extra").toString("hex");
+  const baseBind = (key: string, alpns: string[], extra: Record<string, unknown> = {}) => ({
+    streams: join(root, "streams.sock"),
+    key,
+    options: { alpns, relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0", ...extra },
+  });
+
+  const ctl1 = await openMeshCtl();
+  try {
+    // 1. Bind + ALPN update in-place keeps same endpoint id & sockets
+    ctl1.c.write(`${JSON.stringify({ id: 10, op: "bind", ...baseBind(keyA, [alpnMain]) })}\n`);
+    const [b1Line] = await ctl1.waitN(1);
+    const b1 = JSON.parse(b1Line!);
+    assert.equal(b1.id, 10, `expected id=10, got ${b1Line}`);
+    assert.ok(typeof b1.ok?.id === "string" && Array.isArray(b1.ok?.sockets), `bind ok: ${b1Line}`);
+
+    ctl1.c.write(`${JSON.stringify({ id: 11, op: "bind", ...baseBind(keyA, [alpnMain, alpnExtra]) })}\n`);
+    const [, b2Line] = await ctl1.waitN(2);
+    const b2 = JSON.parse(b2Line!);
+    assert.equal(b2.ok.id, b1.ok.id);
+    assert.deepEqual(b2.ok.sockets, b1.ok.sockets, "ALPN update keeps same endpoint");
+
+    // 2. Lone-surrogate `close` line is dropped (next `route` replies first) + wrong-key refusal
+    ctl1.c.write(`{"id":999,"op":"close","bad":"\\uD800"}\n{"id":12,"op":"route","front":[],"routes":[],"alpn":null}\n`);
+    const [, , r12Line] = await ctl1.waitN(3);
+    const r12 = JSON.parse(r12Line!);
+    assert.equal(r12.id, 12, `lone-surrogate close must be dropped; got ${r12Line}`);
+    assert.equal(r12.ok, null);
+
+    ctl1.c.write(`${JSON.stringify({ id: 13, op: "bind", ...baseBind(keyForeign, [alpnMain]) })}\n`);
+    const [, , , wkLine] = await ctl1.waitN(4);
+    const wk = JSON.parse(wkLine!);
+    assert.equal(wk.id, 13);
+    assert.match(String(wk.error), /another station's key/);
+
+    // 3. Same-key dscp: 10 rebinds (same id, new sockets); numeric dscp: 10.0 reuses without rebinding
+    ctl1.c.write(`${JSON.stringify({ id: 14, op: "bind", ...baseBind(keyA, [alpnMain], { dscp: 10 }) })}\n`);
+    const [, , , , d10Line] = await ctl1.waitN(5);
+    const d10 = JSON.parse(d10Line!);
+    assert.equal(d10.ok.id, b1.ok.id);
+    assert.notEqual(d10.ok.sockets.join(), b1.ok.sockets.join(), "dscp change binds a new endpoint");
+
+    ctl1.c.write(
+      `{"id":15,"op":"bind","streams":${JSON.stringify(join(root, "streams.sock"))},"key":${JSON.stringify(keyA)},"options":{"alpns":[${JSON.stringify(alpnMain)}],"relayUrls":[],"discovery":false,"bindAddr":"127.0.0.1:0","dscp":10.0}}\n`,
+    );
+    const [, , , , , d10fLine] = await ctl1.waitN(6);
+    const d10f = JSON.parse(d10fLine!);
+    assert.deepEqual(d10f.ok.sockets, d10.ok.sockets, "dscp: 10.0 reuses dscp: 10 endpoint");
+
+    // 4. Non-safe-integer JS number parity: 1e20 -> 100000000000000000000
+    ctl1.c.write(`{"id":1e20,"op":"route","front":[],"routes":[],"alpn":null}\n`);
+    const [, , , , , , bigLine] = await ctl1.waitN(7);
+    assert.ok(bigLine!.includes("100000000000000000000"), `1e20 serialized verbatim: ${bigLine}`);
+  } finally {
+    ctl1.c.destroy();
+  }
+
   const code = await proc.close();
   assert.equal(code, 0, "mesh front exits cleanly with status 0 on stdin EOF");
   const afterCloseErr = await new Promise<NodeJS.ErrnoException>((resolveErr, rejectErr) => {
@@ -539,12 +624,12 @@ test("subprocess(reader-serve): live --data <dir> --serve <sock> Unix socket fra
   });
   proc.send({ viewer: { conn: 7, viewer, moved: false, floor: null }, wall: 1750000001000 });
 
-  const ask = async (path: string) => {
+  const askRaw = async (conn: number, method: string, path: string, body = "") => {
     const payload = Buffer.from(
-      `${JSON.stringify({ method: "GET", path, headers: { "stillfail-build": "0.1.9500", "stillfail-runtimes": "claude,codex", "accept-encoding": "zstd", "stillfail-lang": "en" } })}\n`,
+      `${JSON.stringify({ method, path, headers: { "stillfail-build": "0.1.9500", "stillfail-runtimes": "claude,codex", "accept-encoding": "zstd", "stillfail-lang": "en" } })}\n${body}`,
       "utf8",
     );
-    const wire = Buffer.concat([encodeStreamHead(7), encodeFrames(payload)]);
+    const wire = Buffer.concat([encodeStreamHead(conn), encodeFrames(payload)]);
     const raw = await new Promise<Buffer>((res, rej) => {
       const s = createConnection(sock);
       const chunks: Buffer[] = [];
@@ -555,6 +640,7 @@ test("subprocess(reader-serve): live --data <dir> --serve <sock> Unix socket fra
     });
     return decodeFramedResponse(raw);
   };
+  const ask = (path: string) => askRaw(7, "GET", path);
 
   const missingJob = await ask("/admin/api/jobs/none");
   assert.equal(missingJob.head.status, 404, `expected 404 for unknown job, got ${JSON.stringify(missingJob.head)}`);
@@ -562,5 +648,27 @@ test("subprocess(reader-serve): live --data <dir> --serve <sock> Unix socket fra
   const entriesRes = await ask("/admin/api/threads/1/entries");
   assert.equal(entriesRes.head.status, 200, `expected 200 for /admin/api/threads/1/entries, got ${JSON.stringify(entriesRes.head)} body=${entriesRes.text}`);
   assert.ok(entriesRes.text.includes("hello-serve-parity"), `expected seeded entry in body: ${entriesRes.text}`);
+
+  // POST /admin/api/changed/sessions exact refusal parity (413 tooLarge & 400 badRequest)
+  const tooLarge = await askRaw(7, "POST", "/admin/api/changed/sessions", " ".repeat(1_000_001));
+  assert.equal(tooLarge.head.status, 413);
+  assert.equal(JSON.parse(tooLarge.text).errorCode?.key, "station.refused.tooLarge");
+  const badHeld = await askRaw(7, "POST", "/admin/api/changed/sessions", "{}");
+  assert.equal(badHeld.head.status, 400);
+  assert.equal(JSON.parse(badHeld.text).errorCode?.key, "station.refused.badRequest");
+
+  // POST /admin/api/batch framed HTTP request
+  const batchRes = await askRaw(7, "POST", "/admin/api/batch", JSON.stringify({ gets: ["/threads/1/entries"] }));
+  assert.equal(batchRes.head.status, 200, `batch status: ${JSON.stringify(batchRes.head)} ${batchRes.text}`);
+  assert.ok(batchRes.text.includes("hello-serve-parity"), `batch body: ${batchRes.text}`);
+
+  // Foreign-workspace viewer conn (w2) cannot see w1 thread -> 404 unseen
+  proc.send({
+    viewer: { conn: 8, viewer: { email: "other@example.com", name: "Other", workspace: "w2", role: "member", home: false }, moved: false, floor: null },
+    wall: 1750000002000,
+  });
+  const foreignRes = await askRaw(8, "GET", "/admin/api/threads/1/entries");
+  assert.equal(foreignRes.head.status, 404, `foreign workspace viewer must get 404: ${JSON.stringify(foreignRes.head)}`);
+
   assert.equal(await proc.close(), 0);
 });
