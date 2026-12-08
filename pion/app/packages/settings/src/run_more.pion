@@ -807,7 +807,11 @@ fn add_people_body(v : view::View, core : Core, here : Here, st : AddPeople) -> 
     sf::sheet_column_node(b, fn(col) {
       col.each(at_once=true, fn() { st.roles }, fn(r) { r }, fn(slot, rv) {
         let r = rv.untracked()
-        sf::choice_row_node(slot, fn() { role_label(r) }, fn() { st.role.get() == r }, press=fn() { st.role.set(r) }, note=fn() { role_hint(r) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+        sf::choice_row_node(slot, fn() { role_label(r) }, fn() { st.role.get() == r }, press=fn() {
+          st.role.set(r)
+          // (a link made for another role is not this one's: taken away, so none is sent for the wrong role)
+          st.link.set("")
+        }, note=fn() { role_hint(r) }, loc="src/sfapp/settings/run_more.pion@stillfail")
       }, loc="src/sfapp/settings/run_more.pion@stillfail")
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
     // a link to whoever opens it first, of the role chosen, for a group chat: what it is (or why the role chosen has

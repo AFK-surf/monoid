@@ -83,12 +83,16 @@ pub fn me_node(v : view::View, core : settings::Core, here : () -> settings::Her
     })
   }
   let memberships = fn() { sfbase::workspaces_of((core.topic)("workspaces", collections::ordered_map_new()).get().value).0 }
-  // the account in view's referrals (`account.referral`: its link, what they came to), asked as the page shows it and
-  // again as another comes into view: (whose, 0 being read, 1 answered, 2 refused, the answer); refused (a cloud from
-  // before, which has none), the block is not shown
+  // the account in view's referrals (`account.referral`: its link, what they came to), asked as the page shows it, as
+  // it comes on top again (`stint`: a friend may have counted meanwhile, what was shown kept until the answer) and as
+  // another account comes into view (its bones until its answer): (whose, 0 being read, 1 answered, 2 refused, the
+  // answer); refused (a cloud from before, which has none), the block is not shown
   let referral : signals::Signal[(String, Int, Option[codec::Json])] = signals::signal(("", 0, Option::None))
-  v.reacts(fn() { here().sub }, fn(sub) {
-    referral.set((sub, 0, Option::None))
+  v.reacts(fn() { (here().sub, stint()) }, fn(asked) {
+    let sub = asked.0
+    if referral.untracked().0 != sub {
+      referral.set((sub, 0, Option::None))
+    }
     (core.call)("account.referral", settings::obj([("account", settings::str(sub))]), fn(r) {
       guard referral.untracked().0 == sub else { return }
       match r {
@@ -257,7 +261,7 @@ fn own_face_node(parent : view::View, core : settings::Core, sub : () -> String,
 
 ///|
 /// The account's referrals (`got`, `account.referral`'s answer; None while it is read) in node `parent`, on a card:
-/// on the free plan how many of three counted (with what three bring, and those signed up without a station yet); its
+/// on the free plan how many of three steps counted, its own claim among them (with what three bring, and those signed up without a station yet); its
 /// plan with what it allows (at the standard plan or above, the referral limit reached); its link, copied by 复制.
 /// While it is read, its rows in their bones.
 fn referral_node(parent : view::View, core : settings::Core, got : () -> Option[codec::Json]) -> Unit {
@@ -276,12 +280,18 @@ fn referral_node(parent : view::View, core : settings::Core, got : () -> Option[
 /// referral_node's card of what `got` says.
 fn referral_rows_node(parent : view::View, core : settings::Core, got : () -> Option[codec::Json]) -> Unit {
   let n = fn(key : String) { settings::number(got(), key).to_int() }
+  // (each referral that counted is a step of both sides: those it brought, and its own claim once that counted, as
+  // the cloud counts them, referrals.ts referralSteps)
+  let steps = fn() {
+    let made = n("activated") + (if settings::flag(got(), "claimed_activated") { 1 } else { 0 })
+    if made < referral_steps { made } else { referral_steps }
+  }
   let plan = fn() { settings::text(got(), "plan") }
   let url = fn() { settings::text(got(), "url") }
   sf::group_node(parent, fn(g) {
     g.show(fn() { plan() == "free" }, fn(r) {
-      sf::link_row_node(r, fn() { sf::t("web-pages.settings.account.referral.joined") }, fn() { }, value=fn() {
-        sf::t("web-pages.settings.account.referral.count", args=[("n", n("activated").to_string()), ("total", referral_steps.to_string())])
+      sf::link_row_node(r, fn() { sf::t("web-pages.settings.account.referral.progress") }, fn() { }, value=fn() {
+        sf::t("web-pages.settings.account.referral.count", args=[("n", steps().to_string()), ("total", referral_steps.to_string())])
       }, note=fn() {
         let cap = referral_limits(settings::field(got(), "cap"))
         if n("pending") > 0 {
@@ -326,7 +336,7 @@ fn referral_limits(limits : Option[codec::Json]) -> Array[(String, String)] {
 /// A referral made up, for what is shown while it is read (referral_node in its bones): on the free plan, its link.
 fn referral_sample() -> codec::Json {
   let limits = settings::obj(collections::arr_map(["workspaces", "members", "stations", "rigs"], fn(k) { (k, codec::Json::Number(2.0, Option::None)) }))
-  settings::obj([("plan", settings::str("free")), ("activated", codec::Json::Number(0.0, Option::None)), ("pending", codec::Json::Number(0.0, Option::None)), ("limits", limits), ("url", settings::str(sf::sample_words(8)))])
+  settings::obj([("plan", settings::str("free")), ("activated", codec::Json::Number(0.0, Option::None)), ("pending", codec::Json::Number(0.0, Option::None)), ("limits", limits), ("cap", limits), ("url", settings::str(sf::sample_words(8)))])
 }
 
 ///|

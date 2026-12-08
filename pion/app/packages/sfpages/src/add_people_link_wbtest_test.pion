@@ -70,11 +70,14 @@ test "people added by a link, an owner choosing 管理员: an admin's made; choo
   t.click(.Button, label="复制一次性邀请链接")
   t.run_for(ui::move_most_ms)
   if !(asked.length() == 1 && settings::text(Some(asked[0]), "role") == "admin") { panic("assert_eq failed: an admin's") }
+  if !(t.find("https://still.fail/invite#t1") is Some(_)) { panic("assertion failed: the admin's link shown") }
   let (x, y) = collections::opt_unwrap(t.find_last("管理所有内容，包括成员角色和删除 workspace"))
   t.tap(x + 4.0, y + 4.0)
   t.run_for(ui::move_most_ms)
   if !(t.get(.Button, label="复制一次性邀请链接").disabled) { panic("assertion failed: no owner's by link") }
   if !(t.find("Owner 不能用链接邀请") is Some(_)) { panic("assertion failed: why said") }
+  // (the admin's link made before is not the role now chosen's: taken away)
+  if !(t.find("https://still.fail/invite#t1") is Option::None) { panic("assertion failed: the link of another role taken away") }
 }
 
 ///|

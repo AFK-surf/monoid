@@ -295,7 +295,7 @@ test "账号's 邀请好友 at the standard plan: the plan, the referral limit r
   let t = referral_tester(1280.0, 0, calls, answer=Ok(settings::obj([("code", settings::str("DEMA42KP")), ("url", settings::str("https://still.fail/?ref=DEMA42KP")), ("activated", n(3.0)), ("pending", n(0.0)), ("plan", settings::str("standard")), ("limits", caps), ("cap", caps)])))
   if !(t.find("标准版") is Some(_)) { panic("assertion failed: 标准版 shown") }
   if !(t.find("已达推荐扩容上限") is Some(_)) { panic("assertion failed: the limit reached said") }
-  if !(t.find("已接入的好友") is Option::None) { panic("assertion failed: no count of three") }
+  if !(t.find("扩容进度") is Option::None) { panic("assertion failed: no count of three") }
 }
 
 ///|
@@ -309,4 +309,15 @@ test "账号 of a cloud from before, which refuses account.referral: no 邀请�
     if !(t.find("not found") is Option::None) { panic("assertion failed: nothing said: " + at) }
     if !(t.find("lin@example.com") is Some(_)) { panic("assertion failed: the page whole: " + at) }
   }
+}
+
+///|
+test "账号's 邀请好友 of one brought by another's link who counted: its own claim a step of three, 1 / 3" {
+  let calls : Array[(String, codec::Json)] = []
+  let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+  let caps = fn(w : Double, s : Double) { settings::obj([("workspaces", n(w)), ("members", n(w)), ("stations", n(s)), ("rigs", n(s))]) }
+  let t = referral_tester(1280.0, 0, calls, answer=Ok(settings::obj([("code", settings::str("DEMA42KP")), ("url", settings::str("https://still.fail/?ref=DEMA42KP")), ("activated", n(0.0)), ("pending", n(0.0)), ("claimed_by_me", codec::Json::True), ("claimed_activated", codec::Json::True), ("plan", settings::str("free")), ("limits", caps(3.0, 6.0)), ("cap", caps(5.0, 10.0))])))
+  if !(t.find("扩容进度") is Some(_)) { panic("assertion failed: the progress row") }
+  if !(t.find("1 / 3") is Some(_)) { panic("assertion failed: its own claim counted: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  if !(t.find("0 / 3") is Option::None) { panic("assertion failed: not 0 / 3") }
 }
