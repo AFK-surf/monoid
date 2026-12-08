@@ -3,6 +3,7 @@ import "crypto"
 import "host_runtime"
 import "locate"
 import "sql_db"
+import "station_common"
 import "station_replica"
 import "station_store"
 import "station_sys"
@@ -27,6 +28,8 @@ pub struct CloudDeps {
   config : station_replica::NormalizedBackupConfig
   /// The backup's settings as they are now (a target pointed elsewhere since the round began holds none of it).
   config_now : () -> station_replica::NormalizedBackupConfig
+  /// `f` run under the lock every writer of `config.json` takes (`update_config`).
+  config_held : (() -> Result[Bool, String]) -> Result[Bool, String]
   send : (String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String]
   abort_send : Option[(String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String]]
   /// The backup's one shared upload rate (copies' `pace`).
@@ -72,17 +75,6 @@ fn cloud_targets(d : CloudDeps, transcripts_only : Bool) -> Array[CloudTarget] {
 
 fn cloud_ctx(ws : String, origin : String, logical : String) -> station_replica::Sfb1Context {
   station_replica::Sfb1Context::{ ws: ws, origin: origin, logical_path: logical }
-}
-
-fn cloud_hex(b : Bytes) -> String {
-  let digits = "0123456789abcdef"
-  let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    let v = b[i].to_int() & 255
-    sb.write_string(digits.slice(v >> 4, (v >> 4) + 1))
-    sb.write_string(digits.slice(v & 15, (v & 15) + 1))
-  }
-  sb.to_string()
 }
 
 fn cloud_s3_text(e : station_replica::S3ErrorKind) -> String { s3_error_text(e) }
@@ -212,19 +204,13 @@ fn cloud_uploads_of(workspace : String, real_data : String) -> Array[String] {
   out
 }
 
-fn cloud_text(r : Map[String, base_codec::Json], k : String) -> String {
-  match r.get(k) {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
-}
-
 /// The transcripts and files that go with conversation `conv` alone (cloud-archive.ts `#exclusive`): under the data
 /// directory, of its sessions, and gone on with by no session of another conversation. Unreadable: an error.
 fn cloud_exclusive(d : CloudDeps, db : sql_db::Db, conv : station_store::CloudConversation) -> Result[(String, Array[CloudExclusive]), String] {
   let real_data = match real(d.data) { Some(r) => r; None => return Err("the station's data directory is not there") }
   let keys = conv.keys()
   let out : Array[CloudExclusive] = []
+  let seen : Map[String, Bool] = Map::new()
   let add = fn(session : String, path : String) -> Unit {
     match lstat_fields(path) {
       Some(f) if f[0] == "file" => ()
@@ -232,7 +218,8 @@ fn cloud_exclusive(d : CloudDeps, db : sql_db::Db, conv : station_store::CloudCo
     }
     let r = match real(path) { Some(r) => r; None => return }
     if !within(r, real_data) { return }
-    for e in out { if e.real == r { return } }
+    if seen.contains(r) { return }
+    seen.set(r, true)
     out.push(CloudExclusive::{ session: session, real: r })
   }
   for m in conv.members {
@@ -242,8 +229,8 @@ fn cloud_exclusive(d : CloudDeps, db : sql_db::Db, conv : station_store::CloudCo
       Err(e) => return Err(e.message)
     }
     add(m.key, d.data + "/archive/transcripts/" + m.key + ".jsonl.zst")
-    let workspace = cloud_text(row, "workspace")
-    let cwd = cloud_text(row, "cwd")
+    let workspace = row_text(row, "workspace")
+    let cwd = row_text(row, "cwd")
     let places = if cwd != "" && cwd != workspace { [cwd, workspace] } else { [workspace] }
     let sources = match locate::history_sources(db, base_codec::json_str(m.key)) { Ok(s) => s; Err(e) => return Err(e.message) }
     for s in sources {
@@ -418,11 +405,11 @@ fn cloud_sealed_pieces(sealer : station_replica::Sfb1StreamSealer, next : () -> 
       match next()? {
         Some(b) => {
           let out = sealer.push(b)?
-          if out.length() > 0 { return Ok(Some(station_common_concat(out))) }
+          if out.length() > 0 { return Ok(Some(station_common::bytes_concat_all(out))) }
         }
         None => {
           state.done = true
-          return Ok(Some(station_common_concat(sealer.finish()?)))
+          return Ok(Some(station_common::bytes_concat_all(sealer.finish()?)))
         }
       }
     }
@@ -432,12 +419,6 @@ fn cloud_sealed_pieces(sealer : station_replica::Sfb1StreamSealer, next : () -> 
 
 struct CloudPieces {
   mut done : Bool
-}
-
-fn station_common_concat(parts : Array[Bytes]) -> Bytes {
-  let mut total = 0
-  for p in parts { total = total + p.length() }
-  bytes_concat(parts, total)
 }
 
 /// A file read a megabyte at a time (`None` once it ended).
@@ -473,6 +454,9 @@ fn cloud_put_blob(d : CloudDeps, db : sql_db::Db, target : CloudTarget, ws : Str
   Ok(station_replica::CloudAttachment::{ session: session, name: cloud_basename(file), size: size, sha256: h, key: key })
 }
 
+/// Where a chat package being sealed is made (`<data>/replica/cloud-chat-seal-*`), apart from chats read back.
+pub let CLOUD_CHAT_SEAL : String = "cloud-chat-seal-"
+
 /// The chat's package as it was sent (`Manifest.chatBlob` but its key).
 struct CloudChatSent {
   sha256 : String
@@ -482,13 +466,13 @@ struct CloudChatSent {
 }
 
 /// The conversation's rows as JSON lines, zstd, SFB1 (cloud-archive.ts `#putChat`): made into a scratch file under
-/// `<data>/replica` (`cloud-chat-*`, left over ones dropped as a round starts), then sent from it, so neither the rows nor
+/// `<data>/replica` (`cloud-chat-seal-*`, left over ones dropped as a round starts), then sent from it, so neither the rows nor
 /// what they compress to are ever held whole.
 fn cloud_put_chat(d : CloudDeps, db : sql_db::Db, target : CloudTarget, ws : String, key : String, archive_id : String, conv : station_store::CloudConversation) -> Result[CloudChatSent, String] {
   let dir = d.data + "/replica"
   let _ = station_sys::mkdir_p(dir)
   let real_dir = match real(dir) { Some(r) => r; None => return Err("cannot make " + dir) }
-  let name = "cloud-chat-" + cloud_hex((d.random)(6)) + ".seal"
+  let name = CLOUD_CHAT_SEAL + base_codec::hex_encode((d.random)(6))
   let out = match station_sys::create_excl_open_under_nofollow(real_dir, name) {
     Ok(h) => h
     Err(rc) => return Err("cannot write " + dir + "/" + name + " (" + rc.to_string() + ")")
@@ -585,7 +569,7 @@ pub fn cloud_seal(d : CloudDeps, k : CloudKept, db : sql_db::Db, anchor : String
   if conv.evicted { return Err("conversation " + anchor + " is in its cloud archive already") }
   let ws = match cloud_ws_of(d, conv) { Some(w) => w; None => return Err("this station is in no workspace") }
   let base = station_replica::cloud_archive_base(target.t.prefix, target.key, ws, d.origin)
-  let archive_id = cloud_hex((d.random)(16))
+  let archive_id = base_codec::hex_encode((d.random)(16))
   let (real_data, files) = cloud_exclusive(d, db, conv)?
   let transcripts : Array[station_replica::CloudTranscript] = []
   let mut bytes_transcripts = 0L

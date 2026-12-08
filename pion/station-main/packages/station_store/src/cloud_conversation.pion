@@ -48,34 +48,6 @@ pub struct CloudConversation {
   pub blocked : Option[String]
 }
 
-fn cc_text(r : Map[String, base_codec::Json], k : String) -> String {
-  match r.get(k) {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
-}
-
-fn cc_opt_text(r : Map[String, base_codec::Json], k : String) -> Option[String] {
-  match r.get(k) {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
-}
-
-fn cc_num(r : Map[String, base_codec::Json], k : String) -> Int64 {
-  match r.get(k) {
-    Some(base_codec::Json::Num(n, _)) => n.to_int64()
-    _ => 0L
-  }
-}
-
-fn cc_opt_num(r : Map[String, base_codec::Json], k : String) -> Option[Int64] {
-  match r.get(k) {
-    Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
-    _ => None
-  }
-}
-
 /// `keys` as one JSON array parameter (`json_each(?)`).
 pub fn cloud_list_param(keys : Array[String]) -> base_codec::Json {
   let xs : Array[base_codec::Json] = []
@@ -117,12 +89,12 @@ pub fn cloud_conversation(db : sql_db::Db, anchor : String) -> Result[CloudConve
   for r in rows {
     members.push(
       CloudMember::{
-        key: cc_text(r, "key"),
-        ws: cc_opt_text(r, "ws"),
-        archived_at: cc_opt_num(r, "archived_at"),
-        running: cc_num(r, "running") != 0L,
-        evicted_at: cc_opt_num(r, "cloud_evicted_at"),
-        workspace: cc_text(r, "workspace"),
+        key: text_of(r, "key"),
+        ws: opt_text_of(r, "ws"),
+        archived_at: opt_num_of(r, "archived_at"),
+        running: num_of(r, "running") != 0L,
+        evicted_at: opt_num_of(r, "cloud_evicted_at"),
+        workspace: text_of(r, "workspace"),
       },
     )
   }
@@ -135,22 +107,22 @@ pub fn cloud_conversation(db : sql_db::Db, anchor : String) -> Result[CloudConve
     (CLOUD_THREADS_MOST + 1).to_string(),
     [keys],
   )? {
-    threads.push(cc_num(r, "thread"))
+    threads.push(num_of(r, "thread"))
   }
   let ids = cloud_ids_param(threads)
   let max_n : Array[CloudThreadN] = []
   for t in threads { max_n.push(CloudThreadN::{ thread: t, entry: 0L, letter: 0L }) }
   for r in db.all("SELECT thread, MAX(n) AS n FROM entries WHERE thread IN (SELECT value FROM json_each(?1)) GROUP BY thread", [ids])? {
-    for x in max_n { if x.thread == cc_num(r, "thread") { x.entry = cc_num(r, "n") } }
+    for x in max_n { if x.thread == num_of(r, "thread") { x.entry = num_of(r, "n") } }
   }
   for r in db.all("SELECT thread, MAX(n) AS n FROM letters WHERE thread IN (SELECT value FROM json_each(?1)) GROUP BY thread", [ids])? {
-    for x in max_n { if x.thread == cc_num(r, "thread") { x.letter = cc_num(r, "n") } }
+    for x in max_n { if x.thread == num_of(r, "thread") { x.letter = num_of(r, "n") } }
   }
   let evicted_threads = match db.first(
     "SELECT COUNT(*) AS c FROM threads WHERE id IN (SELECT value FROM json_each(?1)) AND cloud_evicted_at IS NOT NULL",
     [ids],
   )? {
-    Some(r) => cc_num(r, "c").to_int()
+    Some(r) => num_of(r, "c").to_int()
     None => 0
   }
   let mut evicted_members = 0
@@ -280,23 +252,23 @@ pub fn cloud_receipts(db : sql_db::Db, anchor : String) -> Result[Array[CloudRec
   for r in db.all("SELECT * FROM cloud_archives WHERE conversation_key = ?1 LIMIT 64", [base_codec::json_str(anchor)])? {
     out.push(
       CloudReceipt::{
-        conversation_key: cc_text(r, "conversation_key"),
-        target_id: cc_text(r, "target_id"),
-        ws: cc_text(r, "ws"),
-        archive_id: cc_text(r, "archive_id"),
-        manifest_key: cc_text(r, "manifest_key"),
-        manifest_sha256: cc_text(r, "manifest_sha256"),
-        max_archived_at: cc_num(r, "max_archived_at"),
-        max_n_json: cc_text(r, "max_entry_n_json"),
-        has_chat: cc_num(r, "has_chat") != 0L,
-        has_transcripts: cc_num(r, "has_transcripts") != 0L,
-        uploaded_at: cc_num(r, "uploaded_at"),
-        evicted_at: cc_opt_num(r, "evicted_at"),
-        touched_at: cc_opt_num(r, "touched_at"),
-        bytes_chat: cc_num(r, "bytes_chat"),
-        bytes_transcripts: cc_num(r, "bytes_transcripts"),
-        bytes_uploads: cc_num(r, "bytes_uploads"),
-        origin: cc_text(r, "origin"),
+        conversation_key: text_of(r, "conversation_key"),
+        target_id: text_of(r, "target_id"),
+        ws: text_of(r, "ws"),
+        archive_id: text_of(r, "archive_id"),
+        manifest_key: text_of(r, "manifest_key"),
+        manifest_sha256: text_of(r, "manifest_sha256"),
+        max_archived_at: num_of(r, "max_archived_at"),
+        max_n_json: text_of(r, "max_entry_n_json"),
+        has_chat: num_of(r, "has_chat") != 0L,
+        has_transcripts: num_of(r, "has_transcripts") != 0L,
+        uploaded_at: num_of(r, "uploaded_at"),
+        evicted_at: opt_num_of(r, "evicted_at"),
+        touched_at: opt_num_of(r, "touched_at"),
+        bytes_chat: num_of(r, "bytes_chat"),
+        bytes_transcripts: num_of(r, "bytes_transcripts"),
+        bytes_uploads: num_of(r, "bytes_uploads"),
+        origin: text_of(r, "origin"),
       },
     )
   }
@@ -397,7 +369,7 @@ pub fn cloud_receipt_stale(db : sql_db::Db, anchor : String, target : String) ->
 /// The size of object `key` target scope `place` holds already (uploaded once by this station); `None`: none.
 pub fn cloud_object_held(db : sql_db::Db, place : String, key : String) -> Result[Option[Int64], sql_db::SqlError] {
   match db.first("SELECT size FROM cloud_archive_objects WHERE target_id = ?1 AND key = ?2", [base_codec::json_str(place), base_codec::json_str(key)])? {
-    Some(r) => Ok(Some(cc_num(r, "size")))
+    Some(r) => Ok(Some(num_of(r, "size")))
     None => Ok(None)
   }
 }
@@ -427,7 +399,7 @@ pub fn cloud_unreceipted_ws(db : sql_db::Db) -> Result[Array[String], sql_db::Sq
     "AND NOT EXISTS (SELECT 1 FROM cloud_archives c WHERE c.conversation_key = COALESCE(NULLIF(s.conv, ''), s.key)) LIMIT 64",
     [],
   )? {
-    out.push(cc_text(r, "ws"))
+    out.push(text_of(r, "ws"))
   }
   Ok(out)
 }
@@ -455,7 +427,7 @@ pub fn cloud_archived_page(db : sql_db::Db, after : Option[CloudArchivedAt], thr
     )?
   }
   let out : Array[CloudArchivedAt] = []
-  for r in rows { out.push(CloudArchivedAt::{ key: cc_text(r, "key"), archived_at: cc_num(r, "archived_at") }) }
+  for r in rows { out.push(CloudArchivedAt::{ key: text_of(r, "key"), archived_at: num_of(r, "archived_at") }) }
   Ok(out)
 }
 

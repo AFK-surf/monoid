@@ -19,36 +19,72 @@ pub let CLOUD_CHECK_MOST : Int = 64
 pub let CLOUD_SEAL_MOST : Int = 2
 pub let CLOUD_EVICT_MOST : Int = 8
 
-/// The conversations being worked on now (sealed, let go or brought back), by anchor.
-let CLOUD_HELD : Mutex[Array[String]] = Mutex::new([])
+/// The conversations being worked on now (sealed, let go or brought back), by anchor, each with whoever waits for it
+/// next: a hold passes straight to the first of them as it is let go.
+let CLOUD_HELD : Mutex[Map[String, Array[(Int, Channel[Bool])]]] = Mutex::new(Map::new())
+/// The last waiter's number (who gives up finds itself by it).
+let CLOUD_WAITERS : Mutex[Array[Int]] = Mutex::new([0])
 /// The upkeep thread's wake while it runs, and the time of the kick it has not taken yet (0: none).
 let CLOUD_UPKEEP_WAKE : Mutex[Array[Channel[Bool]]] = Mutex::new([])
 let CLOUD_KICKED_AT : Mutex[Array[Int64]] = Mutex::new([])
 
-/// Holds conversation `anchor` for this thread, after whatever else is under way on it (`#locked`). False: the station
-/// is stopping, nothing held.
+/// Holds conversation `anchor` for this thread, after whatever else is under way on it (`#locked`): woken as the one
+/// before lets it go. False: the station is stopping, nothing held.
 pub fn cloud_hold(anchor : String, stop : host_runtime::CancelToken) -> Bool {
-  let pause : Channel[Bool] = Channel::new(1)
+  let wake : Channel[Bool] = Channel::new(1)
+  let n = CLOUD_WAITERS.lock()
+  n[0] = n[0] + 1
+  let me = n[0]
+  CLOUD_WAITERS.unlock()
+  let held = CLOUD_HELD.lock()
+  let free = !held.contains(anchor)
+  if free { held.set(anchor, []) } else { held[anchor].push((me, wake)) }
+  CLOUD_HELD.unlock()
+  if free { return true }
   while true {
-    let held = CLOUD_HELD.lock()
-    let free = !held.contains(anchor)
-    if free { held.push(anchor) }
-    CLOUD_HELD.unlock()
-    if free { return true }
-    if host_runtime::cancelled(stop) { return false }
-    // timer: short slice while another thread works on the same conversation (a piece or a page at a time)
-    let _ = pause.recv_timeout(20L)
+    // timer: a slice only to see the station stopping while it waits; the hold itself comes by `cloud_free`'s wake
+    match wake.recv_timeout(250L) {
+      Ok(Some(_)) => return true
+      _ => ()
+    }
+    if host_runtime::cancelled(stop) {
+      // (given up: out of the queue; one handed over meanwhile is let go at once)
+      let waiting = CLOUD_HELD.lock()
+      let mut queued = false
+      match waiting.get(anchor) {
+        Some(ws) => {
+          let rest : Array[(Int, Channel[Bool])] = []
+          for c in ws { if c.0 == me { queued = true } else { rest.push(c) } }
+          waiting.set(anchor, rest)
+        }
+        None => ()
+      }
+      CLOUD_HELD.unlock()
+      if !queued { cloud_free(anchor) }
+      return false
+    }
   }
   false
 }
 
+/// Lets conversation `anchor` go: to the first waiting for it, else free.
 pub fn cloud_free(anchor : String) -> Unit {
   let held = CLOUD_HELD.lock()
-  let others : Array[String] = []
-  for h in held { if h != anchor { others.push(h) } }
-  held.clear()
-  for h in others { held.push(h) }
+  let mut next : Option[Channel[Bool]] = None
+  match held.get(anchor) {
+    Some(ws) if ws.length() > 0 => {
+      next = Some(ws[0].1)
+      let rest : Array[(Int, Channel[Bool])] = []
+      for i in 1..<ws.length() { rest.push(ws[i]) }
+      held.set(anchor, rest)
+    }
+    _ => { let _ = held.remove(anchor) }
+  }
   CLOUD_HELD.unlock()
+  match next {
+    Some(c) => { let _ = c.send(true) }
+    None => ()
+  }
 }
 
 /// Starts a round of upkeep unless one runs (`kick`): told to the upkeep thread, never waited on.
@@ -70,12 +106,12 @@ pub struct CloudDone {
   mut evicted : Int
 }
 
-/// What a bringing back left in the replica directory as the station stopped (`#leftovers`): a chat package read or
-/// made, never checked or sent.
-fn cloud_leftovers(data : String) -> Unit {
+/// What a station that stopped midway left in the replica directory (`#leftovers`): a chat package made or read, never
+/// sent or checked. Each thread clears only its own (`CLOUD_CHAT_SEAL`, `CLOUD_CHAT_BACK`), never what the other is using.
+fn cloud_leftovers(data : String, prefix : String) -> Unit {
   let dir = data + "/replica"
   match station_sys::read_dir(dir) {
-    Some(names) => { for name in names { if name.starts_with("cloud-chat-") { let _ = station_sys::unlink(dir + "/" + name) } } }
+    Some(names) => { for name in names { if name.starts_with(prefix) { let _ = station_sys::unlink(dir + "/" + name) } } }
     None => ()
   }
 }
@@ -84,7 +120,7 @@ fn cloud_leftovers(data : String) -> Unit {
 pub fn cloud_upkeep(d : CloudDeps, k : CloudKept, db : sql_db::Db, now : Int64) -> Result[CloudDone, String] {
   let done = CloudDone::{ sealed: 0, evicted: 0 }
   if cloud_targets(d, true).length() == 0 { return Ok(done) }
-  cloud_leftovers(d.data)
+  cloud_leftovers(d.data, CLOUD_CHAT_SEAL)
   match cloud_recover(d, db) {
     Ok(_) => ()
     Err(e) => (d.warn)("receipts of a restored station's cloud archives not found", [("error", base_codec::json_str(e))])
@@ -167,6 +203,12 @@ fn cloud_deps_of(
     formerly: formerly_of(data),
     config: config,
     config_now: fn() -> station_replica::NormalizedBackupConfig { cloud_config_of(w, data) },
+    config_held: fn(f : () -> Result[Bool, String]) -> Result[Bool, String] {
+      upkeep_config_lock()
+      let r = f()
+      upkeep_config_unlock()
+      r
+    },
     send: fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
       s3_send(w, stop, method, url, headers, body)
     },

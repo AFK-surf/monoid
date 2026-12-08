@@ -209,3 +209,68 @@ test "a target holding the only archive of a conversation let go is not removed 
   match station_store::cloud_stranded(f.db, []) { Ok(n) => debug_assert(n == 0, "nothing gone"); Err(e) => panic(e.message) }
   f.db.close()
 }
+
+/// The bucket answering ranges as S3 does (206, `Content-Range`, an ETag), counting the ranges asked; past
+/// `change_after` of them its objects answer under another ETag (written over while read).
+struct CbRanges {
+  mut asked : Int
+  mut change_after : Int
+}
+
+fn cb_range_send(objects : Map[String, Bytes], r : CbRanges) -> (String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String] {
+  fn(method : String, url : String, h : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let base = "http://127.0.0.1:9000/kept/"
+    debug_assert(method == "GET", "the archive is only read")
+    let key = if url.starts_with(base) { url.slice(base.length(), url.length()) } else { url }
+    let body = match objects.get(key) {
+      Some(b) => b
+      None => return Ok(station_replica::S3HttpResponse::{ status: 404, headers: Map::new(), body: Bytes::new(0) })
+    }
+    let range = match h.get("range") { Some(v) => v; None => return Ok(station_replica::S3HttpResponse::{ status: 200, headers: Map::new(), body: body }) }
+    r.asked += 1
+    let spec = range.slice(6, range.length())
+    let dash = spec.index_of("-")
+    let start = cb_digits(spec.slice(0, dash))
+    let want_end = cb_digits(spec.slice(dash + 1, spec.length()))
+    let end = if want_end >= body.length() { body.length() - 1 } else { want_end }
+    let out = Bytes::new(end - start + 1)
+    for i in start..<(end + 1) { out[i - start] = body[i] }
+    let headers : Map[String, String] = Map::new()
+    headers.set("content-range", "bytes " + start.to_string() + "-" + end.to_string() + "/" + body.length().to_string())
+    headers.set("etag", if r.change_after > 0 && r.asked > r.change_after { "\"e2\"" } else { "\"e1\"" })
+    Ok(station_replica::S3HttpResponse::{ status: 206, headers: headers, body: out })
+  }
+}
+
+fn cb_digits(s : String) -> Int {
+  let mut n = 0
+  for i in 0..<s.length() { n = n * 10 + (s.code_unit_at(i) - 48) }
+  n
+}
+
+test "a large chat and file come back a range at a time, never in one answer" {
+  let f = cb_fixture()
+  let r = CbRanges::{ asked: 0, change_after: 0 }
+  match cloud_bring_back(f.root, CB_ORIGIN, f.db, [cb_target()], cb_range_send(f.objects, r), 9L, "s1", true, true, range_bytes=64) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  debug_assert(r.asked > 4, "read in ranges: " + r.asked.to_string())
+  debug_assert(cb_count(f.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 1") == 3, "every entry back")
+  match station_sys::read_file_strict(f.upload) { Ok(b) => debug_assert(b.to_string() == "a picture", "file sent"); Err(_) => panic("no file sent") }
+  f.db.close()
+}
+
+test "an object written over while its ranges are read is refused: nothing put back, nothing half-written" {
+  let f = cb_fixture()
+  let r = CbRanges::{ asked: 0, change_after: 1 }
+  match cloud_bring_back(f.root, CB_ORIGIN, f.db, [cb_target()], cb_range_send(f.objects, r), 9L, "s1", true, true, range_bytes=64) {
+    Ok(_) => panic("an object that changed while it was read was taken")
+    Err(e) => debug_assert(e.contains("changed while it was read"), e)
+  }
+  debug_assert(cb_count(f.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 1") == 1, "nothing put back")
+  debug_assert(cb_count(f.db, "SELECT COUNT(*) AS c FROM threads WHERE cloud_evicted_at IS NOT NULL") == 1, "still in its archive")
+  let left = match station_sys::read_dir(f.root + "/replica") { Some(n) => n; None => [] }
+  debug_assert(left.length() == 0, "no scratch file left")
+  f.db.close()
+}

@@ -53,6 +53,27 @@ fn text_of(r : Map[String, base_codec::Json], k : String) -> String {
   }
 }
 
+fn opt_text_of(r : Map[String, base_codec::Json], k : String) -> Option[String] {
+  match r.get(k) {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+fn num_of(r : Map[String, base_codec::Json], k : String) -> Int64 {
+  match r.get(k) {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => 0L
+  }
+}
+
+fn opt_num_of(r : Map[String, base_codec::Json], k : String) -> Option[Int64] {
+  match r.get(k) {
+    Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+    _ => None
+  }
+}
+
 /// Conversation `anchor`'s receipts of an archive it was let go to (bounded by its targets).
 pub fn cloud_evicted_receipts(db : sql_db::Db, anchor : String) -> Result[Array[CloudEvictedReceipt], sql_db::SqlError] {
   let rows = db.all(

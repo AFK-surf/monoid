@@ -3,6 +3,7 @@ import "crypto"
 import "host_runtime"
 import "locate"
 import "sql_db"
+import "station_common"
 import "station_replica"
 import "station_store"
 import "station_sys"
@@ -22,6 +23,8 @@ struct CsS3 {
   parts : Map[String, Bytes]
   /// A key's `HEAD` answered with this status.
   head_status : Map[String, Int]
+  /// Keys (and listings) under these prefixes are not reached.
+  offline_under : Array[String]
   mut offline : Bool
   mut lists : Int
   mut puts : Int
@@ -29,7 +32,7 @@ struct CsS3 {
 }
 
 fn cs_s3() -> CsS3 {
-  CsS3::{ objects: Map::new(), parts: Map::new(), head_status: Map::new(), offline: false, lists: 0, puts: 0, gets: 0 }
+  CsS3::{ objects: Map::new(), parts: Map::new(), head_status: Map::new(), offline_under: [], offline: false, lists: 0, puts: 0, gets: 0 }
 }
 
 fn cs_unescape(s : String) -> String {
@@ -75,6 +78,8 @@ fn cs_send(s3 : CsS3) -> (String, String, Map[String, String], Bytes) -> Result[
     let path = if qi >= 0 { rest.slice(0, qi) } else { rest }
     let query = if qi >= 0 { rest.slice(qi + 1, rest.length()) } else { "" }
     let key = cs_unescape(if path.starts_with("/") { path.slice(1, path.length()) } else { path })
+    let listed = cs_query(query, "prefix").unwrap_or("")
+    for p in s3.offline_under { if key.starts_with(p) || (listed != "" && listed.starts_with(p)) { return Err("offline") } }
     if method == "GET" && cs_query(query, "list-type") is Some(_) {
       s3.lists += 1
       let prefix = cs_query(query, "prefix").unwrap_or("")
@@ -99,7 +104,7 @@ fn cs_send(s3 : CsS3) -> (String, String, Map[String, String], Bytes) -> Result[
         pieces.push(s3.parts[key + "#" + n.to_string()])
         n += 1
       }
-      s3.objects.set(key, station_common_concat(pieces))
+      s3.objects.set(key, station_common::bytes_concat_all(pieces))
       s3.puts += 1
       return cs_answer(200, "<CompleteMultipartUploadResult/>".to_bytes())
     }
@@ -174,12 +179,16 @@ struct CsFixture {
   /// The JSON of `config.json`'s `backup` (what each round reads).
   mut backup : base_codec::Json
   told : Array[String]
+  /// The config lock taken and let go, in order.
+  held : Array[String]
 }
 
-fn cs_target_json(include : Bool) -> base_codec::Json {
+fn cs_target_json(include : Bool) -> base_codec::Json { cs_target_at("r2", "p", include) }
+
+fn cs_target_at(id : String, prefix : String, include : Bool) -> base_codec::Json {
   base_codec::json_obj([
-    ("id", base_codec::json_str("r2")), ("name", base_codec::json_str("R2")), ("endpoint", base_codec::json_str("http://127.0.0.1:9000")),
-    ("bucket", base_codec::json_str("kept")), ("prefix", base_codec::json_str("p")), ("accessKeyId", base_codec::json_str("ak")),
+    ("id", base_codec::json_str(id)), ("name", base_codec::json_str("R2")), ("endpoint", base_codec::json_str("http://127.0.0.1:9000")),
+    ("bucket", base_codec::json_str("kept")), ("prefix", base_codec::json_str(prefix)), ("accessKeyId", base_codec::json_str("ak")),
     ("secretAccessKey", base_codec::json_str("sk")), ("encryptionKey", base_codec::json_str(CS_KEY_HEX)),
     ("includeTranscripts", base_codec::json_bool(include)),
   ])
@@ -202,6 +211,12 @@ fn cs_deps(f : CsFixture) -> CloudDeps {
     formerly: [],
     config: cs_config(f),
     config_now: fn() -> station_replica::NormalizedBackupConfig { cs_config(f) },
+    config_held: fn(g : () -> Result[Bool, String]) -> Result[Bool, String] {
+      f.held.push("lock")
+      let r = g()
+      f.held.push("unlock")
+      r
+    },
     send: cs_send(f.s3),
     abort_send: None,
     pace: None,
@@ -260,7 +275,7 @@ fn cs_fixture() -> CsFixture {
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
   let f = CsFixture::{
     root: root, db: db, s3: cs_s3(), clock: CsClock::{ now: CS_ARCHIVED + 2L * CS_DAY, seq: 1 }, stop: host_runtime::CancelToken::new(),
-    backup: cs_backup(true, 15), told: [],
+    backup: cs_backup(true, 15), told: [], held: [],
   }
   cs_session(f, "s1", 1, "rt-s1")
   f
@@ -362,6 +377,15 @@ test "cloud seal: a manifest that does not answer HEAD (404, 403, unreached) kee
     debug_assert(d.evicted == 0, "kept: " + status.to_string())
     debug_assert(cs_evicted(f) == 0 && cs_count(f.db, "SELECT COUNT(*) AS c FROM entries") == 3, "nothing away: " + status.to_string())
     debug_assert(cs_there(f.root + "/transcripts/claude/proj/rt-s1.jsonl"), "its transcript stays: " + status.to_string())
+    // (gone for sure: sealed anew; refused or not reached: its receipt as it was)
+    let stale = cs_count(f.db, "SELECT COUNT(*) AS c FROM cloud_archives WHERE has_transcripts = 0")
+    debug_assert(stale == (if status == 404 { 1 } else { 0 }), "receipt stale only for a 404: " + status.to_string())
+    if status == 404 {
+      let _ = f.s3.head_status.remove(manifest)
+      let _ = f.s3.objects.remove(manifest)
+      let d2 = cs_round(f, k)
+      debug_assert(d2.sealed == 1, "sealed anew")
+    }
     f.db.close()
   }
 }
@@ -544,5 +568,99 @@ test "cloud seal: the sealed objects are Node's: its manifest's keys in Node's o
     Ok(_) => panic("opened as another station's")
     Err(_) => ()
   }
+  f.db.close()
+}
+
+test "cloud seal: the last check of its target and the eviction's transaction run under the config's lock" {
+  let f = cs_fixture()
+  let k = CloudKept::new()
+  let _ = cs_round(f, k)
+  f.clock.now = CS_ARCHIVED + 16L * CS_DAY
+  // (a settings change that committed just before the lock was taken: the target now holds another key)
+  let deps = CloudDeps::{
+    ..cs_deps(f),
+    config_held: fn(g : () -> Result[Bool, String]) -> Result[Bool, String] {
+      f.held.push("lock")
+      f.backup = base_codec::json_obj([("s3", base_codec::json_arr([base_codec::json_obj([
+        ("id", base_codec::json_str("r2")), ("name", base_codec::json_str("R2")), ("endpoint", base_codec::json_str("http://127.0.0.1:9000")),
+        ("bucket", base_codec::json_str("kept")), ("prefix", base_codec::json_str("p")), ("accessKeyId", base_codec::json_str("ak")),
+        ("secretAccessKey", base_codec::json_str("sk")), ("encryptionKey", base_codec::json_str("3333333333333333333333333333333333333333333333333333333333333333")),
+      ])]))])
+      let r = g()
+      f.held.push("unlock")
+      r
+    },
+  }
+  let d = match cloud_upkeep(deps, k, f.db, f.clock.now) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(d.evicted == 0 && cs_evicted(f) == 0, "a target given another key meanwhile holds none of it")
+  debug_assert(f.held == ["lock", "unlock"], "checked under the lock")
+  // (unchanged under the lock: let go inside it)
+  f.backup = cs_backup(true, 15)
+  f.held.clear()
+  let d2 = cs_round(f, k)
+  debug_assert(d2.evicted == 1 && f.held == ["lock", "unlock"], "let go under the lock")
+  f.db.close()
+}
+
+test "cloud seal: only the target whose archive was checked is marked let go to" {
+  let f = cs_fixture()
+  f.backup = base_codec::json_obj([("s3", base_codec::json_arr([cs_target_at("r2", "p", true), cs_target_at("r3", "q", true)])), ("evictArchivedAfterDays", base_codec::json_int(15))])
+  let k = CloudKept::new()
+  let _ = cs_round(f, k)
+  debug_assert(cs_receipts(f) == 2, "sealed into both")
+  f.clock.now = CS_ARCHIVED + 16L * CS_DAY
+  debug_assert(cs_round(f, k).evicted == 1, "let go")
+  debug_assert(cs_count(f.db, "SELECT COUNT(*) AS c FROM cloud_archives WHERE evicted_at IS NOT NULL") == 1, "one target marked")
+  f.db.close()
+}
+
+test "cloud seal: a reading back's scratch file survives an upkeep round; a seal's left over goes" {
+  let f = cs_fixture()
+  cs_write(f.root + "/replica/" + CLOUD_CHAT_BACK + "busy.jsonl", "being read")
+  cs_write(f.root + "/replica/" + CLOUD_CHAT_SEAL + "old", "left over")
+  let _ = cs_round(f, CloudKept::new())
+  debug_assert(cs_there(f.root + "/replica/" + CLOUD_CHAT_BACK + "busy.jsonl"), "the other thread's file stays")
+  debug_assert(!cs_there(f.root + "/replica/" + CLOUD_CHAT_SEAL + "old"), "a seal's leftover goes")
+  f.db.close()
+}
+
+test "cloud seal: a conversation held passes to the one waiting as it is let go, and one stopping gives up its place" {
+  let anchor = "hold-" + station_sys::random_hex(4).unwrap_or("x")
+  let stop = host_runtime::CancelToken::new()
+  debug_assert(cloud_hold(anchor, stop), "held")
+  let stopped = host_runtime::CancelToken::new()
+  host_runtime::cancel(stopped)
+  debug_assert(!cloud_hold(anchor, stopped), "a station stopping does not wait")
+  cloud_free(anchor)
+  debug_assert(cloud_hold(anchor, stop), "free again")
+  cloud_free(anchor)
+}
+
+test "cloud seal: receipts searched again after a target was not reached, a bad target holds up no other, the newest origin's archive wins" {
+  let f = cs_fixture()
+  f.backup = base_codec::json_obj([("s3", base_codec::json_arr([cs_target_at("bad", "b", true), cs_target_at("r2", "p", true)])), ("evictArchivedAfterDays", base_codec::json_int(15))])
+  // (sealed by the station before last, then, gone on, by the last one, which let it go)
+  let old = CloudDeps::{ ..cs_deps(f), origin: "station-old" }
+  let _ = match cloud_seal(old, CloudKept::new(), f.db, "s1", "r2") { Ok(r) => r; Err(e) => panic(e) }
+  cs_run(f.db, "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (1, 4, 'message', 's1-m4', 'person', 'lin@example.com', 'more', 4)")
+  f.clock.now = f.clock.now + 1000L
+  let newer = CloudDeps::{ ..cs_deps(f), origin: "station-new" }
+  let _ = match cloud_seal(newer, CloudKept::new(), f.db, "s1", "r2") { Ok(r) => r; Err(e) => panic(e) }
+  match cloud_evict_now(newer, CloudKept::new(), f.db, "s1") { Ok(true) => (); _ => panic("let go") }
+  cs_run(f.db, "DELETE FROM cloud_archives")
+  // (restored from a copy on a third station; one target not reached at first)
+  f.s3.offline_under.push("b/")
+  f.s3.offline = true
+  let at = CS_ARCHIVED + 40L * CS_DAY
+  let third = CloudDeps::{ ..cs_deps(f), origin: "station-c", formerly: ["station-old", "station-new"], now: fn() -> Int64 { at } }
+  match cloud_recover(third, f.db) { Ok(_) => (); Err(e) => panic(e) }
+  debug_assert(cs_receipts(f) == 0, "nothing reached")
+  f.s3.offline = false
+  let lists = f.s3.lists
+  match cloud_recover(CloudDeps::{ ..third, now: fn() -> Int64 { at + 1000L } }, f.db) { Ok(_) => (); Err(e) => panic(e) }
+  debug_assert(f.s3.lists > lists, "searched again at once: not taken for searched while not reached")
+  debug_assert(cs_count(f.db, "SELECT COUNT(*) AS c FROM cloud_archives WHERE target_id = 'r2' AND origin = 'station-new'") == 1, "the newest archive, the other target unreached")
+  match cloud_bring_back(f.root, "station-c", f.db, cs_config(f).s3, cs_send(f.s3), at, "s1", true, true) { Ok(_) => (); Err(e) => panic(e) }
+  debug_assert(cs_count(f.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 1") == 4, "all four back")
   f.db.close()
 }

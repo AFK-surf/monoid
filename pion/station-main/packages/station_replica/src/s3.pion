@@ -863,6 +863,18 @@ pub fn S3Client::head_object(self : S3Client, key : String) -> Result[Option[Int
 /// taken for whole).
 pub fn S3Client::list_prefix(self : S3Client, prefix : String, most : Int) -> Result[Array[String], S3ErrorKind] {
   let keys : Array[String] = []
+  let mut over = false
+  self.list_prefix_pages(prefix, fn(page : Array[String]) -> Bool {
+    for k in page { keys.push(k) }
+    over = keys.length() > most
+    !over
+  })?
+  if over { return Err(S3ErrorKind::ProtocolError("S3 ListObjectsV2 named more than " + most.to_string() + " keys")) }
+  Ok(keys)
+}
+
+/// The keys under `prefix` a page at a time, given to `take` until it says stop (false) or the listing ends.
+pub fn S3Client::list_prefix_pages(self : S3Client, prefix : String, take : (Array[String]) -> Bool) -> Result[Unit, S3ErrorKind] {
   let mut token : Option[String] = None
   while true {
     let res = self.request("GET", "", s3_known_list_query(prefix, token), Bytes::new(0), Map::new())?
@@ -871,14 +883,81 @@ pub fn S3Client::list_prefix(self : S3Client, prefix : String, most : Int) -> Re
       Ok(p) => p
       Err(e) => return Err(S3ErrorKind::ProtocolError(e))
     }
-    for k in page.keys { keys.push(unescape_xml(k)) }
-    if keys.length() > most { return Err(S3ErrorKind::ProtocolError("S3 ListObjectsV2 named more than " + most.to_string() + " keys")) }
+    // (`extract_all_xml_tags` has unescaped each key already)
+    if !take(page.keys) { break }
     match page.next {
       Some(t) => token = Some(t)
       None => break
     }
   }
-  Ok(keys)
+  Ok(())
+}
+
+/// One answer of a ranged GET: its status (206 a range, 200 the whole object), the whole object's size and its ETag
+/// as the target said them, and the bytes.
+pub struct S3Range {
+  pub status : Int
+  pub total : Int64
+  pub etag : String
+  pub body : Bytes
+}
+
+/// `GET` of bytes `start..=end` of `key` (`Range: bytes=start-end`). A 206 says its range and the object's size
+/// (`Content-Range`), a 200 is the whole object (a target that ignores ranges); anything else is an error.
+pub fn S3Client::get_range(self : S3Client, key : String, start : Int64, end : Int64) -> Result[S3Range, S3ErrorKind] {
+  let extra : Map[String, String] = Map::new()
+  extra.set("range", "bytes=" + start.to_string() + "-" + end.to_string())
+  let res = self.request("GET", key, Map::new(), Bytes::new(0), extra)?
+  let etag = header_get_ci(res.headers, "etag").unwrap_or("")
+  if res.status == 200 { return Ok(S3Range::{ status: 200, total: res.body.length().to_int64(), etag: etag, body: res.body }) }
+  if res.status != 206 { return Err(s3_status_error(res.status, res.body)) }
+  // `Content-Range: bytes <start>-<end>/<total>`
+  let cr = station_common::trim_ascii(header_get_ci(res.headers, "content-range").unwrap_or(""))
+  let slash = cr.index_of("/")
+  let dash = cr.index_of("-")
+  if !cr.starts_with("bytes ") || slash < 0 || dash < 0 || dash > slash {
+    return Err(S3ErrorKind::ProtocolError("S3 answered a range without its Content-Range"))
+  }
+  let got_start = digits_int64(cr.slice(6, dash))
+  let got_end = digits_int64(cr.slice(dash + 1, slash))
+  let total = digits_int64(cr.slice(slash + 1, cr.length()))
+  if got_start != start || got_end - got_start + 1L != res.body.length().to_int64() || total <= got_end {
+    return Err(S3ErrorKind::ProtocolError("S3 answered another range than asked: " + cr))
+  }
+  Ok(S3Range::{ status: 206, total: total, etag: etag, body: res.body })
+}
+
+/// `key` read a range of `piece` bytes at a time, each given to `take` (never the whole object held), every range of
+/// one ETag and size: an object written over while it is read is refused.
+pub fn S3Client::get_ranges(self : S3Client, key : String, piece : Int, take : (Bytes) -> Result[Unit, String]) -> Result[Unit, String] {
+  let mut start = 0L
+  let mut etag = ""
+  let mut total = -1L
+  while true {
+    let r = match self.get_range(key, start, start + piece.to_int64() - 1L) {
+      Ok(r) => r
+      Err(S3ErrorKind::NotFound) => return Err("the object " + key + " is not in the S3/R2 target")
+      Err(S3ErrorKind::Auth) => return Err("the S3/R2 target refused this station's credentials")
+      Err(S3ErrorKind::Offline) => return Err("the S3/R2 target is not reached")
+      Err(S3ErrorKind::HttpError(s, m)) => return Err("S3 " + s.to_string() + ": " + m)
+      Err(S3ErrorKind::ProtocolError(m)) => return Err(m)
+    }
+    if r.status == 200 {
+      // (the whole object at once: only where the target answers so from the first range on)
+      if start != 0L { return Err("the S3/R2 target answered the whole object in the middle of a ranged read") }
+      return take(r.body)
+    }
+    if total < 0L {
+      total = r.total
+      etag = r.etag
+    } else if r.total != total || r.etag != etag {
+      return Err("the object " + key + " changed while it was read")
+    }
+    take(r.body)?
+    start = start + r.body.length().to_int64()
+    if start >= total { break }
+  }
+  Ok(())
 }
 
 /// PUT of a body made a piece at a time by `next` (`None`: it ended; `s3.ts` `putStream`): one PUT where all of it fits
