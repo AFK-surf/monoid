@@ -2022,7 +2022,7 @@ fn composer_field_node(words : view::View, src : sfbase::Source, r : sfbase::Cha
     // (a message of its history shown: the edit that message's, never the draft's words: composer_recall.mbt)
     if recall_on(w.key) {
       recall_edited(src, w, now) |> ignore
-    } else if now != signals::untracked(fn() { w.text.get() }) && !signals::untracked(fn() { w.starting.get() }) {
+    } else if (now != signals::untracked(fn() { w.text.get() }) || sfbase::writing_waiting(src, w)) && !signals::untracked(fn() { w.starting.get() }) {
       sfbase::writing_text(src, w, now)
       if spec.chat {
         composer_warm(src, r, words.cause_at())

@@ -201,7 +201,7 @@ fn Plane::member_once(self : Plane, door : Door, sid : Int64, viewer : Viewer, m
   let want_zstd = accepts_zstd_json(decoded(headers)) && !api.starts_with("/preview/")
   match kept { Some(k) => { self.member_reply(door, sid, k.status, k.kind, k.body, zstd=want_zstd); return "\u{0}" }; None => () }
   if waits {
-    self.members.asked.set(self.serial, MemberAsked::{ conn: door.conn, stream: sid, deadline: now + ASKED_MS, key: viewer_key(viewer), zstd: want_zstd, cancel: host_runtime::CancelToken::new() })
+    self.members.asked.set(self.serial, MemberAsked::{ conn: door.conn, stream: sid, deadline: now + ASKED_MS, key: viewer_key(viewer), zstd: want_zstd, cancel: host_runtime::CancelToken::new(), gone: AtomicInt::new(0) })
     return "\u{0}"
   }
   self.members.once.by_stream.set(stream_key(door.conn, sid), slot)
@@ -419,7 +419,7 @@ pub fn OnceBook::take(
     None => ()
   }
   if waits { return None }
-  Some(MemberAsk::{ viewer: ask.viewer, method: ask.method, path: ask.path, headers: ask.headers, body: ask.body, token: ask.token, inbox: ask.inbox, once: Some((slot, self)), cancel: ask.cancel })
+  Some(MemberAsk::{ viewer: ask.viewer, method: ask.method, path: ask.path, headers: ask.headers, body: ask.body, token: ask.token, inbox: ask.inbox, once: Some((slot, self)), cancel: ask.cancel, gone: ask.gone })
 }
 
 /// Whether `OnceBook::take` registered an idempotency slot on this ask.
@@ -430,7 +430,7 @@ pub fn MemberAsk::has_once(self : MemberAsk) -> Bool {
 /// Minimal handle for settling an idempotent write after its original connection closed (drops request path, headers and body).
 pub fn MemberAsk::detached_once(self : MemberAsk) -> Option[MemberAsk] {
   match self.once {
-    Some(_) => Some(MemberAsk::{ viewer: self.viewer, method: self.method, path: "", headers: "", body: "", token: self.token, inbox: self.inbox, once: self.once, cancel: self.cancel })
+    Some(_) => Some(MemberAsk::{ viewer: self.viewer, method: self.method, path: "", headers: "", body: "", token: self.token, inbox: self.inbox, once: self.once, cancel: self.cancel, gone: self.gone })
     None => None
   }
 }

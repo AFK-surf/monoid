@@ -9,6 +9,9 @@
   the plugins' schedule signals alone are read, from memory.
 - A world a member gave (`/scheduling/explain` or `/simulate` with `world`) is decided with no schedule signal, so the
   same input gives the same bytes on every end; only a world of the stations as they are now reads them.
+- With no policy kept, `GET /scheduling/policy` and a live `/scheduling/explain` or `/simulate` say the default the
+  stations compile to now (`sched_default_policy_of`, scheduling_default.pion): it is shown and explained, never kept,
+  synced or enforced, so what places chats and picks accounts with none in force stays as it was.
 - A schedule signal only orders (`PreferNoSchedule`): it never refuses a candidate, and with no policy in force the
   account pick reads none.
 - An account's circuit (`circuit_breaker.pion`) is one with its `spent` mark: whatever takes an account out of use for a

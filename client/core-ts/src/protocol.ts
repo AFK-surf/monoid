@@ -280,7 +280,7 @@ export const TOPICS = {
   plugin: { workspace: S, station: S, id: S },
   vaultItems: { workspace: S, vault: S },
   driveTransfers: { workspace: S },
-  driveBrowse: { owner: S, place: S, view: S, station: S, root: S, path: ["string", "def"], write: ["bool", "skipFalse"] },
+  driveBrowse: { owner: S, place: S, view: S, station: S, root: S, path: ["string", "def"], write: ["bool", "skipFalse"], filter: ["string", "skip"] },
   filesTabs: { workspace: S },
   downloads: {},
   vaultUses: { workspace: S, vault: S, item: S },

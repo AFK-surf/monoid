@@ -129,13 +129,18 @@ pub fn browse_view_of(v : Option[codec::Json]) -> Option[BrowseView] {
 
 ///|
 /// Where a place is, as its topic and its calls say it (`owner`: page or tab; `place`: the client's own name for this
-/// one; `view`: columns, tree or list; `write`: names changed and things deleted there).
-pub fn browse_where(owner : String, place : String, view : String, station : String, root : String, path : String, write? : Bool) -> collections::OrderedMap[String, codec::Json] {
+/// one; `view`: columns, tree or list; `write`: names changed and things deleted there; `filter`: only the entries of the
+/// folder shown whose names have it, as its rows and its keys go over them: "" all of them).
+pub fn browse_where(owner : String, place : String, view : String, station : String, root : String, path : String, write? : Bool, filter? : String) -> collections::OrderedMap[String, codec::Json] {
   let write = match write { Some(v) => v, None => false }
+  let filter = match filter { Some(v) => v, None => "" }
 
   let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("owner", codec::Json::String(owner)), ("place", codec::Json::String(place)), ("view", codec::Json::String(view)), ("station", codec::Json::String(station)), ("root", codec::Json::String(root)), ("path", codec::Json::String(path))])
   if write {
     o.set("write", codec::Json::True)
+  }
+  if filter != "" {
+    o.set("filter", codec::Json::String(filter))
   }
   o
 }

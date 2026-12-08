@@ -1162,6 +1162,11 @@ export class Data {
     return this.isPersistentDb(this.of(station));
   }
 
+  /// Whether the workspace's owning account DB is a writable persistent DB (false on read-only or ephemeral fallback DBs).
+  isWorkspaceWritable(workspace: string): boolean {
+    return this.isPersistentDb(this.#ofWorkspace(workspace));
+  }
+
   /// The databases open now, in signed-in account order.
   dbs(): AccountDb[] {
     if (!this.#ordered) return [...this.#dbs.values()];

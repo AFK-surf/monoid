@@ -331,3 +331,15 @@ test "parity(share-allow-auto): legacy station refusing share.autoChats with 'th
   fake.auto_told_answered("st-flaky", Err("dial timeout"))
   debug_assert(!fake.auto_told.contains("st-flaky") && fake.pending, "transient failure schedules retry")
 }
+
+test "a skill's share refusals carry a code and a profile's stay words alone" {
+  let borrowed = refused_coded(409,"this skill is another station's","station.refused.share.skillBorrowed")
+  debug_assert(borrowed.status == 409 && borrowed.body == "{\"error\":\"this skill is another station's\",\"errorCode\":{\"key\":\"station.refused.share.skillBorrowed\"}}",borrowed.body)
+  let none = refused_coded(409,"no SKILL.md in that skill","station.refused.share.noSkillMd")
+  debug_assert(none.body == "{\"error\":\"no SKILL.md in that skill\",\"errorCode\":{\"key\":\"station.refused.share.noSkillMd\"}}",none.body)
+  // (a profile's share, which shares `refused`, is not this domain's: no code)
+  let profile = refused(409,"this profile is another station's")
+  debug_assert(profile.body == "{\"error\":\"this profile is another station's\"}",profile.body)
+  let service = refused(409,"a service profile cannot be shared with other stations yet")
+  debug_assert(!service.body.contains("errorCode") && service.status == 409,service.body)
+}

@@ -114,7 +114,7 @@ const OLDEST_STATION = numberOf(read("client/core-ts/src/station/oldest.ts"), "c
 // rather than passing against a contract of the past.
 const SAID = [
   ["pion/station-host/host_sessions/src/scheduling_door.pion", read("pion/station-host/host_sessions/src/scheduling_door.pion"), [
-    '("GET","/scheduling/policy") => SettingsAnswered(sched_policy_get(',
+    '("GET","/scheduling/policy") => self.sched_policy_route(w,owner,ask,a)',
     '("POST","/scheduling/explain") | ("POST","/scheduling/simulate") =>',
     '[("ok",base_codec::json_bool(ok)),("lines",base_codec::json_arr(lines)),("decision",prop(out,"decision")),("trace",prop(out,"trace"))]',
   ]],
@@ -273,7 +273,8 @@ before(() => {
     "#include <stdint.h>",
     "#include <stdlib.h>",
     "int32_t pion_core_e2e_device_mode(void) { return 0; }",
-    "int32_t pion_core_e2e_handover_auto(void) { return 1; }",
+    "int32_t pion_core_e2e_handover_auto(void) { return 0; }",
+    "int32_t pion_core_e2e_handover_by_tests(void) { return 0; }",
     "int32_t pion_core_e2e_trace_requests(void) { return 0; }",
     "int32_t pion_core_e2e_use_mesh(void) { const char *v = getenv(\"STILLFAIL_E2E_USE_MESH\"); return (v && v[0] == '1') ? 1 : 0; }",
     "void pion_core_e2e_emit_trace_line(const char *line, int64_t len) { (void)line; (void)len; }",

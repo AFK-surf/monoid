@@ -90,6 +90,7 @@ test "parity(vault-save): GET /vault/requests checks member.remove, device.remov
       debug_assert(status == 200 && body.contains("r_priv"), "member add keeps 200 with r_priv: " + status.to_string() + " " + body)
     } else {
       debug_assert(status == 403 && body.contains("lock_unconfirmed"), kind + " must return 403 lock_unconfirmed: " + status.to_string() + " " + body)
+      debug_assert(body.contains("\"errorCode\":{\"key\":\"station.refused.vault.deviceNotAdmitted\"},\"code\":\"lock_unconfirmed\""), kind + " says the code right after its words: " + body)
     }
     db.close()
   }
@@ -162,6 +163,7 @@ test "parity(vault-save): GET /vault/requests checks member.remove, device.remov
       }),
     )
     debug_assert(status == 409 && body.contains("lock_changed"), "security mode end returns 409 lock_changed: " + status.to_string() + " " + body)
+    debug_assert(body.contains("\"errorCode\":{\"key\":\"station.refused.vault.lockChanged\"},\"code\":\"lock_changed\""), "lock_changed says its code right after its words: " + body)
     let row = match db.first("SELECT status FROM vault_requests WHERE ws=?1 AND id='r_old'", [text(ws)]) { Ok(Some(r)) => r; _ => panic("r_old missing") }
     debug_assert(row_text(row, "status") == "pending", "lock_changed must not read/settle pending requests")
     db.close()
@@ -289,5 +291,18 @@ test "parity(vault-uses-title-bounded): VaultActor::uses and GET /vault/uses rec
     fn(_ws : String) -> Option[lock::LockState] { None },
   )
   debug_assert(st_unlocked == 200 && body_unlocked == "{\"uses\":[]}", "unlocked GET /uses for encrypted vault returns empty page: " + body_unlocked)
+  db.close()
+}
+
+test "refusal(vault-routes): a vault read with no security mode pinned answers needsLock, a member's route answer carries the code after the words" {
+  let ws = "w_needs_lock"
+  let alice_seed = Bytes::new(32)
+  let bob_seed = Bytes::new(32)
+  for i in 0..<32 { alice_seed[i] = (i + 11) as Byte; bob_seed[i] = (i + 71) as Byte }
+  let (_st_base, bob_dev, _alice_pub) = vsr_make_ws_lock(ws, alice_seed, bob_seed)
+  let (db, door, _reads) = vsr_setup_db(ws, alice_seed)
+  let bob = Member::{ sub: "bob", email: "bob@x.com", workspace: ws, role: "member", device: bob_dev, lock_base: None, lock_proof: None }
+  let (status, body) = door.route_with(db, bob, "GET", "/vaults", [], "", 1002000L, ws, fn() -> Bool { false }, fn(_ws : String) -> Option[lock::LockState] { None })
+  debug_assert(status == 409 && body == "{\"error\":\"the vault needs the workspace's security mode (its lock) pinned on this station\",\"errorCode\":{\"key\":\"station.refused.vault.needsLock\"},\"code\":\"vault_needs_lock\"}", "needs lock: " + status.to_string() + " " + body)
   db.close()
 }

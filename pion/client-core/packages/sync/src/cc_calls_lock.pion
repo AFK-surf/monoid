@@ -28,8 +28,9 @@ pub fn is_lock_call_here(name : String) -> Bool {
 }
 
 /// From when (unix seconds) a workspace's chain is handed over by itself (`client/core-ts/src/lock-handover.ts`
-/// `HAND_OVER_FROM`): before it `lock.handOver` is no call at all.
-let HAND_OVER_FROM : Double = 1794614400.0
+/// `HAND_OVER_FROM`): None, never. No app hands a chain over whatever its clock says, and `lock.handOver` is no call
+/// there (`hands_over`, `g_hand_over_by_tests` in `cc_lock_handover.pion`).
+let HAND_OVER_FROM : Option[Double] = None
 
 /// What a lock call that answers later says (`reply_later`): what the write was asked under no longer standing, the
 /// error it stands on (an account let go of is told nothing it did).
@@ -222,7 +223,7 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
       open_now()
       return None
     }
-    // Handed over by itself from HAND_OVER_FROM on (`handsOver`), else no such call; moved already, done
+    // Handed over by itself only where chains are (`hands_over`) or on a host made for tests, else no such call; moved already, done
     // (`cc_lock_handover.pion`: the plan, the stations waited for, `moved {root}` signed by the chain's signer).
     // A replacement root confirmed face to face (`cc_lock_adopt.pion`).
     "lock.adoptNewRoot" => {
@@ -239,7 +240,7 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
       return None
     }
     "lock.handOver" => {
-      if self.rt.now().to_double() / 1000.0 < HAND_OVER_FROM {
+      if !g_hand_over_by_tests[0] && !self.hands_over() {
         return Some(protocol::CoreEvent::Err(id, lock_err("unknown_call", i18n::tr(self.lang, "core-misc.call.unknown", [("name", "lock.handOver")]))))
       }
       let fence = self.personal_fence()

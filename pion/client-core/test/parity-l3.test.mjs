@@ -2750,7 +2750,7 @@ test("Sub-suite 17: driveBrowse, connects, loginShown and client reports TS vs P
       const pathPick = () => rng.pick([...paths, "nope", "src/zz", ""]);
       const owner = rng.pick(["page", "tab"]);
       const place = rng.pick(["left", "right"]);
-      const topic = () => ({ topic: "driveBrowse", owner, place, view: rng.pick(["columns", "tree", "list", "grid"]), station: ST, root, path: pathPick(), ...(rng.next() < 0.5 ? { write: true } : {}) });
+      const topic = () => ({ topic: "driveBrowse", owner, place, view: rng.pick(["columns", "tree", "list", "grid"]), station: ST, root, path: pathPick(), ...(rng.next() < 0.5 ? { write: true } : {}), ...(rng.next() < 0.3 ? { filter: rng.pick(["a", " TXT ", "file", "中", "", "  ", "Ä", "zz", ".", "\u3000md\u3000", "İ"]) } : {}) });
       const probes = [topic(), topic(), { ...topic(), owner: "other" }, { ...topic(), place: "elsewhere" }, { ...topic(), root: "/other" }];
       const stations = { ws: [{ station: ST, name: "Mac", home: "/Users/lin" }, { station: "ws/b", name: "Linux box", home: null }, { station: "ws/c", name: "c", home: "C:\\Users\\lin" }] };
       let views = rng.pick([{}, { sort: "time" }, { sort: "size-down", hidden: "shown" }, { sort: "kind" }, { sort: "bogus-down" }, { hidden: "no" }]);

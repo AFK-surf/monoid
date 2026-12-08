@@ -430,7 +430,7 @@ test "parity(runtime-compat): real /events?overviewPatch=1 subscription sends fi
 
   // Drain Streamed opening frame.
   match inbox.input.try_recv() {
-    Ok(Some(Streamed(tok, status, _, _))) => debug_assert(tok == 11L && status == 200, "stream opened 200")
+    Ok(Some(Streamed(tok, status, _, _, _))) => debug_assert(tok == 11L && status == 200, "stream opened 200")
     _ => panic("expected Streamed opening frame for /events?overviewPatch=1")
   }
 
@@ -517,7 +517,7 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
   let ask = host_mesh::MemberAsk::new(viewer, "GET", "/events?noping=1&overviewPatch=1&profilePatch=1", "{}", "", 12L, inbox)
   events.open(ask, fn(_v : host_mesh::Viewer) -> Option[String] { None })
   match inbox.input.try_recv() {
-    Ok(Some(Streamed(tok, status, _, _))) => debug_assert(tok == 12L && status == 200, "expected Streamed 200")
+    Ok(Some(Streamed(tok, status, _, _, _))) => debug_assert(tok == 12L && status == 200, "expected Streamed 200")
     _ => panic("expected Streamed 200")
   }
   events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(base_ov) })
@@ -575,7 +575,7 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
   let legacy_ask = host_mesh::MemberAsk::new(viewer, "GET", "/events?noping=1", "{}", "", 13L, legacy_inbox)
   legacy_events.open(legacy_ask, fn(_v : host_mesh::Viewer) -> Option[String] { None })
   match legacy_inbox.input.try_recv() {
-    Ok(Some(Streamed(tok, status, _, _))) => debug_assert(tok == 13L && status == 200, "expected Streamed 200 for legacy stream")
+    Ok(Some(Streamed(tok, status, _, _, _))) => debug_assert(tok == 13L && status == 200, "expected Streamed 200 for legacy stream")
     _ => panic("expected Streamed 200 for legacy stream")
   }
   legacy_events.tell_member_overviews(fn(_v : host_mesh::Viewer) -> Option[String] { Some(base_ov) })

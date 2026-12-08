@@ -61,7 +61,7 @@ fn cc_run_bytes(argv : Array[String], cwd : String) -> (Int, Bytes) {
   let rest : Array[String] = []
   for i in 1..<argv.length() { rest.push(argv[i]) }
   let eid = CC_EID_SEQ.fetch_add(1).to_int64()
-  let _ = match station_sys::proc_spawn(eid, station_sys::SpawnOptions::{
+  let child = match station_sys::proc_spawn(eid, station_sys::SpawnOptions::{
     program: argv[0],
     args: rest,
     env: None,
@@ -77,21 +77,29 @@ fn cc_run_bytes(argv : Array[String], cwd : String) -> (Int, Bytes) {
   }
   let chunks : Array[Bytes] = []
   let mut code = -1
-  let mut done = false
-  for _ in 0..<6000 {
-    match host_shim::wait(if done { 10L } else { 50L }) {
+  let mut exited = false
+  let mut out_eof = false
+  let mut err_eof = false
+  let mut tries = 0
+  // Wait for both ProcExit and pipe EOFs: station_sys runs waitpid and stdout/stderr readers on
+  // separate threads, so ProcExit can arrive before the final ProcStdout chunk on fast commands.
+  while !(exited && out_eof && err_eof) && tries < 6000 {
+    tries += 1
+    match host_shim::wait(50L) {
       Some(host_shim::HostEvent::Sys(id, payload)) if id == eid => {
         match station_sys::decode_sys_event(payload) {
           Some(station_sys::SysEvent::ProcStdout(b)) => chunks.push(b)
-          Some(station_sys::SysEvent::ProcExit(c)) => { code = c.code; done = true }
+          Some(station_sys::SysEvent::ProcStdoutEof) => out_eof = true
+          Some(station_sys::SysEvent::ProcStderrEof) => err_eof = true
+          Some(station_sys::SysEvent::ProcExit(c)) => { code = c.code; exited = true }
           _ => ()
         }
       }
-      None if done => break
-      _ => if done { break }
+      _ => ()
     }
   }
-  debug_assert(done, "process finished: " + argv[0])
+  let _ = child.close()
+  debug_assert(exited && out_eof && err_eof, "process finished: " + argv[0])
   (code, cc_concat_bytes(chunks))
 }
 

@@ -124,7 +124,7 @@ fn run_command(w : World, grant : RunGrant, command : String, cwd : String, env 
 }
 
 pub fn grant_error(e : GrantError) -> String {
-  match e { Refused(_,why) => why; Storage => "vault storage unavailable" }
+  match e { Refused(_,why) => why; Gone(_,why) => why; Storage => "vault storage unavailable" }
 }
 
 // A grant's command for the station it was granted on (`runOn`): what that station is asked (`vault.run`, its id,

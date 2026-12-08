@@ -186,8 +186,10 @@ start_cloud() {
   exec 9<> "$RUN/cloud.ready"
   # (its sign-in limit 20 times the product's: every device of a run signs in from 127.0.0.1, nine with the moved
   # rounds, and runs in a row share the minute and the day; the product's own and the deployed cloud's untouched)
+  # (ALLOW_MOVED_FOR_TESTS=1: this cloud takes a chain's `moved`, which a deployed one refuses `handover_disabled`, so
+  # the moved rounds still cover workspaces that moved before, cloud/src/directory/locks.ts)
   (cd $E/cloud && PORT=$PORT ADMIN_PORT=$((PORT + 2)) RELAY=http://127.0.0.1:$RELAY_PORT PERSIST=$RUN/cloud-state \
-    LOGIN_LIMIT_TIMES=${E2E_LOGIN_LIMIT_TIMES:-20} LOCK_TEST_PLAN="$RUN/lock-test.json" \
+    LOGIN_LIMIT_TIMES=${E2E_LOGIN_LIMIT_TIMES:-20} LOCK_TEST_PLAN="$RUN/lock-test.json" ALLOW_MOVED_FOR_TESTS=1 \
     AUTH_KEY=$(cat $RUN/auth-key) RESUME=${1:+1} LOG_REQUESTS=1 detach node "$ROOT/pion/app/scripts/waitfor.mjs" --tee $RUN/cloud.log \
     --line 'READY still.fail cloud' --mark $RUN/cloud.ready -- pnpm exec tsx test/dev.ts 9>&- & echo $! > $RUN/cloud.pid)
   if ! IFS= read -r -t 120 ready <&9; then
@@ -316,6 +318,9 @@ export HOME=$STATION/home
 export PATH=$E2E/fake:$E/station/test/fake:\$PATH
 export STILLFAIL_NO_DISCOVERY=1
 export STILLFAIL_TEST_HOST=1
+# (its stations take a chain's new `moved` from a device, which a station refuses `handover_disabled` otherwise: the
+# moved rounds, as the cloud's ALLOW_MOVED_FOR_TESTS above)
+export STILLFAIL_ALLOW_MOVED_FOR_TESTS=1
 export STILLFAIL_DATA=$STATION/data
 export STILLFAIL_MESH_NATIVE=$(native mesh)
 export STILLFAIL_RUNNER=$(native runner)

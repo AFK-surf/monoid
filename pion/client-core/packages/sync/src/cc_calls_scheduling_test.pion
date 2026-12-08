@@ -46,23 +46,29 @@ test "scheduling.policy: the first station serving it answers, one from before p
   let _ = rt.run_ready()
   elm.answer("GET", "/scheduling/policy", 200, "{\"ok\":true,\"epoch\":3,\"policyHash\":\"a1b2c3d4e5f6\",\"policy\":" + SC_POLICY + ",\"shadowStats\":" + SC_STATS + "}")
   let _ = rt.run_ready()
-  sc_is(ch_at(ch_later(core, 1), ["ok"]), "{\"supported\":true,\"station\":\"" + ch_st("st2") + "\",\"epoch\":3,\"policyHash\":\"a1b2c3d4e5f6\",\"policy\":" + SC_POLICY + ",\"shadowStats\":" + SC_STATS + "}", "Elm's")
+  sc_is(ch_at(ch_later(core, 1), ["ok"]), "{\"supported\":true,\"station\":\"" + ch_st("st2") + "\",\"epoch\":3,\"policyHash\":\"a1b2c3d4e5f6\",\"policy\":" + SC_POLICY + ",\"defaultPolicy\":null,\"shadowStats\":" + SC_STATS + "}", "Elm's")
   ch_must(maple.count("GET", "/scheduling/policy") == 1 && elm.count("GET", "/scheduling/policy") == 1 && oak.count("GET", "/scheduling/policy") == 0, "asked in turn, Oak not")
 }
 
-test "scheduling.policy: none configured reads epoch 0 and no policy; fields not of their shape are none" {
+test "scheduling.policy: none configured reads epoch 0 and no policy, with the default it stands by; fields not of their shape are none" {
   let rt = effect::Runtime::new()
   let (core, maple, _, _) = sc_core(rt)
   let _ = ch_call(core, 1, "scheduling.policy", "{\"stations\":" + sc_stations(["st1"]) + "}")
   let _ = rt.run_ready()
   maple.answer("GET", "/scheduling/policy", 200, "{\"ok\":true,\"epoch\":0,\"policyHash\":\"\",\"policy\":null,\"shadowStats\":{\"evaluated\":0,\"diverged\":0,\"lastDivergences\":[]}}")
   let _ = rt.run_ready()
-  sc_is(ch_at(ch_later(core, 1), ["ok"]), "{\"supported\":true,\"station\":\"" + ch_st("st1") + "\",\"epoch\":0,\"policyHash\":\"\",\"policy\":null,\"shadowStats\":{\"evaluated\":0,\"diverged\":0,\"lastDivergences\":[]}}", "none")
+  sc_is(ch_at(ch_later(core, 1), ["ok"]), "{\"supported\":true,\"station\":\"" + ch_st("st1") + "\",\"epoch\":0,\"policyHash\":\"\",\"policy\":null,\"defaultPolicy\":null,\"shadowStats\":{\"evaluated\":0,\"diverged\":0,\"lastDivergences\":[]}}", "none")
   let _ = ch_call(core, 2, "scheduling.policy", "{\"stations\":" + sc_stations(["st1"]) + "}")
   let _ = rt.run_ready()
-  maple.answer("GET", "/scheduling/policy", 200, "{\"ok\":true,\"epoch\":\"3\",\"policyHash\":7,\"policy\":[],\"shadowStats\":\"x\"}")
+  maple.answer("GET", "/scheduling/policy", 200, "{\"ok\":true,\"epoch\":\"3\",\"policyHash\":7,\"policy\":[],\"defaultPolicy\":\"x\",\"shadowStats\":\"x\"}")
   let _ = rt.run_ready()
-  sc_is(ch_at(ch_later(core, 2), ["ok"]), "{\"supported\":true,\"station\":\"" + ch_st("st1") + "\",\"epoch\":0,\"policyHash\":\"\",\"policy\":null,\"shadowStats\":null}", "odd")
+  sc_is(ch_at(ch_later(core, 2), ["ok"]), "{\"supported\":true,\"station\":\"" + ch_st("st1") + "\",\"epoch\":0,\"policyHash\":\"\",\"policy\":null,\"defaultPolicy\":null,\"shadowStats\":null}", "odd")
+  // (none kept: the default it stands by, as the station says it)
+  let _ = ch_call(core, 3, "scheduling.policy", "{\"stations\":" + sc_stations(["st1"]) + "}")
+  let _ = rt.run_ready()
+  maple.answer("GET", "/scheduling/policy", 200, "{\"ok\":true,\"epoch\":0,\"policyHash\":\"\",\"policy\":null,\"defaultPolicy\":" + SC_POLICY + ",\"shadowStats\":" + SC_STATS + "}")
+  let _ = rt.run_ready()
+  sc_is(ch_at(ch_later(core, 3), ["ok"]), "{\"supported\":true,\"station\":\"" + ch_st("st1") + "\",\"epoch\":0,\"policyHash\":\"\",\"policy\":null,\"defaultPolicy\":" + SC_POLICY + ",\"shadowStats\":" + SC_STATS + "}", "the default")
 }
 
 test "scheduling.policy: stations all from before say it is not supported, never an error" {

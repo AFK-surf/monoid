@@ -2,6 +2,7 @@ import "base_codec"
 import "host_http"
 import "host_mesh"
 import "station_common"
+import "station_ops"
 
 // The other stations' `share.*` requests (index.ts `handle`) and a person sharing a profile (`shareProfile`).
 
@@ -310,6 +311,10 @@ fn Sharing::heard(self : Sharing, w : Option[World], peer : String, ws : String,
 fn reply_json(status : Int, v : base_codec::Json) -> host_http::Reply { host_http::Reply::{status:status,body:base_codec::json_stringify(v)} }
 
 fn refused(status : Int, words : String) -> host_http::Reply { reply_json(status,base_codec::json_obj([("error",base_codec::json_str(words))])) }
+// `refused` with `errorCode` right after `error`; apart from `refused`, which a profile's share (not this domain's) uses too.
+fn refused_coded(status : Int, words : String, key : String) -> host_http::Reply {
+  reply_json(status,station_ops::refusal_json(words,Some(station_ops::notice_code(key))))
+}
 
 fn station_list(j : base_codec::Json) -> Option[Array[String]] {
   match j { Arr(_) => Some(json_strings(j)); _ => None }
