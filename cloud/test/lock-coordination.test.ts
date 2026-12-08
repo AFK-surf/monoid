@@ -335,7 +335,7 @@ test("workspace lock returns 409 conflict chain and refuses single-batch disable
 });
 
 test("workspace cas: true latches lock_strict, rejects keep: true forks, and persists across moveExport/moveImport", async () => {
-  const h = await harness();
+  const h = await harness({ allowMoved: true });
   try {
     const aliceTok = await h.login("alice");
     const alice = h.as(aliceTok);
@@ -658,7 +658,7 @@ test("real Cloud DOs: regaining shared workspace wakes open station socket for p
 });
 
 test("moved workspace lock conditional DELETE verifies signed station reset receipts atomically", async () => {
-  const h = await harness();
+  const h = await harness({ allowMoved: true });
   try {
     const ownerTok = await h.login("owner");
     const asOwner = h.as(ownerTok);
@@ -937,6 +937,80 @@ test("the station cap counts the rules' roster: a station.remove signed by a dev
     const res = await bob("POST", `/v1/workspaces/${ws}/lock`, { entries: [await owner.entry(ws, notOwn, "station", { key: keys[3], name: "new" })], cas: true });
     assert.equal(res.status, 429);
     assert.deepEqual(await res.json(), { error: "too_many_stations" });
+  } finally {
+    await h.close();
+  }
+});
+
+test("no new handover: a `moved` the cloud does not keep is refused 403 handover_disabled with nothing written or told, from a device or a station; a workspace that moved before keeps its chain, its idempotent re-submission and its reset by receipts", async () => {
+  const h = await harness();
+  try {
+    const ownerTok = await h.login("owner");
+    const asOwner = h.as(ownerTok);
+    const create = async (name: string) => ((await (await asOwner("POST", "/v1/workspaces", { name })).json()) as { id: string }).id;
+    const lockOf = async (ws: string) => (await (await asOwner("GET", `/v1/workspaces/${ws}/lock`)).json()) as { head: { hash: string; seq: number } | null; entries: unknown[] };
+    const s = signer(ownerTok.subject);
+
+    // 1. A chain that did not move: its `moved` is refused, whichever way it comes, and nothing changes or is told.
+    const linear = await create("Linear");
+    const station = await enrollAndConnectStation(h, asOwner, linear, "st1");
+    const g = await s.genesis(linear, { stations: [{ key: station.st.id, name: "st1" }] });
+    assert.equal((await asOwner("POST", `/v1/workspaces/${linear}/lock`, { entries: [g], cas: true })).status, 200);
+    await station.drain();
+    const gHash = entryHash(g as unknown as Entry);
+    const moved = await s.entry(linear, g, "moved", { root: "22".repeat(32) });
+    for (const body of [{ entries: [moved], cas: true }, { entries: [moved] }, { entries: [moved], keep: true }, { entries: [g, moved], cas: true }]) {
+      const res = await asOwner("POST", `/v1/workspaces/${linear}/lock`, body);
+      assert.equal(res.status, 403, JSON.stringify(body).slice(0, 40));
+      assert.deepEqual(await res.json(), { error: "handover_disabled" });
+    }
+    // (a station's presence `lock.put` of it, as one a device brought it directly: not taken either)
+    station.socket.send(JSON.stringify({ type: "lock.put", entries: [moved], keep: true }));
+    station.socket.send(JSON.stringify({ type: "lock.put", entries: [moved] }));
+    const frames = await station.drain();
+    // (answered with nothing: its head said again would have the station put the same entries once more, for ever)
+    assert.deepEqual(frames.filter((f) => f.type === "lock" || f.type === "state").map((f) => f.type), []);
+    const after = await lockOf(linear);
+    assert.equal(after.head?.hash, gHash, "the chain as it was");
+    assert.equal(after.entries.length, 1);
+    assert.equal((await (await h.object("DIRECTORY", "primary")).lockRowsFor(linear)).aside, 0, "nothing kept aside");
+    // (and it goes on as a linear chain)
+    const carol = await s.entry(linear, g, "member", { sub: "carol", email: "carol@example.test", role: "member" });
+    assert.equal((await asOwner("POST", `/v1/workspaces/${linear}/lock`, { entries: [carol], cas: true })).status, 200);
+
+    // 2. A workspace with no lock: a genesis and its `moved` in one batch is refused whole.
+    const fresh = await create("Fresh");
+    const g2 = await s.genesis(fresh);
+    const res2 = await asOwner("POST", `/v1/workspaces/${fresh}/lock`, { entries: [g2, await s.entry(fresh, g2, "moved", { root: "33".repeat(32) })], cas: true });
+    assert.equal(res2.status, 403);
+    assert.equal((await lockOf(fresh)).head, null, "nothing written");
+
+    // 3. A workspace that moved before this cloud refused it (its rows as they were kept then).
+    const was = fresh;
+    const { st: st1 } = await enrollAndConnectStation(h, asOwner, was, "st1");
+    const g3 = await s.genesis(was, { stations: [{ key: st1.id, name: "st1" }] });
+    const m3 = await s.entry(was, g3, "moved", { root: "44".repeat(32) });
+    const g3Hash = entryHash(g3 as unknown as Entry), m3Hash = entryHash(m3 as unknown as Entry);
+    await (await h.object("DIRECTORY", "primary")).plantLock(was, [g3, m3].map((e) => ({ seq: e.seq, hash: entryHash(e as unknown as Entry), entry: JSON.stringify(e) })));
+    assert.equal((await lockOf(was)).head?.hash, m3Hash, "read as kept");
+    // (given again by its device, whole or its last entry: taken as kept, nothing changed)
+    for (const body of [{ entries: [g3, m3], cas: true }, { entries: [m3], cas: true }, { entries: [m3] }]) {
+      const res = await asOwner("POST", `/v1/workspaces/${was}/lock`, body);
+      assert.equal(res.status, 200, JSON.stringify(await res.clone().text()));
+      assert.equal(((await res.json()) as { head: { hash: string } }).head.hash, m3Hash);
+    }
+    // (a second `moved` beside it is no entry it keeps: never taken, as a fork of a strict chain is not)
+    const other = await s.entry(was, g3, "moved", { root: "55".repeat(32) });
+    assert.equal((await asOwner("POST", `/v1/workspaces/${was}/lock`, { entries: [other], keep: true })).status, 409);
+    assert.equal((await lockOf(was)).head?.hash, m3Hash);
+    // (its reset by a station's signed receipt, as before)
+    const at = 1_800_000_000;
+    const receipt = { ws: was, station: st1.id, genesis: g3Hash, at, sig: await st1.sign(lockResetMessage(was, st1.id, g3Hash, at)) };
+    const delUrl = `/v1/workspaces/${was}/lock?genesis=${g3Hash}&head=${m3Hash}`;
+    assert.equal((await asOwner("DELETE", delUrl)).status, 409, "none without a receipt");
+    assert.equal((await asOwner("DELETE", delUrl, { resets: [receipt] })).status, 200);
+    assert.equal((await lockOf(was)).head, null);
+    station.socket.close();
   } finally {
     await h.close();
   }

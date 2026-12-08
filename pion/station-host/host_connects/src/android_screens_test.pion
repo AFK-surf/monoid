@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_runtime"
 
 fn android_test_json(raw : String) -> base_codec::Json {
   match base_codec::json_parse(raw) { Ok(doc) => doc; Err(_) => base_codec::json_null() }
@@ -71,4 +72,53 @@ test "Android volume reads media session output and ignores invalid levels" {
   debug_assert(screen_volume_request("{\"t\":\"volume\",\"level\":0}") == Some(Some(0)),"set mute")
   debug_assert(screen_volume_request("{\"t\":\"volume\",\"level\":1.5}").is_none(),"reject fractional levels")
   debug_assert(screen_volume_request("{\"t\":\"volume\",\"level\":1001}").is_none(),"bound the level")
+}
+
+test "parity(android-screen): asked/interested stays idle before first ask, releases after 10m when empty, and re-follows when asked again" {
+  let views = ScreenViews::new()
+  let screens = match AndroidScreens::new(views) {
+    Ok(s) => s
+    Err(e) => panic("AndroidScreens::new failed: " + e)
+  }
+  // 1. Not followed before anyone asks.
+  debug_assert(!screens.interested(), "idle before first ask")
+  debug_assert(screens.start.try_recv() is Err(_), "no wake before first ask")
+
+  // 2. First ask arms the 10-minute (600_000_000 us) interest window and wakes follow().
+  let before = clock_monotonic_us()
+  screens.asked()
+  let deadline = screens.until.lock()
+  screens.until.unlock()
+  debug_assert(deadline >= before + 600000000L, "interest window is 10 minutes")
+  debug_assert(screens.interested(), "interested immediately after asked()")
+  debug_assert(screens.start.try_recv() is Ok(Some(())), "asked() sends wake signal")
+
+  // 3. Past 10-minute deadline with empty shown list -> releases (interested == false).
+  let _ = screens.until.lock()
+  screens.until.set(clock_monotonic_us() - 1L)
+  screens.until.unlock()
+  debug_assert(!screens.interested(), "released after 10m idle with no shown devices")
+
+  // 4. Past deadline with a live device -> stays interested until device disappears.
+  let live = AndroidScreen::{
+    id: "android:emulator-5554",
+    adb: "adb",
+    serial: "emulator-5554",
+    title: "pixel · Android 16",
+    model: "sdk",
+    panels: [],
+    size: Mutex::new((1080, 2400)),
+    since: 0L,
+    stop: host_runtime::CancelToken::new(),
+  }
+  screens.publish([live])
+  debug_assert(screens.interested(), "stays interested while a device is shown")
+  screens.publish([])
+  debug_assert(!screens.interested(), "releases once shown list becomes empty past deadline")
+
+  // 5. Asked again -> re-arms 10m window and wakes follow() again.
+  screens.asked()
+  debug_assert(screens.interested(), "re-interested when asked again")
+  debug_assert(screens.start.try_recv() is Ok(Some(())), "second asked() sends wake signal")
+  screens.start.stop()
 }

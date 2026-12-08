@@ -33,8 +33,8 @@ Rules only (under 16 KB): how a rule is carried out is in the code and its comme
 
 ### Seamless handover (`handOver`, 无感迁移)
 
-- `handOver` (`client/core-ts/src/lock-handover.ts`) runs automatically after `HAND_OVER_FROM` once all named stations advertise what it needs and this device meets `MOVED_FROM_BUILD`. It writes nothing to personal logs and prompts nobody. `lock.handOver` returns `unknown_call` unless automatic or `handOverByTests` is set on the host. Never re-sign a displaced `moved` (`#lost`). Workspaces of any size hand over.
-- Only `genesisPerson` runs handover. Another owner's device takes over only after 14 days past `max(HAND_OVER_FROM, genesis)` or if `genesisPerson` is no longer an owner (`mayHandOver`). Show it as 安全模式的升级 (pending row: 完成安全模式的升级), never "handover".
+- `HAND_OVER_FROM` is `null`: no app hands a chain over, whatever its clock, and the cloud refuses a new `moved` (`handover_disabled`). `handOver` (`client/core-ts/src/lock-handover.ts`) runs only on a test host saying `handOverAuto`, and `lock.handOver` returns `unknown_call` unless that or `handOverByTests` is set. It writes nothing to personal logs and prompts nobody. Never re-sign a displaced `moved` (`#lost`). Workspaces of any size hand over.
+- Only `genesisPerson` runs handover. Another owner's device takes over only after 14 days past the genesis or if `genesisPerson` is no longer an owner (`mayHandOver`). Show it as 安全模式的升级 (pending row: 完成安全模式的升级), never "handover".
 - Never wait for offline or outdated member app devices before handover. Devices below the floor get `movedTooOld` on next contact and rejoin after updating.
 - Post-move, a person's existing device adds missing chain-named devices to their log. Unbound members bind via `bind` piggybacking on their next personal-lock action in one prompt (`bindsFor`).
 - Once all named stations advertise `rootout`, the `root` person is an ordinary member (`rules/AGENTS.md` `~root`).

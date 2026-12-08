@@ -4244,10 +4244,10 @@ export function lockView(inner: Inner, ws: string): J {
   if (p.plan !== null && p.plan.entries === h?.entries) upto(p.plan.until);
   const checked = h ? chainChecks.get(h.entries) : undefined;
   if (checked !== undefined) upto(checked.until);
-  if (HAND_OVER_FROM !== null) {
-    upto(HAND_OVER_FROM);
-    if (h?.entries[0] !== undefined) upto(Math.max(HAND_OVER_FROM, h.entries[0].at) + HAND_OVER_FIRST_SECS);
-  }
+  // (nothing of it where chains are never handed over by themselves: HAND_OVER_FROM null, on a host that says no
+  // `handOverAuto`)
+  if (HAND_OVER_FROM !== null) upto(HAND_OVER_FROM);
+  if ((HAND_OVER_FROM !== null || handsOver(inner)) && h?.entries[0] !== undefined) upto(Math.max(HAND_OVER_FROM ?? 0, h.entries[0].at) + HAND_OVER_FIRST_SECS);
   p.shownUntil = until;
   const root = movedHere(inner, ws) && role === "owner" && force.said !== "waiting" ? rootOf(inner, ws) : null;
   const rootText = root !== null && root.sub !== sub ? t("core-misc.lock.rootOnlyPage", { name: root.name }) : null;
@@ -6007,9 +6007,9 @@ const large = (entries: readonly Entry[]): boolean => new Set(fold(entries).pers
 export const stationsNotReady = (inner: Inner, ws: string, ids: readonly string[]): CoreError =>
   new CoreError("lock_stations_not_ready", waitedLines(inner, ws, { stations: ids }).map((l) => l.text).join(t("core-misc.lock.listSep")), 409);
 
-/// Whether chains are handed over by themselves here: from HAND_OVER_FROM by this device's clock (src/lock-handover.ts:
-/// on every build from it, each workspace once what uses it takes a moved one, `heldBack`), or on a host made for tests
-/// that says so before it (`Host.handOverAuto`).
+/// Whether chains are handed over by themselves here: never on an app's own host (HAND_OVER_FROM is null,
+/// src/lock-handover.ts), whatever its clock; only on a host made for tests that says so (`Host.handOverAuto`), each
+/// workspace once what uses it takes a moved one (`heldBack`).
 export function handsOver(inner: Inner): boolean {
   return inner.host.handOverAuto === true || (HAND_OVER_FROM !== null && now(inner) >= HAND_OVER_FROM);
 }

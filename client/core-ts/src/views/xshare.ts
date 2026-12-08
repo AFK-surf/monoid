@@ -23,6 +23,27 @@ const arr = (v: unknown): J[] => arrU(v) ?? [];
 const get = (v: unknown, k: string): J => getU(v, k);
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 
+/// A station's refusal that another chat of this agent is shared: taken by its code, else by its English.
+/// The English a station from before says to a sharing it refuses with a 409: another chat of the agent is shared
+/// (`otherShared`), this chat is not shared by its own key (`notItself`), or the app must be updated (`updateApp`).
+const OTHER_SHARED_SAYS = "another chat of this agent is shared: stop sharing that one first";
+const NOT_ITSELF_SAYS = "this conversation cannot be shared by itself: it goes by an agent of another chat; start a chat for this work and share it";
+const UPDATE_APP_SAYS = "this chat's agent goes by more than one conversation: update the app to share it";
+
+/// A 409 answer to a sharing. One of those three English sentences (a station from before) is said in this core's words.
+/// Any other is the station's own and kept as it is: a coded one is already in the reader's language, and a chat that
+/// moved (`chat_moved`) keeps its code.
+export const xshareConflict = (e: CoreError): CoreError =>
+  e.message === OTHER_SHARED_SAYS
+    ? new CoreError("http_409", t("core-misc.xshare.otherShared"), 409)
+    : e.message === NOT_ITSELF_SAYS
+      ? new CoreError("http_409", t("core-misc.xshare.notItself"), 409)
+      : e.message === UPDATE_APP_SAYS
+        ? new CoreError("http_409", t("station.refused.xshare.updateApp"), 409)
+        : e;
+
+export const otherShared = (e: CoreError): boolean => (e.coded !== undefined ? e.coded.key === "station.refused.xshare.otherShared" : e.message.includes("another chat of this agent"));
+
 /// One of the workspaces the signed-in accounts are in, as their `/v1/me` says: its name and mark, the account's role
 /// there.
 export type Place = { id: string; name: string; role: string | null; emoji: string | null; icon: string | null };
@@ -215,7 +236,7 @@ function share(inner: Inner, a: Asking, ctx: J): Effect.Effect<unknown, CoreErro
         // (a station from before sharing; its own 404, no chat going by the key there, is said as it said it)
         const answer = yield* Effect.mapError(
           asked,
-          (e) => (e.status === 404 && noRoute(e) ? new CoreError("http_404", t("core-misc.xshare.oldStation"), 404) : e.status === 409 ? new CoreError("http_409", t(e.message.includes("another chat of this agent") ? "core-misc.xshare.otherShared" : "core-misc.xshare.notItself"), 409) : e),
+          (e) => (e.status === 404 && noRoute(e) ? new CoreError("http_404", t("core-misc.xshare.oldStation"), 404) : e.status === 409 ? xshareConflict(e) : e),
         );
         // What it says now, into its thread as held: the chat shows it without reading it again.
         // (an answer to a sharing asked again since says what was, not what is asked now: the later one's says it)

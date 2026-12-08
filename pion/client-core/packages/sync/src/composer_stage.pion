@@ -91,8 +91,11 @@ fn ref_moded(r : ComposerRef, mode : String) -> ComposerRef {
 /// came with it (`held`: `#held`) goes up of that, too big said so; one with neither, whose bytes this core never held
 /// (a path's), says on its card that it has nothing to send (`upload_missing`, `mode`'s `!held`); a folder with none
 /// (or on another station's drive) stays a path.
-fn ComposerManager::mode_file(self : ComposerManager, key : String, id : String, lang : String = "zh", held : Bool = false) -> Result[Int, String] {
-  let s = self.state_for(key)
+fn ComposerManager::mode_file(self : ComposerManager, key : String, id : String, lang : String = "zh", held : Bool = false) -> Result[Int, protocol::CoreError] {
+  let s = match self.try_state_for(key) {
+    Some(s) => s
+    None => return Err(protocol::CoreError::{ code: "sql_error", message: "draft read failed" })
+  }
   let fallback_st = match draft_at_key(key) {
     Some((kst, _)) => if is_fresh_key(key) { "" } else { kst }
     None => ""
@@ -177,7 +180,10 @@ fn drive_of(f : ComposerFile) -> Option[(Option[ComposerRef], ComposerDrive)] {
 /// the draft waits (`wait`: a new chat's, or its station down), waiting with it instead (`waits: true`), staged as its
 /// station is reached or its message names it (`composer_go`).
 fn ClientCore::composer_stage_due(self : ClientCore, key : String, st : String, wait : Bool) -> Unit {
-  let s = self.composers.state_for(key)
+  let s = match self.composers.try_state_for(key) {
+    Some(s) => s
+    None => return
+  }
   let mut waiting = false
   for j in 0..<s.files.length() {
     let f = s.files[j]

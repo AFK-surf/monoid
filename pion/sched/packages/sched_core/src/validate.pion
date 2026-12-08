@@ -14,7 +14,8 @@ pub let workloads : Array[String] = ["chat_placement", "turn_account_route", "co
 pub let scorer_names : Array[String] = [
   "account_locality", "quota_urgency_pace", "least_turns_per_core", "least_load5m_per_core", "least_mem_pressure",
   "prefer_hot_over_sleeping", "prefer_prepaid_over_metered", "api_key_priority", "spread_by_swarm_group_station",
-  "spread_by_swarm_group_account", "cache_affinity", "sticky_station", "least_cpu_slot_ratio",
+  "spread_by_swarm_group_account", "cache_affinity", "sticky_station", "least_cpu_slot_ratio", "legacy_not_full",
+  "legacy_busy_weight", "free_mem_ratio", "avoid_recent_station", "station_order",
 ]
 
 pub let spillover_reasons : Array[String] = ["any", "offline", "capacity", "circuit_open", "no_candidate"]
@@ -30,7 +31,8 @@ let policy_keys : Array[String] = [
 let pool_keys : Array[String] = ["name", "members", "labels", "expr"]
 
 let rule_keys : Array[String] = [
-  "id", "match", "tolerations", "tiers", "scorers", "spilloverOn", "strictMeteredPriority",
+  "id", "match", "tolerations", "tiers", "scorers", "spilloverOn", "strictMeteredPriority", "strictScorerOrder",
+  "stationOnly",
 ]
 
 let tier_keys : Array[String] = [
@@ -441,7 +443,7 @@ fn Checker::rule(self : Checker, v : form::Json, path : String, ids : Array[Stri
     }
     i = i + 1
   }
-  form::Json::Obj([
+  let out : Array[(String, form::Json)] = [
     ("id", form::Json::Str(id)),
     ("match", self.matcher(jfield(v, "match"), at(path, "match"))),
     ("tolerations", self.tolerations(jfield(v, "tolerations"), at(path, "tolerations"))),
@@ -449,7 +451,15 @@ fn Checker::rule(self : Checker, v : form::Json, path : String, ids : Array[Stri
     ("scorers", self.scorers(jfield(v, "scorers"), at(path, "scorers"))),
     ("spilloverOn", str_list_json(so)),
     ("strictMeteredPriority", form::Json::Bool(self.bool_field(v, path, "strictMeteredPriority", false))),
-  ])
+  ]
+  // (said only where true, so every policy from before normalizes to the same bytes and hash as it did)
+  if self.bool_field(v, path, "strictScorerOrder", false) {
+    out.push(("strictScorerOrder", form::Json::Bool(true)))
+  }
+  if self.bool_field(v, path, "stationOnly", false) {
+    out.push(("stationOnly", form::Json::Bool(true)))
+  }
+  form::Json::Obj(out)
 }
 
 fn Checker::pools(self : Checker, v : form::Json) -> (form::Json, Array[String]) {

@@ -108,7 +108,7 @@ pub fn VaultActor::settle_locked_save(
         [text(ws), text(req_id), text(home)],
       ) {
         Ok(Some(r)) => r
-        Ok(None) => return Err(Refused(409, "request is no longer pending"))
+        Ok(None) => return Err(absent_request(tx, ws, req_id, "request is no longer pending"))
         Err(_) => return Err(Storage)
       }
       let r = from_row(row, "body")?
@@ -223,7 +223,7 @@ pub fn VaultActor::settle_locked_describe(
       [text(ws), text(req_id), text(home)],
     ) {
       Ok(Some(r)) => r
-      Ok(None) => return Err(Refused(409, "request is no longer pending"))
+      Ok(None) => return Err(absent_request(tx, ws, req_id, "request is no longer pending"))
       Err(_) => return Err(Storage)
     }
     let r = from_row(row, "body")?
@@ -282,7 +282,7 @@ pub fn VaultActor::settle_locked_remove(
         [text(ws), text(req_id), text(home)],
       ) {
         Ok(Some(r)) => r
-        Ok(None) => return Err(Refused(409, "request is no longer pending"))
+        Ok(None) => return Err(absent_request(tx, ws, req_id, "request is no longer pending"))
         Err(_) => return Err(Storage)
       }
       let r = from_row(row, "body")?

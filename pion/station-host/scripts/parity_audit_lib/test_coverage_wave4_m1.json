@@ -239,7 +239,7 @@
     },
     {
       "ts_file": "station/test/android-screen.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_connects/src/android_screens_test.pion",
@@ -272,18 +272,28 @@
         {
           "file": "pion/station-host/host_connects/src/android_video_test.pion",
           "test": "Android scrcpy video rejects invalid metadata and oversized frame lengths"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/android_screens_test.pion",
+          "test": "parity(android-screen): asked/interested stays idle before first ask, releases after 10m when empty, and re-follows when asked again"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-android-screen.test.ts",
+          "test": "blackbox HTTP: Android screen emulator boot discovery, live scrcpy stream, input/rotate/volume & preview cap"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Live scrcpy server stream forwarding and ADB tunnel E2E integration"
-      ],
-      "notes": "ADB device filtering, override size/rounded corners, emulator age, capture geometry/preview power, touch/wheel/key/clipboard packets, volume parsing, and AndroidVideo split-packet H.264/rotation/bounds parsing covered in host_connects."
+      "missing_assertions": [],
+      "notes": "ADB device filtering, override size/rounded corners, emulator age, capture geometry/preview power, touch/wheel/key/clipboard packets, volume parsing, AndroidVideo split-packet H.264/rotation/bounds parsing, 10-minute idle release and re-follow lifecycle (asked/interested in android_screens_test.pion), plus real-binary E2E emulator boot discovery, 415 codec refusal, live scrcpy server stream forwarding over ADB tunnel, touch/rotate/volume control, forward/jar cleanup, and 2-preview concurrency cap (blackbox-http-android-screen.test.ts) all verified."
     },
     {
       "ts_file": "station/test/android-tv.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
+        {
+          "file": "pion/station-main/packages/station_devices/src/devices_test.pion",
+          "test": "parity(android-tv): parse_mdns_packet and merge_mdns_records merge multi-service DNS-SD records by IP"
+        },
         {
           "file": "pion/station-host/host_devices/src/android_tv_parity_test.pion",
           "test": "parity(android-tv): protobuf varint/nested framing, ADB smartsocket guard, mDNS query, and HTTP error status mapping"
@@ -295,13 +305,19 @@
         {
           "file": "pion/station-host/host_devices/src/android_tv_parity_test.pion",
           "test": "parity(android-tv): RSA-2048 X.509 cert generation, tv_pair_key, adb_target, protocols, HTTP body, and encrypted credentials AAD"
+        },
+        {
+          "file": "pion/station-host/host_devices/src/android_tv_parity_test.pion",
+          "test": "parity(android-tv): adb_quote and adb_keyboard prevent shell injection and reject control chars"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-android-tv.test.ts",
+          "test": "blackbox HTTP: Android TV Remote v2 TLS :6467/:6466 pairing/control, cert pinning, ADB rebind & 4-byte HTTP+ADB demux"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Mock TLS :6467/:6466 Remote v2 pairing/control server and single-port 4-byte HTTP+ADB demux E2E"
-      ],
-      "notes": "Protobuf Remote v2 framing, real RSA-2048 X.509 cert generation, tv_pair_key, adb_target, protocols, HTTP body/error mapping, encrypted credentials AAD, ADB smartsocket guard, mDNS query, and Windows adb.exe loopback server covered in host_devices."
+      "missing_assertions": [],
+      "notes": "Protobuf Remote v2 framing, real RSA-2048 X.509 cert generation, tv_pair_key, adb_target, protocols, HTTP body/error mapping, encrypted credentials AAD, ADB smartsocket guard, mDNS query + parse_mdns_packet/merge_mdns_records, adb_quote/adb_keyboard shell-injection guards, Windows adb.exe loopback server, plus real-binary E2E mock TLS :6467/:6466 Remote v2 pairing/control (Pion adds optional remotePort defaulting to 6466 for ephemeral test ports, and bounded <=200ms post-sock_end drain in android_remote_control.pion) with wrong-PIN retry and server cert SHA-256 pinning, manual TCP host probe, ADB wireless/legacy pairing & rebind merge, ADB status/LEANBACK_LAUNCHER/URL quoting/control-char & non-PNG rejection, and single-port 4-byte HTTP + raw ADB demux over real mesh peer tunnels (blackbox-http-android-tv.test.ts) all verified."
     },
     {
       "ts_file": "station/test/api-key-priority.test.ts",

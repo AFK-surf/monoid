@@ -3019,3 +3019,204 @@ test("workload SSE emits on real running/turn/job transitions coalesced to 60s a
     store.close();
   }
 });
+
+test("profiles checkedAt-only changes are suppressed; profilePatch=1 emits per-profile profilesPatch while legacy overviewPatch=1 emits set.profiles", async () => {
+  const time = testClock();
+  const { events } = setup(time.clock);
+  const state: any = {
+    counts: { running: 1 },
+    profiles: [
+      { id: "p1", name: "alpha", check: { state: "ok", checkedAt: 900 }, quota: { state: "ok", checkedAt: 1000, windows: [{ label: "5h", usedPercent: 10 }] } },
+      { id: "p2", name: "beta", check: { state: "ok", checkedAt: 900 }, quota: { state: "ok", checkedAt: 1000, windows: [{ label: "5h", usedPercent: 20 }] } },
+      { id: "p3", name: "gamma", check: { state: "ok", checkedAt: 900 }, quota: { state: "ok", checkedAt: 1000, windows: [{ label: "5h", usedPercent: 30 }] } },
+    ],
+  };
+  events.follow({ overview: async () => structuredClone(state) });
+
+  const itemPatchStream = reader((await events.open({ ...viewer("a@x"), device: "d-item" }, "zh", false, [], [], null, false, [], false, null, true, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  const legacyPatchStream = reader((await events.open({ ...viewer("a@x"), device: "d-legacy" }, "zh", false, [], [], null, false, [], false, null, true, { profilePatch: false })).body as AsyncIterable<Buffer>);
+  try {
+    events.overviewChanged();
+    await settle();
+    assert.equal(itemPatchStream.got.filter((e) => e.event === "overview").length, 1);
+    assert.equal(legacyPatchStream.got.filter((e) => e.event === "overview").length, 1);
+    // Raw initial overview retains real checkedAt timestamps (not stripped).
+    assert.equal(itemPatchStream.got.find((e) => e.event === "overview")!.data.profiles[0].quota.checkedAt, 1000);
+
+    // 1. Only check.checkedAt / quota.checkedAt change (without flipping quota > check precedence) -> suppressed on both streams.
+    state.profiles[0].check.checkedAt = 1900;
+    state.profiles[0].quota.checkedAt = 2000;
+    state.profiles[1].quota.checkedAt = 2500;
+    events.overviewChanged();
+    await settle();
+    assert.equal(itemPatchStream.got.filter((e) => e.event === "overview-patch").length, 0, "checkedAt-only change must not emit overview-patch");
+    assert.equal(legacyPatchStream.got.filter((e) => e.event === "overview-patch").length, 0);
+
+    // 2. Single profile quota content changes -> profilePatch=1 sends profilesPatch.set with 1 item; legacy receives full set.profiles.
+    state.profiles[1].quota.windows[0].usedPercent = 45;
+    state.profiles[1].quota.checkedAt = 3000;
+    events.overviewChanged();
+    await settle();
+    const itemPatches = itemPatchStream.got.filter((e) => e.event === "overview-patch");
+    const legacyPatches = legacyPatchStream.got.filter((e) => e.event === "overview-patch");
+    assert.equal(itemPatches.length, 1);
+    assert.equal(legacyPatches.length, 1);
+    assert.equal("profiles" in (itemPatches[0]!.data.set ?? {}), false, "profilePatch=1 must omit set.profiles");
+    assert.deepEqual(itemPatches[0]!.data.profilesPatch, { set: [state.profiles[1]] });
+    assert.equal(legacyPatches[0]!.data.profilesPatch, undefined, "legacy overviewPatch=1 must not receive profilesPatch");
+    assert.deepEqual(legacyPatches[0]!.data.set.profiles, state.profiles);
+    assert.ok(JSON.stringify(itemPatches[0]!.data).length < JSON.stringify(legacyPatches[0]!.data).length, "profilesPatch payload must be smaller than full profiles array");
+
+    // 3. Adding a profile falls back to set.profiles on both streams.
+    state.profiles.push({ id: "p4", name: "delta", check: { state: "ok", checkedAt: 4000 } });
+    events.overviewChanged();
+    await settle();
+    const itemAfterAdd = itemPatchStream.got.filter((e) => e.event === "overview-patch").at(-1)!.data;
+    assert.equal(itemAfterAdd.profilesPatch, undefined, "profile addition must fall back to set.profiles");
+    assert.equal(itemAfterAdd.set.profiles.length, 4);
+
+    // 4. Reordering profiles falls back to set.profiles.
+    state.profiles.reverse();
+    events.overviewChanged();
+    await settle();
+    const itemAfterReorder = itemPatchStream.got.filter((e) => e.event === "overview-patch").at(-1)!.data;
+    assert.equal(itemAfterReorder.profilesPatch, undefined, "profile reorder must fall back to set.profiles");
+    assert.equal(itemAfterReorder.set.profiles[0].id, "p4");
+
+    // 5. Removing a profile falls back to set.profiles.
+    state.profiles.pop();
+    events.overviewChanged();
+    await settle();
+    const itemAfterRemove = itemPatchStream.got.filter((e) => e.event === "overview-patch").at(-1)!.data;
+    assert.equal(itemAfterRemove.profilesPatch, undefined, "profile removal must fall back to set.profiles");
+    assert.equal(itemAfterRemove.set.profiles.length, 3);
+  } finally {
+    await itemPatchStream.close();
+    await legacyPatchStream.close();
+  }
+});
+
+test("back-to-back profilesPatch events merge by id, fold into set.profiles, and clear on set.profiles/del.profiles", async () => {
+  const time = testClock();
+  const { events } = setup(time.clock);
+  let snap: any = {
+    counts: { running: 0 },
+    profiles: [
+      { id: "p1", name: "alpha", quota: { state: "ok", windows: [{ usedPercent: 10 }] } },
+      { id: "p2", name: "beta", quota: { state: "ok", windows: [{ usedPercent: 20 }] } },
+      { id: "p3", name: "gamma", quota: { state: "ok", windows: [{ usedPercent: 30 }] } },
+    ],
+  };
+  events.follow({ overview: async () => structuredClone(snap) });
+
+  const itBurst = ((await events.open({ ...viewer("a@x"), device: "d-burst" }, "zh", false, [], [], null, false, [], false, null, true, { profilePatch: true })).body as AsyncIterable<Buffer>)[Symbol.asyncIterator]();
+  const parseBlock = (chunk: string) => {
+    let event = "";
+    let data = "";
+    for (const line of chunk.split("\n")) {
+      if (line.startsWith("event: ")) event = line.slice(7);
+      else if (line.startsWith("data: ")) data = line.slice(6);
+    }
+    return { event, data: data ? JSON.parse(data) : null };
+  };
+  try {
+    events.overviewChanged();
+    await settle();
+    for (let i = 0; i < 4; i++) {
+      const f = parseBlock((await itBurst.next()).value.toString("utf8"));
+      if (f.event === "overview") break;
+    }
+
+    // Two back-to-back single-profile updates queued before burst reads: must merge into one profilesPatch with p1(latest) + p2.
+    snap.profiles[0].quota.windows[0].usedPercent = 15;
+    events.overviewChanged();
+    await settle();
+    snap.profiles[1].quota.windows[0].usedPercent = 25;
+    events.overviewChanged();
+    await settle();
+    snap.profiles[0].quota.windows[0].usedPercent = 18;
+    events.overviewChanged();
+    await settle();
+
+    const merged = parseBlock((await itBurst.next()).value.toString("utf8"));
+    assert.equal(merged.event, "overview-patch");
+    assert.equal("profiles" in (merged.data.set ?? {}), false);
+    assert.deepEqual(
+      merged.data.profilesPatch.set.map((p: any) => [p.id, p.quota.windows[0].usedPercent]),
+      [
+        ["p1", 18],
+        ["p2", 25],
+      ],
+    );
+
+    // Next: a full profiles addition followed by a single-profile patch before reading -> folds into set.profiles with no profilesPatch.
+    snap.profiles.push({ id: "p4", name: "delta", quota: { state: "ok", windows: [{ usedPercent: 40 }] } });
+    events.overviewChanged();
+    await settle();
+    snap.profiles[3].quota.windows[0].usedPercent = 42;
+    events.overviewChanged();
+    await settle();
+
+    const folded = parseBlock((await itBurst.next()).value.toString("utf8"));
+    assert.equal(folded.event, "overview-patch");
+    assert.equal(folded.data.profilesPatch, undefined);
+    assert.equal(folded.data.set.profiles.length, 4);
+    assert.equal(folded.data.set.profiles[3].quota.windows[0].usedPercent, 42);
+  } finally {
+    await itBurst.return?.();
+  }
+});
+
+test("profilePatch falls back to set.profiles on visibility field change and preserves quota.checkedAt > check.checkedAt flip", async () => {
+  const time = testClock();
+  const { events } = setup(time.clock);
+  const state: any = {
+    counts: { running: 1 },
+    profiles: [
+      { id: "p1", runtime: "claude", check: { state: "ok", plan: "Pro", checkedAt: 200 }, quota: { state: "ok", plan: "Max", checkedAt: 100 } },
+      { id: "p2", runtime: "claude", check: { state: "ok", checkedAt: 200 }, quota: { state: "ok", checkedAt: 200 } },
+    ],
+  };
+  events.follow({ overview: async () => structuredClone(state) });
+  const stream = reader((await events.open({ ...viewer("a@x"), device: "d-vis" }, "zh", false, [], [], null, false, [], false, null, true, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  try {
+    events.overviewChanged();
+    await settle();
+    assert.equal(stream.got.filter((e) => e.event === "overview").length, 1);
+
+    // 1. quota.checkedAt crosses check.checkedAt (100 -> 300 > 200) -> emits profilesPatch once; 300 -> 400 stays silent.
+    state.profiles[0].quota.checkedAt = 300;
+    events.overviewChanged();
+    await settle();
+    assert.equal(stream.got.filter((e) => e.event === "overview-patch").length, 1, "crossing quota.checkedAt > check.checkedAt must emit");
+    assert.equal(stream.got.filter((e) => e.event === "overview-patch")[0]!.data.profilesPatch.set[0].id, "p1");
+
+    state.profiles[0].quota.checkedAt = 400;
+    events.overviewChanged();
+    await settle();
+    assert.equal(stream.got.filter((e) => e.event === "overview-patch").length, 1, "subsequent checkedAt tick within same hour stays silent");
+
+    // 1b. Crossing an hour boundary (3_600_000) emits profilesPatch once to wake profilePace; next tick in new hour stays silent.
+    state.profiles[0].quota.checkedAt = 3_600_400;
+    events.overviewChanged();
+    await settle();
+    assert.equal(stream.got.filter((e) => e.event === "overview-patch").length, 2, "hour-crossing quota.checkedAt emits profilesPatch once");
+    assert.equal(stream.got.filter((e) => e.event === "overview-patch")[1]!.data.profilesPatch.set[0].id, "p1");
+
+    state.profiles[0].quota.checkedAt = 3_600_900;
+    events.overviewChanged();
+    await settle();
+    assert.equal(stream.got.filter((e) => e.event === "overview-patch").length, 2, "subsequent tick in new hour stays silent");
+
+    // 2. Same-ID runtime change (claude -> hermes) must fall back to set.profiles (not profilesPatch).
+    state.profiles[0].runtime = "hermes";
+    events.overviewChanged();
+    await settle();
+    const afterVis = stream.got.filter((e) => e.event === "overview-patch").at(-1)!.data;
+    assert.equal(afterVis.profilesPatch, undefined, "visibility field change must fall back to set.profiles");
+    assert.equal(afterVis.set.profiles.length, 2);
+    assert.equal(afterVis.set.profiles[0].runtime, "hermes");
+  } finally {
+    await stream.close();
+  }
+});

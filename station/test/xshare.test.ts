@@ -300,8 +300,13 @@ test("the pages share a chat (its starter or a manager) and say which station to
     return [a.status, JSON.parse(String(a.body))] as const;
   };
   const to = [{ workspace: W2, name: "Home", stations: [{ id: P, name: "laptop" }] }];
-  assert.equal((await ask("b@x", "member", "PUT", "/sessions/s1/xshare", { to, write: false }))[0], 403);
-  assert.equal((await ask("a@x", "member", "PUT", "/sessions/nope/xshare", { to, write: false }))[0], 404);
+  const notStarter = await ask("b@x", "member", "PUT", "/sessions/s1/xshare", { to, write: false });
+  assert.equal(notStarter[0], 403);
+  assert.deepEqual(notStarter[1].errorCode, { key: "station.refused.share.starterOnly" });
+  const noChat = await ask("a@x", "member", "PUT", "/sessions/nope/xshare", { to, write: false });
+  assert.equal(noChat[0], 404);
+  assert.deepEqual(noChat[1].errorCode, { key: "station.refused.xshare.noChat" });
+  assert.equal(noChat[1].error, "no chat goes by nope on this station: share the chat from its own page");
   assert.equal((await ask("a@x", "member", "PUT", "/sessions/s1/xshare", { to: [{ workspace: W1, name: "self", stations: [{ id: P, name: "x" }] }], write: false }))[0], 400);
   const [status, body] = await ask("a@x", "member", "PUT", "/sessions/s1/xshare", { to, write: true });
   assert.equal(status, 200);
@@ -317,6 +322,25 @@ test("the pages share a chat (its starter or a manager) and say which station to
   assert.deepEqual(await ask("c@x", "admin", "PUT", "/sessions/s1/xshare", { to: [], write: false }), [200, { xshare: null }]);
   assert.equal(threadView(reader, { sub: "a", email: "a@x", name: "A", role: "member", workspace: W1, device: "d" }, String(chat.id), "en").xshare, null);
   assert.equal(chats(reader, viewer, false).find((r: any) => r.id === "s1")?.xshare, undefined);
+  // Each other refusal of the route says its code between the error and the end of the body.
+  const raw = async (email: string, role: string, body: unknown, key = "s1") => {
+    const viewer = { sub: email, email, name: email, role, workspace: W1, device: "d" };
+    const a = await admin.handle({ method: "PUT", path: `/sessions/${key}/xshare`, query: [], headers: {}, body: Buffer.from(JSON.stringify(body)), viewer, lang: "en" } as any);
+    return [a.status, String(a.body)] as const;
+  };
+  const refusal = (status: number, error: string, key: string) => [status, JSON.stringify({ error, errorCode: { key: `station.refused.${key}` } })];
+  // A share kept for a key no chat goes by any more is stopped by a manager alone.
+  store.setChatShare("gone", [{ workspace: W2, name: "Home" }], false, "a@x");
+  assert.deepEqual(await raw("b@x", "member", { to: [] }, "gone"), refusal(403, "only a workspace owner or admin may stop this share", "xshare.stopManagersOnly"));
+  // A conversation the key does not give is not shared by itself.
+  assert.deepEqual(await raw("a@x", "member", { to, write: false, thread: 9999 }), refusal(409, "this conversation cannot be shared by itself: it goes by an agent of another chat; start a chat for this work and share it", "xshare.notItself"));
+  // A key whose agent goes by two conversations, none named: a core from before is told to update.
+  const second = store.openThread("ember", "CHAT", "2.2", null, "a@x");
+  store.joinThread(second.id, "s1", "ds");
+  assert.deepEqual(await raw("a@x", "member", { to, write: false }), refusal(409, "this chat's agent goes by more than one conversation: update the app to share it", "xshare.updateApp"));
+  // One chat shared, the other asked for: the first is stopped first.
+  assert.equal((await raw("a@x", "member", { to, write: false, thread: chat.id }))[0], 200);
+  assert.deepEqual(await raw("a@x", "member", { to, write: false, thread: second.id }), refusal(409, "another chat of this agent is shared: stop sharing that one first", "xshare.otherShared"));
   // Any member says this workspace takes chats from a station of another.
   assert.deepEqual(await ask("b@x", "member", "PUT", "/xshare/hosts", { workspace: W2, name: "Home", station: P, stationName: "laptop" }), [200, { ok: true }]);
   assert.equal((await ask("b@x", "member", "PUT", "/xshare/hosts", { workspace: W1, name: "self", station: P }))[0], 400);

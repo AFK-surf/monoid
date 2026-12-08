@@ -537,7 +537,13 @@ export class ViewCalls {
       const prepared = this.#asFile(station, message, this.#agyTarget(station, thread, session ?? null));
       const restore = this.#restoreTarget(station, thread);
       if (restore !== null) prepared.restore = restore;
-      const id = views.outboxAdd(station, thread, prepared);
+      let id: string;
+      try {
+        id = views.outboxAdd(station, thread, prepared);
+      } catch (e) {
+        if (typeof prepared.inlineUpload === "string") inner.composers.release([{ id: prepared.inlineUpload }]);
+        return Effect.fail(asCoreError(e));
+      }
       const trace = inner.sendTrace.start(station, { thread, session: session ?? this.#sessionFor(station, thread) });
       return this.deliver(station, thread, id, ctx, false, trace);
     };
@@ -585,7 +591,13 @@ export class ViewCalls {
         if (pending === null) {
           const failed = local.pendingFailedNow(c.session);
           const queued = this.#asFile(c.station, message, this.#agyTarget(c.station, null, c.session));
-          const id = local.pendingQueue(c.session, queued);
+          let id: string | null;
+          try {
+            id = local.pendingQueue(c.session, queued);
+          } catch (e) {
+            if (typeof queued.inlineUpload === "string") inner.composers.release([{ id: queued.inlineUpload }]);
+            return Effect.fail(asCoreError(e));
+          }
           if (id === null) {
             if (typeof queued.inlineUpload === "string") inner.composers.release([{ id: queued.inlineUpload }]);
             return Effect.fail(CoreError.invalid(t("core-misc.call.no_chat")));
@@ -599,7 +611,14 @@ export class ViewCalls {
         const bound = local.firstWaits(c.station, c.session) ? null : views.boundThread(c.station, c.session);
         if (bound !== null) return send(c.station, bound, message, ctx, c.session);
         const queued = this.#asFile(c.station, message, this.#agyTarget(c.station, null, c.session));
-        const [id, ask] = local.firstQueue(c.station, c.session, queued);
+        let id: string;
+        let ask: boolean;
+        try {
+          [id, ask] = local.firstQueue(c.station, c.session, queued);
+        } catch (e) {
+          if (typeof queued.inlineUpload === "string") inner.composers.release([{ id: queued.inlineUpload }]);
+          return Effect.fail(asCoreError(e));
+        }
         const trace = inner.sendTrace.start(c.station, { session: c.session, onEnd: () => { this.#pendingTraces.delete(id); } });
         if (trace !== null) this.#pendingTraces.set(id, { trace, queueKey: `f:${c.station}\u0000${c.session}` });
         if (ask) this.makeFirst(c.station, c.session);

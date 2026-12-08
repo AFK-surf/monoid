@@ -171,6 +171,8 @@ HOST_TOKEN_TESTS_EXACT = frozenset({
 HOST_E2E_ONLY_EXACT = frozenset({
     "station/test/mb-fault-lock-and-mesh.test.ts",
     "station/test/mb-fault-net-and-backpressure.test.ts",
+    # (the Hub OPEN contract the client core is held to as well, which hub-streams.test.ts sends the station)
+    "pion/client-core/test/fixtures/hub-open.json",
 })
 
 REAL_E2E_EXACT = frozenset({

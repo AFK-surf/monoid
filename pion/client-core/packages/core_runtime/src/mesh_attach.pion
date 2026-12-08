@@ -262,6 +262,88 @@ fn station_dial_ways(sess : RuntimeSession, ws : String, relays : Array[String])
   (theirs, off)
 }
 
+fn runtime_station_get_cred_k(
+  sess : RuntimeSession,
+  target_ws : String,
+  epoch : Int64,
+  dev_id : String,
+  fresh : Bool,
+  claim : sync::EndpointClaim,
+  ck : (effect::Exit[String]) -> Unit,
+) -> Unit {
+  let core_ref = sess.core
+  let current = fn() -> Bool { !sess.stopped && core_ref.account_epoch == epoch }
+  if !current() {
+    ck(effect::Exit::Interrupted)
+    return
+  }
+  // (the mesh asks for a credential once it holds this device's key: its id is known from here)
+  publish_mesh_device_id(sess, dev_id)
+  if !core_ref.can_read_workspace(target_ws) {
+    ck(effect::Exit::Failed(effect::EffectError::Custom("workspace access revoked")))
+    return
+  }
+  if fresh {
+    // Evict any rejected static credential without bumping workspace `cred_epoch`, so concurrent
+    // 401 refreshes across stations in the same workspace coalesce onto one Cloud request instead
+    // of invalidating each other with `cred_epoch_changed` (matching `client/core-ts/src/sync/cloud.ts`).
+    core_ref.membership.clear_static_credential(target_ws)
+  } else {
+    match core_ref.membership.get_valid_static_credential(target_ws) {
+      Some(sc) => {
+        ck(effect::Exit::Succeeded(sc))
+        return
+      }
+      None => ()
+    }
+  }
+  let captured_epoch = core_ref.membership.cred_epoch_of(target_ws)
+  match sess.comma {
+    Some(comma) => {
+      runtime_comma_credential_k(sess, comma, target_ws, dev_id, fresh, fn(ex : effect::Exit[sync::MemberCredential]) -> Unit {
+        if !current() {
+          ck(effect::Exit::Interrupted)
+          return
+        }
+        match ex {
+          effect::Exit::Succeeded(c) => {
+            give_relay_token(sess, dev_id, c)
+            ck(effect::Exit::Succeeded(c.credential))
+          }
+          effect::Exit::Failed(e) => ck(effect::Exit::Failed(e))
+          effect::Exit::Interrupted => ck(effect::Exit::Interrupted)
+        }
+      })
+      return
+    }
+    None => ()
+  }
+  match sess.cloud {
+    Some(cs) => cs.fetch_member_credential_k(
+      target_ws,
+      dev_id,
+      pion_core_wall_now_ms() / 1000.to_int64(),
+      fn(ex : effect::Exit[sync::MemberCredential]) -> Unit {
+        if !current() || core_ref.membership.cred_epoch_of(target_ws) != captured_epoch || !core_ref.can_read_workspace(target_ws) {
+          ck(effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")))
+          return
+        }
+        match ex {
+          effect::Exit::Succeeded(mc) => {
+            give_relay_token(sess, dev_id, mc)
+            ck(effect::Exit::Succeeded(mc.credential))
+          }
+          effect::Exit::Failed(e) => ck(effect::Exit::Failed(e))
+          effect::Exit::Interrupted => ck(effect::Exit::Interrupted)
+        }
+      },
+      fresh=fresh,
+      said=Some(core_ref.credential_said(claim)),
+    )
+    None => ck(effect::Exit::Failed(effect::EffectError::Custom("missing cloud client for credential")))
+  }
+}
+
 fn runtime_attach_mesh_station(
   sess : RuntimeSession,
   target_ws : String,
@@ -276,72 +358,7 @@ fn runtime_attach_mesh_station(
   let epoch = core_ref.account_epoch
   let current = fn() -> Bool { !sess.stopped && core_ref.account_epoch == epoch }
   let get_cred = fn(dev_id : String, fresh : Bool, claim : sync::EndpointClaim, ck : (effect::Exit[String]) -> Unit) -> Unit {
-    if !current() {
-      ck(effect::Exit::Interrupted)
-      return
-    }
-    // (the mesh asks for a credential once it holds this device's key: its id is known from here)
-    publish_mesh_device_id(sess, dev_id)
-    if !core_ref.can_read_workspace(target_ws) {
-      ck(effect::Exit::Failed(effect::EffectError::Custom("workspace access revoked")))
-      return
-    }
-    if fresh {
-      let _ = core_ref.membership.bump_cred_epoch(target_ws)
-    } else {
-      match core_ref.membership.get_valid_static_credential(target_ws) {
-        Some(sc) => {
-          ck(effect::Exit::Succeeded(sc))
-          return
-        }
-        None => ()
-      }
-    }
-    let captured_epoch = core_ref.membership.cred_epoch_of(target_ws)
-    match sess.comma {
-      Some(comma) => {
-        runtime_comma_credential_k(sess, comma, target_ws, dev_id, fresh, fn(ex : effect::Exit[sync::MemberCredential]) -> Unit {
-          if !current() {
-            ck(effect::Exit::Interrupted)
-            return
-          }
-          match ex {
-            effect::Exit::Succeeded(c) => {
-              give_relay_token(sess, dev_id, c)
-              ck(effect::Exit::Succeeded(c.credential))
-            }
-            effect::Exit::Failed(e) => ck(effect::Exit::Failed(e))
-            effect::Exit::Interrupted => ck(effect::Exit::Interrupted)
-          }
-        })
-        return
-      }
-      None => ()
-    }
-    match sess.cloud {
-      Some(cs) => cs.fetch_member_credential_k(
-        target_ws,
-        dev_id,
-        pion_core_wall_now_ms() / 1000.to_int64(),
-        fn(ex : effect::Exit[sync::MemberCredential]) -> Unit {
-          if !current() || core_ref.membership.cred_epoch_of(target_ws) != captured_epoch || !core_ref.can_read_workspace(target_ws) {
-            ck(effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")))
-            return
-          }
-          match ex {
-            effect::Exit::Succeeded(mc) => {
-              give_relay_token(sess, dev_id, mc)
-              ck(effect::Exit::Succeeded(mc.credential))
-            }
-            effect::Exit::Failed(e) => ck(effect::Exit::Failed(e))
-            effect::Exit::Interrupted => ck(effect::Exit::Interrupted)
-          }
-        },
-        fresh=fresh,
-        said=Some(core_ref.credential_said(claim)),
-      )
-      None => ck(effect::Exit::Failed(effect::EffectError::Custom("missing cloud client for credential")))
-    }
+    runtime_station_get_cred_k(sess, target_ws, epoch, dev_id, fresh, claim, ck)
   }
   // (on the session's one mesh, its links to this workspace's stations kept apart from another workspace's: `mesh.link`
   // by the station's address)

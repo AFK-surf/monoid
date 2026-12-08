@@ -201,7 +201,12 @@ fn rig_use_node(b : view::View, core : settings::Core, here : () -> settings::He
             |> ignore
             sf::row_end_button_node(c, fn() { sf::t("web-pages.rigs.allow") }, fn() {
               let now = signals::untracked(r)
-              settings::act(core, sf::t("web-pages.rigs.allow"), "rig.decide", settings::obj([("station", settings::str(settings::text(now, "station"))), ("request", settings::str(settings::text(now, "id"))), ("allow", codec::Json::True), ("timeoutKind", settings::str(settings::text(now, "timeoutKind"))), ("timeoutSeconds", codec::Json::Number(sfbase::count(now, "timeoutSeconds").to_double(), Option::None)), ("ask", settings::obj([("rig", settings::str(id)), ("name", settings::str(signals::untracked(name))), ("session", settings::str(settings::text(now, "session"))), ("chat", settings::str(settings::text(now, "chat"))), ("title", settings::str(settings::text(now, "title"))), ("by", settings::str(settings::text(now, "by")))]))]))
+              let ask_fields : Array[(String, codec::Json)] = [("rig", settings::str(id)), ("name", settings::str(signals::untracked(name))), ("session", settings::str(settings::text(now, "session"))), ("chat", settings::str(settings::text(now, "chat"))), ("title", settings::str(settings::text(now, "title"))), ("by", settings::str(settings::text(now, "by")))]
+              let target_station = settings::text(now, "targetStation")
+              if target_station != "" {
+                ask_fields.push(("station", settings::str(target_station)))
+              }
+              settings::act(core, sf::t("web-pages.rigs.allow"), "rig.decide", settings::obj([("station", settings::str(settings::text(now, "station"))), ("request", settings::str(settings::text(now, "id"))), ("allow", codec::Json::True), ("timeoutKind", settings::str(settings::text(now, "timeoutKind"))), ("timeoutSeconds", codec::Json::Number(sfbase::count(now, "timeoutSeconds").to_double(), Option::None)), ("ask", settings::obj(ask_fields))]))
             }, busy=fn() { settings::is_doing(core, ["rig.decide"], at()) }, loc="src/sfpages/station_rig.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/station_rig.pion@stillfail")

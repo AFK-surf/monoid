@@ -73,6 +73,16 @@ final class CoreHost {
     /** The push handled: the core startAlone started stopped, unless the app has taken it. */
     static native void stopAlone();
 
+    /**
+     * Acquire a generation-bound background lease on the core: 0 on start failure, -1 if the foreground app already
+     * owns the live core (no background ref incremented), or a positive core generation token to pass to
+     * {@link #releaseAlone(long)}.
+     */
+    static native long acquireAlone(String cloud, boolean beta);
+
+    /** Release a lease acquired by {@link #acquireAlone(String, boolean)}; no-op for non-positive or stale tokens. */
+    static native void releaseAlone(long token);
+
     /** Whether a core runs in this process. */
     static native boolean running();
 
@@ -1226,8 +1236,17 @@ final class CoreHost {
         File files = StillfailApp.app.getFilesDir();
         File d = new File(files, "core");
         File before = new File(files, "stillfail-core");
-        if (!d.exists() && before.isDirectory()) {
-            Host.log("core: still.fail's Android app's files taken " + (before.renameTo(d) ? "as they are" : "FAILED"));
+        if (before.isDirectory()) {
+            String[] legacy = before.list();
+            if (legacy != null && legacy.length > 0) {
+                if (d.isDirectory()) {
+                    String[] cur = d.list();
+                    if (cur != null && cur.length == 0) d.delete();
+                }
+                if (!d.exists()) {
+                    Host.log("core: still.fail's Android app's files taken " + (before.renameTo(d) ? "as they are" : "FAILED"));
+                }
+            }
         }
         d.mkdirs();
         return d.getAbsolutePath();

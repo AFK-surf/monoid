@@ -21,20 +21,53 @@ IR lowering. Pass `--wasmi-compilation eager` to compare against eager full-modu
 translation.
 
 Pass marks: against `wasmi` 2.0.5 (`lazy-translation`, fuel on and fuel off),
-`compare.py` enforces the M1 speed gate (`--min-geomean 0.65`,
-`--min-case 0.48`, calibrated with `pion/station/TOOLCHAIN` `bec1de0f2d`
+`compare.py` enforces the speed gate (`--min-geomean 0.65`, `--min-case 0.48`,
+calibrated with `pion/station/TOOLCHAIN` `bec1de0f2d`
 (`AFK-surf/pion` `#447`/`#482`/`#483`/`#502` threaded `Jjtbl` dispatch) and
-`wasm_vm` 0.1.4 on Ryzen 7 PRO 8845HS: `0.91x` fuel / `0.82x` no-fuel geomean,
-`0.66x` fuel / `0.60x` no-fuel min case on `sched_score_100`, `1.14x` on
-`sha256_64kb`, `1.31x` on `cold_instantiate`, `17.8 KB/instance` incremental
-RSS; M2 stretch targets are `0.95x` / `0.75x`): it exits `2` and prints every
+`wasm_vm` 0.1.5 on Ryzen 7 PRO 8845HS: `0.99x` fuel / `0.97x` no-fuel geomean,
+`0.72x` fuel / `0.71x` no-fuel min case on `sched_score_100`, `1.33x` on
+`fib_rec`, `1.37x` on `cold_instantiate`, `18.0 KB/instance` incremental RSS;
+M2 stretch targets are `0.95x` / `0.75x`): it exits `2` and prints every
 failing workload or geometric mean.
 
-In GitHub Actions CI (where wall-clock timing on shared runners is non-deterministic
-and forbidden by repo policy), `compare_test.py` verifies the exit-code-2 gate logic
-on synthetic runners (including a 100x slowdown) and checks the real runner's 7
-workload checksums against `expected.txt`. Actual speed-gate runs are executed on an
-idle machine with `compare.py`.
+In GitHub Actions CI (`.github/workflows/pion-wasm-vm.yml`, `timeout-minutes: 3`),
+`compare_test.py` verifies the exit-code-2 gate logic on synthetic runners
+(including a 100x slowdown, single-workload 2x regressions under `--case-floor`
+and `--gate-mode`, and invalid/NaN timing rejection) and checks the real runner's
+7 workload checksums against `expected.txt`; `compare.py` then runs:
+
+1. **Same-engine regression gate vs pinned `pion@bec1de0f` + `wasm_vm-v0.1.5` (`8d74be13`)**
+   (`--ref-label baseline`, `--min-geomean 0.70`, `--min-case 0.60`): interleaves
+   the candidate `vmbench` (built with the PR's `pion/station/TOOLCHAIN`) against
+   a cached baseline runner built with the fixed `pion@bec1de0f` compiler/QBE/runtime
+   and `wasm_vm@8d74be13` on the same runner across all 6 `bench.wasm` workloads
+   and all 3 `--gate-mode` kernels (`f64_100k`, `coremark_1_0`,
+   `hostcall_noop_200k`), fuel on and off. Because healthy ratios are ~`1.00x` on
+   every CPU, any single-workload 2x regression from either `wasm_vm` or
+   `TOOLCHAIN` changes drops to ~`0.50x < 0.60x` and exits `2` without cross-CPU
+   `wasmi` drift.
+2. **Cross-engine speed & bit-exactness gate vs cached `wasmi 2.0.5`**:
+   - `bench.wasm` (3 rounds × 3 samples, `--min-geomean 0.65`, `--min-case 0.45`).
+   - `--gate-mode` (3 rounds × 3 samples, `--min-geomean 0.55`, `--min-case 0.35`)
+     covering `f64_100k` (100k IEEE-754 f64 + sqrt, ground truth
+     `3ffc013774c9f853`), `coremark_1_0` (real upstream Apache-2.0
+     `coremark.wasm` from
+     `https://github.com/wasmi-labs/wasmi-benchmarks/blob/64100c21c2b7026d23c651a6024479c757b61b75/res/wasm/coremark.wasm`,
+     SHA-256 `1a4abcbf5f98089668d620aae935d53409d9f2bb5e685433f6d13f01de69cce4`,
+     Git blob `8f798717688e44fe713dbc5e738d8028d682247f`, driven with deterministic
+     synthetic `env.clock_ms` `[0, 2000, 2000, 14000]` so CoreMark runs fixed 60
+     real iterations and verifies all 4 upstream CRCs -> `0000000040a00000`), and
+     `hostcall_noop_200k` (`define_func_raw` vs `wasmi` `func_wrap`, ground truth
+     `0000000000030d40`), with `--expect` ground-truth enforcement.
+3. `vmbench gate-mem --require-rss` checking deterministic 20-instance
+   incremental RSS (`<= 48 KiB/inst`, fail-closed on Linux) and post-lowering
+   IR expansion ratio (`<= 2.6x` across the 62/67 functions / ~90% of code
+   bytes exercised on `bench.wasm`).
+
+Official >= 10 s real-clock CoreMark 1.0 scoring is run offline on idle
+machines; CI gates the exact same upstream `coremark.wasm` binary at fixed 60
+iterations inside the 3-minute job budget. For high-precision benchmark
+numbers, run `compare.py` on an idle machine:
 
 ```sh
 eval "$(sh pion/station/scripts/ensure-pionc.sh --print-env)"

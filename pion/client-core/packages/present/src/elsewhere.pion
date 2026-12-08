@@ -204,11 +204,11 @@ fn el_str(v : Option[base_codec::Json]) -> Option[String] {
 
 /// `sending`: what a tool call sends to Slack, if anything: where to and its words.
 pub fn sending(tool : String, call : String) -> Option[(String, String)] {
-  let a = match act_args(call) {
+  let (name, parsed) = call_args(tool, call)
+  let a = match parsed {
     Some(a) => a
     None => return None
   }
-  let name = tool_name(tool)
   if name == "chat_post" {
     let to = match el_str(base_codec::json_get(a, "to")) { Some(t) => t; None => return None }
     let text = match el_str(base_codec::json_get(a, "text")) { Some(t) => t; None => return None }

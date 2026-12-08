@@ -406,16 +406,31 @@ fn rd_find(u : Array[Int], q : Array[Int], from : Int) -> Int {
   -1
 }
 
-fn rd_lower_units(u : Array[Int]) -> Array[Int] {
-  let out : Array[Int] = []
-  for c in u {
-    out.push(if c >= 65 && c <= 90 { c + 32 } else { c })
+/// Advance a monotonic `(original, folded)` UTF-16 cursor pair across `js_lower` expansions (e.g. `İ` -> `i\u0307`),
+/// 1:1 with `client/core-ts/src/reader.ts` `search`'s `offsets`.
+fn rd_advance_offset(u : Array[Int], lower : Array[Int], cursor : Array[Int], at : Int) -> Int {
+  while cursor[1] < at {
+    let orig = cursor[0]
+    let fold = cursor[1]
+    let u0 = u[orig]
+    let width = if u0 >= 0xD800 && u0 <= 0xDBFF && orig + 1 < u.length() && u[orig + 1] >= 0xDC00 && u[orig + 1] <= 0xDFFF { 2 } else { 1 }
+    let same = if width == 1 {
+      u0 < 0x80 || (fold < lower.length() && u0 == lower[fold])
+    } else {
+      fold + 1 < lower.length() && u0 == lower[fold] && u[orig + 1] == lower[fold + 1]
+    }
+    let size = if same { width } else { words_units(js_lower(words_str(u, orig, orig + width))).length() }
+    if fold + size > at {
+      return if size == width { orig + at - fold } else { -1 }
+    }
+    cursor[0] = orig + width
+    cursor[1] = fold + size
   }
-  out
+  cursor[0]
 }
 
 /// `search`: every place `query` is in `text` (up to `limit`); Latin letters matched without case where it is found
-/// no other way.
+/// no other way, 1:1 with `client/core-ts/src/reader.ts` `search`.
 pub fn reader_search(u : Array[Int], query : String, limit : Int) -> Array[Int] {
   let found : Array[Int] = []
   let q = words_units(query)
@@ -436,8 +451,26 @@ pub fn reader_search(u : Array[Int], query : String, limit : Int) -> Array[Int] 
   if found.length() > 0 || !latin {
     return found
   }
-  let lower = rd_lower_units(u)
-  let lq = rd_lower_units(q)
+  let lq = words_units(js_lower(query))
+  if lq.length() != q.length() {
+    return found
+  }
+  let lower = words_units(js_lower(words_str(u, 0, u.length())))
+  if lower.length() != u.length() {
+    let start_cur = [0, 0]
+    let end_cur = [0, 0]
+    i = rd_find(lower, lq, 0)
+    while i >= 0 && found.length() < limit {
+      let start = rd_advance_offset(u, lower, start_cur, i)
+      let end = rd_advance_offset(u, lower, end_cur, i + lq.length())
+      let fits = start >= 0 && end - start == q.length()
+      if fits {
+        found.push(start)
+      }
+      i = rd_find(lower, lq, i + (if fits { lq.length() } else { 1 }))
+    }
+    return found
+  }
   i = rd_find(lower, lq, 0)
   while i >= 0 && found.length() < limit {
     found.push(i)

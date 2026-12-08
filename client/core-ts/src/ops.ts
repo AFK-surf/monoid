@@ -82,7 +82,7 @@ export const PARAMS: Record<string, string> = {
   "mcpServers.reload": "name?:string",
   "search.setPersonal": "personal:boolean",
   "network.setCongestion": "congestion:string",
-  "copies.setSettings": "mode?:string stations?:strings acceptOthers?:boolean uploadMbps?:number s3?:json",
+  "copies.setSettings": "mode?:string stations?:strings acceptOthers?:boolean uploadMbps?:number evictArchivedAfterDays?:number s3?:json",
   "copies.testS3": "id?:string endpoint?:string region?:string bucket?:string prefix?:string forcePathStyle?:boolean accessKeyId?:string secretAccessKey?:string encryptionKey?:string",
   "copies.restore": "origin:string gen:string fromStation?:string fromS3?:string",
   "copies.history": "limit?:number",
@@ -310,7 +310,7 @@ export const PARAMS: Record<string, string> = {
   "admin.relayTokenRevoke": "id:string",
   "admin.relayPut": "url:string name:string target?:string",
   "admin.relayRemove": "url:string",
-  "admin.createKey": "name:string days?:number",
+  "admin.createKey": "name:string days?:number scopes?:strings",
   "admin.revokeKey": "id:string",
   "admin.hubSet": "url?:string mode?:string",
   "admin.hubRotateKey": "",
@@ -515,7 +515,7 @@ function stationOp(name: string, params: unknown): Request | null {
       return op("PUT", () => "/network/settings", p.pick(["congestion"]), OVERVIEW);
     // Configure backup targets (station mode/selection, acceptOthers, upload rate, and external R2/S3 targets).
     case "copies.setSettings":
-      return op("PUT", () => "/copies/settings", p.pick(["mode", "stations", "acceptOthers", "uploadMbps", "s3"]), OVERVIEW);
+      return op("PUT", () => "/copies/settings", p.pick(["mode", "stations", "acceptOthers", "uploadMbps", "evictArchivedAfterDays", "s3"]), OVERVIEW);
     // Test connectivity and credentials for an R2/S3 backup target without saving.
     case "copies.testS3":
       return op("POST", () => "/copies/s3/test", p.pick(["id", "endpoint", "region", "bucket", "prefix", "forcePathStyle", "accessKeyId", "secretAccessKey", "encryptionKey"]), NONE);
@@ -1189,8 +1189,10 @@ function cloudOp(name: string, params: unknown): Request | null {
       return op("POST", () => "/v1/admin/relays/put", p.pick(["url", "name", "target"]));
     case "admin.relayRemove":
       return op("POST", () => "/v1/admin/relays/remove", p.pick(["url"]));
-    case "admin.createKey":
-      return op("POST", () => "/v1/admin/keys", p.pick(["name", "days"]));
+    case "admin.createKey": {
+      const body = p.pick(["name", "days", "scopes"]);
+      return op("POST", () => (body.scopes !== undefined ? "/v1/admin/keys/scoped" : "/v1/admin/keys"), body);
+    }
     case "admin.revokeKey":
       return op("POST", () => `/v1/admin/keys/${p.at("id")}/revoke`, null);
     case "admin.hubSet":

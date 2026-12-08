@@ -205,16 +205,16 @@ test "the settings' list dragged on past its end by a finger, counted taller bel
   // (a row on its first screen and on its last: 外观 below the first since a card's rows are their words 24 in, 2026-11-04)
   let at = fn() { collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.0 == "归档" }), fn(w) { w.2 }) }
   let before = at()
-  // (from low on the screen, far past its end: its cards and their room as tall as the ladder makes them; 760 up, room
-  // for a few more rows before its end is no longer passed)
-  t.touch(0, 195.0, 820.0)
-  for k in 1..=20 {
+  // (from low on the screen, far past its end: its cards and their room as tall as the ladder makes them; 840 up, room
+  // for a few more rows before its end is no longer passed (通用 among them on Android since its built-in browser))
+  t.touch(0, 195.0, 840.0)
+  for k in 1..=21 {
     t.advance(ui::drag_step_ms)
-    t.touch(1, 195.0, 820.0 - 40.0 * k.to_double())
+    t.touch(1, 195.0, 840.0 - 40.0 * k.to_double())
     t.draw()
   }
   let held = at()
-  t.touch(2, 195.0, 20.0)
+  t.touch(2, 195.0, 0.0)
   // (let go: on to where it rests, as its glide says, and at rest there)
   let end = ui::rest_of("a list's")
   if end > t.time() {
@@ -224,7 +224,7 @@ test "the settings' list dragged on past its end by a finger, counted taller bel
   let rests = at()
   if !(before.length() == 1 && held.length() == 1 && rests.length() == 1) { panic("assertion failed at settings_made_test.mbt:218: \{repr_array(collections::arr_map(before, fn(x) { dmath::format_double_shortest(x) }))} \{repr_array(collections::arr_map(held, fn(x) { dmath::format_double_shortest(x) }))} \{repr_array(collections::arr_map(rests, fn(x) { dmath::format_double_shortest(x) }))}") }
   if !(held[0] < before[0]) { panic("assertion failed at settings_made_test.mbt:219: not moved by the finger: \{repr_array(collections::arr_map(before, fn(x) { dmath::format_double_shortest(x) }))} \{repr_array(collections::arr_map(held, fn(x) { dmath::format_double_shortest(x) }))}") }
-  if !(held == rests) { panic("assert_eq failed at settings_made_test.mbt:220") }
+  if !(held == rests) { panic("assert_eq failed at settings_made_test.mbt:220: held \{dmath::format_double_shortest(held[0])}, rests \{dmath::format_double_shortest(rests[0])}, before \{dmath::format_double_shortest(before[0])}") }
 }
 
 ///|

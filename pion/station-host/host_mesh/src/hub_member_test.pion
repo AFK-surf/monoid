@@ -20,6 +20,7 @@ fn hub_test_member(p : Plane, id : Int64, expires : Int64, method : String, prio
     chunks: [], size: 0, unpack_call: 0L, fin_seen: false, arrived: false, inbound_size: 0, inbound: [],
     res: false, ending: false, sent_fin: false, want: false, parts: [], part_at: 0, pending_bytes: 0,
     cancel: host_runtime::CancelToken::new(),
+    gone: AtomicInt::new(0),
   }
   p.hub.streams.set(id, st)
   p.hub.members.set(st.token, id)

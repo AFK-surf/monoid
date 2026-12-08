@@ -85,7 +85,8 @@ pub fn board_drafts_topic(ws : String) -> codec::Json {
 }
 
 ///|
-/// Workspace `ws`'s drafts as `board.drafts` gives them (`params`): replaced whole, none letting it go.
+/// Workspace `ws`'s drafts as `board.drafts` gives them (`params`): supports both full replace and `merge: true`
+/// with incremental `drafts` + `remove` IDs matching core `board.drafts`.
 pub fn board_drafts_set(params : codec::Json) -> Unit {
   let ws = match settings::field(Some(params), "workspace") {
     Some(codec::Json::String(w)) => w
@@ -99,11 +100,82 @@ pub fn board_drafts_set(params : codec::Json) -> Unit {
       m
     }
   }
-  match settings::field(Some(params), "drafts") {
-    Option::Some(codec::Json::Array(xs)) if xs.length() == 0 => m.remove(ws),
-    Some(codec::Json::Null) | Option::None => m.remove(ws)
-    Some(v) => m.set(ws, v)
-    _ => panic("unreachable")
+  let merge = match settings::field(Some(params), "merge") {
+    Some(codec::Json::True) => true
+    _ => false
+  }
+  if !merge {
+    match settings::field(Some(params), "drafts") {
+      Option::Some(codec::Json::Array(xs)) if xs.length() == 0 => m.remove(ws),
+      Some(codec::Json::Null) | Option::None => m.remove(ws)
+      Some(v) => m.set(ws, v)
+      _ => panic("unreachable")
+    }
+    return
+  }
+  let cur : Array[codec::Json] = match collections::ordered_map_get_mapkey(m, ws) {
+    Some(codec::Json::Array(xs)) => xs
+    _ => []
+  }
+  let incoming : Array[codec::Json] = match settings::field(Some(params), "drafts") {
+    Some(codec::Json::Array(xs)) => xs
+    _ => []
+  }
+  let remove_ids : Array[String] = []
+  match settings::field(Some(params), "remove") {
+    Some(codec::Json::Array(xs)) => {
+      for x in xs {
+        match x {
+          codec::Json::String(id) => remove_ids.push(id)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  let draft_id = fn(v : codec::Json) -> String {
+    match settings::field(Some(v), "id") {
+      Some(codec::Json::String(id)) => id
+      _ => ""
+    }
+  }
+  let has_id = fn(arr : Array[String], id : String) -> Bool {
+    for x in arr {
+      if x == id { return true }
+    }
+    false
+  }
+  let cur_ids : Array[String] = []
+  for c in cur {
+    let cid = draft_id(c)
+    if cid != "" { cur_ids.push(cid) }
+  }
+  let by_id : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let merged : Array[codec::Json] = []
+  for d in incoming {
+    let did = draft_id(d)
+    if did == "" || has_id(remove_ids, did) {
+      continue
+    }
+    by_id.set(did, d)
+    if !has_id(cur_ids, did) {
+      merged.push(d)
+    }
+  }
+  for c in cur {
+    let cid = draft_id(c)
+    if cid != "" && has_id(remove_ids, cid) {
+      continue
+    }
+    match collections::ordered_map_get_mapkey(by_id, cid) {
+      Some(updated) => merged.push(updated)
+      Option::None => merged.push(c)
+    }
+  }
+  if merged.length() == 0 {
+    m.remove(ws)
+  } else {
+    m.set(ws, codec::Json::Array(merged))
   }
 }
 

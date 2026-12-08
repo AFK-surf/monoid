@@ -59,7 +59,8 @@ import { KeptCacheStore } from "./kept-cache.ts";
 import { LogsStore } from "./logs.ts";
 import { type ChatColumnsMade, ensureChatColumns, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, giveBackRoomStep, migrate, readSchemaSnapshot, versionOf } from "./schema.ts";
 import { SessionsThreadsStore, counted, placeTurn, sameTurns } from "./sessions-threads.ts";
-import { SlackSaidStore } from "./slack-said.ts";
+import { SlackSaidStore, type SlackSaidRange } from "./slack-said.ts";
+export type { SlackSaidRange };
 
 export {
   Collection,
@@ -975,6 +976,7 @@ export class AccountDb {
   }
   forgetLog(table: LogTable, station: string, id: string): void { this.#logs.forgetLog(table, station, id); }
   slackSaid(station: string, session: string): Said[] { return this.#slack.slackSaid(station, session); }
+  slackSaidRange(station: string, session: string, opts?: SlackSaidRange): readonly Said[] { return this.#slack.slackSaidRange(station, session, opts); }
   slackNames(station: string): [string, string][] { return this.#slack.slackNames(station); }
 
   // ── kept media, markdown cache & cache usage ──

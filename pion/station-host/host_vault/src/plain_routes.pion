@@ -14,9 +14,7 @@ let ABOUT_MOST : Int = 2000
 let MAX_SAFE : Double = 9007199254740991.0
 
 fn plain_said(status : Int, code : String, error : String, more : Array[(String, base_codec::Json)] = []) -> (Int, String) {
-  let fields : Array[(String, base_codec::Json)] = [("error", base_codec::json_str(error)), ("code", base_codec::json_str(code))]
-  for kv in more { fields.push(kv) }
-  (status, base_codec::json_stringify(base_codec::json_obj(fields)))
+  (status, vault_refusal_body(code, error, more=more))
 }
 
 // A string's length as JavaScript counts it (UTF-16 code units).

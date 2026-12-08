@@ -2,12 +2,15 @@
 // station's own text kept as the cause; the readers' fallbacks for a station from before codes and for a code that is
 // not valid; the outbox keeping the code to say it again in the language of the moment.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { CoreError } from "../src/error.ts";
 import { holdLanguage, setCurrent, t, tr, type Lang } from "../src/i18n.ts";
 import { codeWords, errorSaid, keptCode, noRoute, validCode } from "../src/notice-code.ts";
 import { httpError } from "../src/station/requests.ts";
 import { fromBeforeRoute } from "../src/views/presets.ts";
+import { memberNotInLock, requestGone, rootMissingRefusal } from "../src/views/vault.ts";
+import { otherShared, xshareConflict } from "../src/views/xshare.ts";
 import { verdict as farviewVerdict } from "../src/farview.ts";
 import { verdict as screenVerdict } from "../src/screens.ts";
 import { verdict as terminalVerdict } from "../src/terminals.ts";
@@ -39,7 +42,8 @@ test("R1: a station with codes, a new core: the code said in this device's langu
       setCurrent(lang);
       const data = bodyOf(s.body);
       const e = httpError(s.status, data);
-      assert.equal(e.code, `http_${s.status}`, s.name);
+      // (a refusal's own legacy `code` word stays the error's code: the vault's `vault_refused`…)
+      assert.equal(e.code, typeof data.code === "string" ? data.code : `http_${s.status}`, s.name);
       assert.equal(e.status, s.status);
       if (s.key === null) {
         assert.equal(e.coded, undefined, s.name);
@@ -174,6 +178,11 @@ test("errorSaid says a kept code in the language now, and strips it; a text only
   assert.equal(keptCode(httpError(404, { error: "no route GET /nope", errorCode: none })), undefined);
   assert.deepEqual(keptCode(httpError(400, { error: "x", errorCode: code })), code);
   assert.equal(keptCode(httpError(400, { error: "x" })), undefined);
+  // a count's words chosen by it: one archived chat said as one, two as many
+  const held = (n: number) => httpError(409, { error: `${n} archived conversation(s) are kept only in the cloud archive`, errorCode: { key: "station.refused.copies.archiveHeld", args: { n } } });
+  assert.equal(codeWords(keptCode(held(1)), "en"), "1 archived chat is kept only in this S3/R2 target's cloud archive, so it cannot be removed or changed; unarchive it first (it comes back to this station), or keep the target as it is");
+  assert.equal(codeWords(keptCode(held(2)), "en"), "2 archived chats are kept only in this S3/R2 target's cloud archive, so it cannot be removed or changed; unarchive them first (they come back to this station), or keep the target as it is");
+  assert.equal(codeWords(keptCode(held(1)), "zh"), "1 个已归档对话只保存在这个 S3/R2 目标的云端归档里，不能删除或改动它；请先取消归档这些对话（会自动取回本机），或保持这个目标不变");
   setCurrent("zh");
 });
 
@@ -232,4 +241,80 @@ test("outbox: a refused message keeps the code; the drawn outbox says it in the 
   assert.equal(u.value.failed, tr("ja", code.key, code.args));
   assert.equal("errorCode" in u.value.outbox[0], false);
   setCurrent("zh");
+});
+
+test("every matcher of a station's English refusal takes the code first", () => {
+  const cases: { name: string; match: (e: CoreError) => boolean; status: number; code: string; english: string; key: string; other: string }[] = [
+    { name: "requestGone", match: requestGone, status: 409, code: "vault_refused", english: "no such request", key: "station.refused.request.gone", other: "station.refused.request.changed" },
+    { name: "requestGone granted", match: requestGone, status: 409, code: "vault_refused", english: "the request is granted", key: "station.refused.request.granted", other: "station.refused.request.notYours" },
+    { name: "memberNotInLock", match: memberNotInLock, status: 400, code: "vault_invalid", english: "member user-kai is not in the lock", key: "station.refused.vault.memberNotInLock", other: "station.refused.vault.keyDeviceGone" },
+    { name: "rootMissingRefusal key device", match: rootMissingRefusal, status: 400, code: "vault_invalid", english: "the box certificate's device is not an app device in the lock", key: "station.refused.vault.keyDeviceGone", other: "station.refused.vault.memberNotInLock" },
+    { name: "rootMissingRefusal signer", match: rootMissingRefusal, status: 400, code: "vault_invalid", english: "a vault is signed by one of its owner's devices in the lock", key: "station.refused.vault.signerGone", other: "station.refused.vault.memberNotInLock" },
+    { name: "xshare otherShared", match: otherShared, status: 409, code: "http_409", english: "another chat of this agent is shared: stop sharing that one first", key: "station.refused.xshare.otherShared", other: "station.refused.xshare.notItself" },
+  ];
+  for (const c of cases) {
+    const plain = c.code.startsWith("http_") ? {} : { code: c.code };
+    // (a) a station from before codes
+    setCurrent("en");
+    assert.equal(c.match(httpError(c.status, { error: c.english, ...plain })), true, `${c.name} english`);
+    for (const lang of LANGS) {
+      setCurrent(lang);
+      // (b) the code, the words this device's own
+      const coded = httpError(c.status, { error: c.english, errorCode: { key: c.key }, ...plain });
+      assert.equal(coded.message, tr(lang, c.key), c.name);
+      assert.equal(c.match(coded), true, `${c.name} ${lang}`);
+      // (c) another key
+      assert.equal(c.match(httpError(c.status, { error: c.english, errorCode: { key: c.other }, ...plain })), false, `${c.name} other ${lang}`);
+    }
+  }
+  setCurrent("zh");
+});
+
+test("a 409 to a sharing: a station from before is said in this core's words; any other, coded or moved, is kept as the station said it", () => {
+  const english = { error: "another chat of this agent is shared: stop sharing that one first" };
+  for (const lang of LANGS) {
+    setCurrent(lang);
+    const said = (key: string | null, error = "words of the station") =>
+      xshareConflict(httpError(409, key === null ? { error } : { error, errorCode: { key, ...(key === "station.refused.conflict" ? { args: { status: 409 } } : {}) } }));
+    assert.equal(xshareConflict(httpError(409, english)).message, t("core-misc.xshare.otherShared"), `${lang} english`);
+    assert.equal(
+      xshareConflict(httpError(409, { error: "this conversation cannot be shared by itself: it goes by an agent of another chat; start a chat for this work and share it" })).message,
+      t("core-misc.xshare.notItself"),
+      `${lang} notItself english`,
+    );
+    assert.equal(
+      xshareConflict(httpError(409, { error: "this chat's agent goes by more than one conversation: update the app to share it" })).message,
+      tr(lang, "station.refused.xshare.updateApp"),
+      `${lang} updateApp english`,
+    );
+    // (any other 409 is the station's own: kept, and a chat that moved keeps its code)
+    const other = httpError(409, { error: "words of the station" });
+    assert.equal(xshareConflict(other), other, `${lang} no code, other words`);
+    const moved = httpError(409, { error: "this chat moved to another station" });
+    moved.code = "chat_moved";
+    assert.equal(xshareConflict(moved), moved, `${lang} moved`);
+    assert.equal(xshareConflict(moved).code, "chat_moved", `${lang} moved code`);
+    for (const key of ["station.refused.xshare.otherShared", "station.refused.xshare.notItself", "station.refused.xshare.updateApp", "station.refused.conflict"]) {
+      const kept = said(key);
+      assert.equal(kept.message, tr(lang, key, { status: 409 }), `${lang} ${key}`);
+      assert.equal(kept.code, "http_409", `${lang} ${key} code`);
+    }
+  }
+  setCurrent("zh");
+});
+
+test("no language's station.refused.* words hold a fragment an English text matcher looks for", () => {
+  const anywhere = ["is not in the lock", "not an app device in the lock", "signed by one of its owner's devices in the lock", "another chat of this agent"];
+  const atStart = [/^no such .*request\b/i, /^the request is (?:granted|denied|expired|withdrawn)\b/i];
+  let seen = 0;
+  for (const lang of LANGS) {
+    const catalog = JSON.parse(readFileSync(new URL(`../../i18n/catalog/${lang}/station.refused.json`, import.meta.url), "utf8")) as Record<string, string>;
+    for (const key of Object.keys(catalog)) {
+      seen++;
+      const text = tr(lang, key, { status: 409, method: "GET", path: "/x", limit: 1, most: 1, field: "f", email: "e", name: "n", runtime: "r" });
+      for (const f of anywhere) assert.equal(text.includes(f), false, `${lang} ${key} holds ${f}`);
+      for (const r of atStart) assert.equal(r.test(text), false, `${lang} ${key} starts as ${r}`);
+    }
+  }
+  assert.ok(seen > 400);
 });

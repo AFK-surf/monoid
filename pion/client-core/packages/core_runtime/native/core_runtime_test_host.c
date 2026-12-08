@@ -593,7 +593,8 @@ int32_t pion_rt_test_file_gone(const char *path, int64_t path_len) {
 }
 
 int32_t pion_core_e2e_device_mode(void) { return 0; }
-int32_t pion_core_e2e_handover_auto(void) { return 1; }
+int32_t pion_core_e2e_handover_auto(void) { return 0; }
+int32_t pion_core_e2e_handover_by_tests(void) { return 0; }
 int32_t pion_core_e2e_trace_requests(void) { return 0; }
 int32_t pion_core_e2e_use_mesh(void) { return 0; }
 void pion_core_e2e_emit_trace_line(const char *line, int64_t len) {

@@ -215,6 +215,8 @@ fn handle_asks_op(op : String, args : base_codec::Json) -> Option[String] {
     }
     "usagePart.sameDetailCoverage" =>
     ok_resp(base_codec::json_bool(sync::usage_same_detail_coverage(get_json(args, "held"), get_json(args, "part"))))
+    "usagePart.sameOwnersCoverage" =>
+    ok_resp(base_codec::json_bool(sync::usage_same_owners_coverage(get_json(args, "held"), get_json(args, "part"), get_str(args, "day"))))
     "usagePart.withPart" => {
       let since = match pa_num(args, "since") { Some(d) => d.floor().to_int64(); None => 0L }
       ok_resp(sync::usage_with_part(get_json(args, "held"), get_json(args, "part"), get_str(args, "day"), since))

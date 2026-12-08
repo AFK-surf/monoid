@@ -87,12 +87,19 @@ fn agents_of_entry(
   let mut next_label = last_label
   let kind = hw_s(e, "kind")
   if kind == "tool_call" && hw_str(e, "tool").is_some() && hw_str(e, "text").is_some() {
-    let name = tool_name(hw_s(e, "tool"))
-    if !(name == "Agent" || name == "Task" || name == "spawn_agent" || name == "subagent" || name == "invoke_subagent" ||
-      name == "chat_create" || name == "swarm") {
+    let raw_tool = hw_s(e, "tool")
+    let is_agent_tool = fn(n : String) -> Bool {
+      n == "Agent" || n == "Task" || n == "spawn_agent" || n == "subagent" || n == "invoke_subagent" ||
+      n == "chat_create" || n == "swarm"
+    }
+    if !is_agent_tool(tool_name(raw_tool)) && !raw_tool.starts_with("MCP Tool ") {
       return next_label
     }
-    let a = match act_args(hw_s(e, "text")) { Some(x) => x; None => return next_label }
+    let (name, parsed) = call_args(raw_tool, hw_s(e, "text"))
+    if !is_agent_tool(name) {
+      return next_label
+    }
+    let a = match parsed { Some(x) => x; None => return next_label }
     let mut cand : Option[String] = None
     for k in ["name", "Role", "role", "title", "description", "subagent_type", "TypeName", "task_name"] {
       match hs_arg(a, k) {
@@ -166,13 +173,13 @@ pub fn agents_of(timeline : Array[base_codec::Json], threads : Array[base_codec:
 
 /// `activity.ts` `importantCall`: a call that changes things (an edit, a sub-agent, a chat opened, a job started).
 pub fn important_call(tool : String, input : String) -> Bool {
-  let name = tool_name(tool)
+  let (name, a) = call_args(tool, input)
   let kind = kind_of(tool, act_args(input))
   if kind == "edit" || kind == "agent" {
     return true
   }
   if name == "station_task" {
-    return hs_arg_str(act_args(input), "action") == Some("start")
+    return hs_arg_str(a, "action") == Some("start")
   }
   name == "request_user_input" || name == "request_user_input_async" || name == "chat_create" || name == "session_send" || name == "job_start"
 }
@@ -227,11 +234,10 @@ fn hi_join_strings(xs : Array[base_codec::Json]) -> String {
 
 /// `itemsOf`'s `isReadOnlyCommand`: a command that only looks.
 fn hi_read_only_command(tool : String, text : String) -> Bool {
-  let name = tool_name(tool)
+  let (name, a) = call_args(tool, text)
   if name == "manage_task" || name == "sleep" || name == "get_output" || name == "command_status" || name == "wait" || name == "job_output" {
     return true
   }
-  let a = act_args(text)
   if name == "write_stdin" {
     return match hs_arg_str(a, "chars") { Some(c) => c.length() == 0; None => true }
   }
@@ -270,9 +276,10 @@ fn hi_read_only_command(tool : String, text : String) -> Bool {
 
 /// `itemsOf`'s `phaseOf`: whether a call explores or acts.
 fn hi_phase_of(tool : String, text : String) -> Option[String] {
-  let name = tool_name(tool)
+  let (unwrapped_tool, a) = unwrap_mcp_call(tool, act_args(text))
+  let name = tool_name(unwrapped_tool)
   if name == "station_task" {
-    let act = hs_arg_str(act_args(text), "action")
+    let act = hs_arg_str(a, "action")
     return Some(if act == Some("prepare") || act == Some("start") { "act" } else { "explore" })
   }
   if name == "job_start" {
@@ -281,7 +288,7 @@ fn hi_phase_of(tool : String, text : String) -> Option[String] {
   if name == "job_list" || name == "job_log" || name == "station_list" || name == "device_list" || name == "adb_devices" || name == "screen" {
     return Some("explore")
   }
-  let k = kind_of(tool, act_args(text))
+  let k = kind_of(unwrapped_tool, a)
   if k == "read" || k == "search" || k == "web" || k == "thread" {
     return Some("explore")
   }
@@ -304,7 +311,12 @@ fn hi_wait_end(timeline : Array[base_codec::Json], mark : Int) -> Int {
       continue
     }
     let kind = hw_s(e, "kind")
-    let posting = kind == "tool_call" && tool_name(hw_s(e, "tool")) == "chat_post" && hs_arg_str(act_args(hw_s(e, "text")), "kind").is_none()
+    let posting = if kind == "tool_call" {
+      let (cn, ca) = call_args(hw_s(e, "tool"), hw_s(e, "text"))
+      cn == "chat_post" && hs_arg_str(ca, "kind").is_none()
+    } else {
+      false
+    }
     if kind == "user" || (kind == "tool_call" && !posting) {
       return j
     }
@@ -417,9 +429,8 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
         cover(i)
         continue
       }
-      let a = act_args(hw_s(e, "text"))
+      let (name, a) = call_args(hw_s(e, "tool"), hw_s(e, "text"))
       let sub = hw_flag(e, "subagent")
-      let name = tool_name(hw_s(e, "tool"))
       if name == "chat_post" && hs_arg_str(a, "text").is_some() && !sub {
         items.push(ItemAt::{ item: HistItem::Post(step), first: i, last: i })
         grouping = false
@@ -559,13 +570,15 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
     let mut j = r + 1
     while j < timeline.length() {
       let e = timeline[j]
-      if hw_s(e, "kind") == "tool_call" && !hw_flag(e, "subagent") && tool_name(hw_s(e, "tool")) == "chat_post" &&
-      hs_arg_str(act_args(hw_s(e, "text")), "send") == Some(held_id) {
-        let sent = step_at[j]
-        let sr = if sent >= 0 { steps[sent].result } else { None }
-        match sr {
-          None => return false
-          Some(x) => if !failed_result(Some(x)) && !g_hi_not_posted_any.is_match(hw_s(timeline[x], "text")) { return false }
+      if hw_s(e, "kind") == "tool_call" && !hw_flag(e, "subagent") {
+        let (cn, ca) = call_args(hw_s(e, "tool"), hw_s(e, "text"))
+        if cn == "chat_post" && hs_arg_str(ca, "send") == Some(held_id) {
+          let sent = step_at[j]
+          let sr = if sent >= 0 { steps[sent].result } else { None }
+          match sr {
+            None => return false
+            Some(x) => if !failed_result(Some(x)) && !g_hi_not_posted_any.is_match(hw_s(timeline[x], "text")) { return false }
+          }
         }
       }
       j += 1
@@ -590,7 +603,8 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
                 if failed_of(st) {
                   return false
                 }
-                match hs_arg_str(act_args(hw_s(timeline[st.call], "text")), "text") {
+                let (_, ca) = call_args(hw_s(timeline[st.call], "tool"), hw_s(timeline[st.call], "text"))
+                match hs_arg_str(ca, "text") {
                   Some(t) => js_trim(t) == said
                   None => false
                 }
@@ -819,7 +833,7 @@ pub fn history_items(held : Array[base_codec::Json], from : Int, cx : HistoryCon
       }
       HistItem::Post(s) => {
         kind = "post"
-        let a = act_args(hw_s(timeline[steps[s].call], "text"))
+        let (_, a) = call_args(hw_s(timeline[steps[s].call], "tool"), hw_s(timeline[steps[s].call], "text"))
         let pk = hs_arg_str(a, "kind")
         let said = mentions_of(hs_arg_str(a, "text").unwrap_or(""))
         let is_failed = failed_of(steps[s])
@@ -1255,7 +1269,7 @@ pub fn history_activity_timeline(
       if st.unwrapped || st.call < turn || st.result.is_some() || hw_is(e, "subagent", true) {
         continue
       }
-      let name = tool_name(hw_s(e, "tool"))
+      let (name, _) = call_args(hw_s(e, "tool"), hw_s(e, "text"))
       if name == "chat_post" {
         replying = true
       } else if name != "chat_state" {
@@ -1295,8 +1309,11 @@ pub fn history_activity_with(live : base_codec::Json, base : ActivityTimeline, l
   let mut replying = base.replying
   let (live_steps, phase) = history_pushed(live, "", lang)
   for st in hw_arr(live, "steps") {
-    if !hw_is(st, "subagent", true) && !hw_is(st, "ended", true) && hw_s(st, "step") == "tool" && tool_name(hw_s(st, "tool")) == "chat_post" {
-      replying = true
+    if !hw_is(st, "subagent", true) && !hw_is(st, "ended", true) && hw_s(st, "step") == "tool" {
+      let (st_name, _) = call_args(hw_s(st, "tool"), hw_s(st, "input"))
+      if st_name == "chat_post" {
+        replying = true
+      }
     }
   }
   let rate = match hw_num(live, "rate") {

@@ -29,6 +29,8 @@
 ///|   `scheduling.hasScreen` says it (a bool): a station that says nothing has none for a task that needs one.
 ///|   On the projected world, constraints (CEL `target.os`, `target.arch`) and plugins read the words `canon_os` and
 ///|   `canon_arch` give; a world given to `decide_json` unprojected is read as it says them.
+///| - `usage.load1m` and `usage.load5m` from `load.loadAvg`; `usage.freeMemRatio`, the share of `load.memory` available
+///|   less the row's `reservedMemGiB`, held within `0..1` (none where it says no total).
 ///| - `usage.cpu` from `load.cpuBusy` (a share, or `{share}`), `gpu` where `load.gpus` lists one; taints as given,
 ///|   but an `expiresAtMs` of 0 (in force for good) said as none.
 ///| - Accounts: those given (`accounts`: a station's own profiles and copies lent to it) are kept as they are, and the
@@ -120,6 +122,22 @@ fn mem_pressure_of(row : form::Json, load : form::Json) -> Option[String] {
     (Some(w), None) => Some(w)
     (None, Some((_, after))) => Some(pressure_of_rank(after))
     (None, None) => None
+  }
+}
+
+///| The share of its memory a station has available (`load.memory`), less the caller's holds (`reservedMemGiB`), held
+///| within `0..1`; none where it says no total above 0 or no available bytes of 0 or more.
+fn free_mem_ratio_of(row : form::Json, load : form::Json) -> Option[Double] {
+  let memory = jfield(load, "memory")
+  match (num_of(jfield(memory, "availableBytes")), num_of(jfield(memory, "totalBytes"))) {
+    (Some(free), Some(total)) =>
+    if total > 0.0 && free >= 0.0 {
+      let held = nonneg_of(jfield(row, "reservedMemGiB")) * gib
+      Some(clamp_within(free - held, total) / total)
+    } else {
+      None
+    }
+    _ => None
   }
 }
 
@@ -280,6 +298,12 @@ pub fn project_target(row : form::Json) -> form::Json {
       None => ()
     }
   }
+  if avg.length() > 0 {
+    match num_of(avg[0]) {
+      Some(n) => usage.push(("load1m", form::Json::Num(n)))
+      None => ()
+    }
+  }
   let running = jfield(load, "running")
   match num_of(jfield(running, "turns")) {
     Some(n) => usage.push(("turns", form::Json::Num(n + inflight)))
@@ -295,6 +319,10 @@ pub fn project_target(row : form::Json) -> form::Json {
   }
   match mem_pressure_of(row, load) {
     Some(p) => usage.push(("memPressure", form::Json::Str(p)))
+    None => ()
+  }
+  match free_mem_ratio_of(row, load) {
+    Some(r) => usage.push(("freeMemRatio", form::Json::Num(r)))
     None => ()
   }
   match free_slots_of(row, load, sched) {

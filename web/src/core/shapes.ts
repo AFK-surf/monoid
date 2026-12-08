@@ -1599,6 +1599,8 @@ export interface CopyBackup {
 	acceptOthers: boolean;
 	/** The most its backup uploads take of the uplink, in megabits a second (0: no limit). Absent from stations before it. */
 	uploadMbps?: number;
+	/** Days an archived chat stays on disk once its cloud archive holds it, then let go (0: kept). Absent from stations before the cloud archive. */
+	evictArchivedAfterDays?: number;
 	/** Other stations in the workspace available as backup targets. */
 	peers: CopyPeerChoice[];
 	/** Configured external R2/S3 backup targets and their sync status. */
@@ -2615,6 +2617,8 @@ export interface RigAsk {
 	device?: string;
 	/** That device, as it was named when asked. */
 	deviceName?: string;
+	/** The target chat's station id when delegated for a child chat on another station; absent otherwise. */
+	station?: string;
 }
 
 /**

@@ -219,10 +219,10 @@ test "explain and simulate: the policy given, kept or the default, over the worl
   sched_must(sched_eval_refused(policy, base_codec::json_obj([("request", req), ("world", base_codec::json_arr([]))]), false) is Some(_), "a world that is no object refused")
   sched_must(sched_eval_refused(policy, base_codec::json_obj([]), false) is Some(_), "no request refused")
   // (none given: the kept one, else the default)
-  match sched_eval_policy(db, "w1", base_codec::json_obj([])) { Ok(p) => sched_must(base_codec::json_stringify(p) == base_codec::json_stringify(default_policy()), "the default"); Err(e) => panic(e) }
+  match sched_eval_policy(db, "w1", base_codec::json_obj([])) { Ok((p, d)) => sched_must(d && base_codec::json_stringify(p) == base_codec::json_stringify(default_policy()), "the default"); Err(e) => panic(e) }
   sched_must(sched_policy_merge(db, "w1", sched_kept(SCHED_T_SHADOW)) is Ok(_), "kept")
-  match sched_eval_policy(db, "w1", base_codec::json_obj([])) { Ok(p) => sched_must(field(p, "mode") == "shadow", "the kept one"); Err(e) => panic(e) }
-  match sched_eval_policy(db, "w1", base_codec::json_obj([("policy", policy)])) { Ok(p) => sched_must(field(p, "mode") == "enforce", "the one given"); Err(e) => panic(e) }
+  match sched_eval_policy(db, "w1", base_codec::json_obj([])) { Ok((p, d)) => sched_must(!d && field(p, "mode") == "shadow", "the kept one"); Err(e) => panic(e) }
+  match sched_eval_policy(db, "w1", base_codec::json_obj([("policy", policy)])) { Ok((p, d)) => sched_must(!d && field(p, "mode") == "enforce", "the one given"); Err(e) => panic(e) }
   // (the stations as they say they are now: this one, a peer with its scheduling, one that did not answer)
   let dir_rows = [
     sched_j("{\"id\":\"node-a\",\"here\":true,\"os\":\"linux\",\"arch\":\"x64\",\"load\":{\"cpus\":8,\"loadAvg\":[1,2,3],\"memory\":{\"totalBytes\":17179869184},\"disk\":{\"freeBytes\":1073741824},\"running\":{\"turns\":2}},\"scheduling\":{\"labels\":{\"pool\":\"general\"},\"taints\":[],\"taskCpuSlots\":4}}"),
@@ -525,4 +525,88 @@ test "the live world: the whitelist said by name; the sampler's memory pressure 
   let named_auto = sched_j("{\"version\":1,\"rules\":[{\"id\":\"r\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"t\",\"pool\":\"auto\"}]}],\"pools\":[{\"name\":\"auto\",\"members\":[\"node-b\"]}]}")
   let refused = sched_of(sched_answer(false, named_auto, live, req, now))
   sched_must(prop(prop(prop(refused, "decision"), "selected"), "targetId") is Null && base_codec::json_stringify(prop(prop(refused, "trace"), "filteredOut")).contains("SHARE_SCOPE_DENIED"), "off the whitelist: refused " + base_codec::json_stringify(refused))
+}
+
+test "with no policy kept, GET /scheduling/policy says the one the stations compile to, and the live explain decides by it" {
+  // (node-a, this station, and node-b take chats assigned automatically; node-c does not, rig-d runs tasks alone)
+  let rows = [
+    sched_j("{\"id\":\"node-a\",\"here\":true,\"acceptAutoChats\":true,\"load\":{\"cpus\":8,\"loadAvg\":[1,1,1],\"cpuBusy\":{\"share\":0.95},\"running\":{\"turns\":0}},\"scheduling\":{\"taskCpuSlots\":8,\"freeCpuSlots\":8}}"),
+    sched_j("{\"id\":\"node-b\",\"acceptAutoChats\":true,\"load\":{\"cpus\":8,\"loadAvg\":[1,1,1],\"cpuBusy\":{\"share\":0.1},\"running\":{\"turns\":3},\"memory\":{\"totalBytes\":17179869184,\"availableBytes\":8589934592}},\"scheduling\":{\"accountSummary\":[]}}"),
+    sched_j("{\"id\":\"node-c\",\"acceptAutoChats\":false,\"load\":{\"cpus\":8,\"running\":{\"turns\":0}},\"scheduling\":{\"accountSummary\":[]}}"),
+    sched_j("{\"id\":\"rig-d\",\"mode\":\"tasks\",\"acceptAutoChats\":true,\"load\":{\"cpus\":8}}"),
+    sched_j("{\"id\":\"sandbox:colab\"}"),
+  ]
+  let cfg = sched_j("{\"acceptAutoChats\":true,\"profiles\":[{\"id\":\"pool-claude-a\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}]," +
+    "\"connects\":[{\"id\":\"slack-1\",\"autoStation\":true},{\"id\":\"feishu-1\",\"kind\":\"feishu\",\"stations\":[\"w1/node-c\",\"node-b\"]},{\"id\":\"off-1\",\"enabled\":false,\"autoStation\":true},{\"id\":\"other-1\",\"workspace\":\"w2\",\"autoStation\":true}]}")
+  let connects = sched_ws_connects(cfg, "w1", Some("w1"), "node-a")
+  sched_must(base_codec::json_stringify(base_codec::json_arr(connects)) == "[{\"id\":\"slack-1\",\"hostStationId\":\"node-a\",\"autoStation\":true},{\"id\":\"feishu-1\",\"hostStationId\":\"node-a\",\"stations\":[\"node-c\",\"node-b\"]}]", "the workspace's connects that are on: " + base_codec::json_stringify(base_codec::json_arr(connects)))
+  sched_must(sched_ws_connects(cfg, "w2", Some("w1"), "node-a").length() == 1 && sched_ws_connects(cfg, "w1", Some("w9"), "node-a").length() == 0, "a connect naming no workspace is the home one's")
+  let p = sched_default_policy_of(rows, cfg, connects)
+  sched_must(base_codec::json_stringify(prop(values(prop(p, "pools"))[0], "members")) == "[\"node-a\",\"node-b\"]", "auto: " + base_codec::json_stringify(prop(p, "pools")))
+  sched_must(base_codec::json_stringify(prop(values(prop(p, "pools"))[1], "members")) == "[\"node-c\",\"node-b\"]", "feishu-1's own")
+  let ids : Array[String] = []
+  for r in values(prop(p, "rules")) { ids.push(field(r, "id")) }
+  sched_must(ids.join(",") == "default:connect:slack-1,default:connect:feishu-1,default:chat,default:turn,default:task", "rules: " + ids.join(","))
+  // (what cannot be compiled stands as the plain default)
+  sched_must(base_codec::json_stringify(sched_default_policy_of(rows, cfg, [sched_j("{\"id\":\"manual\"}")])) == base_codec::json_stringify(default_policy()), "a manual connect with no station")
+  // GET's answer: the default beside what is kept (none), never in its place; none once one is kept.
+  let stats = sched_j("{\"evaluated\":0,\"diverged\":0,\"lastDivergences\":[]}")
+  let none = base_codec::json_obj(sched_policy_fields(SchedPolicy::none(), stats, Some(p)))
+  sched_must(field(none, "policyHash") == "" && sched_epoch(none) == 0L && prop(none, "policy") is Null && base_codec::json_stringify(prop(none, "defaultPolicy")) == base_codec::json_stringify(p), "none kept: " + base_codec::json_stringify(none))
+  let keys : Array[String] = []
+  match none { Obj(fs) => { for kv in fs { keys.push(kv.0) } }; _ => () }
+  sched_must(keys.join(",") == "ok,epoch,policyHash,policy,defaultPolicy,shadowStats", "in order: " + keys.join(","))
+  let kept = base_codec::json_obj(sched_policy_fields(sched_kept(SCHED_T_SHADOW), stats, Some(p)))
+  sched_must(base_codec::json_get(kept, "defaultPolicy").is_none() && sched_epoch(kept) == 1L, "one kept: no default")
+  // (the directory unread: this station alone, by its own config.json)
+  let alone = sched_default_policy_of([sched_here_row("node-a", cfg)], cfg, [])
+  sched_must(base_codec::json_stringify(prop(values(prop(alone, "pools"))[0], "members")) == "[\"node-a\"]", "this station alone")
+  // The live explain over the same stations: matched by the default's rules.
+  let live = sched_world_input(rows, cfg, "node-a", "w1", Some("w1"))
+  let now = base_codec::json_int64(1796600000000L)
+  let ask = fn(req : String) -> base_codec::Json { sched_of(sched_answer(false, p, live, sched_j("{\"request\":" + req + "}"), now, live=true)) }
+  // (node-a is not full by its load but its CPUs are, so node-b with 3 agents takes the chat: none bound)
+  let chat = ask("{\"kind\":\"chat_placement\",\"runtime\":\"claude\"}")
+  sched_must(field(prop(chat, "trace"), "matchedRuleId") == "default:chat" && field(prop(prop(chat, "decision"), "selected"), "targetId") == "node-b" && prop(prop(prop(chat, "decision"), "selected"), "accountId") is Null, "chat: " + base_codec::json_stringify(chat))
+  let slack = ask("{\"kind\":\"chat_placement\",\"connectId\":\"slack-1\"}")
+  sched_must(field(prop(slack, "trace"), "matchedRuleId") == "default:connect:slack-1" && field(prop(prop(slack, "decision"), "selected"), "targetId") == "node-b", "slack-1: " + base_codec::json_stringify(slack))
+  let feishu = ask("{\"kind\":\"chat_placement\",\"connectId\":\"feishu-1\"}")
+  sched_must(field(prop(feishu, "trace"), "matchedRuleId") == "default:connect:feishu-1" && field(prop(prop(feishu, "decision"), "selected"), "targetId") == "node-c", "feishu-1 among its own: " + base_codec::json_stringify(feishu))
+  let task = ask("{\"kind\":\"compute_task\",\"require\":{\"cpus\":2}}")
+  sched_must(field(prop(task, "trace"), "matchedRuleId") == "default:task" && field(prop(task, "decision"), "action") == "admit_now", "task: " + base_codec::json_stringify(task))
+}
+
+test "the default's connects: an older entry's station, each id once, the directory's held elsewhere by their allowlist" {
+  let cfg = sched_j("{\"connects\":[{\"id\":\"old-1\",\"station\":\"w1/node-b\"},{\"id\":\"old-1\",\"autoStation\":true},{\"id\":\"both-1\",\"stations\":[\"node-c\",\"w1/node-c\"],\"station\":\"node-b\"}]}")
+  let claim = fn(id : String, origin : String, ws : String, removed : Bool, allow : String) -> base_codec::Json {
+    sched_j("{\"known\":{\"id\":\"" + id + "\",\"origin\":\"" + origin + "\"},\"workspace\":\"" + ws + "\",\"holder\":\"node-b\",\"removed\":" + removed.to_string() + ",\"allowlist\":" + allow + "}")
+  }
+  let both = "[\"node-b\",\"w1/node-c\"]"
+  let claims = [
+    claim("far-1", "node-b", "w1", false, both),
+    claim("old-1", "node-b", "w1", false, both),
+    claim("gone-1", "node-b", "w1", true, both),
+    claim("plugin-1", "plugin", "w1", false, both),
+    claim("anywhere-1", "node-b", "w1", false, "[]"),
+    claim("w2-1", "node-b", "w2", false, both),
+  ]
+  let said = base_codec::json_stringify(base_codec::json_arr(sched_ws_connects(cfg, "w1", Some("w1"), "node-a", claims~)))
+  sched_must(said == "[{\"id\":\"old-1\",\"hostStationId\":\"node-a\",\"stations\":[\"node-b\"]},{\"id\":\"both-1\",\"hostStationId\":\"node-a\",\"stations\":[\"node-c\"]},{\"id\":\"far-1\",\"hostStationId\":\"node-b\",\"stations\":[\"node-b\",\"node-c\"]}]", "connects: " + said)
+  // (compiled whole: none repeated fails it)
+  let rows = [sched_j("{\"id\":\"node-a\",\"here\":true,\"acceptAutoChats\":true}"), sched_j("{\"id\":\"node-b\",\"acceptAutoChats\":true}"), sched_j("{\"id\":\"node-c\"}")]
+  let p = sched_default_policy_of(rows, cfg, sched_ws_connects(cfg, "w1", Some("w1"), "node-a", claims~))
+  let ids : Array[String] = []
+  for r in values(prop(p, "rules")) { ids.push(field(r, "id")) }
+  sched_must(ids.join(",") == "default:connect:old-1,default:connect:both-1,default:connect:far-1,default:chat,default:turn,default:task", "rules: " + ids.join(","))
+}
+
+test "the default's stations: one saying it runs no sessions and this station by config.json's mode run tasks alone" {
+  let cfg = sched_j("{\"acceptAutoChats\":true,\"mode\":\"tasks\"}")
+  let rows = [sched_j("{\"id\":\"node-a\",\"here\":true,\"acceptAutoChats\":true}"), sched_j("{\"id\":\"node-b\",\"acceptAutoChats\":true,\"sessions\":false}")]
+  sched_must(base_codec::json_stringify(base_codec::json_arr(sched_default_stations(rows, cfg))) == "[{\"id\":\"node-a\",\"acceptAutoChats\":true},{\"id\":\"node-b\",\"acceptAutoChats\":true,\"mode\":\"tasks\"}]", "sessions false: tasks alone")
+  let here = sched_here_row("node-a", cfg)
+  sched_must(field(here, "mode") == "tasks", "the row says config.json's mode: " + base_codec::json_stringify(here))
+  let alone = sched_default_policy_of([here], cfg, [])
+  sched_must(base_codec::json_stringify(prop(values(prop(alone, "pools"))[0], "members")) == "[]", "a station running tasks alone is in no chat's pool: " + base_codec::json_stringify(prop(alone, "pools")))
+  sched_must(field(sched_here_row("node-a", sched_j("{}")), "mode") == "", "none said: none")
 }

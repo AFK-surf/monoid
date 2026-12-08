@@ -9,8 +9,9 @@
 // device brings (the chain, the logs, the bodies), its state the logs' and the bodies'; a device it does not name
 // told whom to ask (`left`) and nothing else of the workspace; a body no kept log commits to refused; a member a
 // statement took out closed at once and told that removal (`out`); a core under the move's floor answered 426;
-// the builds of the lock's devices given in GET /lock and kept across a restart. Two stations of one lock: an entry
-// one takes reaches the other over the real mesh and the other lets in and closes devices by it at once. As
+// the builds of the lock's devices given in GET /lock and kept across a restart. Two stations of one lock that did not
+// move: an entry one takes reaches the other through the control plane alone (stations pass each other nothing of such
+// a chain) and the other lets in and closes devices by it at once. As
 // src/mesh/serve.ts, src/cloud/state.ts and src/mesh/lock-sync.ts hold them for the TypeScript station (lock-forks,
 // lock-left-out, lock-told-out, door, lock-moved, lock-bodies, lock-moved-pin, device-builds).
 import assert from "node:assert/strict";
@@ -112,6 +113,24 @@ type Peer = { id: string; name: string; ips: string[] };
 async function controlPlane(ws: string, peers: () => Peer[]) {
   const sockets: { station: string; socket: WebSocket }[] = [];
   const handlers: ((station: string, frame: any, reply: (f: unknown) => void) => void)[] = [];
+  // The workspace's lock as the plane has it. `undefined`: it says nothing of one (a plane from before locks).
+  // `kept`: the chain it keeps and carries between the workspace's stations, as still.fail's cloud does (each
+  // `lock.put` that goes on from its head taken, every station told its head, `lock.get` answered): the one way an
+  // entry of a chain that did not move reaches another station. `said`: only a head it says (a chain that moved
+  // before, which a station pins from what a device brings only where the plane says that head).
+  let kept: Entry[] | undefined;
+  let said: { seq: number; hash: string; genesis: string } | undefined;
+  const lockSaid = () => {
+    if (kept !== undefined) return { lock: kept.length === 0 ? null : { seq: kept.length - 1, hash: entryHash(kept.at(-1)!), genesis: entryHash(kept[0]!) } };
+    return said === undefined ? {} : { lock: said };
+  };
+  const stateOf = (station: string) => {
+    const me = peers().find((p) => p.id === station);
+    return JSON.stringify({ type: "state", workspace: ws, workspace_name: "Team", name: me?.name ?? "s", peers: peers(), relay_urls: [], revocations: [], ...lockSaid() });
+  };
+  const tellAll = () => {
+    for (const s of sockets) if (s.socket.readyState === 1) s.socket.send(stateOf(s.station));
+  };
   const server = httpServer((req, res) => {
     req.resume();
     req.on("end", () => res.writeHead(200, { "content-type": "application/json" }).end("{}"));
@@ -133,11 +152,22 @@ async function controlPlane(ws: string, peers: () => Peer[]) {
           const reply = (f: unknown) => {
             if (w.readyState === 1) w.send(JSON.stringify(f));
           };
+          if (kept !== undefined && parsed?.type === "lock.put" && Array.isArray(parsed.entries)) {
+            let took = 0;
+            for (const e of parsed.entries as Entry[]) {
+              if (e.seq !== kept.length || e.prev !== (kept.length === 0 ? null : entryHash(kept.at(-1)!))) continue;
+              kept.push(e);
+              took++;
+            }
+            if (took > 0) tellAll();
+          } else if (kept !== undefined && parsed?.type === "lock.get") {
+            const after = Number.isSafeInteger(parsed.after) ? parsed.after : -1;
+            reply({ type: "lock", entries: kept.filter((e) => e.seq > after) });
+          }
           for (const h of handlers) h(station, parsed, reply);
         } catch {}
       });
-      const me = peers().find((p) => p.id === station);
-      w.send(JSON.stringify({ type: "state", workspace: ws, workspace_name: "Team", name: me?.name ?? "s", peers: peers(), relay_urls: [], revocations: [] }));
+      w.send(stateOf(station));
     });
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
@@ -149,8 +179,7 @@ async function controlPlane(ws: string, peers: () => Peer[]) {
   });
   const sendState = (s: { station: string; socket: WebSocket }) => {
     if (s.socket.readyState !== 1) return;
-    const me = peers().find((p) => p.id === s.station);
-    s.socket.send(JSON.stringify({ type: "state", workspace: ws, workspace_name: "Team", name: me?.name ?? "s", peers: peers(), relay_urls: [], revocations: [] }));
+    s.socket.send(stateOf(s.station));
   };
   return {
     origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
@@ -162,6 +191,17 @@ async function controlPlane(ws: string, peers: () => Peer[]) {
     pushAll() {
       for (const s of sockets) sendState(s);
     },
+    /// The plane keeps the workspace's lock and carries it between its stations from now on.
+    keepLock() {
+      kept = [];
+      tellAll();
+    },
+    /// The plane says this head of the workspace's lock (and keeps none of its entries).
+    sayLock(head: { seq: number; hash: string; genesis: string }) {
+      said = head;
+      tellAll();
+    },
+    lockKept: () => kept ?? [],
     onMessage(fn: (station: string, frame: any, reply: (f: unknown) => void) => void) {
       handlers.push(fn);
     },
@@ -528,7 +568,7 @@ test("a pinned lock: devices it does not name refused at the hello, forged or ta
 
 test("a workspace whose chain moved: pinned from what its owner's device brings, a device it does not name told only whom to ask, a body no log commits to refused, a member taken out closed and told why, cores under the floor answered 426, and the builds of its devices kept across a restart", { skip, timeout: 120_000 }, async () => {
   const WS = "01HLOCKMOVEDLOCKMOVED00002";
-  const { grant, stations: [a], restart } = await stations(WS, ["home"]);
+  const { plane, grant, stations: [a], restart } = await stations(WS, ["home"]);
   const alice = new Log("alice"), bob = new Log("bob"), carol = new Log("carol");
   // the old chain, then its move to alice's log; the handover's statements (lock-moved-world.ts `handover`)
   const first = genesisOf(WS, alice.app.signer, [{ sub: "alice", role: "owner", dev: alice.app }, { sub: "bob", role: "admin", dev: bob.app }, { sub: "carol", role: "member", dev: carol.app }], [a!], grant);
@@ -548,8 +588,18 @@ test("a workspace whose chain moved: pinned from what its owner's device brings,
   assert.equal(owner.line.ok, true, JSON.stringify(owner.line));
   const logs = [alice, bob, carol].map((l) => l.entries);
   const bodies = [alice, bob, carol].flatMap((l) => [...l.bodies.values()]);
-  const [pinned, pin] = await ask(owner.conn, "POST", "/admin/api/lock", { entries: [first, moved], logs, bodies });
-  assert.equal(pinned, 200, JSON.stringify(pin));
+  // (one the plane never said is refused as a chain handed over round the cloud, `handover_disabled`: nothing pinned)
+  const [unsaid, unsaidWhy] = await ask(owner.conn, "POST", "/admin/api/lock", { entries: [first, moved], logs, bodies });
+  assert.equal(unsaid, 403, JSON.stringify(unsaidWhy));
+  assert.equal(unsaidWhy.code, "handover_disabled", JSON.stringify(unsaidWhy));
+  assert.equal((await ask(owner.conn, "GET", "/admin/api/lock"))[1].head, null, "nothing pinned");
+  // (a workspace that moved before: the plane's lock head is that `moved`, and the station pins what is brought once
+  // it heard so)
+  plane.sayLock({ seq: 1, hash: entryHash(moved), genesis: entryHash(first) });
+  const pin = await given("pinned once the plane said the moved head", async () => {
+    const [st, body] = await ask(owner.conn, "POST", "/admin/api/lock", { entries: [first, moved], logs, bodies });
+    return st === 200 ? body : null;
+  }, 20_000, () => a!.run.err().slice(-2000));
   assert.equal(pin.head?.hash, entryHash(moved), JSON.stringify(pin));
   // the owner's connection goes by the state the logs make (her log brought again where it was let go)
   const ownerNow = owner.conn.isClosed() ? await enter(aliceApp!, "owner", { person: alice.entries }) : owner;
@@ -650,9 +700,11 @@ test("a workspace whose chain moved: pinned from what its owner's device brings,
   assert.doesNotMatch(a!.run.err(), /panic|SQLITE_BUSY|database is locked/i);
 });
 
-test("two stations of one lock: an entry one takes reaches the other over the real mesh, which lets in a device it adds and closes a removed member's connection at once; the removed member's credential refused on both", { skip, timeout: 120_000 }, async () => {
+test("two stations of one lock: an entry one takes reaches the other through the control plane alone (stations pass each other nothing of a chain that did not move), which lets in a device it adds and closes a removed member's connection at once; the removed member's credential refused on both", { skip, timeout: 120_000 }, async () => {
   const WS = "01HLOCKPAIRLOCKPAIRLOCK003";
-  const { grant, stations: [a, b] } = await stations(WS, ["alpha", "beta"]);
+  const { plane, grant, stations: [a, b] } = await stations(WS, ["alpha", "beta"]);
+  // (the plane keeps the lock and carries it, as still.fail's cloud does: the one way an entry reaches beta)
+  plane.keepLock();
   const people = { alice: dev(), bob: dev() };
   const genesis = genesisOf(WS, people.alice.signer, [{ sub: "alice", role: "owner", dev: people.alice }, { sub: "bob", role: "member", dev: people.bob }], [a!, b!], grant);
   const device = async (sub: string, d: Dev): Promise<Device> => ({ endpoint: await bindClient(), dev: d, sub });
@@ -675,7 +727,7 @@ test("two stations of one lock: an entry one takes reaches the other over the re
   const addLaptop = after1(genesis, "device", { id: laptop.base.hex, sub: "alice", kind: "app", label: "laptop", sign_key: laptop.signer.id }, people.alice.signer);
   const [added, addedSaid] = await ask(ownerA.conn, "POST", "/admin/api/lock", { entries: [addLaptop] });
   assert.equal(added, 200, JSON.stringify(addedSaid));
-  await given("beta takes alpha's entry over the mesh", async () => (await ask(ownerB.conn, "GET", "/admin/api/lock"))[1]?.head?.seq === 1, 20_000, () => b!.run.err().slice(-2000));
+  await given("beta takes alpha's entry from the control plane", async () => (await ask(ownerB.conn, "GET", "/admin/api/lock"))[1]?.head?.seq === 1, 20_000, () => b!.run.err().slice(-2000));
   const laptopOnB = await enter(b!, laptopDev, "owner");
   assert.equal(laptopOnB.line.ok, true, `let in on beta by the entry alpha took: ${JSON.stringify(laptopOnB.line)}`);
   assert.equal((await ask(laptopOnB.conn, "GET", "/admin/api/overview"))[0], 200);
@@ -689,6 +741,7 @@ test("two stations of one lock: an entry one takes reaches the other over the re
   assert.deepEqual(end.why, { kind: "application", reason: "lock_unconfirmed" }, JSON.stringify(end));
   assert.ok(end.after < 10_000, `bob's connection on beta closed ${end.after} ms after alpha took his removal`);
   assert.equal((await ask(ownerB.conn, "GET", "/admin/api/lock"))[1].head.hash, entryHash(removeBob), "beta at alpha's head");
+  assert.deepEqual(plane.lockKept().map(entryHash), [genesis, addLaptop, removeBob].map(entryHash), "every entry went through the plane");
   for (const s of [a!, b!]) await refusedForLock(await enter(s, bobDev, "member"), `bob's credential on ${s.name}`);
   // the owner's devices served on both throughout
   assert.equal((await ask(ownerB.conn, "GET", "/admin/api/overview"))[0], 200);

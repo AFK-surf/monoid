@@ -116,6 +116,8 @@ test("planted locks of a person never push the one kept out: past the cap a new 
   const [status, said] = lockPartRoute(cloud, "person", "POST", body({ chain: past.chain }), viewer("carol")) as [number, any];
   assert.equal(status, 409);
   assert.equal(said.code, "person_full");
+  assert.deepEqual(Object.keys(said).slice(0, 3), ["error", "errorCode", "code"]);
+  assert.deepEqual(said.errorCode, { key: "station.refused.lock.personFull" });
   const kept = (lockPartRoute(cloud, "person", "GET", Buffer.alloc(0), viewer("carol"))[1] as any).chains.map((c: any) => c.genesis);
   assert.ok(kept.includes(held.genesis), "the lock kept stays");
   assert.ok(!kept.includes(past.genesis));

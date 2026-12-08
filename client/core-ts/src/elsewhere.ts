@@ -3,7 +3,7 @@
 // kept, as Markdown, in the account's database (`slack_said`, db/account.ts): a chat shows these among its messages, at
 // the time they were said, without them being entries of the chat (shapes: ChatSentElsewhere), and without its
 // transcripts being read again to find them.
-import { args, epochMs, toolName } from "./activity.ts";
+import { callArgs, epochMs } from "./activity.ts";
 import { parsePrompt } from "./history.ts";
 import { sentHead } from "./sent-from.ts";
 import * as format from "./format.ts";
@@ -34,9 +34,8 @@ export function markdownOf(mrkdwn: string): string {
 
 /// What a tool call sends to Slack, if anything: where to and its words.
 export function sending(tool: string, call: string): { to: string; text: string } | null {
-  const a = args(call);
+  const [name, a] = callArgs(tool, call);
   if (a === null) return null;
-  const name = toolName(tool);
   if (name === "chat_post") {
     const to = typeof a.to === "string" ? a.to : null;
     const text = typeof a.text === "string" ? a.text : null;

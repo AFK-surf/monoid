@@ -50,10 +50,15 @@ self.addEventListener("notificationclick", (event) => {
     // pages that never answer, the sign-in page among them; the focused one first, it is told to open the chat)
     const answers = await Promise.all(pages.map((page) => noticeAsk(page, { stillfailShowing: 1 })));
     const ready = pages.filter((_, i) => answers[i] !== null);
-    const page = ready.find((p) => p.focused) ?? ready[0];
-    if (page) {
-      page.postMessage({ stillfailNavigate: path });
-      await page.focus().catch(() => undefined);
+    const focused = ready.find((p) => p.focused);
+    const candidates = focused ? [focused, ...ready.filter((p) => p !== focused)] : ready;
+    for (const page of candidates) {
+      // Chromium consumes the click's window interaction even if focus fails.
+      const live = await self.clients.get(page.id);
+      if (!live) continue;
+      const target = await live.focus().catch(() => self.clients.get(page.id));
+      if (!target) continue;
+      target.postMessage({ stillfailNavigate: path });
       return;
     }
     await self.clients.openWindow(path);

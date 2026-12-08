@@ -55,7 +55,6 @@ export const TRANSCRIPT_FLUSH_MS = 2_000;
 
 /// The topics whose values are held here.
 const HELD = new Set(["workspace", "overview", "session", "chatRows", "sessions", "threads", "archivedRows", "jobs", "job", "slackApp", "stationUsage", "loginSessions", "admin", "draft", "prefs", "drive", "drivePlace"]);
-const LIST_TOPIC: Record<ListKind, string> = { chats: "chatRows", archived: "archivedRows", sessions: "sessions", threads: "threads", jobs: "jobs" };
 
 /// What a folder of a station's drive is kept as among the station's documents (the `drive` topic).
 export const driveDoc = (root: string, path: string) => `drive\n${root}\n${path}`;
@@ -517,18 +516,40 @@ type Opened = { db: AccountDb; sql: Sql } | { db: null; sql: Sql | null; error: 
 const NO_DERIVE: Derive = { tone: () => null, asks: () => false, state: () => null, watched: () => false };
 /// Every declared read of the chat table (db/chat-reads.ts).
 const CHAT_READ_LIST: readonly ChatRead<never>[] = Object.values(CHAT_READS) as readonly ChatRead<never>[];
-/// What a declared read's readers are told by, of one of its keys.
-const readTopic = (name: string, k: ReadKey): Topic => ({ topic: name, station: k[0], key: k.slice(1).join(SEP) });
+/// Direct string key for a declared chat read (avoids allocating a Topic object and `toJson` key-sorting).
+/// Always begins with `$`, disjoint from `topicKey` JSON objects (`{...}`).
+function readKeyStr(name: string, k: ReadKey): string {
+  if (k.length === 1) return `${name}\u0000${k[0]}\u0000`;
+  if (k.length === 2) return `${name}\u0000${k[0]}\u0000${k[1]}`;
+  if (k.length === 3) return `${name}\u0000${k[0]}\u0000${k[1]}${SEP}${k[2]}`;
+  return `${name}\u0000${k[0]}\u0000${k.slice(1).join(SEP)}`;
+}
+const stationResetKey = (station: string): string => `$sr\u0000${station}`;
+/// Fast `#queryReads` key: internal `$*` topics use direct delimiter-separated keys instead of `topicKey`.
+function queryTopicKey(topic: Topic): string {
+  const name = topic.topic;
+  if (name === "$station-reset") return `$sr\u0000${String(topic.station)}`;
+  if (name.startsWith("$chat-") || name === "$marked") return `${name}\u0000${String(topic.station)}\u0000${String(topic.key ?? "")}`;
+  if (name === "$log") return `$log\u0000${String(topic.table)}\u0000${String(topic.station)}\u0000${String(topic.id)}`;
+  if (name === "$slack-said") return `$ss\u0000${String(topic.station)}\u0000${String(topic.session)}`;
+  if (name.startsWith("$overview-") || name === "$said") return `${name}\u0000${String(topic.station)}`;
+  return topicKey(topic);
+}
 /// What a chat's record a read found is told by (its station, whether archived, its id): every write of it.
 const CHAT_RECORD = "$chat-record";
 /// How many declared reads' answers are kept as their statements gave them, read again only as their keys are told
 /// (a list's counts one a station: `counts`). A workspace of many stations holds several a station at once (`counts`,
 /// `atWork`, `archivedCount`, the chats each names): fewer than those, each write read them all again in turn.
 const CHAT_ANSWERS_KEPT = 512;
+/// How many per-pair `namedMany` winners are cached by `(db, station, req_id)` so growing `opened` lists (`400 -> 401`)
+/// or archiving/renaming 1 sub-chat queries SQLite only for the changed/new pairs rather than all N pairs.
+const NAMED_PAIRS_KEPT = 2048;
+
+type NamedBest = { station: string; archived: boolean; id: string; ord: number; title: string | null; thread: number | null; archivedMark: boolean };
 
 /// Whether a row `namedMany` found for the id `asked` comes before another as CHAT_READS.named orders them (`ORDER BY
 /// archived, id IS NOT ?, ord, id`): listed first, its id the one asked, its place, its id (compared as SQLite's TEXT).
-function namedBefore(a: ChatFound, aOrd: number, b: ChatFound, bOrd: number, asked: string): boolean {
+function namedBefore(a: { archived: boolean; id: string }, aOrd: number, b: { archived: boolean; id: string }, bOrd: number, asked: string): boolean {
   if (a.archived !== b.archived) return !a.archived;
   if ((a.id === asked) !== (b.id === asked)) return a.id === asked;
   if (aOrd !== bOrd) return aOrd < bOrd;
@@ -589,6 +610,9 @@ export class Data {
   /// Each declared read's answer as its statement gave it, by its database, statement and parameters, with the
   /// revisions of its keys it was read at (`at`): taken again, no statement run, while those are the same (#chatRows).
   readonly #chatAnswers = new Map<string, { at: string; rows: readonly SqlRow[] }>();
+  /// Per-pair cache for `chatNamedMany` / `chatLinkedMany`, validated by each pair's `#queryReads` revision and its
+  /// station's `$station-reset` revision so incremental growth or 1-chat edits query SQLite only for stale pairs.
+  readonly #namedPairs = new Map<string, { rev: number; resetRev: number; best: NamedBest | null }>();
   readonly #listReads = new Map<string, { signal: ReactiveSource<boolean>; station: string; kind: ListKind }>();
   readonly #slackNamesReads = new Map<string, { signal: ReactiveSource<number>; revision: number; names: [string, string][]; sawDifferent: boolean }>();
   readonly #modelEdits = new Map<string, { models?: unknown; disabledModels?: unknown; changed: unknown[] }>();
@@ -1138,6 +1162,11 @@ export class Data {
     return this.isPersistentDb(this.of(station));
   }
 
+  /// Whether the workspace's owning account DB is a writable persistent DB (false on read-only or ephemeral fallback DBs).
+  isWorkspaceWritable(workspace: string): boolean {
+    return this.isPersistentDb(this.#ofWorkspace(workspace));
+  }
+
   /// The databases open now, in signed-in account order.
   dbs(): AccountDb[] {
     if (!this.#ordered) return [...this.#dbs.values()];
@@ -1200,16 +1229,15 @@ export class Data {
     // only where what of a row its answer reads differs before and after (or the row came or went); the records a read
     // found by their own keys (CHAT_RECORD); whether it is marked worked out only while the station's marks are read.
     for (const [station, rows] of changes.readChats) {
-      const markedRead = this.#queryReads.has(topicKey(readTopic(CHAT_READS.marked.name, [station])));
+      const markedRead = this.#queryReads.has(readKeyStr(CHAT_READS.marked.name, [station]));
       const told = new Set<string>();
-      const tell = (topic: Topic) => {
-        const key = topicKey(topic);
+      const tellKey = (key: string) => {
         if (told.has(key)) return;
         told.add(key);
-        this.#tellQuery(topic);
+        this.#tellQueryKey(key);
       };
       for (const row of rows.values()) {
-        tell(readTopic(CHAT_RECORD, [station, row.archived ? 1 : 0, row.id]));
+        tellKey(readKeyStr(CHAT_RECORD, [station, row.archived ? 1 : 0, row.id]));
         const keysOf = (value: unknown, ord: number | undefined) => {
           const tone = !row.archived ? this.#derive.tone(value) : null;
           const asks = !row.archived && this.#derive.asks(value);
@@ -1229,7 +1257,7 @@ export class Data {
         for (const read of CHAT_READ_LIST) {
           if (read.by !== undefined && before !== undefined && after !== undefined && equal(read.by(before), read.by(after))) continue;
           for (const c of read.by !== undefined ? [before, after] : [before, after, ...between]) {
-            if (c !== undefined) for (const k of read.of(c)) tell(readTopic(read.name, k));
+            if (c !== undefined) for (const k of read.of(c)) tellKey(readKeyStr(read.name, k));
           }
         }
       }
@@ -1289,11 +1317,18 @@ export class Data {
   /// Where a chat of `station` is now (by its session, or its thread there), as the stations said it went, station by
   /// station: its station, session and thread there; null where none said it went, or what they said goes round.
   chatNow(station: string, by: { session: string } | { thread: number }): { station: string; session: string; thread: number | null } | null {
-    let session = "session" in by ? by.session : this.movedThread(station, by.thread);
+    const session = "session" in by ? by.session : this.movedThread(station, by.thread);
     if (session === undefined) return null;
-    let at = station;
-    let thread: number | null = "thread" in by ? by.thread : null;
-    const seen = new Set<string>([at]);
+    const first = this.moved(station, session);
+    if (first === undefined || first.station === station) return null;
+    let at = first.station;
+    let thread: number | null = first.there;
+    const second = this.moved(at, session);
+    if (second === undefined) return { station: at, session, thread };
+    if (second.station === station || second.station === at) return null;
+    const seen = new Set<string>([station, at, second.station]);
+    at = second.station;
+    thread = second.there;
     for (;;) {
       const to = this.moved(at, session);
       if (to === undefined) break;
@@ -1302,7 +1337,7 @@ export class Data {
       at = to.station;
       thread = to.there;
     }
-    return at === station ? null : { station: at, session, thread };
+    return { station: at, session, thread };
   }
 
 
@@ -1324,20 +1359,28 @@ export class Data {
 
   #tell(topic: Topic): void {
     if (topic.topic === "*") {
+      this.#namedPairs.clear();
       for (const read of this.#queryReads.values()) read.signal.set((read.revision = ++this.#revisions));
       for (const read of this.#listReads.values()) read.signal.set(this.of(read.station)?.listed(read.station, read.kind) ?? false);
       for (const station of this.#slackNamesReads.keys()) this.#refreshSlackNames(station);
     } else {
       this.#tellQuery(topic);
-      const list = this.#listReads.get(topicKey(topic));
-      if (list) list.signal.set(this.of(list.station)?.listed(list.station, list.kind) ?? false);
+      const kind = LIST_OF[topic.topic];
+      if (kind !== undefined && typeof topic.station === "string") {
+        const list = this.#listReads.get(`${kind}\u0000${topic.station}`);
+        if (list) list.signal.set(this.of(list.station)?.listed(list.station, list.kind) ?? false);
+      }
     }
     for (const l of this.#changed) l(topic);
   }
 
-  #tellQuery(topic: Topic): void {
-    const read = this.#queryReads.get(topicKey(topic));
+  #tellQueryKey(key: string): void {
+    const read = this.#queryReads.get(key);
     if (read) read.signal.set((read.revision = ++this.#revisions));
+  }
+
+  #tellQuery(topic: Topic): void {
+    this.#tellQueryKey(queryTopicKey(topic));
   }
 
   /// Registers a reactive read dependency on `record(name, sub)` without querying SQLite (used when an authoritative
@@ -1366,8 +1409,14 @@ export class Data {
 
   #readQuery(topic: Topic): void {
     if (!tracking()) return;
-    this.#trackKey(topicKey(topic));
-    if (typeof topic.station === "string") this.#trackKey(topicKey({ topic: "$station-reset", station: topic.station }));
+    this.#trackKey(queryTopicKey(topic));
+    if (typeof topic.station === "string") this.#trackKey(stationResetKey(topic.station));
+  }
+
+  #readKey(name: string, k: ReadKey): void {
+    if (!tracking()) return;
+    this.#trackKey(readKeyStr(name, k));
+    this.#trackKey(stationResetKey(k[0]));
   }
 
   #refreshSlackNames(station: string): void {
@@ -1492,20 +1541,43 @@ export class Data {
     return this.of(station)?.stationDoc(station, "overview");
   }
 
-  /// Applies a top-level `overview-patch` (`set` / `del`) onto the stored raw overview without baking temporary
-  /// optimistic overlays (`#modelEdits` / `#loginSteps`) into SQLite. Returns false when no base overview is held yet.
-  patchOverview(station: string, set: Record<string, unknown> | null, del: readonly string[] | null): boolean {
+  /// Applies a top-level `overview-patch` (`set` / `del` / `profilesPatch`) onto the stored raw overview without baking
+  /// temporary optimistic overlays (`#modelEdits` / `#loginSteps`) into SQLite. Returns false when no base overview is
+  /// held yet or when `profilesPatch` cannot be applied cleanly against the held profiles list (fail-open refetch).
+  patchOverview(
+    station: string,
+    set: Record<string, unknown> | null,
+    del: readonly string[] | null,
+    profilesPatch: { set: readonly unknown[] } | null = null,
+  ): boolean {
     const topic: Topic = { topic: "overview", station };
     const prev = this.#rawOverview(topic);
     if (!isObject(prev)) return false;
+    let patchedProfiles: unknown[] | undefined;
+    if (profilesPatch !== null && profilesPatch.set.length > 0) {
+      if (del !== null && del.includes("profiles")) return false;
+      const baseProfiles = set !== null && Object.prototype.hasOwnProperty.call(set, "profiles") ? set.profiles : prev.profiles;
+      if (!Array.isArray(baseProfiles)) return false;
+      const nextProfiles = baseProfiles.slice();
+      for (const item of profilesPatch.set) {
+        if (!isObject(item) || typeof item.id !== "string" || item.id === "") return false;
+        const idx = nextProfiles.findIndex((p) => isObject(p) && p.id === item.id);
+        if (idx < 0) return false;
+        nextProfiles[idx] = item;
+      }
+      patchedProfiles = nextProfiles;
+    }
     // (a station tells its machine's, disk's, processes' and copies' raw values with every patch, `OVERVIEW_REFRESH_KEYS`:
     // where they and the rest are as held, nothing is written, rather than the whole overview made into text, written,
     // its parts made again by SQLite's triggers and parsed back on the core's thread)
-    if ((set === null || Object.entries(set).every(([k, v]) => Object.prototype.hasOwnProperty.call(prev, k) && equal(prev[k], v)))
-      && (del === null || del.every((k) => !Object.prototype.hasOwnProperty.call(prev, k)))) return true;
+    const setSame = set === null || Object.entries(set).every(([k, v]) => Object.prototype.hasOwnProperty.call(prev, k) && equal(prev[k], v));
+    const delSame = del === null || del.every((k) => !Object.prototype.hasOwnProperty.call(prev, k));
+    const profilesPatchSame = patchedProfiles === undefined || (Object.prototype.hasOwnProperty.call(prev, "profiles") && equal(prev.profiles, patchedProfiles));
+    if (setSame && delSame && profilesPatchSame) return true;
     const next: Record<string, unknown> = { ...prev };
     if (set !== null) for (const [k, v] of Object.entries(set)) next[k] = v;
     if (del !== null) for (const k of del) delete next[k];
+    if (patchedProfiles !== undefined) next.profiles = patchedProfiles;
     this.set(topic, next);
     return true;
   }
@@ -2019,7 +2091,7 @@ export class Data {
   listed(station: string, kind: ListKind): boolean {
     const known = this.of(station)?.listed(station, kind) ?? false;
     if (tracking()) {
-      const key = topicKey({ topic: LIST_TOPIC[kind], station });
+      const key = `${kind}\u0000${station}`;
       let read = this.#listReads.get(key);
       if (!read) {
         const node = signal(known, () => this.#listReads.delete(key));
@@ -2204,7 +2276,17 @@ export class Data {
   }
 
   #records(db: AccountDb, found: ChatFound[]): void {
-    for (const f of found) this.#readQuery(readTopic(CHAT_RECORD, [f.station, f.archived ? 1 : 0, f.id]));
+    if (tracking()) {
+      const seen = new Set<string>();
+      for (let i = 0; i < found.length; i++) {
+        const f = found[i]!;
+        this.#trackKey(readKeyStr(CHAT_RECORD, [f.station, f.archived ? 1 : 0, f.id]));
+        if (!seen.has(f.station)) {
+          seen.add(f.station);
+          this.#trackKey(stationResetKey(f.station));
+        }
+      }
+    }
     db.chatRecords(found);
   }
 
@@ -2220,11 +2302,12 @@ export class Data {
     const keys = read.keys(p);
     const tracked: [string, { signal: ReactiveSource<number>; revision: number }][] = [];
     const resets = new Map<string, { signal: ReactiveSource<number>; revision: number }>();
-    for (const k of keys) {
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i]!;
       const station = String(k[0]);
-      tracked.push([station, this.#trackKey(topicKey(readTopic(read.name, k)))]);
+      tracked.push([station, this.#trackKey(readKeyStr(read.name, k))]);
       if (!resets.has(station)) {
-        resets.set(station, this.#trackKey(topicKey({ topic: "$station-reset", station })));
+        resets.set(station, this.#trackKey(stationResetKey(station)));
       }
     }
     if ("station" in p) {
@@ -2260,8 +2343,9 @@ export class Data {
   /// resets) are what they were, else read and kept. Only in a computed, whose reading made those keys' revisions.
   #chatRows<P>(db: AccountDb, read: ChatRead<P>, p: P, reads: readonly { revision: number }[]): readonly SqlRow[] {
     const params = read.params(p);
-    let at = "";
-    for (let i = 0; i < reads.length; i++) at = i === 0 ? String(reads[i]!.revision) : `${at},${reads[i]!.revision}`;
+    const revs = new Array<number>(reads.length);
+    for (let i = 0; i < reads.length; i++) revs[i] = reads[i]!.revision;
+    const at = revs.join(",");
     const key = `${db.name}${SEP}${read.sql}${SEP}${JSON.stringify(params)}`;
     const kept = this.#chatAnswers.get(key);
     if (kept !== undefined && kept.at === at) return kept.rows;
@@ -2274,13 +2358,31 @@ export class Data {
 
   /// A listed chat's record where it is held in memory now (read or written this run), else undefined: nothing read.
   heldChat(station: string, id: string): unknown {
-    this.#readQuery(readTopic(CHAT_READS.row.name, [station, id]));
+    this.#readKey(CHAT_READS.row.name, [station, id]);
     return this.of(station)?.heldChat(station, id);
+  }
+
+  /// Batched `heldChat` for rows found by `#window`: resolves each station's database and tracks `$station-reset` once
+  /// per unique station rather than once per row.
+  heldChats(found: readonly ChatFound[]): void {
+    const isTracking = tracking();
+    const dbs = new Map<string, AccountDb | undefined>();
+    for (let i = 0; i < found.length; i++) {
+      const f = found[i]!;
+      let db = dbs.get(f.station);
+      if (db === undefined && !dbs.has(f.station)) {
+        db = this.of(f.station);
+        dbs.set(f.station, db);
+        if (isTracking) this.#trackKey(stationResetKey(f.station));
+      }
+      if (isTracking) this.#trackKey(readKeyStr(CHAT_READS.row.name, [f.station, f.id]));
+      f.record = db?.heldChat(f.station, f.id);
+    }
   }
 
   chat(station: string, id: string): unknown {
     void this.listed(station, "chats");
-    this.#readQuery(readTopic(CHAT_READS.row.name, [station, id]));
+    this.#readKey(CHAT_READS.row.name, [station, id]);
     return this.of(station)?.chat(station, id);
   }
 
@@ -2298,6 +2400,114 @@ export class Data {
   /// Each with its title and thread, of their columns. `archivedRecords` false: an archived one's record is not read (its
   /// JSON neither read, parsed nor held), given by its columns alone: a chat that has long led others has mostly archived
   /// ones, which its list shows by their titles alone, and reading them was most of opening it (54-119 ms on a phone).
+  /// Resolves `CHAT_READS.namedMany` winners per `(station, req_id)`, reusing per-pair cached results validated by each
+  /// pair's `#queryReads` revision and its station's `$station-reset` revision so incremental `opened` growth or 1-chat
+  /// updates query SQLite only for missing/stale pairs.
+  #namedManyResolve(targets: readonly (readonly [station: string, id: string])[]): Map<string, NamedBest> {
+    const best = new Map<string, NamedBest>();
+    const pairs: [string, string][] = [];
+    const asked = new Set<string>();
+    const stationSet = new Set<string>();
+    const stations: string[] = [];
+    for (let i = 0; i < targets.length; i++) {
+      const [station, id] = targets[i]!;
+      const k = `${station}\u0001${id}`;
+      if (asked.has(k)) continue;
+      asked.add(k);
+      pairs.push([station, id]);
+      if (!stationSet.has(station)) {
+        stationSet.add(station);
+        stations.push(station);
+      }
+    }
+    if (pairs.length === 0) return best;
+    for (let i = 0; i < stations.length; i++) {
+      const st = stations[i]!;
+      void this.listed(st, "chats");
+      void this.listed(st, "archived");
+    }
+    const collectRows = (rows: readonly SqlRow[], into: Map<string, NamedBest>) => {
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i]!;
+        const st = String(r[0]);
+        const archived = r[1] === 1;
+        const id = String(r[2]);
+        const reqId = String(r[3]);
+        const ord = Number(r[4]);
+        const k = `${st}\u0001${reqId}`;
+        const was = into.get(k);
+        if (was === undefined || namedBefore({ archived, id }, ord, was, was.ord, reqId)) {
+          into.set(k, {
+            station: st,
+            archived,
+            id,
+            ord,
+            title: typeof r[5] === "string" ? r[5] : null,
+            thread: u64(r[6]) ?? null,
+            archivedMark: r[7] === 1,
+          });
+        }
+      }
+    };
+    if (!tracking()) {
+      for (const [db, list] of this.#stationsByDb(stations)) {
+        collectRows(db.chatCounted(CHAT_READS.namedMany, { stations: list, pairs }), best);
+      }
+      return best;
+    }
+    const stationDb = new Map<string, AccountDb | undefined>();
+    const stationReset = new Map<string, { revision: number }>();
+    for (let i = 0; i < stations.length; i++) {
+      const st = stations[i]!;
+      stationDb.set(st, this.of(st));
+      stationReset.set(st, this.#trackKey(stationResetKey(st)));
+    }
+    const missesByDb = new Map<AccountDb, { stations: Set<string>; pairs: [string, string][] }>();
+    const missMeta: [string, string, number, number][] = [];
+    for (let i = 0; i < pairs.length; i++) {
+      const pair = pairs[i]!;
+      const st = pair[0];
+      const id = pair[1];
+      const keyRead = this.#trackKey(readKeyStr(CHAT_READS.namedMany.name, [st, id]));
+      const db = stationDb.get(st);
+      if (db === undefined) continue;
+      const resetRev = stationReset.get(st)!.revision;
+      const cacheKey = `${db.name}\u0000${st}\u0000${id}`;
+      const cached = this.#namedPairs.get(cacheKey);
+      if (cached !== undefined && cached.rev === keyRead.revision && cached.resetRev === resetRev) {
+        if (this.#namedPairs.size > NAMED_PAIRS_KEPT / 2) {
+          this.#namedPairs.delete(cacheKey);
+          this.#namedPairs.set(cacheKey, cached);
+        }
+        if (cached.best !== null) best.set(`${st}\u0001${id}`, cached.best);
+        continue;
+      }
+      let bucket = missesByDb.get(db);
+      if (bucket === undefined) {
+        bucket = { stations: new Set(), pairs: [] };
+        missesByDb.set(db, bucket);
+      }
+      bucket.stations.add(st);
+      bucket.pairs.push(pair);
+      missMeta.push([`${st}\u0001${id}`, cacheKey, keyRead.revision, resetRev]);
+    }
+    if (missMeta.length > 0) {
+      const fresh = new Map<string, NamedBest>();
+      for (const [db, bucket] of missesByDb) {
+        collectRows(db.chatCounted(CHAT_READS.namedMany, { stations: [...bucket.stations], pairs: bucket.pairs }), fresh);
+      }
+      for (let i = 0; i < missMeta.length; i++) {
+        const [k, cacheKey, rev, resetRev] = missMeta[i]!;
+        const winner = fresh.get(k) ?? null;
+        this.#namedPairs.delete(cacheKey);
+        this.#namedPairs.set(cacheKey, { rev, resetRev, best: winner });
+        if (this.#namedPairs.size > NAMED_PAIRS_KEPT) this.#namedPairs.delete(this.#namedPairs.keys().next().value!);
+        if (winner !== null) best.set(k, winner);
+      }
+    }
+    return best;
+  }
+
   chatNamedMany(
     targets: readonly (readonly [station: string, id: string])[],
     opts?: { archivedRecords?: boolean; records?: boolean },
@@ -2305,50 +2515,24 @@ export class Data {
     const out = new Map<string, { id: string; row?: unknown; title: string | null; thread: number | null; archived: boolean }>();
     const wantRecords = opts?.records !== false;
     const wantArchived = wantRecords && opts?.archivedRecords !== false;
-    const pairs: [string, string][] = [];
-    const asked = new Set<string>();
-    const stations: string[] = [];
-    for (const [station, id] of targets) {
-      const k = `${station}\u0001${id}`;
-      if (asked.has(k)) continue;
-      asked.add(k);
-      pairs.push([station, id]);
-      if (!stations.includes(station)) stations.push(station);
-    }
-    if (pairs.length === 0) return out;
-    for (const st of stations) {
-      void this.listed(st, "chats");
-      void this.listed(st, "archived");
-    }
-    // (each one's first as CHAT_READS.named orders them: listed before archived, by its id before its session, by its
-    // place, by its id)
-    const best = new Map<string, { f: ChatFound; ord: number }>();
-    for (const r of this.chatCounted(CHAT_READS.namedMany, { stations, pairs })) {
-      const f = foundOf([r])[0];
-      const k = `${f.station}\u0001${String(r[3])}`;
-      const ord = Number(r[4]);
-      const was = best.get(k);
-      if (was === undefined || namedBefore(f, ord, was.f, was.ord, String(r[3]))) best.set(k, { f, ord });
-    }
+    const best = this.#namedManyResolve(targets);
+    if (best.size === 0) return out;
     const winners = new Map<string, ChatFound>();
     if (wantRecords) {
-      for (const { f } of best.values()) {
+      for (const f of best.values()) {
         if (f.archived && !wantArchived) continue;
         const key = `${f.station}\u0001${f.archived ? 1 : 0}\u0001${f.id}`;
-        if (!winners.has(key)) winners.set(key, f);
+        if (!winners.has(key)) winners.set(key, { station: f.station, archived: f.archived, id: f.id, cols: [], record: undefined });
       }
       if (winners.size > 0) this.chatRecords([...winners.values()]);
     }
-    for (const [k, { f }] of best) {
-      // (f.cols: req_id, ord, title, thread)
-      const title = typeof f.cols[2] === "string" ? f.cols[2] : null;
-      const thread = u64(f.cols[3]) ?? null;
+    for (const [k, f] of best) {
       if (!wantRecords || (f.archived && !wantArchived)) {
-        out.set(k, { id: f.id, title, thread, archived: f.archived });
+        out.set(k, { id: f.id, title: f.title, thread: f.thread, archived: f.archived });
         continue;
       }
       const w = winners.get(`${f.station}\u0001${f.archived ? 1 : 0}\u0001${f.id}`)!;
-      if (w.record !== undefined) out.set(k, { id: f.id, row: w.record, title, thread, archived: w.archived });
+      if (w.record !== undefined) out.set(k, { id: f.id, row: w.record, title: f.title, thread: f.thread, archived: w.archived });
     }
     return out;
   }
@@ -2380,37 +2564,14 @@ export class Data {
     targets: readonly (readonly [station: string, id: string])[],
   ): Map<string, { id: string; title: string | null; thread: number | undefined; archived: boolean; archivedMark: boolean }> {
     const out = new Map<string, { id: string; title: string | null; thread: number | undefined; archived: boolean; archivedMark: boolean }>();
-    const pairs: [string, string][] = [];
-    const asked = new Set<string>();
-    const stations: string[] = [];
-    for (const [station, id] of targets) {
-      const k = `${station}\u0001${id}`;
-      if (asked.has(k)) continue;
-      asked.add(k);
-      pairs.push([station, id]);
-      if (!stations.includes(station)) stations.push(station);
-    }
-    if (pairs.length === 0) return out;
-    for (const st of stations) {
-      void this.listed(st, "chats");
-      void this.listed(st, "archived");
-    }
-    const best = new Map<string, { f: ChatFound; ord: number }>();
-    for (const r of this.chatCounted(CHAT_READS.namedMany, { stations, pairs })) {
-      const f = foundOf([r])[0];
-      const k = `${f.station}\u0001${String(r[3])}`;
-      const ord = Number(r[4]);
-      const was = best.get(k);
-      if (was === undefined || namedBefore(f, ord, was.f, was.ord, String(r[3]))) best.set(k, { f, ord });
-    }
-    for (const [k, { f }] of best) {
-      // (f.cols: req_id, ord, title, thread, archived_mark)
+    const best = this.#namedManyResolve(targets);
+    for (const [k, f] of best) {
       out.set(k, {
         id: f.id,
-        title: typeof f.cols[2] === "string" ? f.cols[2] : null,
-        thread: u64(f.cols[3]),
+        title: f.title,
+        thread: f.thread ?? undefined,
         archived: f.archived,
-        archivedMark: f.cols[4] === 1,
+        archivedMark: f.archivedMark,
       });
     }
     return out;
@@ -2429,7 +2590,7 @@ export class Data {
   chatOfThread(station: string, thread: number): unknown {
     if (!Number.isInteger(thread)) return undefined;
     void this.listed(station, "chats");
-    this.#readQuery(readTopic(CHAT_READS.thread.name, [station, thread]));
+    this.#readKey(CHAT_READS.thread.name, [station, thread]);
     return this.of(station)?.chatOfThread(station, thread);
   }
 
@@ -2445,7 +2606,7 @@ export class Data {
 
   chatOfSession(station: string, session: string): unknown {
     void this.listed(station, "chats");
-    this.#readQuery(readTopic(CHAT_READS.session.name, [station, session]));
+    this.#readKey(CHAT_READS.session.name, [station, session]);
     return this.of(station)?.chatOfSession(station, session);
   }
 
@@ -2467,7 +2628,7 @@ export class Data {
     if (direct !== undefined) return direct;
     const conv = this.conversationOf(station, session);
     if (conv !== session) return this.chat(station, conv) ?? this.chatOfSession(station, conv);
-    this.#readQuery(readTopic(CHAT_READS.agent.name, [station, session]));
+    this.#readKey(CHAT_READS.agent.name, [station, session]);
     return this.of(station)?.chatOfAgent(station, session);
   }
 
@@ -2476,7 +2637,7 @@ export class Data {
   chatOfAgent(station: string, session: string): unknown {
     const own = this.chatOfSession(station, session);
     if (own !== undefined) return own;
-    this.#readQuery(readTopic(CHAT_READS.agent.name, [station, session]));
+    this.#readKey(CHAT_READS.agent.name, [station, session]);
     return this.of(station)?.chatOfAgent(station, session);
   }
 
@@ -2493,7 +2654,7 @@ export class Data {
 
   chatOfClientKey(station: string, key: string): unknown {
     void this.listed(station, "chats");
-    this.#readQuery(readTopic(CHAT_READS.client.name, [station, key]));
+    this.#readKey(CHAT_READS.client.name, [station, key]);
     return this.of(station)?.chatOfClientKey(station, key);
   }
 
@@ -2671,7 +2832,7 @@ export class Data {
     const by = new Map<AccountDb, string[]>();
     for (const s of stations) {
       void this.listed(s, "chats");
-      this.#readQuery(readTopic(CHAT_READS.marked.name, [s]));
+      this.#readKey(CHAT_READS.marked.name, [s]);
       const db = this.of(s);
       if (!db) continue;
       const bucket = by.get(db);
@@ -2752,13 +2913,13 @@ export class Data {
   /// Whether a query reads what a session said in Slack now (a chat's page, views.ts `#sentElsewhere`): its transcript
   /// is then brought whole, down to its first entry (channel-kinds.ts `whole`).
   slackSaidRead(station: string, id: string): boolean {
-    return this.#queryReads.has(topicKey({ topic: "$slack-said", station, session: id }));
+    return this.#queryReads.has(`$ss\u0000${station}\u0000${id}`);
   }
 
   #transcriptRead(station: string, id: string): boolean {
     return this.#shown.has(`transcript\u0001${station}\u0001${id}`) ||
-      this.#queryReads.has(topicKey({ topic: "$log", table: "transcript", station, id })) ||
-      this.#queryReads.has(topicKey({ topic: "$slack-said", station, session: id }));
+      this.#queryReads.has(`$log\u0000transcript\u0000${station}\u0000${id}`) ||
+      this.#queryReads.has(`$ss\u0000${station}\u0000${id}`);
   }
 
   /// Whether `station`'s database is past its room with no transcript left to let go (what is never let go alone is
@@ -3191,6 +3352,12 @@ export class Data {
   slackSaid(station: string, session: string): ReturnType<AccountDb["slackSaid"]> {
     this.#readQuery({ topic: "$slack-said", station, session });
     return this.of(station)?.slackSaid(station, session) ?? [];
+  }
+
+  /// Window- and thread-filtered `slack_said` read backed by `slack_said_at` and per-session query caching.
+  slackSaidRange(station: string, session: string, opts?: Parameters<AccountDb["slackSaidRange"]>[2]): ReturnType<AccountDb["slackSaidRange"]> {
+    this.#readQuery({ topic: "$slack-said", station, session });
+    return this.of(station)?.slackSaidRange(station, session, opts) ?? [];
   }
 
   /// The Slack people a station's agents heard from, by Slack id: their names, for mentions (`<@U…>`).

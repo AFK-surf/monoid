@@ -686,7 +686,7 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
   const archiveSql = snap.indexes.get("chat_archive");
   const unmadeSql = snap.indexes.get("chat_unmade");
   const sessionSql = snap.indexes.get("chat_session");
-  const requiredIndexes = ["chat_named_id", "chat_project", "chat_unread", "chat_watched", "chat_hidden", "chat_archived_at", "chat_station_archive", "chat_marks", "chat_client", "chat_origin_thread", "chat_agent_row", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row"];
+  const requiredIndexes = ["chat_named_id", "chat_project", "chat_mine", "chat_group", "chat_unread", "chat_watched", "chat_hidden", "chat_archived_at", "chat_station_archive", "chat_marks", "chat_client", "chat_origin_thread", "chat_agent_row", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row"];
   const legacyIndexes = ["chat_made", "chat_marked", "chat_running", "chat_desk"];
   const triggers = chatTriggers();
   if (
@@ -773,6 +773,8 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
     sql.exec(`
       CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;
       CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;
+      CREATE INDEX IF NOT EXISTS chat_mine ON chat (archived, mine, pinned_at DESC, last_active DESC, station, ord, id, hidden, led, watched, thread, session, project, state) WHERE archived = 0 AND mine = 1 AND coalesce(led, 0) = 0;
+      CREATE INDEX IF NOT EXISTS chat_group ON chat (station, archived, project, last_active DESC, mine, hidden, watched, state, running, tone, asks, unread, thread, session, led) WHERE archived = 0 AND coalesce(led, 0) = 0;
       CREATE INDEX IF NOT EXISTS chat_unread ON chat (archived, unread, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1;
       CREATE INDEX IF NOT EXISTS chat_watched ON chat (archived, watched, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, thread, session, project, state) WHERE archived = 0 AND watched = 1;
       CREATE INDEX IF NOT EXISTS chat_hidden ON chat (archived, hidden, pinned_at DESC, last_active DESC, station, ord, id, mine, led, watched, thread, session, project, state) WHERE archived = 0 AND hidden = 1;
@@ -1095,9 +1097,21 @@ export function ensureMdKept(sql: Sql): void {
 /// beyond the transcript's items (let go for room, they are still shown in their chats). Made where missing at every
 /// open, as `said`; answers whether it was made now (to be filled from the transcripts held).
 export function ensureSlackSaid(sql: Sql, snapshot?: SchemaSnapshot): boolean {
+  const ensureAtIndex = () => {
+    if (snapshot !== undefined && snapshot.indexes.has("slack_said_at")) return;
+    if (snapshot === undefined && sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'slack_said_at'").length > 0) return;
+    try {
+      sql.exec("CREATE INDEX IF NOT EXISTS slack_said_at ON slack_said (station, session, at, dest)");
+    } catch {
+      // No room to make the index: range reads still fall back cleanly to the primary key.
+    }
+  };
   const had = snapshot ? snapshot.tables.has("slack_said") : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_said'").length > 0;
   const cols = had ? new Set(sql.all("PRAGMA table_info(slack_said)").map((c) => String(c[1]))) : null;
-  if (cols !== null && cols.has("refused") && cols.has("agent_identity")) return false;
+  if (cols !== null && cols.has("refused") && cols.has("agent_identity")) {
+    ensureAtIndex();
+    return false;
+  }
   // Upgrading an existing table that only lacks `agent_identity`: backfill outgoing rows in one atomic SQL statement
   // via primary-key lookup on `transcript(station, session, i)` instead of scanning and JSON-parsing the entire
   // `transcript` table (which can hold 256 MB–1 GB of unrelated tool outputs and blocked cold start for 10+ s).
@@ -1126,6 +1140,7 @@ export function ensureSlackSaid(sql: Sql, snapshot?: SchemaSnapshot): boolean {
       }
       throw e;
     }
+    ensureAtIndex();
     return false;
   }
   sql.exec(`CREATE TABLE IF NOT EXISTS slack_said (
@@ -1139,6 +1154,7 @@ export function ensureSlackSaid(sql: Sql, snapshot?: SchemaSnapshot): boolean {
   if (addedRefused) sql.exec("ALTER TABLE slack_said ADD COLUMN refused INTEGER NOT NULL DEFAULT 0");
   const addedIdentity = cols !== null && !cols.has("agent_identity");
   if (addedIdentity) sql.exec("ALTER TABLE slack_said ADD COLUMN agent_identity TEXT");
+  ensureAtIndex();
   return !had || addedRefused;
 }
 

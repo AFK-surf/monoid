@@ -40,7 +40,7 @@ export const FEEDS = [
 ];
 /** An installer: its name before and after the version, and the version; then what goes with it (.blockmap, .sig, its
  * raw form, a delta to it) when it is one. */
-const INSTALLER = /^((?:desktop|android|mac|win|linux)\/stillfail-(?:beta-|mbui-)?)(\d+(?:\.\d+\.\d+)?)(-[\w-]+\.(?:zip|exe|tar\.gz)|\.apk)(\.blockmap|\.sig|\.raw\.zst|\.from-\d+\.delta)?$/;
+const INSTALLER = /^((?:desktop|android|mac|win|linux)\/stillfail-(?:beta-|mbui-)?)(\d+(?:\.\d+\.\d+)?)(-[\w-]+\.(?:zip|dmg|exe|tar\.gz)|\.apk)(\.blockmap|\.sig|\.raw\.zst|\.from-\d+\.delta)?$/;
 /** How many of a beta's newest blockmaps and .sigs stay. */
 const BETA_BLOCKMAPS = 30;
 /** The beta Electron app's web app: its feed, its archives, and how many of the newest stay. */
@@ -113,7 +113,7 @@ const appFeeds = (feeds: Record<string, string>) => {
     const text = feeds[feed];
     if (text === undefined || feed.startsWith("station") || feed.startsWith("tui/")) continue;
     // (a name ending there: not a delta's nor a raw form's, which name the installer at their start)
-    for (const m of text.matchAll(/[\w.\/-]+?\.(?:zip|exe|apk|tar\.gz)(?=[^\w.\/-]|$)/g)) {
+    for (const m of text.matchAll(/[\w.\/-]+?\.(?:zip|dmg|exe|apk|tar\.gz)(?=[^\w.\/-]|$)/g)) {
       const named = installer(m[0].includes("/") ? m[0] : `${feed.split("/")[0]}/${m[0]}`);
       if (named) current.set(named.group, named.version);
     }

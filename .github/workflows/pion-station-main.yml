@@ -44,6 +44,7 @@ on:
       - "station/test/mb-station-e2e.test.ts"
       - "station/test/mb-fault-lock-and-mesh.test.ts"
       - "station/test/mb-fault-net-and-backpressure.test.ts"
+      - "pion/client-core/test/fixtures/hub-open.json"
       - "station/side/login-peer-e2e.ts"
       - "station/side/claude-token-e2e.ts"
       - "station/side/multi-workspace-lock-e2e.ts"
@@ -584,24 +585,25 @@ jobs:
               pion/station-host/tests/e2e/hub-streams.test.ts station/test/mb-fault-lock-and-mesh.test.ts
               station/test/mb-fault-net-and-backpressure.test.ts
           - shard: moves-1
-            pass: 12
+            pass: 16
             files: >-
               pion/station-host/tests/e2e/cmft-dispatch.test.ts pion/station-host/tests/e2e/cmft-v2-lifecycle.test.ts
               pion/station-host/tests/e2e/connect-peer-platform.test.ts pion/station-host/tests/e2e/copies-handoff.test.ts
               pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts pion/station-host/tests/e2e/member-parity-final.test.ts
+              pion/station-host/tests/e2e/multi-account-live.test.ts pion/station-host/tests/e2e/multi-workspace-agents-live.test.ts
               pion/station-host/tests/e2e/plugins-install-sched.test.ts pion/station-host/tests/e2e/ways-told.test.ts
           # Black-box HTTP shards: sorted lexicographically (C order), split by idx % 2.
           # Recompute suites/pass by counting top-level test() per file or running all shards locally.
           - shard: blackbox-0
             mode: blackbox
             blackbox_shard: "0/2"
-            suites: 63
-            pass: 81
+            suites: 64
+            pass: 83
           - shard: blackbox-1
             mode: blackbox
             blackbox_shard: "1/2"
-            suites: 63
-            pass: 82
+            suites: 64
+            pass: 83
     name: station-host-e2e (${{ matrix.shard }})
     steps:
       - name: Record job start time

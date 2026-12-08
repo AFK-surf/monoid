@@ -48,17 +48,17 @@ fn SlackSocketLiveness::step(self : SlackSocketLiveness, now_ms : Int64) -> Slac
 }
 
 // Reads the next Slack Socket Mode text frame while enforcing ping / quiet staleness deadlines.
-fn slack_ws_read_live(ws : Int64, cancel_fd : Int, stop : host_runtime::CancelToken, live : SlackSocketLiveness) -> (Int, Bytes) {
+fn slack_ws_read_live(writer : SlackWsWriter, cancel_fd : Int, stop : host_runtime::CancelToken, live : SlackSocketLiveness) -> (Int, Bytes) {
   while !host_runtime::cancelled(stop) {
     let now = clock_monotonic_us() / 1000L
     match live.step(now) {
       StaleDisconnect => return (8, Bytes::new(0))
       SendPing => {
-        if !ws_write_bytes(ws, 9, Bytes::new(0)) { return (8, Bytes::new(0)) }
+        if !writer.write(9, Bytes::new(0)) { return (8, Bytes::new(0)) }
         continue
       }
       Wait(ms) => {
-        let (op, data) = ws_read_once(ws, cancel_fd, ms)
+        let (op, data) = ws_read_once(writer.ws, cancel_fd, ms)
         if op == -1 { continue }
         if op < 0 || op == 8 { return (op, data) }
         live.on_heard(clock_monotonic_us() / 1000L)

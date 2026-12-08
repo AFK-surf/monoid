@@ -156,6 +156,8 @@ fn cloud_op_send_k(
   body : Option[base_codec::Json],
   k : (effect::Exit[shell::FetchResponse]) -> Unit,
   span_factory : Option[() -> mesh::Span] = None,
+  timeout_ms : Option[Int64] = None,
+  called : (Int64) -> Unit = fn(_ : Int64) -> Unit {},
 ) -> Unit {
   let headers : Array[(String, String)] = [("authorization", "Bearer " + token)]
   match cloud_channel_header() {
@@ -182,7 +184,7 @@ fn cloud_op_send_k(
     }
     (span.end_fn)()
     k(ex)
-  }, traceparent_at_send=span.traceparent_at_send)
+  }, timeout_ms=timeout_ms, called=called, traceparent_at_send=span.traceparent_at_send)
 }
 
 /// One cloud request as an account (`cloud.ts` `request`), answered as it came (`CloudReply`, any status): the
@@ -201,6 +203,8 @@ pub fn cloud_raw_k(
   may_send : () -> Bool = fn() -> Bool { true },
   on_dispatch : Option[() -> Unit] = None,
   span_factory : Option[() -> mesh::Span] = None,
+  timeout_ms : Option[Int64] = None,
+  on_abort : Option[(() -> Unit) -> Unit] = None,
 ) -> Unit {
   let stale = protocol::CoreError::{ code: "session_invalidated", message: i18n::tr(lang, "core-logic.accounts.signed_out") }
   // Each request goes out in a task of its own: the token it carries may come from a refresh whose answer came in a
@@ -216,9 +220,11 @@ pub fn cloud_raw_k(
       sk(Err(protocol::CoreError::{ code: "cloud_request_dropped", message: "the request was no longer wanted" }))
       return
     }
-    let _ = sh.rt.fork_quiet_named("cloud:" + method + " " + path, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    let mut active_call = 0L
+    let mut aborted = false
+    let fiber = sh.rt.fork_quiet_named("cloud:" + method + " " + path, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
       // (looked at again as the task runs, just before the request goes: it may run after what it was for ended)
-      if !(auth.still_current)() || !may_send() {
+      if aborted || !(auth.still_current)() || !may_send() {
         fk(effect::Exit::Succeeded(()))
         sk(Err(if (auth.still_current)() { protocol::CoreError::{ code: "cloud_request_dropped", message: "the request was no longer wanted" } } else { stale }))
         return
@@ -227,19 +233,40 @@ pub fn cloud_raw_k(
         Some(f) => f()
         None => ()
       }
-      cloud_op_send_k(sh, origin, token, method, path, body, span_factory=span_factory, fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
-        fk(effect::Exit::Succeeded(()))
-        if !(auth.still_current)() {
-          sk(Err(stale))
-          return
-        }
-        match ex {
-          effect::Exit::Interrupted => sk(Err(host_failure(lang, "interrupted")))
-          effect::Exit::Failed(e) => sk(Err(host_failure(lang, effect_error_text(e))))
-          effect::Exit::Succeeded(resp) => sk(Ok(cloud_reply_of(resp.status, resp.body)))
-        }
+      cloud_op_send_k(sh, origin, token, method, path, body, span_factory=span_factory, timeout_ms=timeout_ms,
+        called=fn(id : Int64) -> Unit {
+          active_call = id
+          if aborted {
+            active_call = 0L
+            sh.give_up(id)
+          }
+        },
+        fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
+          active_call = 0L
+          fk(effect::Exit::Succeeded(()))
+          if !(auth.still_current)() {
+            sk(Err(stale))
+            return
+          }
+          match ex {
+            effect::Exit::Interrupted => sk(Err(host_failure(lang, "interrupted")))
+            effect::Exit::Failed(e) => sk(Err(host_failure(lang, effect_error_text(e))))
+            effect::Exit::Succeeded(resp) => sk(Ok(cloud_reply_of(resp.status, resp.body)))
+          }
       })
     })
+    match on_abort {
+      Some(register) => register(fn() -> Unit {
+        aborted = true
+        if active_call != 0L {
+          let id = active_call
+          active_call = 0L
+          sh.give_up(id)
+        }
+        fiber.interrupt()
+      })
+      None => ()
+    }
   }
   (auth.token_k)(fn(tok : Result[String, protocol::CoreError]) -> Unit {
     match tok {

@@ -280,7 +280,7 @@ export const TOPICS = {
   plugin: { workspace: S, station: S, id: S },
   vaultItems: { workspace: S, vault: S },
   driveTransfers: { workspace: S },
-  driveBrowse: { owner: S, place: S, view: S, station: S, root: S, path: ["string", "def"], write: ["bool", "skipFalse"] },
+  driveBrowse: { owner: S, place: S, view: S, station: S, root: S, path: ["string", "def"], write: ["bool", "skipFalse"], filter: ["string", "skip"] },
   filesTabs: { workspace: S },
   downloads: {},
   vaultUses: { workspace: S, vault: S, item: S },
@@ -336,6 +336,38 @@ export function parseTopic(raw: unknown): Topic | null {
 
 /// A topic by its params: one key per topic, whatever order its params came in.
 export function topicKey(topic: Topic): string {
+  let k1: string | undefined;
+  let k2: string | undefined;
+  let k3: string | undefined;
+  let n = 0;
+  for (const k in topic) {
+    if (!Object.prototype.hasOwnProperty.call(topic, k)) continue;
+    const v = topic[k];
+    if (v === undefined) continue;
+    if (typeof v !== "string" && typeof v !== "number" && typeof v !== "boolean" && v !== null) return toJson(topic);
+    if (n === 0) k1 = k;
+    else if (n === 1) k2 = k;
+    else if (n === 2) k3 = k;
+    else return toJson(topic);
+    n++;
+  }
+  if (n === 1 && k1 === "topic") return `{"topic":${JSON.stringify(topic.topic)}}`;
+  if (n === 2) {
+    if ((k1 === "topic" && k2 === "station") || (k1 === "station" && k2 === "topic")) {
+      return `{"station":${JSON.stringify(topic.station)},"topic":${JSON.stringify(topic.topic)}}`;
+    }
+    if ((k1 === "topic" && k2 === "workspace") || (k1 === "workspace" && k2 === "topic")) {
+      return `{"topic":${JSON.stringify(topic.topic)},"workspace":${JSON.stringify(topic.workspace)}}`;
+    }
+  }
+  if (
+    n === 3 &&
+    (k1 === "topic" || k2 === "topic" || k3 === "topic") &&
+    (k1 === "station" || k2 === "station" || k3 === "station") &&
+    (k1 === "key" || k2 === "key" || k3 === "key")
+  ) {
+    return `{"key":${JSON.stringify(topic.key)},"station":${JSON.stringify(topic.station)},"topic":${JSON.stringify(topic.topic)}}`;
+  }
   return toJson(topic);
 }
 

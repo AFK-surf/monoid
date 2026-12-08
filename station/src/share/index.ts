@@ -79,7 +79,7 @@ import { SKIPPED } from "./memory.ts";
 import { MemoryProgram, MemoryProgramStopped } from "./memory-mb.ts";
 import { allowedIn } from "../sessions/config.ts";
 import { type Lang, Said, isLang, stationLang, tr } from "../ops/i18n.ts";
-import { code } from "../ops/notice-code.ts";
+import { CodedRefusal, code } from "../ops/notice-code.ts";
 
 type Json = any;
 
@@ -2816,8 +2816,8 @@ export class Sharing {
     const had = this.sharedSkills()[name]?.id ?? null;
     if (on) {
       const dir = join(this.skillsDir(), name);
-      if ((await lstat(dir)).isSymbolicLink()) throw new Error("this skill is another station's");
-      if (!(await this.readSkill(dir)).hasSkillMd) throw new Error("no SKILL.md in that skill");
+      if ((await lstat(dir)).isSymbolicLink()) throw new CodedRefusal("this skill is another station's", { errorCode: code("station.refused.share.skillBorrowed") });
+      if (!(await this.readSkill(dir)).hasSkillMd) throw new CodedRefusal("no SKILL.md in that skill", { errorCode: code("station.refused.share.noSkillMd") });
     }
     await this.deps.config.updateSoon((raw) => {
       const skills: Json = isObject(raw.sharedSkills) ? raw.sharedSkills : {};

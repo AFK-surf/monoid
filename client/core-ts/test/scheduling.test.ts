@@ -69,15 +69,17 @@ const failure = (exit: Exit.Exit<unknown, CoreError>): CoreError => {
 test("scheduling.policy: the first station serving it answers, one from before passed over", () => {
   const r = rig({ "ws1/mm1": refused(404), "ws1/mm2": ok({ ok: true, epoch: 3, policyHash: "a1b2c3d4e5f6", policy: POLICY, shadowStats: STATS }) });
   const got = value(r.run("scheduling.policy", { stations: ["ws1/mm1", "ws1/mm2", "ws1/mm3"] }));
-  assert.deepEqual(got, { supported: true, station: "ws1/mm2", epoch: 3, policyHash: "a1b2c3d4e5f6", policy: POLICY, shadowStats: STATS });
+  assert.deepEqual(got, { supported: true, station: "ws1/mm2", epoch: 3, policyHash: "a1b2c3d4e5f6", policy: POLICY, defaultPolicy: null, shadowStats: STATS });
   assert.deepEqual(r.asked.map((a) => [a.station, a.path, a.body]), [["ws1/mm1", "GET /scheduling/policy", null], ["ws1/mm2", "GET /scheduling/policy", null]]);
 });
 
-test("scheduling.policy: none configured reads epoch 0 and no policy; fields not of their shape are none", () => {
+test("scheduling.policy: none configured reads epoch 0 and no policy, with the default it stands by; fields not of their shape are none", () => {
   const r = rig({ "ws1/mm1": ok({ ok: true, epoch: 0, policyHash: "", policy: null, shadowStats: { evaluated: 0, diverged: 0, lastDivergences: [] } }) });
-  assert.deepEqual(value(r.run("scheduling.policy", { stations: ["ws1/mm1"] })), { supported: true, station: "ws1/mm1", epoch: 0, policyHash: "", policy: null, shadowStats: { evaluated: 0, diverged: 0, lastDivergences: [] } });
-  const odd = rig({ "ws1/mm1": ok({ ok: true, epoch: "3", policyHash: 7, policy: [], shadowStats: "x" }) });
-  assert.deepEqual(value(odd.run("scheduling.policy", { stations: ["ws1/mm1"] })), { supported: true, station: "ws1/mm1", epoch: 0, policyHash: "", policy: null, shadowStats: null });
+  assert.deepEqual(value(r.run("scheduling.policy", { stations: ["ws1/mm1"] })), { supported: true, station: "ws1/mm1", epoch: 0, policyHash: "", policy: null, defaultPolicy: null, shadowStats: { evaluated: 0, diverged: 0, lastDivergences: [] } });
+  const def = rig({ "ws1/mm1": ok({ ok: true, epoch: 0, policyHash: "", policy: null, defaultPolicy: POLICY, shadowStats: STATS }) });
+  assert.deepEqual(value(def.run("scheduling.policy", { stations: ["ws1/mm1"] })), { supported: true, station: "ws1/mm1", epoch: 0, policyHash: "", policy: null, defaultPolicy: POLICY, shadowStats: STATS });
+  const odd = rig({ "ws1/mm1": ok({ ok: true, epoch: "3", policyHash: 7, policy: [], defaultPolicy: "x", shadowStats: "x" }) });
+  assert.deepEqual(value(odd.run("scheduling.policy", { stations: ["ws1/mm1"] })), { supported: true, station: "ws1/mm1", epoch: 0, policyHash: "", policy: null, defaultPolicy: null, shadowStats: null });
 });
 
 test("scheduling.policy: stations all from before say it is not supported, never an error", () => {

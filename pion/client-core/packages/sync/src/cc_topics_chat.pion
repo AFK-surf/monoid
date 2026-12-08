@@ -903,8 +903,10 @@ fn ClientCore::evaluate_composer_topic(self : ClientCore, id : Int64, topic : pr
   if !self.can_read_draft_target(Some(key), "", "") {
     return Some(protocol::CoreEvent::Waiting(id))
   }
-  return Some(protocol::CoreEvent::Value(id, self.composers.value(key), None))
-  None
+  match self.composers.try_value(key) {
+    Some(v) => Some(protocol::CoreEvent::Value(id, v, None))
+    None => Some(protocol::CoreEvent::Waiting(id))
+  }
 }
 
 /// The `draft` topic.

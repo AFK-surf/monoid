@@ -12,17 +12,35 @@ import { INVALID_CODES } from "../../client/core-ts/test/refusal-fixtures.ts";
 
 const CATALOG = new URL("../../client/i18n/catalog/", import.meta.url);
 const LANGS = ["zh", "zh-TW", "en", "ja", "ko"];
-const refusedOf = (lang: string) => JSON.parse(readFileSync(new URL(`${lang}/station.refused.json`, CATALOG), "utf8")) as Record<string, string>;
+/// A key's words: one text, or a count's (`{"one", "other"}`: station/src/ops/i18n.ts chooses by `n`).
+type Refusal = string | Record<string, string>;
+const refusedOf = (lang: string) => JSON.parse(readFileSync(new URL(`${lang}/station.refused.json`, CATALOG), "utf8")) as Record<string, Refusal>;
+/// CLDR's count categories a count's words may name; `other` is always there.
+const COUNTS = new Set(["zero", "one", "two", "few", "many", "other"]);
 const REFUSED = Object.keys(refusedOf("en")).sort();
 const said = (a: { status: number; body: unknown }) => [a.status, JSON.parse(String(a.body))] as const;
 
 test("T1: station.refused.json has the same keys, and the same {names}, in all five languages", () => {
   assert.ok(REFUSED.length > 0);
-  const names = (s: string) => [...s.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1]!).sort().join(",");
+  const namesIn = (s: string) => [...new Set([...s.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1]!))].sort().join(",");
+  // (a count's words: every form a non-empty text, of CLDR's categories with `other` among them, all of one {names})
+  const names = (v: Refusal, at: string) => {
+    if (typeof v === "string") return namesIn(v);
+    assert.ok(v !== null && typeof v === "object" && !Array.isArray(v), `${at}: a text or a count's words`);
+    assert.ok(typeof v.other === "string", `${at}: other`);
+    const each = Object.entries(v).map(([form, text]) => {
+      assert.ok(COUNTS.has(form), `${at}: ${form} is no count category`);
+      assert.ok(typeof text === "string" && text.length > 0, `${at} ${form}: words`);
+      return namesIn(text);
+    });
+    // (`one` may say its count as a word rather than {n}: every other form names what `other` names)
+    for (const [form, text] of Object.entries(v)) if (form !== "one") assert.equal(namesIn(text), namesIn(v.other!), `${at} ${form}`);
+    return [...new Set(each.join(",").split(",").filter(Boolean))].sort().join(",");
+  };
   for (const lang of LANGS) {
     const catalog = refusedOf(lang);
     assert.deepEqual(Object.keys(catalog).sort(), REFUSED, lang);
-    for (const key of REFUSED) assert.equal(names(catalog[key]!), names(refusedOf("en")[key]!), `${lang} ${key}`);
+    for (const key of REFUSED) assert.equal(names(catalog[key]!, `${lang} ${key}`), names(refusedOf("en")[key]!, `en ${key}`), `${lang} ${key}`);
   }
 });
 

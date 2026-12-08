@@ -3088,11 +3088,11 @@ let folder_drop_preview : Int = 1
 // origin: folder_node.mbt:689:1:30:30
 let folder_drop_view : Int = 2
 
-// origin: folder_node.mbt:692:1:31:31
-let folder_drop_mkdir : Int = 3
-
 // origin: folder_node.mbt:695:1:32:32
 let folder_drop_upload : Int = 4
+
+// origin: folder_node.pion: 搜索 leaves the bar last
+let folder_drop_search : Int = 5
 
 // origin: folder_node.mbt:951:1:27:27
 let empty_icon : Double = 36.0
@@ -5062,6 +5062,7 @@ let rig_ask_none : sfbase::RigAsk = sfbase::RigAsk::{
   granted_seconds: 0,
   device: "",
   device_name: "",
+  station: "",
 }
 
 // origin: message_cards_node.mbt:258:1:33:41
@@ -9017,6 +9018,24 @@ fn sc_chart_chips() -> ui::Style {
 fn sc_scenes() -> ui::Style {
   css_kept(1633, "row w=Full gap=S1_5 mt=S1 align=ACenter")
 }
+// origin: folder_node.pion: the filter under a folder's head, as wide as a field needs on a wide page
+fn folder_filter_at() -> ui::Style {
+  css_kept(1634, "w=Full max_w=S80 pt=S2")
+}
+
+// origin: folder_node.pion: the filter under a folder's head on a phone: across, as the rows' card under it
+fn folder_filter_across() -> ui::Style {
+  css_kept(1636, "w=Full pt=S2")
+}
+
+// origin: folder_node.pion: the filter's ×, as far in from the small capsule's end (16 its words are in) as from its
+// top ((36 - 28) / 2): concentric with it
+fn folder_filter_clear_at() -> ui::Style {
+  style_kept(1635, fn() { ui::style(mr=sf::room_of(-12.0)) })
+}
+
+// origin: folder_node.pion: nothing matching what a folder is filtered by
+let folder_no_match_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted, center=true)
 
 // origin: screen_input_deck_node.pion
 let deck_char_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, weight=ui::Weight::Medium, wrap=false)
@@ -17065,6 +17084,12 @@ let copies_upload_steps : Array[Double] = [2.0, 5.0, 8.0, 20.0, 50.0, 100.0, 0.0
 
 // origin: station_copies_node.mbt:114:1:38:38
 let copies_upload_default : Double = 8.0
+
+// What a station lets go after when its config sets none, and what may be chosen (days, 0 for never), shortest first
+// and never last (station/src/replica/backup-config.ts `DEFAULT_EVICT_ARCHIVED_AFTER_DAYS`).
+let copies_evict_steps : Array[Double] = [7.0, 15.0, 30.0, 90.0, 0.0]
+
+let copies_evict_default : Double = 15.0
 
 // origin: station_facts.mbt:15:1:41:41
 let station_words_hug : ui::TextStyle = ui::text_style(w=.Hug)

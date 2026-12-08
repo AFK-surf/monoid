@@ -113,7 +113,19 @@ fn sched_read(core : settings::Core, ws : String, up : Array[String], again? : B
     // (another workspace's rules make other scenes: its plain one first)
     s.scene.set("")
   }
-  guard up.length() > 0 else { return }
+  if up.length() == 0 {
+    s.asked.v = ""
+    s.seq.v += 1
+    s.value.set(Option::None)
+    s.error.set("")
+    s.reading.set(false)
+    s.explain_seq.v += 1
+    s.explained.set(Option::None)
+    s.explain_error.set("")
+    s.explain_reading.set(false)
+    s.checked_for.v = ""
+    return
+  }
   let key = up.join("\n")
   guard again || s.asked.v != key else { return }
   guard !(s.reading.untracked() && s.asked.v == key) else { return }
@@ -466,6 +478,9 @@ pub fn scheduling_page_node(v : view::View, core : settings::Core, here : () -> 
   sf::page_node(v, fn() { sf::t("web-pages.stations.scheduling.title") }, lead=fn() { sf::t("web-pages.stations.scheduling.lead") }, fn() {
     if !listed() {
       return ["waiting"]
+    }
+    if up.get().is_empty() {
+      return ["none"]
     }
     match read() {
       Some(r) =>

@@ -147,6 +147,12 @@ pub fn runtime_wake(sess : RuntimeSession, wake : Wake, device : Bool = true) ->
       Some(cs) => cs.note_wake(wake.suspects_connections())
       None => ()
     }
+    if counts {
+      match sess.hub_pool {
+        Some(pool) => pool.note_wake(wake.suspects_connections(), checks)
+        None => ()
+      }
+    }
   }
   // (the stations' one mesh told once, whatever the stations on it: `mesh.ts` `#watch`; a wake that neither checks nor
   // suspects them leaves the links be)

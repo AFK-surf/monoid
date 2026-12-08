@@ -214,6 +214,7 @@ pub struct RigAsk {
   pub granted_seconds : Int
   pub device : String
   pub device_name : String
+  pub station : String
 }
 
 ///|
@@ -705,6 +706,7 @@ pub fn message_of(m : codec::Json) -> Message {
             granted_seconds: count(a, "grantedSeconds"),
             device: settings::text(a, "device"),
             device_name: settings::text(a, "deviceName"),
+            station: settings::text(a, "station"),
           })
           _ => Option::None
         },

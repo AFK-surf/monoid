@@ -28,7 +28,8 @@ import type { Secrets } from "../../vault/secrets.ts";
 import type { Viewer } from "../../mesh/credential.ts";
 import type { Route } from "../admin.ts";
 import type { Events } from "../events.ts";
-import { type Answer, type Request, json, param } from "../request.ts";
+import { type Answer, type Request, json, param, refusalFields } from "../request.ts";
+import { vaultRefusalCode } from "../../vault/refusal-codes.ts";
 
 export type VaultRequestsDeps = {
   secrets: Secrets;
@@ -38,7 +39,8 @@ export type VaultRequestsDeps = {
   events?: Events;
 };
 
-const refuse = (status: number, code: string, error: string, more: Record<string, unknown> = {}): Answer => json(status, JSON.stringify({ error, code, ...more }));
+const refuse = (status: number, code: string, error: string, more: Record<string, unknown> = {}): Answer =>
+  json(status, JSON.stringify(refusalFields(error, vaultRefusalCode(code, error), { code, ...more })));
 
 /// Preparation is shared; a caller that disconnects stops waiting without cancelling the other callers' work.
 async function preparedBeforeCancel(preparing: Promise<void>, signal?: AbortSignal): Promise<boolean> {

@@ -874,7 +874,8 @@ void mb_core_attach_pion_runtime(void) {
 // E2E builds compile this unit with -DPION_CORE_E2E_HOOKS and link core_secure_e2e.c.
 #ifndef PION_CORE_E2E_HOOKS
 int32_t pion_core_e2e_device_mode(void) { return 0; }
-int32_t pion_core_e2e_handover_auto(void) { return 1; }
+int32_t pion_core_e2e_handover_auto(void) { return 0; }
+int32_t pion_core_e2e_handover_by_tests(void) { return 0; }
 int32_t pion_core_e2e_trace_requests(void) { return 0; }
 int32_t pion_core_e2e_use_mesh(void) { return 0; }
 void pion_core_e2e_emit_trace_line(const char *line, int64_t len) {

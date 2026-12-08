@@ -443,6 +443,9 @@ if part ts; then
     step "undone guard self-test" sh scripts/undone_test.sh
   fi
   # Release included-changes manifests, signing verification, and pruning rules.
+  if touches '^pion/app/scripts/mac-dmg(-layout\.py|\.sh|-bg\.swift)|^pion/app/scripts/mac_dmg_layout_test\.py$'; then
+    step "macOS DMG layout generator" python3 pion/app/scripts/mac_dmg_layout_test.py
+  fi
   if touches '^scripts/(release-(included(\.test)?|prune|sign)|tui-release)\.ts$|^shared/release-signed\.ts$|^test/(release-prune|tui-release)\.test\.ts$'; then
     if [ $tests_ran = 1 ]; then
       step "release included-changes manifest test" node --test scripts/release-included.test.ts

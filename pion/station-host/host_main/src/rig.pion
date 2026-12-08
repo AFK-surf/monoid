@@ -213,7 +213,9 @@ fn spawn_rig_host_bridge(
 ) -> Channel[host_devices::RigHostOp] {
   let ch : Channel[host_devices::RigHostOp] = Channel::new(16)
   devices.set_rig_host_bridge(ch)
+  let dev_heal = devices.clone()
   spawn(s, fn() -> Unit {
+    let dev = move dev_heal
     while true {
       match ch.recv() {
         None => break
@@ -225,6 +227,21 @@ fn spawn_rig_host_bridge(
         }
         Some(host_devices::RigHostOp::VerifyAdd(ws, signed_json, reply)) => {
           let _ = reply.send(plane.verify_rig_add(ws, signed_json))
+        }
+        Some(host_devices::RigHostOp::DropRigAddIfMatches(ws, rig_id, signed_json, reply)) => {
+          let _ = reply.send(plane.drop_rig_add_if_matches(ws, rig_id, signed_json))
+        }
+        Some(host_devices::RigHostOp::HealMissingProof(ws, rig_id, owner)) => {
+          // Spawn off the single-threaded bridge loop and use fire-and-forget enqueue so `DevicesActor`
+          // synchronously awaiting a bridge RPC (e.g. `RigWorkspaceSnapshot` / `ForwardRigGrant`) can never deadlock.
+          let dev_t = dev.clone()
+          spawn(s, fn() -> Unit {
+            let d = move dev_t
+            match plane.rig_add_recovery_payload(ws, rig_id, owner) {
+              Ok(Some(body_json)) => d.enqueue_rig_add_recovery_async(ws, rig_id, body_json)
+              _ => ()
+            }
+          })
         }
         Some(host_devices::RigHostOp::ForwardRigGrant(ws, rig_id, req_json, reply)) => {
           let req_j = match base_codec::json_parse(req_json) { Ok(v) => v; Err(_) => base_codec::json_null() }

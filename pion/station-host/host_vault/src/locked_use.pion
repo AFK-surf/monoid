@@ -220,7 +220,7 @@ pub fn VaultActor::deny_locked(
     db.tx_err(fn(tx : sql_db::Db) -> Result[Unit, GrantError] {
       let row = match tx.first("SELECT body, session FROM vault_requests WHERE ws=? AND id=? AND status='pending'", [text(ws), text(id)]) {
         Ok(Some(r)) => r
-        Ok(None) => return Err(Refused(409, "request ended"))
+        Ok(None) => return Err(absent_request(tx, ws, id, "request ended"))
         Err(_) => return Err(Storage)
       }
       let r = from_row(row, "body")?

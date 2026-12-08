@@ -9,6 +9,7 @@ import { type Viewer, managesStation } from "../../mesh/credential.ts";
 import { tr, type Lang } from "../../ops/i18n.ts";
 import { portableName } from "../../ops/paths.ts";
 import { savePolicy } from "../../sessions/archive-policy.ts";
+import { CodedRefusal } from "../../ops/notice-code.ts";
 
 /// Who may share: a workspace manager.
 function manager(viewer: Viewer, lang: Lang) {
@@ -266,7 +267,8 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
         try {
           await sharing.shareSkill(skill, body.on !== false, stations(body.allow));
         } catch (e) {
-          throw new Refusal(409, (e as Error).message);
+          // (the code only a `CodedRefusal` brings: `answer` above stays text alone, the profile routes share it)
+          return error(409, (e as Error).message, e instanceof CodedRefusal ? e.errorCode : undefined);
         }
         return ok({});
       }),

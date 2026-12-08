@@ -31,7 +31,10 @@ fn profile_picker_at(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, 
       repick_in:fn(runtime : String, model : Option[String], pool : Array[String]) -> Result[station_drivers::Profile,sql_db::SqlError] {
         match select_profile_at(w_opt,db,owner,runtime,model,Some(ws),pool,[],false,now_ms,allow_unhealthy_fallback=true) {
           Ok(p) => Ok(p)
-          Err(e) => Err(reject(e))
+          Err(e) => match workspace_profile_refusal_text(w_opt,data,"",runtime,pool,Some(ws),optional(home)) {
+            Some(why) => Err(reject(why))
+            None => Err(reject(e))
+          }
         }
       },
       runtimes:fn(model : String) -> Array[String] { model_runtimes_at(w_opt,data,ws,home,model) },

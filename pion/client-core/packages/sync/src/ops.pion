@@ -767,7 +767,7 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
     return make_station_op(params, "PUT", "/network/settings", Some(p_pick(params, ["congestion"])), OpEffect::Overview)
   }
   if op == "copies.setSettings" {
-    return make_station_op(params, "PUT", "/copies/settings", Some(p_pick(params, ["mode", "stations", "acceptOthers", "uploadMbps", "s3"])), OpEffect::Overview)
+    return make_station_op(params, "PUT", "/copies/settings", Some(p_pick(params, ["mode", "stations", "acceptOthers", "uploadMbps", "evictArchivedAfterDays", "s3"])), OpEffect::Overview)
   }
   if op == "copies.testS3" {
     return make_station_op(

@@ -406,6 +406,24 @@ static void test_watchdog(void) {
   assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_TS);
   assert(kept(d).fallback_reason == CORE_REASON_CRASH);
 
+  /* long-lived background core (AdbShare/LiveWatch): once background_ready fires, OS kill does not fall back,
+   * while a subsequent fatal still falls back and foreground start still re-arms pending + hang watchdog */
+  new_process();
+  d = fresh_dir();
+  put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
+  assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
+  core_mode_rt_pion_started(0);
+  assert(kept(d).pending == 1);
+  core_mode_rt_background_ready();
+  assert(kept(d).pending == 0);
+  new_process();
+  assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
+  core_mode_rt_pion_started(0);
+  core_mode_rt_background_ready();
+  assert(kept(d).pending == 0);
+  core_mode_rt_fatal();
+  assert(kept(d).fallback_reason == CORE_REASON_FATAL);
+
   /* the app's quick exit before boot_ready: stopped cleanly, no hang counted after */
   new_process();
   d = fresh_dir();
