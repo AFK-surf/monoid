@@ -245,12 +245,13 @@ test "a chat's link of a workspace the viewer is not in, tapped or from outside:
 }
 
 ///|
-test "a link that is not still.fail's: handed to the system; none takes it: said so" {
+test "a link that is not still.fail's: on Android a page of its own in the app's browser, never the system's" {
   let calls : Array[Made] = []
   let t = links_core(calls, "chat")
   sfbase::open_link("https://example.com/a")
-  if !(t.opened() == ["https://example.com/a"]) { panic("assert_eq failed at links_wbtest.mbt:248") }
-  if !(sfbase::app.nav.depth() == 2) { panic("assert_eq failed at links_wbtest.mbt:249") }
+  t.run_for(ui::move_most_ms)
+  if !(t.opened() == []) { panic("assert_eq failed at links_wbtest.mbt:248: " + t.opened().join(",")) }
+  if !(sfbase::app.nav.top() is .WebPage(_) && sfbase::app.nav.depth() == 3) { panic("assert_eq failed at links_wbtest.mbt:249") }
 }
 
 ///|

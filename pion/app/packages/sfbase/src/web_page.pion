@@ -26,8 +26,9 @@ import "view"
 // run to the next (`partition` web_partition's, `persistent`): its sign-out (on_account_revoked) or its data cleared in
 // 设置 lets go of its pages at once, their views and windows closed, its store dropped (ui::browser_drop_partition) and
 // named anew (web_store_let_go), none of its pages made again (by the app's history either: web_owner_epoch).
-// Android, whose WebView keeps a partition apart only where AndroidX WebKit gives it profiles, opens links in the
-// system's browser until that is checked there.
+// Android keeps each account's store in a WebView profile of its own where AndroidX WebKit and the system's WebView
+// give it profiles and can delete all of one's data (invar's NativeView::browser); where they cannot, its page loads
+// nothing (fail-closed: its page_error, with 在系统浏览器中打开), never in another account's store or the app's own.
 
 ///|
 /// A page of the open web: its session's id (what it is known by, wherever its page went since), the address it was
@@ -1085,12 +1086,11 @@ fn web_page_up(p : Page) -> Unit {
 }
 
 ///|
-/// Whether this app may have a browser's view of its own: not the browser's page (whose frames most sites refuse), not
-/// Android (its partitions unchecked there yet). A host that has none after all (Windows without WebView2) opens none
-/// (web_session), the link then the system's.
+/// Whether this app may have a browser's view of its own: not the browser's page (whose frames most sites refuse).
+/// A host that has none after all (Windows without WebView2) opens none (web_session), the link then the system's;
+/// Android's with no WebView profiles that can be cleared whole opens one that loads nothing (fail-closed, see above).
 pub fn web_browser_here() -> Bool {
-  let p = ui::platform()
-  p != 4 && p != 2 && !web_browser_held_off.v
+  ui::platform() != 4 && !web_browser_held_off.v
 }
 
 ///|
