@@ -113,6 +113,8 @@ test "parity(drive-watch): followed folder coalesces burst into 1 event, stays q
   table.shutdown()
 }
 
+extern "C" fn hc_watch_wait_readable(ifd : Int, timeout_ms : Int) -> Int
+
 test "parity(drive-watch): real OS watch descriptor detects file write and folder removal" {
   let base = make_temp_dir("drv-watch-os")
   let dir = base + "/watched"
@@ -121,6 +123,11 @@ test "parity(drive-watch): real OS watch descriptor detects file write and folde
   debug_assert(ifd >= 0, "hc_watch_open succeeded")
   debug_assert(hc_watch_add(ifd, dir.as_cstr()) >= 0, "hc_watch_add succeeded")
   debug_assert(write_atomic_bytes(dir + "/a.txt", "hi".to_bytes()), "write file in watched dir")
+  // Wait for OS readability (EV_READ / POLLIN) on the watch descriptor before draining once:
+  // macOS bridges kqueue to an O_NONBLOCK socketpair via a background pthread.
+  let ready = hc_watch_wait_readable(ifd, 2000)
+  debug_assert(ready != 0, "OS watcher timed out waiting for readable fd after file write")
+  debug_assert(ready > 0, "OS watcher wait failed with error: " + ready.to_string())
   let n1 = hc_watch_drain(ifd)
   debug_assert(n1 > 0, "OS watcher observed file write")
   let _ = remove_path_tree_strict(dir, [])
