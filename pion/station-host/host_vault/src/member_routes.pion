@@ -30,6 +30,14 @@ fn said(status : Int, code : String, error : String) -> (Int, String) {
   (status, vault_refusal_body(code, error))
 }
 
+/// A decision refused: its words with their code, a request gone's where no row had the request.
+fn said_grant(e : GrantError) -> (Int, String) {
+  match e {
+    Gone(_, why) => (409, vault_gone_body("vault_refused", why))
+    _ => said(409, "vault_refused", grant_error(e))
+  }
+}
+
 fn routed(r : station_vault::VaultRouteResponse) -> (Int, String) {
   let body = station_rules_bridge::form_to_base(r.body)
   (r.status, coded_route_body(body, base_codec::json_stringify(body)))
@@ -159,17 +167,17 @@ fn VaultDoor::route_with(
       let rid = field(body, "request").trim()
       let extra = base_codec::json_get(body, "fields").unwrap_or(base_codec::json_obj([]))
       let res = approve_plain_save(db, m.workspace, home, m.email, rid, extra, now_ms / 1000L, plain_fn, Some(self.actor.unsaved))
-      return match res { Ok(ok_body) => (200, ok_body); Err(e) => said(409, "vault_refused", grant_error(e)) }
+      return match res { Ok(ok_body) => (200, ok_body); Err(e) => said_grant(e) }
     }
     ("POST", "/plain/described") => {
       let rid = field(body, "request").trim()
       let res = approve_plain_describe(db, m.workspace, home, m.email, rid, now_ms / 1000L, plain_fn)
-      return match res { Ok(ok_body) => (200, ok_body); Err(e) => said(409, "vault_refused", grant_error(e)) }
+      return match res { Ok(ok_body) => (200, ok_body); Err(e) => said_grant(e) }
     }
     ("POST", "/plain/removed") => {
       let rid = field(body, "request").trim()
       let res = approve_plain_delete(db, m.workspace, home, m.email, rid, now_ms / 1000L, plain_fn)
-      return match res { Ok(ok_body) => (200, ok_body); Err(e) => said(409, "vault_refused", grant_error(e)) }
+      return match res { Ok(ok_body) => (200, ok_body); Err(e) => said_grant(e) }
     }
     ("POST", "/plain/grants") => {
       let rid = field(body, "request").trim()
@@ -192,14 +200,13 @@ fn VaultDoor::route_with(
       let res = decide_plain(db, m.workspace, home, m.email, rid, d, now_ms / 1000L, plain_fn)
       return match res {
         Ok(_) => (200, "{\"ok\":true}")
-        Err(Gone(_, why)) => (409, vault_gone_body("vault_refused", why))
-        Err(e) => said(409, "vault_refused", grant_error(e))
+        Err(e) => said_grant(e)
       }
     }
     ("POST", "/plain/denials") => {
       let rid = field(body, "request").trim()
       let res = deny_plain_any(db, m.workspace, home, m.email, rid, Some(self.actor.unsaved))
-      return match res { Ok(ok_body) => (200, ok_body); Err(e) => said(409, "vault_refused", grant_error(e)) }
+      return match res { Ok(ok_body) => (200, ok_body); Err(e) => said_grant(e) }
     }
     ("POST", "/grants") | ("POST", "/denials") => {
       let lock_state = match lock_fn(m.workspace) {
@@ -218,7 +225,7 @@ fn VaultDoor::route_with(
       }
       return match done {
         Ok(_) => (200, "{\"ok\":true}")
-        Err(e) => said(409, "vault_refused", grant_error(e))
+        Err(e) => said_grant(e)
       }
     }
     ("POST", "/saves") | ("POST", "/described") | ("POST", "/removed") => {
@@ -235,7 +242,7 @@ fn VaultDoor::route_with(
       }
       return match res {
         Ok(ok_body) => (200, ok_body)
-        Err(e) => said(409, "vault_refused", grant_error(e))
+        Err(e) => said_grant(e)
       }
     }
     _ => ()
