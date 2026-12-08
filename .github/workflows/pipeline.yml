@@ -3021,8 +3021,10 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           HANDED: ${{ needs.desktop-build.outputs.hand }}
+          STILLFAIL_HAND_EXPECT_SHA256: ${{ needs.desktop-build.outputs.hand_sha256 }}
         run: |
           set -eu
+          [ -n "$STILLFAIL_HAND_EXPECT_SHA256" ] || { echo "::error::missing desktop-build.outputs.hand_sha256"; exit 1; }
           # shellcheck disable=SC2086 # names, one word each
           sh scripts/release-put.sh --unhand .ci/mac-unsigned $HANDED
       - if: needs.desktop-build.outputs.hand == ''
@@ -3153,6 +3155,7 @@ jobs:
     runs-on: ${{ github.ref == 'refs/heads/main' && vars.MINI1 != 'off' && fromJSON('["self-hosted","macos-ci"]') || 'macos-26' }}
     outputs:
       hand: ${{ steps.hand.outputs.key }}
+      hand_sha256: ${{ steps.hand.outputs.sha256 }}
     environment: ${{ github.ref == 'refs/heads/main' && 'production' || '' }}
     timeout-minutes: ${{ github.event_name == 'push' && 5 || 10 }}
     env:
@@ -3417,10 +3420,14 @@ jobs:
         run: |
           set -eu
           set -o pipefail
-          sh scripts/release-put.sh --hand "$RUNNER_TEMP/mac-unsigned" | tee "$RUNNER_TEMP/hand.out"
+          STILLFAIL_HAND_SHA256_OUT="$RUNNER_TEMP/hand.sha256" sh scripts/release-put.sh --hand "$RUNNER_TEMP/mac-unsigned" | tee "$RUNNER_TEMP/hand.out"
           key=$(tail -1 "$RUNNER_TEMP/hand.out")
+          sha=$(tr -d ' \t\r\n' < "$RUNNER_TEMP/hand.sha256")
           [ -n "$key" ]
+          case "$sha" in *[!0-9a-f]*|'') echo "::error::invalid handoff sha256: '$sha'"; exit 1 ;; esac
+          [ "${#sha}" -eq 64 ]
           echo "key=$key" >> "$GITHUB_OUTPUT"
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
       - if: runner.environment != 'self-hosted'
         uses: actions/upload-artifact@v4
         with:
@@ -3547,8 +3554,10 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           HANDED: ${{ needs.desktop-build.outputs.hand }}
+          STILLFAIL_HAND_EXPECT_SHA256: ${{ needs.desktop-build.outputs.hand_sha256 }}
         run: |
           set -eu
+          [ -n "$STILLFAIL_HAND_EXPECT_SHA256" ] || { echo "::error::missing desktop-build.outputs.hand_sha256"; exit 1; }
           # shellcheck disable=SC2086 # names, one word each
           sh scripts/release-put.sh --unhand .ci/mac-unsigned $HANDED
       - if: needs.desktop-build.outputs.hand == ''
