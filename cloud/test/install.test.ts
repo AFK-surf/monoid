@@ -2336,7 +2336,7 @@ test("install.sh dl_size() stays numeric and silent when a segment vanishes mid-
 
   const runShell = (shell: string, body: string, args: string[]) =>
     new Promise<{ code: number; stdout: string; stderr: string }>((resolve) =>
-      execFile(shell, ["-eu", "-c", body, "_", ...args], { timeout: 10_000 }, (e, stdout, stderr) =>
+      execFile(shell, ["-eu", "-c", body, "_", ...args], { env: { ...process.env, BASH_ENV: "", ENV: "" }, timeout: 10_000 }, (e, stdout, stderr) =>
         resolve({ code: e ? ((e as { code?: number }).code ?? 1) : 0, stdout, stderr }),
       ),
     );
