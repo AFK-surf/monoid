@@ -127,6 +127,7 @@ import dev.invar.*;/' -e 's/System\.loadLibrary("mbui");/System.loadLibrary("inv
       || { echo "android-pion.sh: $n still references NativeLoader or fbjni under STILLFAIL_CORE=pion" >&2; exit 1; }
     # (its natives kept whole: stillfail_host_android.c answers them for a push's core and the core started ahead)
     for nat in 'static native boolean startAlone(String cloud, boolean beta);' 'static native void stopAlone();' \
+      'static native long acquireAlone(String cloud, boolean beta);' 'static native void releaseAlone(long token);' \
       'static native boolean running();'; do
       grep -qF "$nat" "$OUT/java/dev/mbui/$n" || { echo "android-pion.sh: $n lost \`$nat\` under STILLFAIL_CORE=pion" >&2; exit 1; }
     done

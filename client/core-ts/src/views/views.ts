@@ -1484,6 +1484,10 @@ export class Views implements Owner {
   /// The key each station's rows are kept by (listRowKey), with what it was made of: made again only as one of those is
   /// another (the members, the station's part as read, the same objects while they are the same).
   readonly #listKeys = new Map<string, { of: unknown[]; key: string }>();
+  /// Memoized `(base, sig)` strings for `#chatsMade` per station, avoiding `JSON.stringify` of unchanged station metadata
+  /// and members on every list flush.
+  readonly #chatSigs = new Map<string, { of: unknown[]; base: string; sig: string }>();
+  readonly #membersJson = new WeakMap<object, string>();
   /// What each station's rows are made with besides their records as they are written (#aroundOf), with what it was
   /// made of.
   readonly #arounds = new Map<string, { of: unknown[]; around: Around | null }>();
@@ -1533,6 +1537,13 @@ export class Views implements Owner {
   /// those sub-chats, their move redirects, and their stations' list so parent-chat streaming (`entry` log or row edits
   /// leaving `opened` intact) costs zero SQLite queries and preserves the exact `opened` array reference.
   readonly #openedKept = new Map<string, Derived<J[]>>();
+  /// Last shaped items per parent chat `(lang, brand, station, parentKey)` so growing `opened` (`400 -> 401`) reuses
+  /// all already-shaped archived/unfound/active `OpenedChat` items without rebuilding or re-conforming them.
+  readonly #openedSeed = new Map<string, {
+    unfound: Map<string, J>;
+    archived: Map<string, J>;
+    active: Map<number, { desc: J; row: unknown; item: J; rank: number }>;
+  }>();
   readonly #openedSig = new WeakMap<object, string>();
   /// Names of the sessions shown in live rates, recomputed only when the underlying chat or session changes.
   readonly #rateNames = new Map<string, Derived<{ title: string | null; model: string | null; chat: string | null }>>();
@@ -3391,8 +3402,20 @@ export class Views implements Owner {
     const me = this.me(scope);
     const workspace = this.ok({ topic: "workspace", workspace: scope });
     const members_ = arr(get(workspace, "members"));
-    // (written out once for every station's rows' signature: `sig` below)
+    // (written out once for every station's rows' signature: `sig` below; memoized on frozen `members_` arrays)
     let membersJson: string | null = null;
+    const getMembersJson = (): string => {
+      if (membersJson !== null) return membersJson;
+      if (Object.isFrozen(members_)) {
+        let cached = this.#membersJson.get(members_);
+        if (cached === undefined) {
+          cached = JSON.stringify(members_);
+          this.#membersJson.set(members_, cached);
+        }
+        return (membersJson = cached);
+      }
+      return (membersJson = JSON.stringify(members_));
+    };
     const hint = this.#core.store.select({ topic: "prefs" }, archiveHintIn);
     const reads = new Map<string, "ok" | { err: J }>();
     const rows: J[] = [];
@@ -3456,7 +3479,7 @@ export class Views implements Owner {
       const listPart = this.#listPartOf(s.address);
       if (read && "ok" in read) {
         const slackUsers = listPart.slackUsers;
-        this.local.settle(s.address, data.rowsRev(s.address));
+        if (this.local.hasPendingSettle(s.address)) this.local.settle(s.address, data.rowsRev(s.address));
         // (the window's rows as they were, the same rows: the list it made them into last time, so that they are taken
         // as they were by one comparison, `was.listed === listed` below)
         const was = keptLists.get(s.address);
@@ -3479,12 +3502,23 @@ export class Views implements Owner {
         // goes once for the station (`stations`, stationOn), not on each of its rows. Nor what only its whole row
         // reads (#wholeOf: the menu's connects and the viewer's role and workspaces, the clock its time is said by).
         // Its station's emoji and icon only with several stations (with one, it says nothing).
-        const mark = stations.length > 1 ? { emoji: s.emoji, icon: s.icon } : null;
+        const several = stations.length > 1;
+        const mark = several ? { emoji: s.emoji, icon: s.icon } : null;
         // (the members: those of them it names, its own, `rowSig`; all of them for the list's kept rows, `sig`, which
-        // each row then looks at again)
-        const base = JSON.stringify([s.address, s.name, mark, me, slackUsers, watching, hint]);
-        // (as JSON.stringify([base, members_]) writes it, the members written out once for all the stations)
-        const sig = `[${JSON.stringify(base)},${(membersJson ??= JSON.stringify(members_))}]`;
+        // each row then looks at again; memoized per station by input reference equality)
+        const mJson = getMembersJson();
+        const sigOf: unknown[] = [s.address, s.name, several ? s.emoji : null, several ? s.icon : null, several, me, slackUsers, watching, hint, mJson];
+        const sigWas = this.#chatSigs.get(s.address);
+        let base: string;
+        let sig: string;
+        if (sigWas !== undefined && sigWas.of.length === sigOf.length && sigWas.of.every((x, i) => x === sigOf[i])) {
+          base = sigWas.base;
+          sig = sigWas.sig;
+        } else {
+          base = JSON.stringify([s.address, s.name, mark, me, slackUsers, watching, hint]);
+          sig = `[${JSON.stringify(base)},${mJson}]`;
+          this.#chatSigs.set(s.address, { of: sigOf, base, sig });
+        }
         // (the base as it is and the members after a character JSON never leaves unescaped, U+0001: one signature for one
         // pair, as JSON.stringify([base, members]) was, without writing the base out again escaped for each row)
         const rowSig = (shown: J) => `${base}\u0001${JSON.stringify(present.rowMembers(shown, members_))}`;
@@ -3712,14 +3746,16 @@ export class Views implements Owner {
           ? data.chatFound(CHAT_READS.windowWatched, { ...p, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}) }, () => false)
           : visibility === "hidden"
             ? data.chatFound(CHAT_READS.windowHidden, { ...p, projectMode, ...(projectMode === 2 ? { project: filter.project } : {}) }, () => false)
-            : projectMode === 1
-              ? [
-                  ...data.chatFound(CHAT_READS.windowUnclassified, p, () => false),
-                  ...data.chatFound(CHAT_READS.windowProject, { ...p, project: "" }, () => false),
-                ]
-              : projectMode === 2
-                ? data.chatFound(CHAT_READS.windowProject, { ...p, project: filter.project! }, () => false)
-                : data.chatFound(CHAT_READS.window, p, () => false);
+            : projectMode === 2
+              ? data.chatFound(CHAT_READS.windowProject, { ...p, project: filter.project! }, () => false)
+              : mine === true
+                ? data.chatFound(CHAT_READS.windowMine, { ...p, projectMode }, () => false)
+                : projectMode === 1
+                  ? [
+                      ...data.chatFound(CHAT_READS.windowUnclassified, p, () => false),
+                      ...data.chatFound(CHAT_READS.windowProject, { ...p, project: "" }, () => false),
+                    ]
+                  : data.chatFound(CHAT_READS.window, p, () => false);
     const place = new Map(addresses.map((a, i) => [a, i]));
     const shown = [...found].sort((a, b) => {
       const pa = typeof a.cols[0] === "number";
@@ -3737,7 +3773,7 @@ export class Views implements Owner {
       if (oa !== ob) return oa - ob;
       return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
     }).slice(0, first);
-    for (const f of shown) f.record = data.heldChat(f.station, f.id);
+    data.heldChats(shown);
     const notHeld = shown.filter((f) => f.record === undefined);
     const kept = data.keptMany(KEPT.listRow, notHeld.map((f) => [f.station, f.id]), notHeld.map((f) => keys.get(f.station) ?? ""));
     data.chatRecords(notHeld.filter((_, i) => kept[i] === undefined));
@@ -3775,29 +3811,77 @@ export class Views implements Owner {
                 : data.chatCounted(CHAT_READS.counts, { station, mine, hidden: p.hidden, watching, threads, sessions })[0];
       if (r !== undefined) counts.set(station, { n: Number(r[0] ?? 0), runs: r[1] === 1, running: Number(r[2] ?? 0) });
       if (filter.groupBy === "project") {
-        const gRows = filter.unread === true
-          ? filter.tag !== undefined
+        if (filter.tag !== undefined) {
+          const gRows = filter.unread === true
             ? data.chatCounted(CHAT_READS.groupSummaryTagUnread, { station, tag: filter.tag, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })
-            : data.chatCounted(CHAT_READS.groupSummaryUnread, { station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })
-          : filter.tag !== undefined
-            ? data.chatCounted(CHAT_READS.groupSummaryTag, { station, tag: filter.tag, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions })
-            : data.chatCounted(CHAT_READS.groupSummary, { station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions });
-        for (const gr of gRows) {
-          const kindNum = Number(gr[0]);
-          const proj = typeof gr[1] === "string" ? gr[1] : "";
-          const gKey = kindNum === 1 ? "unclassified" : `project:${proj}`;
-          let acc = groupTotals.get(gKey);
-          if (acc === undefined) {
-            acc = { chatCount: 0, runningCount: 0, alertCount: 0, askingCount: 0, unreadCount: 0, latestActiveAt: 0 };
-            groupTotals.set(gKey, acc);
+            : data.chatCounted(CHAT_READS.groupSummaryTag, { station, tag: filter.tag, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions });
+          for (const gr of gRows) {
+            const kindNum = Number(gr[0]);
+            const proj = typeof gr[1] === "string" ? gr[1] : "";
+            const gKey = kindNum === 1 ? "unclassified" : `project:${proj}`;
+            let acc = groupTotals.get(gKey);
+            if (acc === undefined) {
+              acc = { chatCount: 0, runningCount: 0, alertCount: 0, askingCount: 0, unreadCount: 0, latestActiveAt: 0 };
+              groupTotals.set(gKey, acc);
+            }
+            acc.chatCount += Number(gr[2] ?? 0);
+            acc.runningCount += Number(gr[3] ?? 0);
+            acc.askingCount += Number(gr[4] ?? 0);
+            acc.unreadCount += Number(gr[5] ?? 0);
+            const at = Number(gr[6] ?? 0);
+            if (at > acc.latestActiveAt) acc.latestActiveAt = at;
+            acc.alertCount += Number(gr[7] ?? 0);
           }
-          acc.chatCount += Number(gr[2] ?? 0);
-          acc.runningCount += Number(gr[3] ?? 0);
-          acc.askingCount += Number(gr[4] ?? 0);
-          acc.unreadCount += Number(gr[5] ?? 0);
-          const at = Number(gr[6] ?? 0);
-          if (at > acc.latestActiveAt) acc.latestActiveAt = at;
-          acc.alertCount += Number(gr[7] ?? 0);
+        } else if (filter.unread === true) {
+          const gRows = data.chatCounted(CHAT_READS.groupSummaryUnread, { station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions });
+          for (const gr of gRows) {
+            const proj = typeof gr[0] === "string" ? gr[0] : "";
+            const gKey = proj === "" ? "unclassified" : `project:${proj}`;
+            let acc = groupTotals.get(gKey);
+            if (acc === undefined) {
+              acc = { chatCount: 0, runningCount: 0, alertCount: 0, askingCount: 0, unreadCount: 0, latestActiveAt: 0 };
+              groupTotals.set(gKey, acc);
+            }
+            acc.chatCount += Number(gr[1] ?? 0);
+            acc.runningCount += Number(gr[2] ?? 0);
+            acc.askingCount += Number(gr[3] ?? 0);
+            acc.unreadCount += Number(gr[4] ?? 0);
+            const at = Number(gr[5] ?? 0);
+            if (at > acc.latestActiveAt) acc.latestActiveAt = at;
+            acc.alertCount += Number(gr[6] ?? 0);
+          }
+        } else {
+          const gRows = data.chatCounted(CHAT_READS.groupSummary, { station, mine, hidden: p.hidden, watching, projectMode, ...(filter.project !== undefined ? { project: filter.project } : {}), threads, sessions });
+          if (gRows.length > 0) {
+            let hasNull = false;
+            const projects: string[] = [];
+            for (const gr of gRows) {
+              const rawProj = gr[0];
+              if (rawProj === null || rawProj === undefined) hasNull = true;
+              else projects.push(String(rawProj));
+              const proj = typeof rawProj === "string" ? rawProj : "";
+              const gKey = proj === "" ? "unclassified" : `project:${proj}`;
+              let acc = groupTotals.get(gKey);
+              if (acc === undefined) {
+                acc = { chatCount: 0, runningCount: 0, alertCount: 0, askingCount: 0, unreadCount: 0, latestActiveAt: 0 };
+                groupTotals.set(gKey, acc);
+              }
+              acc.chatCount += Number(gr[1] ?? 0);
+              acc.runningCount += Number(gr[2] ?? 0);
+              acc.askingCount += Number(gr[3] ?? 0);
+              acc.unreadCount += Number(gr[4] ?? 0);
+              acc.alertCount += Number(gr[5] ?? 0);
+            }
+            const latestRows = data.chatCounted(CHAT_READS.groupLatest, { station, mine, hidden: p.hidden, watching, projects, hasNull, threads, sessions });
+            for (const lr of latestRows) {
+              const proj = typeof lr[0] === "string" ? lr[0] : "";
+              const gKey = proj === "" ? "unclassified" : `project:${proj}`;
+              const acc = groupTotals.get(gKey);
+              if (acc === undefined) continue;
+              const at = Number(lr[1] ?? 0);
+              if (at > acc.latestActiveAt) acc.latestActiveAt = at;
+            }
+          }
         }
       }
     }
@@ -4636,7 +4720,10 @@ export class Views implements Owner {
     const rawOpened = arr(get(raw, "opened"));
     if (rawOpened.length === 0) return [];
     const curLang = lang();
-    const key = `${curLang}\u0000${brand.name()}\u0000${station}\u0000${this.#openedKey(rawOpened)}`;
+    const curBrand = brand.name();
+    const key = `${curLang}\u0000${curBrand}\u0000${station}\u0000${this.#openedKey(rawOpened)}`;
+    const parentId = str(get(raw, "id")) ?? str(get(raw, "session")) ?? (typeof get(raw, "thread") === "number" ? `t:${raw.thread}` : null);
+    const parentKey = parentId === null ? null : `${curLang}\u0000${curBrand}\u0000${station}\u0000${parentId}`;
     let kept = this.#openedKept.get(key);
     if (kept === undefined) {
       // (hold only `opened`, not the whole parent row, so superseded parent rows can be collected)
@@ -4674,9 +4761,19 @@ export class Views implements Owner {
           && a.fallbackTitle === b.fallbackTitle
           && a.led === b.led
           && samePlace(a.place, b.place));
+      const seed = parentKey === null ? undefined : this.#openedSeed.get(parentKey);
       let prevResolved: ResolvedOpened | undefined;
-      let prevUnfoundByIdx = new Map<number, J>();
-      let prevArchivedByIdx = new Map<number, J>();
+      let prevUnfoundByKey = seed !== undefined ? new Map(seed.unfound) : new Map<string, J>();
+      let prevArchivedByKey = seed !== undefined ? new Map(seed.archived) : new Map<string, J>();
+      let activeCache: Map<number, { desc: ActiveDesc; row: unknown; item: J; rank: number }> = seed !== undefined
+        ? new Map(seed.active as Map<number, { desc: ActiveDesc; row: unknown; item: J; rank: number }>)
+        : new Map();
+      const saveSeed = () => {
+        if (parentKey === null) return;
+        this.#openedSeed.delete(parentKey);
+        this.#openedSeed.set(parentKey, { unfound: prevUnfoundByKey, archived: prevArchivedByKey, active: activeCache });
+        if (this.#openedSeed.size > 16) this.#openedSeed.delete(this.#openedSeed.keys().next().value!);
+      };
       const resolved = computed((): ResolvedOpened => {
         const asked: ({ o: J; at: string; session: string } | null)[] = rawOpened.map((o) => {
           const where = this.#openedAt(station, o);
@@ -4689,8 +4786,8 @@ export class Views implements Owner {
         }
         const named = this.#core.data.chatNamedMany(pairs, { archivedRecords: false, records: false });
         const stationsIn = new Map<string, { address: string; name: string; emoji: string | null; icon: string | null }[] | null>();
-        const placeCache = new Map<string, OpenedPlace | null>();
-        const placeOf = (at: string): OpenedPlace | null => {
+        const placeCache = new Map<string, { place: OpenedPlace | null; key: string }>();
+        const placeOf = (at: string): { place: OpenedPlace | null; key: string } => {
           const hit = placeCache.get(at);
           if (hit !== undefined) return hit;
           const scope = ofAddress(at);
@@ -4700,15 +4797,17 @@ export class Views implements Owner {
             stationsIn.set(scope, list);
           }
           const s = list?.find((x) => x.address === at);
-          const res = s === undefined || list === null ? null : { name: s.name, emoji: s.emoji, icon: s.icon, several: list.length > 1 };
+          const place = s === undefined || list === null ? null : { name: s.name, emoji: s.emoji, icon: s.icon, several: list.length > 1 };
+          const pKey = place === null ? "" : `${place.name}\u0000${place.several ? `${place.emoji ?? ""}\u0000${place.icon ?? ""}` : ""}`;
+          const res = { place, key: pKey };
           placeCache.set(at, res);
           return res;
         };
         const active: ActiveDesc[] = [];
         const unfound: { idx: number; item: J }[] = [];
         const archived: J[] = [];
-        const nextUnfoundByIdx = new Map<number, J>();
-        const nextArchivedByIdx = new Map<number, J>();
+        const nextUnfoundByKey = new Map<string, J>();
+        const nextArchivedByKey = new Map<string, J>();
         const fallbackNew = t("core-views.new_chat");
         const archivedNote = t("core-views.search.archived");
         // Iterate descending so active/unfound/archived arrays are already ordered by `b.idx - a.idx`.
@@ -4717,22 +4816,26 @@ export class Views implements Owner {
           if (a === null) continue;
           const { o, at, session } = a;
           const found = named.get(`${at}\u0001${session}`);
-          const place = placeOf(at);
+          const { place, key: pKey } = placeOf(at);
           const led = get(o, "led") === true;
           const fallbackTitle = str(get(o, "title"));
           if (found === undefined) {
-            const out = this.#openedItem(at, session, undefined, null, fallbackTitle, place, false, led, fallbackNew, archivedNote);
-            const shapedItem = asShaped("OpenedChat", out) ?? sharedValue(out);
-            const old = prevUnfoundByIdx.get(idx);
-            const item = old !== undefined && equal(old, shapedItem) ? old : shapedItem;
-            nextUnfoundByIdx.set(idx, item);
+            const cKey = `${at}\u0000${session}\u0000${fallbackTitle ?? ""}\u0000${pKey}\u0000${led ? "1" : "0"}`;
+            let item = prevUnfoundByKey.get(cKey);
+            if (item === undefined) {
+              const out = this.#openedItem(at, session, undefined, null, fallbackTitle, place, false, led, fallbackNew, archivedNote);
+              item = asShaped("OpenedChat", out) ?? sharedValue(out);
+            }
+            nextUnfoundByKey.set(cKey, item);
             unfound.push({ idx, item });
           } else if (found.archived === true) {
-            const out = this.#openedItem(at, session, undefined, found.title, fallbackTitle, place, true, led, fallbackNew, archivedNote);
-            const shapedItem = asShaped("OpenedChat", out) ?? sharedValue(out);
-            const old = prevArchivedByIdx.get(idx);
-            const item = old !== undefined && equal(old, shapedItem) ? old : shapedItem;
-            nextArchivedByIdx.set(idx, item);
+            const cKey = `${at}\u0000${session}\u0000${found.title ?? ""}\u0000${fallbackTitle ?? ""}\u0000${pKey}\u0000${led ? "1" : "0"}`;
+            let item = prevArchivedByKey.get(cKey);
+            if (item === undefined) {
+              const out = this.#openedItem(at, session, undefined, found.title, fallbackTitle, place, true, led, fallbackNew, archivedNote);
+              item = asShaped("OpenedChat", out) ?? sharedValue(out);
+            }
+            nextArchivedByKey.set(cKey, item);
             archived.push(item);
           } else {
             active.push({ idx, at, session, id: found.id, foundTitle: found.title, fallbackTitle, led, place });
@@ -4740,13 +4843,13 @@ export class Views implements Owner {
         }
         const nextResolved: ResolvedOpened = { active, unfound, archived };
         if (prevResolved !== undefined && equal(prevResolved, nextResolved)) return prevResolved;
-        prevUnfoundByIdx = nextUnfoundByIdx;
-        prevArchivedByIdx = nextArchivedByIdx;
+        prevUnfoundByKey = nextUnfoundByKey;
+        prevArchivedByKey = nextArchivedByKey;
+        saveSeed();
         return (prevResolved = nextResolved);
       });
       let prev: J[] | undefined;
       let lastResolved: ResolvedOpened | undefined;
-      let activeCache = new Map<number, { desc: ActiveDesc; row: unknown; item: J; rank: number }>();
       kept = computed(() =>
         timed("chat.opened", () => {
           const r = resolved.get();
@@ -4754,7 +4857,10 @@ export class Views implements Owner {
           if (!sameResolved) lastResolved = r;
           let next: J[];
           if (r.active.length === 0) {
-            if (!sameResolved) activeCache.clear();
+            if (!sameResolved) {
+              activeCache.clear();
+              saveSeed();
+            }
             if (r.unfound.length === 0) {
               next = r.archived;
             } else {
@@ -4801,7 +4907,10 @@ export class Views implements Owner {
               else if (rank === 2) b2.push(item);
               else b3.push({ idx: a.idx, item });
             }
-            if (!sameResolved) activeCache = nextCache;
+            if (!sameResolved) {
+              activeCache = nextCache;
+              saveSeed();
+            }
             next = new Array<J>(b0.length + b1.length + b2.length + b3.length + r.unfound.length + r.archived.length);
             let p = 0;
             for (let i = 0; i < b0.length; i++) next[p++] = b0[i]!;

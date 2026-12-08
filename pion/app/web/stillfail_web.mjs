@@ -7,7 +7,7 @@ import { attachMbcoreBridge, carryAssets } from "./pion_mbcore_bridge.mjs";
 import { createPdfProvider } from "./pdf_provider.mjs";
 
 /// Instantiates `stillfail_web.wasm` (fetched beside this module, or `wasmBytes`) and runs its `main`.
-export async function bootStillfail({ wasmUrl, wasmBytes, pdfWorkerUrl, pdfWasmUrl, perfHooks = {}, print = console.log, eprint = console.error } = {}) {
+export async function bootStillfail({ wasmUrl, wasmBytes, pdfWorkerUrl, pdfWasmUrl, beforeRun, perfHooks = {}, print = console.log, eprint = console.error } = {}) {
   const rt = createPionRuntime({ print, println: print, eprintln: eprint });
   const hostBridge = attachHostBridge(rt, perfHooks);
   attachMbcoreBridge(rt);
@@ -32,6 +32,7 @@ export async function bootStillfail({ wasmUrl, wasmBytes, pdfWorkerUrl, pdfWasmU
     }
   }
   rt.bindExports(instance.exports);
+  if (typeof beforeRun === "function") await beforeRun();
   // (the files the page carries, once the app's handlers for them are there: as they arrive, between frames)
   const run = instance.exports.main ?? instance.exports._start;
   run(0, 0n);

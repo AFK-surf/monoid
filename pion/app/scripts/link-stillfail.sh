@@ -388,6 +388,7 @@ case "$PLATFORM" in
     # 共享调试's own client; android_core.c alone registers its own)
     jni="JNI_OnLoad Java_dev_invar_Native_start invar_main"
     [ "$STILLFAIL_CORE" = ts ] || jni="$jni Java_dev_mbui_CoreHost_startAlone Java_dev_mbui_CoreHost_stopAlone \
+Java_dev_mbui_CoreHost_acquireAlone Java_dev_mbui_CoreHost_releaseAlone \
 Java_dev_mbui_CoreHost_running Java_dev_mbui_AdbCore_send"
     for sym in $jni; do
       grep -qx "$sym" "$WORK/dynsym.txt" || { echo "link-stillfail.sh: $OUT does not export $sym" >&2; exit 1; }

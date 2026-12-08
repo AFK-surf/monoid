@@ -12,6 +12,8 @@ let OPENED_KEPT_MAX : Int = 16
 struct OpenedKeptEntry {
   mut id : Int64
   station : String
+  parent_key : String
+  raw_prefix : Array[(String, Option[String], String, Bool)]
   mut chat_gen : Int64
   moved_gen : Int64
   workspace_gen : Int64
@@ -30,17 +32,39 @@ struct OpenedKeptEntry {
 
 struct OpenedKeptState {
   entries : Map[String, OpenedKeptEntry]
+  by_parent : Map[String, String]
   order : Array[String]
   mut next_id : Int64
 }
 
 fn OpenedKeptState::new() -> OpenedKeptState {
-  OpenedKeptState::{ entries: Map::new(), order: [], next_id: 0L }
+  OpenedKeptState::{ entries: Map::new(), by_parent: Map::new(), order: [], next_id: 0L }
 }
 
 fn OpenedKeptState::clear(self : OpenedKeptState) -> Unit {
   self.entries.clear()
+  self.by_parent.clear()
   self.order.clear()
+}
+
+fn OpenedKeptState::drop_key(self : OpenedKeptState, key : String) -> Unit {
+  match self.entries.get(key) {
+    Some(e) => if e.parent_key.length() > 0 && self.by_parent.get(e.parent_key) == Some(key) {
+      self.by_parent.remove(e.parent_key)
+    }
+    None => ()
+  }
+  self.entries.remove(key)
+  let kept : Array[String] = []
+  for k in self.order {
+    if k != key {
+      kept.push(k)
+    }
+  }
+  self.order.clear()
+  for k in kept {
+    self.order.push(k)
+  }
 }
 
 fn OpenedKeptState::touch(self : OpenedKeptState, key : String) -> Unit {
@@ -59,19 +83,45 @@ fn OpenedKeptState::touch(self : OpenedKeptState, key : String) -> Unit {
 
 fn OpenedKeptState::put(self : OpenedKeptState, key : String, entry : OpenedKeptEntry) -> Unit {
   self.entries.set(key, entry)
+  if entry.parent_key.length() > 0 {
+    self.by_parent.set(entry.parent_key, key)
+  }
   self.touch(key)
   while self.order.length() > OPENED_KEPT_MAX {
     let oldest = self.order[0]
-    let kept : Array[String] = []
-    for i in 1..<self.order.length() {
-      kept.push(self.order[i])
-    }
-    self.order.clear()
-    for k in kept {
-      self.order.push(k)
-    }
-    self.entries.remove(oldest)
+    self.drop_key(oldest)
   }
+}
+
+fn opened_raw_sig(o : base_codec::Json) -> (String, Option[String], String, Bool) {
+  (
+    present::hw_str(o, "station").unwrap_or(""),
+    present::hw_str(o, "session"),
+    present::hw_str(o, "title").unwrap_or(""),
+    present::hw_is(o, "led", true),
+  )
+}
+
+fn opened_raw_prefix_of(raw : Array[base_codec::Json]) -> Array[(String, Option[String], String, Bool)] {
+  let out : Array[(String, Option[String], String, Bool)] = []
+  for o in raw {
+    out.push(opened_raw_sig(o))
+  }
+  out
+}
+
+fn opened_is_prefix(prev : Array[(String, Option[String], String, Bool)], raw : Array[base_codec::Json]) -> Bool {
+  if raw.length() <= prev.length() {
+    return false
+  }
+  for i in 0..<prev.length() {
+    let cur = opened_raw_sig(raw[i])
+    let old = prev[i]
+    if cur.0 != old.0 || cur.1 != old.1 || cur.2 != old.2 || cur.3 != old.3 {
+      return false
+    }
+  }
+  true
 }
 
 fn opened_copy_targets(src : Map[String, Option[store::ChatNamed]]) -> Map[String, Option[store::ChatNamed]] {
@@ -169,17 +219,7 @@ fn ClientCore::opened_kept_forget_workspace(self : ClientCore, ws : String, stat
     return
   }
   for k in remove_keys {
-    self.opened_kept.entries.remove(k)
-  }
-  let kept : Array[String] = []
-  for k in self.opened_kept.order {
-    if !remove_keys.contains(k) {
-      kept.push(k)
-    }
-  }
-  self.opened_kept.order.clear()
-  for k in kept {
-    self.opened_kept.order.push(k)
+    self.opened_kept.drop_key(k)
   }
 }
 
@@ -390,6 +430,17 @@ fn ClientCore::chat_opened_cached(
   let cur_ws_gen = self.station_searches.workspace_table_gen.gen
   let brand_name = i18n::product_of(self.cloud_origin).name
   let key = lang + "\u{0}" + brand_name + "\u{0}" + station + "\u{0}" + opened_sig(raw)
+  let parent_id = match present::hw_str(row, "id") {
+    Some(id) if id.length() > 0 => id
+    _ => match present::hw_str(row, "session") {
+      Some(se) if se.length() > 0 => se
+      _ => match base_codec::json_get(row, "thread") {
+        Some(base_codec::Json::Num(n, _)) => "t:" + n.to_int().to_string()
+        _ => ""
+      }
+    }
+  }
+  let parent_key = if parent_id.length() > 0 { lang + "\u{0}" + brand_name + "\u{0}" + station + "\u{0}" + parent_id } else { "" }
   let mut prev_opt : Option[(Array[base_codec::Json], base_codec::Json)] = None
   match self.opened_kept.entries.get(key) {
     Some(entry) => {
@@ -506,7 +557,230 @@ fn ClientCore::chat_opened_cached(
       }
       prev_opt = Some((entry.items, entry.items_json))
     }
-    None => ()
+    None => if parent_key.length() > 0 {
+      match self.opened_kept.by_parent.get(parent_key) {
+        Some(prev_key) if prev_key != key => match self.opened_kept.entries.get(prev_key) {
+          Some(entry) if self.opened_entry_valid(entry, cur_chat_gen, cur_moved_gen, cur_ws_gen) && opened_is_prefix(entry.raw_prefix, raw) => {
+            // Append fast-path (e.g. 400 -> 401 sub-chats): query SQLite only for the newly appended tail (plus any
+            // dirty targets) and reuse all N prior shaped items + ranks in O(N) bucket reassembly.
+            let query_pairs : Array[(String, String)] = []
+            let query_seen : Map[String, Bool] = Map::new()
+            let dirty_indices : Array[Int] = []
+            for idx in 0..<entry.asked.length() {
+              let (_, at, session) = entry.asked[idx]
+              let tk = at + "\u{1}" + session
+              if entry.dirty_targets.contains(tk) {
+                dirty_indices.push(idx)
+                if !query_seen.contains(tk) {
+                  query_seen.set(tk, true)
+                  if self.can_read_station(at) {
+                    query_pairs.push((at, session))
+                  }
+                }
+              }
+            }
+            let tail_raw_sigs : Array[(String, Option[String], String, Bool)] = []
+            let tail_asked : Array[(base_codec::Json, String, String)] = []
+            let tail_origins : Array[(String, String)] = []
+            for i in entry.raw_prefix.length()..<raw.length() {
+              let o = raw[i]
+              tail_raw_sigs.push(opened_raw_sig(o))
+              let session = match present::hw_str(o, "session") {
+                Some(s) => s
+                None => continue
+              }
+              let named = match present::hw_str(o, "station") {
+                Some(there) if there.length() > 0 => choose_scope_of(station) + "/" + there
+                _ => station
+              }
+              tail_asked.push((o, named, session))
+              tail_origins.push((named, session))
+            }
+            let patch_failed : Array[Bool] = [false]
+            let patched_map : Array[Option[Map[String, store::ChatNamed]]] = [None]
+            let appended = self.timed_part("chat.opened", fn() -> (Array[base_codec::Json], base_codec::Json) {
+              let moved = if tail_origins.length() == 0 {
+                Map::new()
+              } else {
+                match store::moved_stations_for(self.db, tail_origins) {
+                  sql::SqlResult::Ok(v) => v
+                  sql::SqlResult::Err(_) => {
+                    patch_failed[0] = true
+                    Map::new()
+                  }
+                }
+              }
+              if patch_failed[0] {
+                return (entry.items, entry.items_json)
+              }
+              let resolved_tail : Array[(base_codec::Json, String, String)] = []
+              let new_stations : Array[String] = []
+              for i in 0..<tail_asked.length() {
+                let (o, named, session) = tail_asked[i]
+                let at = moved.get(named + "\u{1}" + session).unwrap_or(named)
+                resolved_tail.push((o, at, session))
+                if !entry.dep_stations.contains(named) && !new_stations.contains(named) {
+                  new_stations.push(named)
+                }
+                if !entry.dep_stations.contains(at) && !new_stations.contains(at) {
+                  new_stations.push(at)
+                }
+                let tk = at + "\u{1}" + session
+                if !query_seen.contains(tk) {
+                  query_seen.set(tk, true)
+                  if self.can_read_station(at) {
+                    query_pairs.push((at, session))
+                  }
+                }
+              }
+              let fresh = if query_pairs.length() == 0 {
+                Map::new()
+              } else {
+                match store::chat_named_many(self.db, query_pairs, false) {
+                  sql::SqlResult::Ok(m) => m
+                  sql::SqlResult::Err(_) => {
+                    patch_failed[0] = true
+                    Map::new()
+                  }
+                }
+              }
+              if patch_failed[0] {
+                return (entry.items, entry.items_json)
+              }
+              let stations_in : Map[String, Array[base_codec::Json]] = Map::new()
+              let new_places : Map[String, Option[present::OpenedPlace]] = Map::new()
+              for item in resolved_tail {
+                let at = item.1
+                if entry.places.contains(at) || new_places.contains(at) {
+                  continue
+                }
+                let res = if !self.can_read_station_key(at, "chats:" + at) {
+                  None
+                } else {
+                  let ws = choose_scope_of(at)
+                  let list = match stations_in.get(ws) {
+                    Some(l) => l
+                    None => {
+                      let l = self.chat_opened_ws_stations(ws, Some(patch_failed))
+                      stations_in.set(ws, l)
+                      l
+                    }
+                  }
+                  let mut hit : Option[present::OpenedPlace] = None
+                  for b in list {
+                    if ws + "/" + cj_string(b, "id").unwrap_or("") == at {
+                      hit = Some(present::OpenedPlace::{ name: cj_string(b, "name").unwrap_or(cj_string(b, "id").unwrap_or("")), emoji: cj_string(b, "emoji"), icon: cj_string(b, "icon"), several: list.length() > 1 })
+                      break
+                    }
+                  }
+                  hit
+                }
+                new_places.set(at, res)
+              }
+              if patch_failed[0] {
+                return (entry.items, entry.items_json)
+              }
+              patched_map[0] = Some(fresh)
+              for st in new_stations {
+                entry.dep_stations.set(st, true)
+              }
+              let auth_have : Map[String, Bool] = Map::new()
+              for a in entry.dep_station_auth {
+                auth_have.set(a.0, true)
+              }
+              for item in resolved_tail {
+                let at = item.1
+                if !auth_have.contains(at) {
+                  auth_have.set(at, true)
+                  let aws = choose_scope_of(at)
+                  entry.dep_station_auth.push((
+                    at,
+                    self.can_read_station(at),
+                    self.can_read_station_key(at, "chats:" + at),
+                    aws.length() > 0 && self.can_read_confirmed_key(aws, "workspace:" + aws),
+                  ))
+                }
+              }
+              for at in new_places.keys() {
+                entry.places.set(at, new_places.get(at).unwrap_or(None))
+              }
+              for pair in query_pairs {
+                let tk = pair.0 + "\u{1}" + pair.1
+                entry.dep_targets.set(tk, fresh.get(tk))
+              }
+              for idx in dirty_indices {
+                let (o, at, session) = entry.asked[idx]
+                let tk = at + "\u{1}" + session
+                let hit = if self.can_read_station(at) { fresh.get(tk) } else { None }
+                let f = opened_found_of(hit)
+                let place = entry.places.get(at).unwrap_or(None)
+                let raw_item = present::opened_item(o, at, session, f, place, lang)
+                let (shaped, rank) = present::opened_shaped(raw_item)
+                entry.items_by_idx[idx] = shaped
+                entry.ranks_by_idx[idx] = rank
+              }
+              for item in resolved_tail {
+                let (o, at, session) = item
+                let tk = at + "\u{1}" + session
+                let hit = if self.can_read_station(at) { fresh.get(tk) } else { None }
+                let f = opened_found_of(hit)
+                let place = entry.places.get(at).unwrap_or(None)
+                let raw_item = present::opened_item(o, at, session, f, place, lang)
+                let (shaped, rank) = present::opened_shaped(raw_item)
+                entry.asked.push(item)
+                entry.items_by_idx.push(shaped)
+                entry.ranks_by_idx.push(rank)
+              }
+              for sig in tail_raw_sigs {
+                entry.raw_prefix.push(sig)
+              }
+              entry.dirty_targets.clear()
+              let ordered = present::opened_ordered_ranked(entry.items_by_idx, entry.ranks_by_idx)
+              let j = base_codec::json_arr(ordered)
+              entry.items = ordered
+              entry.items_json = j
+              (ordered, j)
+            })
+            if !patch_failed[0] {
+              let old_id = entry.id
+              self.opened_kept.drop_key(prev_key)
+              self.opened_kept.next_id += 1L
+              entry.id = self.opened_kept.next_id
+              self.opened_kept.put(key, entry)
+              match draw {
+                Some(d) => {
+                  if d.opened_cache_id == old_id && d.opened_chat_gen == cur_chat_gen {
+                    match patched_map[0] {
+                      Some(fresh) => {
+                        for pair in query_pairs {
+                          let tk = pair.0 + "\u{1}" + pair.1
+                          d.opened.set(tk, fresh.get(tk))
+                        }
+                      }
+                      None => ()
+                    }
+                    d.opened_cache_id = entry.id
+                  } else {
+                    d.opened = opened_copy_targets(entry.dep_targets)
+                    d.opened_cache_id = entry.id
+                    d.opened_chat_gen = cur_chat_gen
+                  }
+                }
+                None => ()
+              }
+              return appended
+            }
+            entry.dirty = true
+            match draw {
+              Some(d) => d.opened_cache_id = 0L
+              None => ()
+            }
+          }
+          _ => ()
+        }
+        _ => ()
+      }
+    }
   }
   match draw {
     Some(d) if d.opened_chat_gen != cur_chat_gen => {
@@ -545,6 +819,8 @@ fn ClientCore::chat_opened_cached(
     let entry = OpenedKeptEntry::{
       id,
       station,
+      parent_key,
+      raw_prefix: opened_raw_prefix_of(raw),
       chat_gen: cur_chat_gen,
       moved_gen: cur_moved_gen,
       workspace_gen: cur_ws_gen,
