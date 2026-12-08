@@ -660,7 +660,7 @@ pub fn open_add_people(core : Core, here : Here, view : Option[codec::Json], fro
     reading: signals::signal(0, same=fn(a, b) { a == b }),
     picked: signals::signal([]),
     linking: signals::signal(false, same=fn(a, b) { a == b }),
-    link: signals::signal(("", "", ""), same=fn(a, b) { a == b }),
+    link: signals::signal(("", "", "", Option::None), same=fn(a, b) { a == b }),
   }
   // the library's panel opened `from` what was pressed, most of the window tall, made once as nodes of the window's
   // tree (@sf.panel_nodes): the form, then what came of it in its place
@@ -672,7 +672,7 @@ pub fn open_add_people(core : Core, here : Here, view : Option[codec::Json], fro
 /// already (members and those added who have not signed in yet, by email), the roles to give, what is typed, the role
 /// chosen, why adding failed, what came of it ("" before), the Slack people read (None before), what reading them
 /// said went wrong, how many stations are still being read, those picked of them, whether a link to whoever opens it
-/// first is being made, and the last one made: its role, its invitation's id and its address ("" none).
+/// first is being made, and the last one made: its role, its invitation's id, its address, and its expiry in milliseconds.
 struct AddPeople {
   key : String
   view : Option[codec::Json]
@@ -687,7 +687,7 @@ struct AddPeople {
   reading : signals::Signal[Int]
   picked : signals::Signal[Array[String]]
   linking : signals::Signal[Bool]
-  link : signals::Signal[(String, String, String)]
+  link : signals::Signal[(String, String, String, Option[Double])]
 }
 
 ///|
@@ -1023,15 +1023,17 @@ fn add_people_link_said(st : AddPeople) -> String {
 
 ///|
 /// A link to whoever opens it first, of the role it may have, put on the system's clipboard and shown under its button:
-/// the one made already for that role again (each holds one of the workspace's seats until it is used or ends:
-/// another would take a second), else one made now (`workspace.invite` without an email), the one made for another
-/// role taken back first (`workspace.revokeInvitation`; one used meanwhile is gone already) so it holds no seat; why
-/// not, said where adding's failures are.
+/// reuse the same role's link while it can still hold a seat, or replace it with a new one. Take back the old link first
+/// so the replacement holds just one seat even if this device's clock is ahead of the cloud.
 fn add_people_link(core : Core, here : Here, st : AddPeople) -> Unit {
   let role = signals::untracked(fn() { add_people_link_role(st) })
   guard role != "" && !st.linking.untracked() else { return }
-  let (held_role, held_id, held_url) = st.link.untracked()
-  if held_role == role && held_url != "" {
+  let (held_role, held_id, held_url, held_expiry) = st.link.untracked()
+  let expired = match held_expiry {
+    Some(at) => (core.now)() >= at
+    None => false
+  }
+  if held_role == role && held_url != "" && !expired {
     add_people_link_copy(core, held_url)
     return
   }
@@ -1048,7 +1050,7 @@ fn add_people_link(core : Core, here : Here, st : AddPeople) -> Unit {
         st.error.set(error_text(e))
       }
       _ => {
-        st.link.set(("", "", ""))
+        st.link.set(("", "", "", Option::None))
         add_people_link_make(core, here, st, role)
       }
     }
@@ -1056,14 +1058,18 @@ fn add_people_link(core : Core, here : Here, st : AddPeople) -> Unit {
 }
 
 ///|
-/// add_people_link's link of `role` made, kept with its role and id, and copied.
+/// add_people_link's link of `role` made, kept with its role, id and expiry, and copied.
 fn add_people_link_make(core : Core, here : Here, st : AddPeople, role : String) -> Unit {
   (core.call)("workspace.invite", obj([("workspace", str(here.workspace)), ("role", str(role)), ("account", str(here.sub))]), fn(r) {
     st.linking.set(false)
     match r {
       Ok(v) => {
         let url = text(Some(v), "url")
-        st.link.set((role, text(Some(v), "id"), url))
+        let expires_at = match field(Some(v), "expires_at") {
+          Some(codec::Json::Number(seconds, _)) => Some(seconds * 1000.0)
+          _ => None
+        }
+        st.link.set((role, text(Some(v), "id"), url, expires_at))
         add_people_link_copy(core, url)
       }
       Err(e) => st.error.set(error_text(e))
