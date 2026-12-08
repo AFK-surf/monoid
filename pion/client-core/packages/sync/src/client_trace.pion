@@ -113,6 +113,7 @@ fn ClientReports::end_span(r : ClientReports, s : ClientSpan) -> Unit {
     return
   }
   s.ended = true
+  r.span_paths.remove(s.span_id)
   if !s.sampled || r.on == Some(false) || s.generation != r.generation || r.spans.length() >= CLIENT_SPANS_MOST {
     return
   }
@@ -141,6 +142,7 @@ pub fn ClientCore::clear_client_spans(self : ClientCore) -> Unit {
   self.client_reports.spans.clear()
   self.client_reports.calls.clear()
   self.client_reports.file_spans.clear()
+  self.client_reports.span_paths.clear()
   self.client_reports.station_traces.clear()
   self.client_reports.refresh_unanswered = None
 }

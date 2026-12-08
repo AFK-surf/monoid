@@ -18,11 +18,35 @@ fn hub_is_loopback(host : String) -> Bool {
   host == "127.0.0.1" || host == "localhost" || host == "[::1]" || host == "::1"
 }
 
+fn hub_authority_slice(url_text : String) -> Option[String] {
+  let sep = url_text.index_of("://")
+  if sep < 0 {
+    return None
+  }
+  let rest = url_text.slice(sep + 3, url_text.length())
+  let mut cut = rest.length()
+  let slash = rest.index_of("/")
+  if slash >= 0 && slash < cut { cut = slash }
+  let q = rest.index_of("?")
+  if q >= 0 && q < cut { cut = q }
+  let hash = rest.index_of("#")
+  if hash >= 0 && hash < cut { cut = hash }
+  Some(rest.slice(0, cut))
+}
+
+fn hub_has_userinfo_or_backslash(raw : String, href : String) -> Bool {
+  match (hub_authority_slice(raw), hub_authority_slice(href)) {
+    (Some(raw_auth), Some(parsed_auth)) =>
+    raw_auth.contains("@") || raw_auth.contains("\\") || parsed_auth.contains("@")
+    _ => true
+  }
+}
+
 // Cloud supplies a normalized URL, but clients still normalize https/http and default `/v1/hub/ws`
 // (`hub-wire.ts` `normalizeHubUrl`) while rejecting userinfo, fragments, and non-loopback plaintext.
 fn hub_normalize_url(raw : String) -> Option[String] {
   let trimmed = hub_trim(raw)
-  if trimmed == "" || trimmed.contains("@") || trimmed.contains("#") {
+  if trimmed == "" || trimmed.contains("#") {
     return None
   }
   let parsed = match url::Url::parse(trimmed) {
@@ -39,6 +63,9 @@ fn hub_normalize_url(raw : String) -> Option[String] {
     _ => return None
   }
   let href = parsed.href()
+  if hub_has_userinfo_or_backslash(trimmed, href) {
+    return None
+  }
   let sep = href.index_of("://")
   if sep < 0 {
     return None
@@ -63,15 +90,17 @@ fn hub_normalize_url(raw : String) -> Option[String] {
   Some(scheme + "://" + authority + final_path + query)
 }
 
-// Cloud supplies a normalized URL. Check the parsed host before allowing plaintext loopback.
+// Cloud supplies a normalized URL. Check the parsed host and authority before allowing plaintext loopback.
 fn hub_url_allowed(address : String) -> Bool {
-  if address.contains("@") || address.contains("#") {
+  let trimmed = hub_trim(address)
+  if trimmed == "" || trimmed.contains("#") {
     return false
   }
-  match url::Url::parse(address) {
+  match url::Url::parse(trimmed) {
     Ok(parsed) => {
       let host = parsed.hostname()
-      host != "" && (parsed.scheme() == "wss" || (parsed.scheme() == "ws" && hub_is_loopback(host)))
+      host != "" && !hub_has_userinfo_or_backslash(trimmed, parsed.href()) &&
+      (parsed.scheme() == "wss" || (parsed.scheme() == "ws" && hub_is_loopback(host)))
     }
     Err(_) => false
   }

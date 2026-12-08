@@ -156,9 +156,31 @@ fn ClientReports::owns_file_span(r : ClientReports, headers : Array[(String, Str
   }
 }
 
-fn note_station_span_path(span : ClientSpan, way : Option[() -> Option[String]]) -> Unit {
+pub fn ClientCore::note_request_path(self : ClientCore, headers : Array[(String, String)], path : String) -> Unit {
+  if !self.client_reports.enabled {
+    return
+  }
+  match header_said(headers, "traceparent") {
+    Some(parent) if parent.length() == 55 => {
+      let id = parent.slice(36, 52)
+      self.client_reports.span_paths.set(id, if path != "" { client_path_category(path) } else { "" })
+    }
+    _ => ()
+  }
+}
+
+fn note_station_span_path(reports : ClientReports, span : ClientSpan, way : Option[() -> Option[String]]) -> Unit {
   if span.ended {
     return
+  }
+  match reports.span_paths.get(span.span_id) {
+    Some(actual) => {
+      if actual != "" {
+        span.put("stillfail.path", base_codec::json_str(actual))
+      }
+      return
+    }
+    None => ()
   }
   match way {
     Some(read) => match read() {
@@ -183,7 +205,7 @@ fn StationTransport::with_client_trace(
       }
       let trace = reports.station_span(st, method, path, size=body.length(), parent=reports.request_parent(st, path, headers))
       (t.request_k)(method, path, station_trace_headers(headers, trace), body, fn(answer) {
-        note_station_span_path(trace, way)
+        note_station_span_path(reports, trace, way)
         match answer {
           effect::Exit::Succeeded(r) => {
             reports.first_round_replied(st, path, r.status, r.body.length().to_int64(), body.length().to_int64())
@@ -202,14 +224,14 @@ fn StationTransport::with_client_trace(
       }
       let trace = reports.station_span(st, "GET", path, parent=reports.request_parent(st, path, headers))
       let head = fn() {
-        note_station_span_path(trace, way)
+        note_station_span_path(reports, trace, way)
         reports.end_http_span(trace, 200, -1)
       }
       (t.stream_k)(path, station_trace_headers(headers, trace), fn(bytes) {
         head()
         chunk(bytes)
       }, fn(answer) {
-        note_station_span_path(trace, way)
+        note_station_span_path(reports, trace, way)
         reports.end_station_open(trace, answer)
         k(answer)
       })
@@ -246,11 +268,11 @@ fn StationEventStream::with_client_trace(
     let trace = reports.station_span(st, "GET", path, parent=reports.request_parent(st, path, headers))
     trace.put("stillfail.stream", base_codec::json_bool(true))
     (station_trace_headers(headers, trace), fn(hs) {
-      note_station_span_path(trace, way)
+      note_station_span_path(reports, trace, way)
       reports.end_http_span(trace, 200, -1)
       on_head(hs)
     }, fn(answer) {
-      note_station_span_path(trace, way)
+      note_station_span_path(reports, trace, way)
       reports.end_station_open(trace, answer)
       k(answer)
     })
@@ -295,13 +317,13 @@ fn StationStreams::with_client_trace(
       let counts : Array[Int] = [0, 0]
       (t.read_k)(method, path, station_trace_headers(headers, trace), body, fn(status, hs) {
         counts[0] = status
-        note_station_span_path(trace, way)
+        note_station_span_path(reports, trace, way)
         on_head(status, hs)
       }, fn(bytes) {
         counts[1] += bytes.length()
         on_piece(bytes)
       }, fn(answer) {
-        note_station_span_path(trace, way)
+        note_station_span_path(reports, trace, way)
         if answer is effect::Exit::Succeeded(_) {
           reports.first_round_replied(st, path, counts[0], counts[1].to_int64(), body.length().to_int64())
         }

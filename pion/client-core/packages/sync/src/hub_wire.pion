@@ -8,7 +8,7 @@ import "shell"
 let HUB_UNAVAILABLE : String = "hub_unavailable"
 let HUB_REMOTE_EOF : String = "hub_remote_eof"
 let HUB_HANDSHAKE_MS : Int = 10000
-let HUB_TOKEN_MS : Int = 20000
+pub let HUB_TOKEN_MS : Int = 20000
 let HUB_OPEN_MS : Int = 20000
 let HUB_CONNECTOR_MS : Int = 30000
 /// How long one stream waits for its response head before it is given up (`hub-wire.ts` `HUB_REQ_TIMEOUT_MS`).
@@ -27,7 +27,7 @@ struct HubProbe {
 
 pub struct HubClientPool {
   sh : shell::Shell
-  read_token_k : (String, () -> Bool, (effect::Exit[base_codec::Json]) -> Unit) -> Unit
+  read_token_k : (String, () -> Bool, (() -> Unit) -> Unit, (effect::Exit[base_codec::Json]) -> Unit) -> Unit
   links : Map[String, SharedHubLink]
   mut draining : Array[SharedHubLink]
   probes : Map[String, HubProbe]
@@ -100,11 +100,12 @@ struct SharedHubLink {
   mut ping : Option[effect::Fiber[Unit]]
   mut reader : Option[effect::Fiber[Unit]]
   mut deadline : Option[effect::Fiber[Unit]]
+  mut token_cancel : Option[() -> Unit]
 }
 
 pub fn HubClientPool::new(
   sh : shell::Shell,
-  read_token_k : (String, () -> Bool, (effect::Exit[base_codec::Json]) -> Unit) -> Unit,
+  read_token_k : (String, () -> Bool, (() -> Unit) -> Unit, (effect::Exit[base_codec::Json]) -> Unit) -> Unit,
 ) -> HubClientPool {
   HubClientPool::{
     sh: sh,
@@ -262,6 +263,13 @@ fn SharedHubLink::close(self : SharedHubLink, why : String, remote_eof : Bool = 
     return
   }
   self.closed = true
+  match self.token_cancel {
+    Some(cancel) => {
+      self.token_cancel = None
+      cancel()
+    }
+    None => ()
+  }
   if self.handle != 0L {
     self.sh.ws_close(self.handle)
     self.handle = 0L
@@ -660,7 +668,7 @@ fn SharedHubLink::receive_k(
 
 fn SharedHubLink::start(
   self : SharedHubLink,
-  read_token_k : (String, () -> Bool, (effect::Exit[base_codec::Json]) -> Unit) -> Unit,
+  read_token_k : (String, () -> Bool, (() -> Unit) -> Unit, (effect::Exit[base_codec::Json]) -> Unit) -> Unit,
 ) -> Unit {
   let identity = match hub_identity(self.sh) {
     Some(key) => key
@@ -670,7 +678,27 @@ fn SharedHubLink::start(
     }
   }
   self.reader = Some(self.sh.rt.fork_quiet_named("hub-reader", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    let aborts : Array[() -> Unit] = []
+    let mut token_aborted = false
+    let cancel_token = fn() -> Unit {
+      token_aborted = true
+      let pending = aborts.copy()
+      aborts.clear()
+      for f in pending {
+        f()
+      }
+    }
+    let register_abort = fn(f : () -> Unit) -> Unit {
+      if self.closed || token_aborted {
+        f()
+      } else {
+        aborts.push(f)
+      }
+    }
+    self.token_cancel = Some(cancel_token)
     let finish = fn(ex : effect::Exit[Unit]) -> Unit {
+      self.token_cancel = None
+      cancel_token()
       hub_wipe_seed(identity.seed)
       self.reader = None
       let why = match ex {
@@ -683,7 +711,7 @@ fn SharedHubLink::start(
     // Bridge the token fetch onto this hub-reader fiber via a Deferred so ws_open_k and receive_k
     // always run on the live hub-reader fiber (interruptible by close()), never on an ended cloud fiber.
     let granted : effect::Deferred[base_codec::Json] = effect::Deferred::new()
-    read_token_k(identity.public_hash, fn() -> Bool { !self.closed }, fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+    read_token_k(identity.public_hash, fn() -> Bool { !self.closed && !token_aborted }, register_abort, fn(ex : effect::Exit[base_codec::Json]) -> Unit {
       match ex {
         effect::Exit::Succeeded(grant) => { let _ = granted.succeed(grant) }
         effect::Exit::Failed(e) => { let _ = granted.fail(e) }
@@ -694,10 +722,17 @@ fn SharedHubLink::start(
     effect::timeout_k(HUB_TOKEN_MS, fn(waited : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
       granted.wait_k(waited)
     }, fn(ex : effect::Exit[Option[base_codec::Json]]) -> Unit {
+      self.token_cancel = None
       match ex {
         effect::Exit::Succeeded(Some(grant)) => self.open_granted_k(identity, grant, finish)
-        effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-        _ => finish(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
+        effect::Exit::Interrupted => {
+          cancel_token()
+          finish(effect::Exit::Interrupted)
+        }
+        _ => {
+          cancel_token()
+          finish(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
+        }
       }
     })
   }))
@@ -1040,6 +1075,7 @@ fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[Share
     ping: None,
     reader: None,
     deadline: None,
+    token_cancel: None,
   }
   self.links.set(url, link)
   link.start(self.read_token_k)

@@ -1,8 +1,9 @@
 // Live contract for Monoid Hub (`streams-v1`) on the compiled native Pion `core_runtime` + real Rust
 // `libstillfail_shell`: verifies strictly monotonic OPEN stream IDs under 10-station concurrency
-// (enforcing the real Hub's `sid <= lastStream -> RST PROTOCOL_ERROR` rule), immediate `hub` topic
-// online transition when subscribed before the pool attaches, and immediate reconnect on `client.wake`
-// network changes.
+// (enforcing the real Hub's `sid <= lastStream -> RST PROTOCOL_ERROR` rule), custom `@` Hub paths,
+// immediate `hub` topic online transition when subscribed before the pool attaches, real post-wake
+// HTTP+SSE traffic on the replacement Hub connection, and server-observable cancellation of an
+// in-flight `/v1/hub/token` HTTP POST when a link closes or wakes.
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -102,21 +103,33 @@ function attachWsReader(socket, onText, onBin, onClose) {
   });
 }
 
+function seedHubAccount(dataDir) {
+  fs.writeFileSync(path.join(dataDir, "accounts"), JSON.stringify([
+    {
+      sub: "u-hub",
+      email: "lin@example.com",
+      name: "Lin",
+      picture: "",
+      access: "hub-access-token",
+      refresh: "hub-refresh-token",
+      access_expires: Math.floor(Date.now() / 1000) + 3600,
+      session: "s-hub",
+    },
+  ]));
+}
+
 export function registerHubTests({ Core, viewOf, WS, BUILD }) {
-  test("live contract: Hub streams-v1 keeps OPEN stream IDs strictly monotonic across 10 concurrent stations and reconnects on network wake", { timeout: 20_000 }, async (t) => {
+  test("live contract: Hub streams-v1 keeps OPEN stream IDs strictly monotonic across 10 concurrent stations, allows @ in custom path, and carries real HTTP+SSE traffic after network wake", { timeout: 20_000 }, async (t) => {
     const stations = Array.from({ length: 10 }, (_, i) => i.toString(16).repeat(64));
+    const hubPath = "/v1/team@west/ws";
     let hubUrl = "";
     let tokenFetches = 0;
-    let wsUpgrades = 0;
-    let totalOpens = 0;
-    let outOfOrderOpens = 0;
-    const seenSseStations = new Set();
-    const seenHttpStations = new Set();
+    const conns = [];
     const sockets = new Set();
-    let resolveAllStations;
-    const allStationsServed = new Promise((r) => { resolveAllStations = r; });
-    let resolveSecondHub;
-    const secondHubWelcomed = new Promise((r) => { resolveSecondHub = r; });
+    let resolveConn1Ready;
+    const conn1Served = new Promise((r) => { resolveConn1Ready = r; });
+    let resolveConn2Served;
+    const conn2Served = new Promise((r) => { resolveConn2Served = r; });
 
     const server = http.createServer((req, res) => {
       const chunks = [];
@@ -189,10 +202,17 @@ export function registerHubTests({ Core, viewOf, WS, BUILD }) {
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
         protoLine + `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
       );
-      if (req.url !== "/v1/hub/ws") return;
-      const connNo = ++wsUpgrades;
-      let lastSid = 0;
-      sendWsText(socket, JSON.stringify({ type: "challenge", nonce: `nonce-${connNo}` }));
+      if (req.url !== hubPath) return;
+      const conn = {
+        no: conns.length + 1,
+        opens: 0,
+        outOfOrder: 0,
+        lastSid: 0,
+        sseStations: new Set(),
+        httpStations: new Set(),
+      };
+      conns.push(conn);
+      sendWsText(socket, JSON.stringify({ type: "challenge", nonce: `nonce-${conn.no}` }));
       attachWsReader(socket, (text) => {
         const frame = JSON.parse(text);
         if (frame.type === "hello") {
@@ -202,9 +222,8 @@ export function registerHubTests({ Core, viewOf, WS, BUILD }) {
             type: "client.stations.ok",
             id: frame.id,
             workspace: frame.workspace,
-            stations: stations.map((s) => ({ station: s, status: "online", mode: "resident", epoch: 1, at: Date.now() })),
+            stations: stations.map((s) => ({ station: s, status: "online", mode: "resident", epoch: conn.no, at: Date.now() })),
           }));
-          if (connNo >= 2) resolveSecondHub();
         } else if (frame.type === "connect.list") {
           sendWsText(socket, JSON.stringify({ type: "connect.list.ok", id: frame.id, workspace: frame.workspace, connects: [] }));
         }
@@ -213,15 +232,15 @@ export function registerHubTests({ Core, viewOf, WS, BUILD }) {
         const flags = bin.readUInt16BE(2);
         const sid = bin.readUInt32BE(4);
         if (kind !== 1) return;
-        totalOpens += 1;
+        conn.opens += 1;
         // Mirror production Monoid Hub (`station/test/mock-hub.ts`): strictly monotonic stream IDs.
-        if (sid <= lastSid) {
-          outOfOrderOpens += 1;
+        if (sid <= conn.lastSid) {
+          conn.outOfOrder += 1;
           sendWsBin(socket, encodeRst(sid, flags & 4, 7));
           return;
         }
-        assert.equal(sid, lastSid + 1, `conn #${connNo} expected sid=${lastSid + 1}, got ${sid}`);
-        lastSid = sid;
+        assert.equal(sid, conn.lastSid + 1, `conn #${conn.no} expected sid=${conn.lastSid + 1}, got ${sid}`);
+        conn.lastSid = sid;
         let at = 8;
         const wsLen = bin.readUInt16BE(at); at += 2 + wsLen;
         const stLen = bin.readUInt16BE(at); at += 2;
@@ -229,21 +248,45 @@ export function registerHubTests({ Core, viewOf, WS, BUILD }) {
         const metaLen = bin.readUInt32BE(at); at += 4;
         const meta = JSON.parse(bin.subarray(at, at + metaLen).toString("utf8"));
         if (meta.sse) {
-          seenSseStations.add(st);
+          conn.sseStations.add(st);
           sendWsBin(socket, encodeRes(sid, 4, 200, [["content-type", "text/event-stream"], ["stillfail-build", BUILD]], Buffer.alloc(0)));
+          const chatEvent = conn.no >= 2 && st === stations[0]
+            ? `id: ${conn.no * 10 + 3}\nevent: chat-shared\ndata: ${JSON.stringify({
+                id: "chat-post-wake-conn-2",
+                session: "s-conn2",
+                thread: 7,
+                title: "post-wake-conn-2",
+                lastActiveAt: Date.now(),
+              })}\n\n`
+            : "";
           const sse = Buffer.from(
-            `id: 1\nevent: overview\ndata: ${JSON.stringify({ station: st, accounts: [], profiles: [], models: [], counts: {} })}\n\n` +
-            `id: 2\nevent: made\ndata: {}\n\n`,
+            `id: ${conn.no * 10 + 1}\nevent: overview\ndata: ${JSON.stringify({
+              station: st,
+              accounts: [],
+              profiles: [],
+              models: [],
+              counts: {},
+            })}\n\n` +
+            chatEvent +
+            `id: ${conn.no * 10 + 2}\nevent: made\ndata: {}\n\n`,
             "utf8",
           );
           sendWsBin(socket, encodeData(sid, 6, zstdCompressSync(sse)));
         } else {
-          seenHttpStations.add(st);
-          const raw = Buffer.from(JSON.stringify({ ok: true, items: [] }), "utf8");
-          sendWsBin(socket, encodeRes(sid, 1, 200, [["content-type", "application/json"]], raw));
+          conn.httpStations.add(st);
+          const body = meta.path.includes("/peek")
+            ? { kind: "text", name: "notes.md", path: "notes.md", text: `peek-from-conn-${conn.no}`, size: 16, total: 16, truncated: false }
+            : meta.path.includes("/overview")
+              ? { station: st, accounts: [], profiles: [], models: [], counts: {} }
+              : { ok: true, items: [], chats: [], sessions: [], threads: [], jobs: [] };
+          const raw = Buffer.from(JSON.stringify(body), "utf8");
+          sendWsBin(socket, encodeRes(sid, 1, 200, [["content-type", "application/json"], ["stillfail-build", BUILD]], raw));
         }
-        if (seenSseStations.size === stations.length && seenHttpStations.size === stations.length) {
-          resolveAllStations();
+        if (conn.no === 1 && conn.sseStations.size === stations.length && conn.httpStations.size === stations.length) {
+          resolveConn1Ready();
+        }
+        if (conn.no >= 2 && conn.sseStations.size >= 1 && conn.httpStations.size >= 1) {
+          resolveConn2Served();
         }
       }, () => {});
     });
@@ -251,21 +294,10 @@ export function registerHubTests({ Core, viewOf, WS, BUILD }) {
     await new Promise((r) => server.listen(0, "127.0.0.1", r));
     const port = server.address().port;
     const origin = `http://127.0.0.1:${port}`;
-    hubUrl = `ws://127.0.0.1:${port}/v1/hub/ws`;
+    hubUrl = `ws://127.0.0.1:${port}${hubPath}`;
 
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-hub-"));
-    fs.writeFileSync(path.join(dataDir, "accounts"), JSON.stringify([
-      {
-        sub: "u-hub",
-        email: "lin@example.com",
-        name: "Lin",
-        picture: "",
-        access: "hub-access-token",
-        refresh: "hub-refresh-token",
-        access_expires: Math.floor(Date.now() / 1000) + 3600,
-        session: "s-hub",
-      },
-    ]));
+    seedHubAccount(dataDir);
 
     const core = new Core(dataDir, origin, { STILLFAIL_E2E_USE_MESH: "1" });
     t.after(async () => {
@@ -275,28 +307,170 @@ export function registerHubTests({ Core, viewOf, WS, BUILD }) {
       fs.rmSync(dataDir, { recursive: true, force: true });
     });
 
-    // Subscribe to `hub` BEFORE the Hub pool attaches (startup race) and `stations`.
+    // Subscribe to `hub` BEFORE the Hub pool attaches (startup race), plus `stations` and `chats`.
     core.send({ id: 7, call: "prefs.set", params: { workspace: WS } });
     core.send({ id: 10, subscribe: { topic: "hub", scope: WS } });
     core.send({ id: 11, subscribe: { topic: "stations", scope: WS } });
+    core.send({ id: 14, subscribe: { topic: "chats", scope: WS } });
 
     await core.waitFor(() => {
       const hub = viewOf(core, 10);
       return hub != null && hub.online === true && hub.routedStations === stations.length;
     });
-    await allStationsServed;
+    await conn1Served;
 
-    assert.equal(outOfOrderOpens, 0, "zero out-of-order OPEN frames across all 10 stations");
-    assert.ok(totalOpens >= stations.length * 2, `expected >=20 OPEN streams, got ${totalOpens}`);
-    assert.equal(seenSseStations.size, stations.length, "all 10 stations opened /events over Hub");
-    assert.equal(seenHttpStations.size, stations.length, "all 10 stations served HTTP reads over Hub");
+    assert.equal(conns.length, 1);
+    assert.equal(conns[0].outOfOrder, 0, "zero out-of-order OPEN frames on conn #1");
+    assert.ok(conns[0].opens >= stations.length * 2, `expected >=20 OPEN streams on conn #1, got ${conns[0].opens}`);
+    assert.equal(conns[0].sseStations.size, stations.length, "all 10 stations opened /events over Hub conn #1");
+    assert.equal(conns[0].httpStations.size, stations.length, "all 10 stations served HTTP reads over Hub conn #1");
 
-    // Network switch wake must immediately reconnect Hub instead of waiting for heartbeat timeout.
+    // Network switch wake must close conn #1, re-establish conn #2 to online, and serve real HTTP + SSE on conn #2.
+    const msgsBeforeWake = core.messages.length;
     const wakeRes = await core.call(12, "client.wake", { away: 0, network: true, retry: false });
     assert.ok(!wakeRes.error, JSON.stringify(wakeRes));
-    await secondHubWelcomed;
-    assert.ok(wsUpgrades >= 2, `expected replacement Hub socket after network wake, got ${wsUpgrades}`);
+    await conn2Served;
+    await core.waitFor(() => {
+      const hub = viewOf(core, 10);
+      const sawPostWakeHubMsg = core.messages.slice(msgsBeforeWake).some((m) => m.id === 10);
+      return sawPostWakeHubMsg && hub != null && hub.online === true && hub.routedStations === stations.length;
+    });
+    // Verify the core actually consumed the identifiable conn #2 SSE chat event on the chats view.
+    await core.waitFor(() => {
+      const chats = viewOf(core, 14);
+      return JSON.stringify(chats ?? "").includes("post-wake-conn-2");
+    });
+    // And verify an explicit HTTP request issued after wake completes over conn #2 with conn #2's response body.
+    const peek = await core.call(13, "file.peek", { station: `${WS}/${stations[0]}`, key: "s-conn2", path: "notes.md" });
+    assert.equal(peek.ok?.kind, "text", `expected file.peek over conn #2, got ${JSON.stringify(peek)}`);
+    assert.equal(peek.ok?.text, "peek-from-conn-2", `expected conn #2 response body, got ${JSON.stringify(peek)}`);
+    assert.ok(conns.length >= 2, `expected replacement Hub socket after network wake, got ${conns.length}`);
     assert.ok(tokenFetches >= 2, `expected fresh /v1/hub/token on reconnect, got ${tokenFetches}`);
-    assert.equal(outOfOrderOpens, 0, "zero out-of-order OPEN frames after reconnect");
+    assert.equal(conns[1].outOfOrder, 0, "zero out-of-order OPEN frames on conn #2");
+    assert.ok(conns[1].sseStations.size >= 1, `expected SSE OPEN on conn #2, got ${conns[1].sseStations.size}`);
+    assert.ok(conns[1].httpStations.size >= 1, `expected HTTP OPEN on conn #2, got ${conns[1].httpStations.size}`);
+  });
+
+  test("live contract: Hub cancels in-flight /v1/hub/token HTTP POST on network wake so slow requests do not stack", { timeout: 20_000 }, async (t) => {
+    const stations = ["0".repeat(64)];
+    let hubUrl = "";
+    let tokenFetches = 0;
+    let resolveFirstTokenArrived;
+    const firstTokenArrived = new Promise((r) => { resolveFirstTokenArrived = r; });
+    let resolveFirstTokenAborted;
+    const firstTokenAborted = new Promise((r) => { resolveFirstTokenAborted = r; });
+    const sockets = new Set();
+
+    const server = http.createServer((req, res) => {
+      const chunks = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const body = Buffer.concat(chunks).toString("utf8");
+        if (req.url === "/v1/me") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({
+            user: { sub: "u-hub", email: "lin@example.com", name: "Lin", picture: "" },
+            workspaces: [{ id: WS, name: "Hub WS", role: "owner", created_at: 1700000000, stations: 1, members: 1, hub_url: hubUrl }],
+            relay_urls: [],
+            invitations: [],
+          }));
+          return;
+        }
+        if (req.url === `/v1/workspaces/${WS}`) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({
+            id: WS, name: "Hub WS", rev: 1, role: "owner", created_at: 1700000000, locked: false, hub_url: hubUrl,
+            stations: [{ id: stations[0], name: "st-0", online: true }],
+            members: [{ sub: "u-hub", email: "lin@example.com", role: "owner" }],
+          }));
+          return;
+        }
+        if (req.url === "/v1/hub/token") {
+          tokenFetches += 1;
+          if (tokenFetches === 1) {
+            // Hold the first token POST indefinitely until the client cancels it.
+            req.socket.once("close", () => resolveFirstTokenAborted());
+            res.once("close", () => { if (!res.writableEnded) resolveFirstTokenAborted(); });
+            resolveFirstTokenArrived();
+            return;
+          }
+          const parsed = JSON.parse(body || "{}");
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({
+            hub_url: hubUrl,
+            client_id: "cli-" + String(parsed.pk_sha256 || "").slice(0, 16),
+            token: `hub.jwt.${tokenFetches}`,
+            expires_at: Math.floor(Date.now() / 1000) + 3600,
+            workspaces: [WS],
+            read_only: false,
+          }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("{}");
+      });
+    });
+
+    server.on("upgrade", (req, socket) => {
+      sockets.add(socket);
+      socket.on("close", () => sockets.delete(socket));
+      socket.on("error", () => {});
+      const key = req.headers["sec-websocket-key"];
+      const accept = createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+      const proto = req.headers["sec-websocket-protocol"];
+      const protoLine = proto ? `Sec-WebSocket-Protocol: ${proto.split(",")[0].trim()}\r\n` : "";
+      socket.write(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+        protoLine + `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+      );
+      if (req.url !== "/v1/hub/ws") return;
+      sendWsText(socket, JSON.stringify({ type: "challenge", nonce: "nonce-after-abort" }));
+      attachWsReader(socket, (text) => {
+        const frame = JSON.parse(text);
+        if (frame.type === "hello") {
+          sendWsText(socket, JSON.stringify({ type: "welcome", caps: ["streams-v1", "connectors"] }));
+        } else if (frame.type === "client.stations") {
+          sendWsText(socket, JSON.stringify({
+            type: "client.stations.ok",
+            id: frame.id,
+            workspace: frame.workspace,
+            stations: [{ station: stations[0], status: "online", mode: "resident", epoch: 1, at: Date.now() }],
+          }));
+        } else if (frame.type === "connect.list") {
+          sendWsText(socket, JSON.stringify({ type: "connect.list.ok", id: frame.id, workspace: frame.workspace, connects: [] }));
+        }
+      }, () => {}, () => {});
+    });
+
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    const port = server.address().port;
+    const origin = `http://127.0.0.1:${port}`;
+    hubUrl = `ws://127.0.0.1:${port}/v1/hub/ws`;
+
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-hub-cancel-"));
+    seedHubAccount(dataDir);
+    const core = new Core(dataDir, origin, { STILLFAIL_E2E_USE_MESH: "1" });
+    t.after(async () => {
+      await core.stop();
+      for (const s of sockets) s.destroy();
+      await new Promise((r) => server.close(r));
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    });
+
+    core.send({ id: 7, call: "prefs.set", params: { workspace: WS } });
+    core.send({ id: 10, subscribe: { topic: "hub", scope: WS } });
+
+    await firstTokenArrived;
+    // Trigger network wake while the first POST /v1/hub/token is still hanging.
+    const wakeRes = await core.call(12, "client.wake", { away: 0, network: true, retry: false });
+    assert.ok(!wakeRes.error, JSON.stringify(wakeRes));
+    // Server must observe the first HTTP POST aborted/closed instead of left hanging.
+    await firstTokenAborted;
+    // Replacement token POST must succeed and bring the Hub online.
+    await core.waitFor(() => {
+      const hub = viewOf(core, 10);
+      return hub != null && hub.online === true && hub.routedStations === 1;
+    });
+    assert.equal(tokenFetches, 2, "exactly two token fetches: first cancelled, second succeeded");
   });
 }

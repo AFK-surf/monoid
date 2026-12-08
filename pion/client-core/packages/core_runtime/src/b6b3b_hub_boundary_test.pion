@@ -71,3 +71,39 @@ test "runtime Hub: client.wake with network change reconnects active Hub socket 
   clear_hub_pool(sess)
   let _ = h.rt.run_ready()
 }
+
+test "runtime Hub: cancelling or timing out a slow /v1/hub/token fetch sends fetch.cancel" {
+  let url = "ws://localhost:8000/v1/hub/ws"
+  let h = Harness::new(hub_key=true)
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  let me = me_json("u-a", [IT_WS1])
+  rsm_answer_me(h, me.slice(0, me.length() - 1) + ",\"hub_url\":\"" + url + "\"}")
+  answer_workspace(h, IT_WS1, [])
+  guard h.take_fetch(IT_ORIGIN + "/v1/hub/token") is Some(grant1) else { panic("no initial Hub grant requested") }
+  // 1. Expiring HUB_TOKEN_MS (20s) cancels grant1 via fetch.cancel instead of leaving the HTTP POST in flight.
+  h.rt.advance(sync::HUB_TOKEN_MS)
+  let _ = h.rt.run_ready()
+  runtime_integration_must(h.ran.contains("fetch.cancel:" + grant1.id.to_string()),
+    "HUB_TOKEN_MS timeout cancelled in-flight /v1/hub/token via fetch.cancel")
+  // Even if a late reply for grant1 arrives after timeout, it must never dial ws.open.
+  h.reply(grant1, 200, "{\"hub_url\":\"" + url + "\",\"client_id\":\"late\",\"token\":\"late\",\"workspaces\":[\"" + IT_WS1 + "\"]}")
+  for c in h.held {
+    runtime_integration_must(c.op != "ws.open", "late timed-out grant must never open Hub socket")
+  }
+  // 2. Retry backoff starts grant2; network wake while grant2 is in flight cancels grant2 and starts grant3.
+  h.rt.advance(2000)
+  let _ = h.rt.run_ready()
+  guard h.take_fetch(IT_ORIGIN + "/v1/hub/token") is Some(grant2) else { panic("retry Hub grant not requested") }
+  send(h, sess, "{\"id\":83,\"call\":\"client.wake\",\"params\":{\"away\":0,\"network\":true,\"retry\":false}}")
+  let _ = h.rt.run_ready()
+  runtime_integration_must(h.ran.contains("fetch.cancel:" + grant2.id.to_string()),
+    "network wake cancelled in-flight /v1/hub/token via fetch.cancel")
+  guard h.take_fetch(IT_ORIGIN + "/v1/hub/token") is Some(grant3) else { panic("replacement Hub grant not requested") }
+  runtime_integration_must(grant3.id != grant2.id, "fresh grant fetch after cancel")
+  // 3. clear_hub_pool while grant3 is in flight also cancels grant3 via fetch.cancel.
+  clear_hub_pool(sess)
+  let _ = h.rt.run_ready()
+  runtime_integration_must(h.ran.contains("fetch.cancel:" + grant3.id.to_string()),
+    "clear_hub_pool cancelled in-flight /v1/hub/token via fetch.cancel")
+}

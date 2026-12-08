@@ -121,7 +121,7 @@ fn FakeHub::new(
     }
     shell::AskResult::Ok(base_codec::json_obj([]))
   }, fn(n : Int) -> Bytes { Bytes::new(n) })
-  let pool = HubClientPool::new(sh, fn(hash : String, may : () -> Bool, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+  let pool = HubClientPool::new(sh, fn(hash : String, may : () -> Bool, _on_abort : (() -> Unit) -> Unit, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
     hub_must(may() && hash == crypto::sha256_hex(Bytes::new(2592)), "grant bound to the raw public key")
     k(effect::Exit::Succeeded(hub_test_json("{\"hub_url\":\"wss://hub.example.com/v1/hub/ws\",\"client_id\":\"test-client\",\"token\":\"test-grant\",\"workspaces\":[\"b\",\"" + workspace + "\"]}")))
   })
@@ -782,11 +782,11 @@ test "hub wire routes bulk headers to mesh before stripping local routing marks"
 }
 
 test "hub wire accepts plaintext only on a parsed loopback host" {
-  for url in ["ws://127.0.0.1:8000/v1/hub/ws", "ws://localhost/v1/hub/ws", "ws://[::1]:8000/v1/hub/ws", "wss://hub.example/v1/hub/ws"] {
-    hub_must(hub_url_allowed(url), "allows " + url)
+  for url in ["ws://127.0.0.1:8000/v1/hub/ws", "ws://localhost/v1/hub/ws", "ws://[::1]:8000/v1/hub/ws", "wss://hub.example/v1/hub/ws", "wss://hub.example/v1/team@west/ws"] {
+    hub_must(hub_url_allowed(url) && hub_normalize_url(url).is_some(), "allows " + url)
   }
   for url in ["ws://hub.example/v1/hub/ws", "ws://localhost.example", "ws://127.0.0.1@example.com", "ws://localhost\\@example.com", "wss://"] {
-    hub_must(!hub_url_allowed(url), "refuses " + url)
+    hub_must(!hub_url_allowed(url) && hub_normalize_url(url).is_none(), "refuses " + url)
   }
 }
 
@@ -1545,7 +1545,9 @@ test "hub wire token fetch slowness does not consume post-open handshake deadlin
     shell::AskResult::Ok(base_codec::json_obj([]))
   }, fn(n : Int) -> Bytes { Bytes::new(n) })
   let token_cbs : Array[(effect::Exit[base_codec::Json]) -> Unit] = []
-  let pool = HubClientPool::new(sh, fn(_hash : String, _may : () -> Bool, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+  let aborted = [0]
+  let pool = HubClientPool::new(sh, fn(_hash : String, _may : () -> Bool, on_abort : (() -> Unit) -> Unit, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+    on_abort(fn() -> Unit { aborted[0] += 1 })
     token_cbs.push(k)
   })
   let routes : Map[String, String] = Map::new()
@@ -1559,7 +1561,7 @@ test "hub wire token fetch slowness does not consume post-open handshake deadlin
   clock[0] = (HUB_HANDSHAKE_MS + 2000).to_int64()
   rt.tick()
   let _ = rt.run_ready()
-  hub_must(pool.active_link("a").is_some(), "12s slow token fetch must NOT be killed by 10s HUB_HANDSHAKE_MS")
+  hub_must(pool.active_link("a").is_some() && aborted[0] == 0, "12s slow token fetch must NOT be killed by 10s HUB_HANDSHAKE_MS")
   // Grant arrives normalized from https:// -> wss://.../v1/hub/ws.
   (token_cbs[0])(effect::Exit::Succeeded(hub_test_json("{\"hub_url\":\"https://hub.example.com\",\"client_id\":\"c\",\"token\":\"tok\",\"workspaces\":[\"a\"]}")))
   let _ = rt.run_ready()
@@ -1568,7 +1570,7 @@ test "hub wire token fetch slowness does not consume post-open handshake deadlin
   pool.close()
   let _ = rt.run_ready()
 
-  // Closing while a token fetch is still pending must prevent a late token from opening a socket.
+  // Closing while a token fetch is still pending must abort the in-flight fetch immediately and ignore any late grant.
   let routes2 : Map[String, String] = Map::new()
   routes2.set("a", "wss://hub.example.com/v1/hub/ws")
   pool.configure(routes2)
@@ -1576,11 +1578,28 @@ test "hub wire token fetch slowness does not consume post-open handshake deadlin
   let _ = rt.run_ready()
   hub_must(token_cbs.length() == 2, "second token fetch started")
   let before_close = calls.length()
+  let aborts_before_close = aborted[0]
   pool.close()
   let _ = rt.run_ready()
+  hub_must(aborted[0] == aborts_before_close + 1, "close() aborts pending token HTTP fetch immediately")
   (token_cbs[1])(effect::Exit::Succeeded(hub_test_json("{\"hub_url\":\"wss://hub.example.com/v1/hub/ws\",\"client_id\":\"c\",\"token\":\"tok\",\"workspaces\":[\"a\"]}")))
   let _ = rt.run_ready()
   hub_must(calls.length() == before_close, "late token after close() never dials ws.open")
+
+  // Expiring HUB_TOKEN_MS (20s) must also abort the in-flight HTTP fetch so retries do not stack.
+  let routes3 : Map[String, String] = Map::new()
+  routes3.set("a", "wss://hub.example.com/v1/hub/ws")
+  pool.configure(routes3)
+  pool.probe_connectors("a")
+  let _ = rt.run_ready()
+  hub_must(token_cbs.length() == 3, "third token fetch started")
+  let aborts_before_timeout = aborted[0]
+  clock[0] = clock[0] + HUB_TOKEN_MS.to_int64()
+  rt.tick()
+  let _ = rt.run_ready()
+  hub_must(aborted[0] == aborts_before_timeout + 1, "HUB_TOKEN_MS timeout aborts the in-flight token HTTP fetch")
+  pool.close()
+  let _ = rt.run_ready()
 }
 
 test "hub wire handles error control frames on handshake, roster, and wake" {
@@ -1631,8 +1650,11 @@ test "hub wire normalizes https/http URLs and rejects invalid ones" {
   hub_must(hub_normalize_url(" https://hub.example.com/ ") == Some("wss://hub.example.com/v1/hub/ws"), "trimmed https root")
   hub_must(hub_normalize_url("http://127.0.0.1:8000") == Some("ws://127.0.0.1:8000/v1/hub/ws"), "loopback http allowed")
   hub_must(hub_normalize_url("wss://hub.example.com/custom") == Some("wss://hub.example.com/custom"), "custom path preserved")
+  hub_must(hub_normalize_url("wss://hub.example.com/v1/team@west/ws") == Some("wss://hub.example.com/v1/team@west/ws"), "@ in path preserved")
+  hub_must(hub_normalize_url("https://hub.example.com/v1/team@west/ws") == Some("wss://hub.example.com/v1/team@west/ws"), "https with @ in path normalized")
   hub_must(hub_normalize_url("ws://hub.example.com/v1/hub/ws").is_none(), "non-loopback plaintext rejected")
   hub_must(hub_normalize_url("https://user@hub.example.com").is_none(), "userinfo rejected")
+  hub_must(hub_normalize_url("https://user:pass@hub.example.com/v1/hub/ws").is_none(), "user:pass rejected")
   hub_must(hub_normalize_url("https://hub.example.com#frag").is_none(), "fragment rejected")
   hub_must(hub_normalize_url("   ").is_none(), "blank rejected")
 }
@@ -1670,5 +1692,67 @@ test "client mesh trace keeps stillfail.hub_fallback_code" {
     }
   }
   hub_must(saw_code, "client_mesh_trace preserves stillfail.hub_fallback_code")
+  h.stop()
+}
+
+test "hub wire station_trace records actual per-request stillfail.path for Hub, iroh-only P2P, and Hub fallback" {
+  let h = FakeHub::new()
+  let core = ch_core(h.rt, ChStation::new())
+  core.client_reports.enabled = true
+  core.client_reports.on = Some(true)
+  let wrapped = HubWrappedStation::new(
+    h.pool, "a", "station", fn() -> Bool { true },
+    fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("cred")) },
+    h.station.mesh_transport, h.station.mesh_streams, h.station.mesh_events,
+    mesh_way=Some(fn() -> Option[(Option[String], Option[String])] { Some((Some("direct"), None)) }),
+    on_path=Some(fn(hs, p) { core.note_request_path(hs, p) }),
+  )
+  let traced = wrapped.transport().with_client_trace("a/station", core.client_reports, way=Some(fn() -> Option[String] {
+    match wrapped.way() {
+      Some((path, _)) => path
+      None => None
+    }
+  }))
+  // Bring Hub online via a Hub-routed request.
+  let out : Array[effect::Exit[HttpReply]] = []
+  let _ = h.rt.fork_quiet_named("r-hub", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (traced.request_k)("GET", "/overview", [], Bytes::new(0), fn(ex) { out.push(ex); k(effect::Exit::Succeeded(())) })
+  })
+  h.welcome()
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", "ok".to_bytes()))
+
+  // While Hub is online, an iroh-only /drive/read (with P2P_DIAL_HEADER) MUST record "direct", NOT "hub".
+  let _ = h.rt.fork_quiet_named("r-p2p", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (traced.request_k)("GET", "/drive/read", [(P2P_DIAL_HEADER, "1")], Bytes::new(0), fn(ex) { out.push(ex); k(effect::Exit::Succeeded(())) })
+  })
+  h.drain()
+
+  // While Hub is online, a Hub request that resets with STATION_OFFLINE and falls back to mesh MUST record "direct", NOT "hub".
+  let _ = h.rt.fork_quiet_named("r-fb", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (traced.request_k)("GET", "/sessions", [], Bytes::new(0), fn(ex) { out.push(ex); k(effect::Exit::Succeeded(())) })
+  })
+  h.drain()
+  h.frame(hub_test_frame(HUB_RST, h.sent[h.sent.length() - 1].sid, 0, hub_number(HUB_STATION_OFFLINE.to_int64(), 2)))
+
+  hub_must(out.length() == 3, "all three requests completed")
+  let mut saw_hub_overview = false
+  let mut saw_direct_drive = false
+  let mut saw_direct_fallback = false
+  for item in core.client_reports.spans {
+    let text = base_codec::json_stringify(item)
+    if text.contains("/admin/api/overview") && text.contains("\"stillfail.path\":\"hub\"") {
+      saw_hub_overview = true
+    }
+    if text.contains("/admin/api/drive/read") && text.contains("\"stillfail.path\":\"direct\"") && !text.contains("\"stillfail.path\":\"hub\"") {
+      saw_direct_drive = true
+    }
+    if text.contains("/admin/api/sessions") && text.contains("\"stillfail.path\":\"direct\"") && !text.contains("\"stillfail.path\":\"hub\"") {
+      saw_direct_fallback = true
+    }
+  }
+  hub_must(saw_hub_overview, "Hub-served request recorded stillfail.path=hub")
+  hub_must(saw_direct_drive, "iroh-only request while Hub online recorded stillfail.path=direct")
+  hub_must(saw_direct_fallback, "Hub fallback request recorded stillfail.path=direct")
+  hub_must(core.client_reports.span_paths.length() == 0, "span_paths cleaned up on end_span")
   h.stop()
 }
