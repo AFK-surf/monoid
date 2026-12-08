@@ -403,7 +403,13 @@ fn Plane::handle_switch_origin(self : Plane, origin : String, now : Int64, secs 
     Ok(true) => {
       self.hub_on_change(now, secs)
       self.ways_cloud_changed(now, secs)
-      if self.opening != 0L { self.stale_open = true }
+      if self.opening != 0L {
+        self.stale_open = true
+        cancel_cloud_call(self.opening)
+      }
+      if self.hub.obtaining != 0L {
+        cancel_cloud_call(self.hub.obtaining)
+      }
       if self.client.ws_handle.is_some() { self.disconnect(None, "cloud origin changed", now, secs) }
       store.reached = false
       self.client.clear_roster_grace()
@@ -482,7 +488,7 @@ fn Plane::send_next(self : Plane,id : Int) -> Unit {
   self.sending=self.call("ws.send",args)
 }
 
-fn Plane::tick(self : Plane,w : World,now : Int64,secs : Int64) -> Unit {
+fn Plane::tick(self : Plane,now : Int64,secs : Int64) -> Unit {
   if now<self.next || self.opening!=0L { return }
   match self.client.ws_handle {
     None => {
@@ -702,19 +708,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     }
     let now=clock_monotonic_us()/1000L
     let secs=clock_now_ms(w)/1000L
-    if store.reload_state_if_changed() {
-      p.members_changed(secs)
-      p.hub_on_change(clock_monotonic_us()/1000L,secs)
-      p.rosters_changed()
-      p.mark_lock_sync_dirty()
-      p.ways_cloud_changed(now,secs)
-      if p.opening!=0L { p.stale_open=true }
-      if p.client.ws_handle.is_some() { p.disconnect(None,"membership changed",now,secs) }
-      store.reached=false
-      store.peers_current=false
-      p.client.clear_roster_grace()
-      p.next=now
-    }
+    let _ = p.reload_cloud_state(now, secs, true)
     let relocked=store.reload_lock_if_changed(secs.to_double())
     if relocked { p.lock_reloaded(clock_monotonic_us()/1000L,secs) }
     p.drain_lock_sync_replies(now,secs)
@@ -728,7 +722,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     p.tools_alpn_tick(now)
     p.relay_look(now); p.storms_tick(now)
     p.roster_grace_tick(now)
-    p.tick(w,now,secs)
+    p.tick(now,secs)
     p.hub_tick(clock_monotonic_us()/1000L,secs)
     p.rescue_tick(now,secs)
     let status=p.client.last_presence_json
@@ -857,12 +851,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
         }
       }
       Ok(Some(ReloadCloud(reply))) => {
-        if store.reload_state_if_changed() {
-          p.members_changed(secs); p.hub_on_change(clock_monotonic_us()/1000L,secs); p.rosters_changed(); p.mark_lock_sync_dirty(); p.ways_cloud_changed(now, secs)
-          if p.opening != 0L { p.stale_open = true }
-          if p.client.ws_handle.is_some() { p.disconnect(None, "membership changed", now, secs) }
-          store.reached = false; p.client.clear_roster_grace(); p.next = now
-        }
+        let _ = p.reload_cloud_state(now, secs, false)
         let _ = reply.send(())
       }
     }
@@ -911,6 +900,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   p.members.tool_asks.clear()
   p.net.bus.fail_all_pending("station mesh stopped"); for local in p.forwards.by_local.keys() { p.shut(local) }
   let closing=if p.net.endpoint>=0L { p.issue(mesh_door::direct_iroh_close(p.net.endpoint)) } else { 0L }
+  p.cancel_cloud_dials()
   match p.client.ws_handle { Some(id) => { let _=p.call("ws.close",socket_arg(id)) }; None => () }
   let _=(fs.remove_file)(path)
   match p.front { Some(f) => { let _=(fs.remove_file)(f.streams) }; None => () }
