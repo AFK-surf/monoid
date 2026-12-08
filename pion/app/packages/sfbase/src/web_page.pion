@@ -187,11 +187,12 @@ let web_nonce_count : signals::Ref[Int] = signals::ref_new(0)
 /// prefs came (they may hold its name), or while its name is being written. Made anew (web_store_let_go) as the
 /// account signs out (on_account_revoked) or its browser's data is cleared, so a store let go of is never taken up again.
 fn web_partition_of(owner : String) -> Option[(String, Bool)] {
-  if web_nonces.get(owner) is Some(had) {
-    return Some(had)
-  }
+  // (a name being written first: none of its pages made meanwhile, never one of the name before it)
   if web_nonces_pending.contains(owner) {
     return Option::None
+  }
+  if web_nonces.get(owner) is Some(had) {
+    return Some(had)
   }
   guard web_prefs_now() is Some(prefs) else { return Option::None }
   let kept = settings::text(settings::field(Some(prefs), "webPartitions"), owner)
@@ -272,6 +273,8 @@ fn web_store_let_go(owner : String) -> Unit {
   match web_nonce_had(owner) {
     Some((n, kept)) => {
       ui::browser_drop_partition("web:" + owner + ":" + n)
+      // (the name let go of never given again, while its next is written too)
+      web_nonces.remove(owner)
       let next = web_nonce_new(owner)
       if kept {
         web_name_written(owner, next)

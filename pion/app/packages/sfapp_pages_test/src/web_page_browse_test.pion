@@ -491,6 +491,24 @@ test "web page: on Windows and Linux a window of its own's bar under its tabs ke
 }
 
 ///|
+/// Whether the writes of a store's name are answered only as wpb_answers_let_go says (wpb_prefs_desk's), and those
+/// waiting.
+let wpb_answers_held : signals::Ref[Bool] = signals::ref_new(false)
+
+///|
+let wpb_answers_waiting : signals::Ref[Array[() -> Unit]] = signals::ref_new([])
+
+///|
+fn wpb_answers_let_go() -> Unit {
+  wpb_answers_held.v = false
+  let waiting = wpb_answers_waiting.v
+  wpb_answers_waiting.v = []
+  for f in waiting {
+    f()
+  }
+}
+
+///|
 /// The desktop app over the made-up core with its prefs held back while `held` says so and the writes of a store's
 /// name counted (`writes`), answered as `fails` says (an error where it does).
 fn wpb_prefs_desk(held : signals::Signal[Bool], writes : signals::Ref[Int], fails : Bool) -> (ui::Tester, sfbase::Source) {
@@ -511,6 +529,10 @@ fn wpb_prefs_desk(held : signals::Signal[Bool], writes : signals::Ref[Int], fail
         writes.v = writes.v + 1
         if fails {
           done(Err(codec::Json::String("disk full")))
+          return
+        }
+        if wpb_answers_held.v {
+          wpb_answers_waiting.v.push(fn() { (base.call)(name, args, done) })
           return
         }
       }
@@ -574,4 +596,35 @@ test "web page: a page of the stack opened before the device's prefs came made a
     Option::None => wpt_check(false, "made as they came")
   }
   wpt_check(writes.v == 0, "none written: \{writes.v}")
+}
+
+///|
+test "web page: its data cleared while its store's new name is being written: the old name never given meanwhile, a link tapped then opening in the new one once written (60 fps)" {
+  let held = signals::signal(false)
+  let writes : signals::Ref[Int] = signals::ref_new(0)
+  wpb_answers_held.v = false
+  wpb_answers_waiting.v = []
+  let (t, _) = wpb_prefs_desk(held, writes, false)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  wpt_took()
+  let old = t.browser_partition(wpt_view_id()).unwrap_or("")
+  wpt_check(old.starts_with("web:acct-a:"), "its store: " + old)
+  // (the next name's write not answered yet)
+  wpb_answers_held.v = true
+  sfbase::web_browser_data_clear("acct-a")
+  wpt_settle(t)
+  wpt_check(t.browser_drops().contains(old), "dropped")
+  wpt_check(sfbase::web_partition("acct-a") == "", "no name while the next is written: " + sfbase::web_partition("acct-a"))
+  let views = wpt_opened(t)
+  sfbase::open_link("https://example.com/again")
+  wpt_settle(t)
+  wpt_check(wpt_opened(t) == views, "nothing opened meanwhile")
+  wpb_answers_let_go()
+  wpt_settle(t)
+  wpt_settle(t)
+  wpt_took()
+  let now = t.browser_partition(wpt_view_id()).unwrap_or("")
+  wpt_check(now.starts_with("web:acct-a:") && now != old && t.browser_persistent(wpt_view_id()), "the new one, kept: " + now)
+  wpt_check(sfbase::web_partition("acct-a") == now, "settled")
 }
