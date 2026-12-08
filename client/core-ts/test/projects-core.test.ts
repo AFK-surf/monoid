@@ -784,12 +784,13 @@ test("a_tag_renamed_or_taken_off_goes_so_on_every_chat_this_device_keeps_listed_
     assert.deepEqual(put.map(([, p, b]) => [p, (b as any).tags]).sort(), [["/threads/10/classification", ["design"]], ["/threads/11/classification", []]], "the rename before it kept: its tags as they show now");
     const refused = await Effect.runPromise(Effect.result(handlers.projects!(inner, { kind: "projects", name: "renameTag", scope: "ws", params: { scope: "ws", from: "ui", to: "ui" } } as any, (() => {}) as any, ["c", 3] as any, null as any)));
     assert.equal(refused._tag, "Failure", "renamed to itself: nothing to do");
-    // a station not reached: its chats counted as not done, nothing asked of it nor shown changed
+    // renamed again at once: the chats the renames before put it on (their station's rows still saying `ui`), each
+    // as it shows now; a station not reached is not asked, its chat counted as not done
     put.length = 0;
     inner.stations.reachable = (a: string) => a !== "ws/s2";
     const away = await Effect.runPromise(handlers.projects!(inner, { kind: "projects", name: "renameTag", scope: "ws", params: { scope: "ws", from: "design", to: "look" } } as any, (() => {}) as any, ["c", 4] as any, null as any));
-    assert.deepEqual(away, { changed: 0, failed: 1 });
-    assert.deepEqual(put, [], "nothing asked of a station not reached");
+    assert.deepEqual(away, { changed: 1, failed: 1 });
+    assert.deepEqual(put.map(([a, p, b]) => [a, p, (b as any).tags]), [["ws/s1", "/threads/10/classification", ["look"]]], "nothing asked of a station not reached");
   } finally {
     t.store.runner.shutdown();
   }

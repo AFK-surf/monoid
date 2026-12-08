@@ -894,19 +894,34 @@ export function install(inner: Inner): void {
           // reached now is not asked, its chats counted as not done)
           const stations = stationsOf(core, ws).filter((s) => !s.rig && core.data.listed(s.address, "chats")).map((s) => s.address);
           const found = stations.length === 0 ? [] : core.data.chatFound(CHAT_READS.windowTag, { stations, mine: false, hidden: 2 as const, watching: false, threads: [], sessions: [], limit: TAG_CHATS_MOST, tag: from, projectMode: 0 as const });
-          let changed = 0;
-          let failed = 0;
+          // (and a chat whose tags a change from here put `from` on, its station's row not saying so yet: a tag renamed
+          // just before, its chats renamed again)
+          const rows: [string, number, string[]][] = [];
+          const seen = new Set<string>();
           for (const f of found) {
             const row = core.views.local.asChanging(f.station, f.record);
             const thread = get(row, "thread");
             if (typeof thread !== "number") continue;
+            seen.add(`${f.station}\u0001${thread}`);
             const was = arr(get(row, "tags")).filter((x): x is string => typeof x === "string");
-            if (!was.includes(from)) continue;
-            if (!reached(core, f.station)) {
+            if (was.includes(from)) rows.push([f.station, thread, was]);
+          }
+          for (const station of stations) {
+            for (const [thread, was] of core.views.local.tagsChanging(station)) {
+              if (rows.length >= TAG_CHATS_MOST) break;
+              if (seen.has(`${station}\u0001${thread}`) || !was.includes(from)) continue;
+              seen.add(`${station}\u0001${thread}`);
+              rows.push([station, thread, was]);
+            }
+          }
+          let changed = 0;
+          let failed = 0;
+          for (const [station, thread, was] of rows) {
+            if (!reached(core, station)) {
               failed++;
               continue;
             }
-            const out = yield* Effect.result(classifyOne(core, f.station, thread, { tags: retagged(was, from, to) }));
+            const out = yield* Effect.result(classifyOne(core, station, thread, { tags: retagged(was, from, to) }));
             if (out._tag === "Failure") failed++;
             else changed++;
           }

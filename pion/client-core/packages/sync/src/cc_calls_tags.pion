@@ -107,9 +107,36 @@ fn ClientCore::call_tag(self : ClientCore, id : Int64, name : String, params : b
       }
       sql::SqlResult::Err(_) => ()
     }
+    // (and a chat whose tags a classification asked from here put `from` on, its station's row not saying so yet: a
+    // tag renamed just before, its chats renamed again)
+    for st in stations {
+      if asked.get(st).is_none() {
+        asked.set(st, classify_tags_asked(self.db, st))
+      }
+      let of_st = asked.get(st).unwrap_or(Map::new())
+      for thread in of_st.keys() {
+        if rows.length() >= TAG_CHATS_MOST {
+          break
+        }
+        let tags = of_st.get(thread).unwrap_or([])
+        if tags.contains(from) && !tg_listed(rows, st, thread) {
+          rows.push((st, thread, tags))
+        }
+      }
+    }
   }
   self.retag_step(RetagRun::{ id, from, to, rows, at: 0, changed: 0, failed: 0 })
   None
+}
+
+/// Whether `rows` has station `st`'s chat `thread` already.
+fn tg_listed(rows : Array[(String, Int64, Array[String])], st : String, thread : Int64) -> Bool {
+  for r in rows {
+    if r.0 == st && r.1 == thread {
+      return true
+    }
+  }
+  false
 }
 
 /// The words of a JSON array of tags, in its order.

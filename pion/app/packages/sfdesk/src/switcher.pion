@@ -403,7 +403,8 @@ fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame : Bo
         signals::computed(fn(_) { settings::Read::{ value: None, error: None, version: 0 } }, loc="src/sfdesk/switcher.pion@stillfail")
       }
     } }
-    sfpages::settings_everywhere(core, settings::here_of(core, w.id, w.name))
+    // (项目与标签 where the workspace's chats say a station of it keeps projects: `chats`, held already)
+    sfpages::settings_everywhere(core, settings::here_of(core, w.id, w.name), projects_on=sfbase::workspace_projects_on(src, w.id))
   }) {
     let route = row.route
     let child = row.key.starts_with("find/")
