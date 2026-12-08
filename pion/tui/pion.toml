@@ -1,10 +1,8 @@
 [workspace]
 members = [
   "packages/tty",
-  "packages/cellbuf",
   "packages/input",
   "packages/tuitest",
-  "packages/vt_core",
   "packages/parity_manifest",
   "packages/widgets",
   "packages/richtext",
@@ -16,10 +14,8 @@ members = [
 
 [workspace.dependencies]
 tty = { path = "packages/tty" }
-cellbuf = { path = "packages/cellbuf" }
 input = { path = "packages/input" }
 tuitest = { path = "packages/tuitest" }
-vt_core = { path = "packages/vt_core" }
 parity_manifest = { path = "packages/parity_manifest" }
 widgets = { path = "packages/widgets" }
 richtext = { path = "packages/richtext" }
@@ -36,6 +32,9 @@ base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-
 crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.4.1", subdir = "packages/crypto" }
 flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.0", subdir = "packages/flate" }
 unicode_segment = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "unicode_segment-v0.1.1", subdir = "packages/unicode_segment" }
+unicode_width = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "unicode_width-v0.1.0", subdir = "packages/unicode_width" }
+cellbuf = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "cellbuf-v0.1.0", subdir = "packages/cellbuf" }
+vt100 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "vt100-v0.1.0", subdir = "packages/vt100" }
 unicode_linebreak = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "unicode_linebreak-v0.1.2", subdir = "packages/unicode_linebreak" }
 cli = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "cli-v0.1.0", subdir = "packages/cli" }
 qrcode = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "qrcode-v0.1.0", subdir = "packages/qrcode" }
