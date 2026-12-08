@@ -661,3 +661,49 @@ test("station detail exposes legacyOrigin for legacy still.fail origins while st
   assert.equal(page()?.legacyOrigin, undefined);
   core.close();
 });
+
+test("unlisted_archived_session_reconciles_stale_cached_turn_on_restart", async () => {
+  const runningTurn = { id: "t1", kind: "input", startedAt: 1000, endedAt: null, outcome: null, detail: null, declared: null };
+  const doneTurn = { id: "t1", kind: "input", startedAt: 1000, endedAt: 2000, outcome: "completed", detail: null, declared: "all_done" };
+  const answers = base();
+  answers["GET /sessions"] = [{ ...session("k1", 1), process: "running", lastTurn: runningTurn }];
+  answers["GET /sessions/k1?turns=0&jobs=now"] = {
+    session: { ...session("k1", 1), process: "running", lastTurn: runningTurn },
+    turns: [runningTurn],
+    threads: [],
+    jobs: [],
+  };
+  const first = await started(answers);
+  const ui1 = first.core.connect();
+  subscribe(first.core, ui1, 1, { topic: "chat", station: "ws/st", thread: 7 });
+  await first.host.settle();
+  await run(first.core.inner.data.written);
+  first.core.close();
+
+  // Session k1 was archived on the station (absent from GET /sessions) before its turn ended.
+  answers["GET /sessions"] = [];
+  answers["GET /sessions/k1?turns=0&jobs=now"] = {
+    session: { ...session("k1", 1), archivedAt: 1500, process: "idle", lastTurn: doneTurn },
+    turns: [doneTurn],
+    threads: [],
+    jobs: [],
+  };
+  const host = first.host;
+  host.requests.length = 0;
+  const second = await Core.create(host, { clock: host.time.clock, sample: 0, wire: () => new HostWire(host) });
+  await host.time.pass(500);
+  const ui2 = second.connect();
+  const values = new Map();
+  subscribe(second, ui2, 1, { topic: "chat", station: "ws/st", thread: 7 });
+  await host.time.pass(500);
+  apply(host, values);
+  assert.equal(gets(host, "/admin/api/sessions/k1?turns=0&jobs=now"), 1, "reconciles stale cached detail once on the new link");
+  assert.equal(v(values, 1).agents[0].status, "final");
+  assert.equal(v(values, 1).agents[0].since, undefined);
+
+  // Subsequent list refreshes on the same link do not re-fetch the reconciled unlisted session.
+  first.push("overview", answers["GET /overview"]);
+  await host.time.pass(600);
+  assert.equal(gets(host, "/admin/api/sessions/k1?turns=0&jobs=now"), 1);
+  second.close();
+});
