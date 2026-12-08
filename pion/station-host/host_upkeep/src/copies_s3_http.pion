@@ -79,7 +79,13 @@ fn s3_send_with_timeout(
   let wake = host_runtime::subscribe(stop)
   if wake < 0 { return Err("cannot watch S3 request cancellation") }
   let out = ptr_alloc(12L)
-  let most = if method == "GET" && url.contains("list-type=2") { station_replica::S3_KNOWN_MAX_PAGE_BYTES } else { PLACE_MOST }
+  let most = if method == "GET" && url.contains("list-type=2") {
+    station_replica::S3_KNOWN_MAX_PAGE_BYTES
+  } else if method == "GET" && url.ends_with("/manifest.json.enc") {
+    34603008
+  } else {
+    PLACE_MOST
+  }
   let raw = hn_http_full(method.as_cstr(), url.as_cstr(), raw_headers.as_cstr(), bytes_data_ptr(body), body.length(), wake, timeout_ms, most, out, ptr_offset(out, 4L), ptr_offset(out, 8L))
   let _ = body.length()
   host_runtime::unsubscribe(w, stop, wake)
