@@ -471,7 +471,10 @@ pub fn ClientCore::composer_waits_for(self : ClientCore, key : String, st : Stri
 /// The files `composer.add` took with their bytes (`add`): each kept whole on the device, and set going up to `st` now
 /// unless it waits (`wait`), when it waits here for its station or its message (`#wait`).
 fn ClientCore::composer_added(self : ClientCore, key : String, st : String, sources : Array[(String, UploadSource, String)], wait : Bool) -> Unit {
-  let s = self.composers.state_for(key)
+  let s = match self.composers.try_state_for(key) {
+    Some(s) => s
+    None => return
+  }
   for i in 0..<sources.length() {
     let (id, src, type_) = sources[i]
     let mut name = ""
@@ -896,8 +899,12 @@ fn ClientCore::composer_go(self : ClientCore, st : String, f : ComposerFile) -> 
 /// Station `st` reached again (`stationBack`): the files waiting in its existing chats' drafts go up now.
 pub fn ClientCore::composer_station_back(self : ClientCore, st : String) -> Unit {
   let keys = self.composers.keys_waiting_for(st)
+  let updated : Array[String] = []
   for i in 0..<keys.length() {
-    let s = self.composers.state_for(keys[i])
+    let s = match self.composers.try_state_for(keys[i]) {
+      Some(s) => s
+      None => continue
+    }
     for j in 0..<s.files.length() {
       let f = s.files[j]
       if !f.waits || f.done.is_some() || f.error.is_some() || is_named_file(f) {
@@ -913,14 +920,18 @@ pub fn ClientCore::composer_station_back(self : ClientCore, st : String) -> Unit
       }
     }
     let _ = self.composers.changed(keys[i], s, count=true, edited=false)
+    updated.push(keys[i])
   }
-  self.composer_told(keys)
+  self.composer_told(updated)
 }
 
 /// A draft's files as its message goes to `st` (`take`'s `#toward`): one waiting goes up there now (after a restart,
 /// from its bytes kept here) unless that station is down; one up, or going up, to another station up there again.
 fn ClientCore::composer_toward(self : ClientCore, key : String, st : String) -> Unit {
-  let s = self.composers.state_for(key)
+  let s = match self.composers.try_state_for(key) {
+    Some(s) => s
+    None => return
+  }
   let down = self.station_down(st)
   for j in 0..<s.files.length() {
     let f = s.files[j]
@@ -1113,16 +1124,19 @@ pub fn ClientCore::composer_retryable(self : ClientCore, id : String) -> Bool {
 
 /// `composer.retry` (`retry`): a file that failed to go up sent up again from what was kept of it; one that never went
 /// (too big, its source gone) stays as it is.
-pub fn ClientCore::composer_retry(self : ClientCore, key : String, id : String) -> Int {
-  let s = self.composers.state_for(key)
+pub fn ClientCore::composer_retry(self : ClientCore, key : String, id : String) -> Option[Int] {
+  let s = match self.composers.try_state_for(key) {
+    Some(s) => s
+    None => return None
+  }
   let (station, name, source) = match self.composer_uploads.uploads.get(id) {
     Some(u) => match (u.error, u.source) {
       (Some(_), Some(b)) => (u.station, u.name, Some(b))
       // (one of a station's drive: staged again)
       (Some(_), None) => (u.station, u.name, None)
-      _ => return s.version
+      _ => return Some(s.version)
     }
-    None => return s.version
+    None => return Some(s.version)
   }
   let mut failed = false
   for i in 0..<s.files.length() {
@@ -1132,7 +1146,7 @@ pub fn ClientCore::composer_retry(self : ClientCore, key : String, id : String) 
     }
   }
   if !failed {
-    return s.version
+    return Some(s.version)
   }
   let v = self.composers.changed(key, s, count=true)
   match source {
@@ -1150,7 +1164,7 @@ pub fn ClientCore::composer_retry(self : ClientCore, key : String, id : String) 
       None => ()
     }
   }
-  v
+  Some(v)
 }
 
 /// A message's files let go of once it is sent or discarded (`release`): nothing more of them kept or written down.

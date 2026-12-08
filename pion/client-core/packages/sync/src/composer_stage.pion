@@ -180,7 +180,10 @@ fn drive_of(f : ComposerFile) -> Option[(Option[ComposerRef], ComposerDrive)] {
 /// the draft waits (`wait`: a new chat's, or its station down), waiting with it instead (`waits: true`), staged as its
 /// station is reached or its message names it (`composer_go`).
 fn ClientCore::composer_stage_due(self : ClientCore, key : String, st : String, wait : Bool) -> Unit {
-  let s = self.composers.state_for(key)
+  let s = match self.composers.try_state_for(key) {
+    Some(s) => s
+    None => return
+  }
   let mut waiting = false
   for j in 0..<s.files.length() {
     let f = s.files[j]

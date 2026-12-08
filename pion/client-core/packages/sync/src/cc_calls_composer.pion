@@ -184,7 +184,10 @@ fn ClientCore::call_draft_get(self : ClientCore, req : protocol::CoreRequest, id
     let canon = self.membership.canonicalize(raw_st, fallback_ws=self.workspace)
     if canon.length() > 0 { canon } else { raw_st }
   }
-  return Some(protocol::CoreEvent::Ok(id, self.composers.read_draft(target_st, chat), None))
+  return match self.composers.try_read_draft(target_st, chat) {
+    Some(d) => Some(protocol::CoreEvent::Ok(id, d, None))
+    None => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: "draft read failed" }))
+  }
   self.router.handle(req)
 }
 
@@ -633,7 +636,7 @@ fn ClientCore::call_composer_retry(self : ClientCore, id : Int64, params : base_
     Some(s) => s
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing id" }))
   }
-  Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("version", base_codec::json_int(self.composer_retry(key, fid)))]), None))
+  self.composer_version_reply(id, self.composer_retry(key, fid))
 }
 
 /// `composer.remove`.

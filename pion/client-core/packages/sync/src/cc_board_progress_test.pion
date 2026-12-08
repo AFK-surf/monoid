@@ -718,3 +718,56 @@ test "board.drafts rejects remove:null with invalid_params without deleting exis
   let saved = bp_pref(core, "boardDrafts")
   bp_must(saved.contains("\"d1\"") && !saved.contains("\"gone\":true"), "existing draft d1 preserved: " + saved)
 }
+
+test "composer R5: station reconnect, failed alias consolidation, shareIn.open, composer.retry, and draft.get fail closed on SQL error" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let core = ops_core(rt, sim, HeldStation::new())
+  dt_put_workspace(core)
+  let st = OPS_WS + "/st1"
+  core.set_choose_host(fn(s : String) -> Bool { s == st }, fn() -> Int64 { rt.now() })
+  // 1. Station reconnect with unreadable alias retains pending draft on disk (no DELETE).
+  let raw = "{\"text\":\"keep this\",\"waiting\":[{\"id\":\"f1\",\"name\":\"keep.txt\",\"size\":5}]}"
+  let _ = store::put_draft(core.db, st, "new:p1", raw)
+  let key = st + ":new:p1"
+  let warm = core.composers.state_for(key)
+  bp_must(warm.text == "keep this" && warm.files.length() == 1 && warm.files[0].waits, "reconnect fixture")
+  core.composers.resolve_alias = fn(_, _) { Some(("new:p1", "made")) }
+  sim.fail_sql_contains = "SELECT station, chat, json FROM draft"
+  sim.ran.clear()
+  core.note_station_link(st, ConnectionState::Connected)
+  bp_must(!sim.ran.contains(store::sql_draft_delete()), "reconnect must not issue DELETE on unreadable alias")
+  sim.fail_sql_contains = ""
+  let after = match store::get_draft(core.db, st, "new:p1") { sql::SqlResult::Ok(Some(r)) => r.json; _ => "" }
+  bp_must(after == raw, "pending draft row preserved after reconnect: " + after)
+  // 2. Failed alias consolidation TX refuses composer.append with sql_error.
+  let core2 = ops_core(rt, sim, HeldStation::new())
+  dt_put_workspace(core2)
+  let _ = store::put_draft(core2.db, st, "made2", "{\"text\":\"old words\"}")
+  core2.composers.resolve_alias = fn(_, _) { Some(("new:p2", "made2")) }
+  sim.fail_sql_contains = "INSERT OR REPLACE INTO draft"
+  let bad_append = bp_call(core2, 1, "composer.append", "{\"key\":\"" + st + ":new:p2\",\"words\":\"new line\"}")
+  sim.fail_sql_contains = ""
+  bp_must(bad_append.contains("sql_error") && !bad_append.contains("\"ok\""), "failed consolidation must reject append: " + bad_append)
+  // 3. shareIn.open surfaces sql_error when draft read fails.
+  core2.composers.resolve_alias = fn(_, _) { None }
+  let share_params = "{\"scope\":\"" + OPS_WS + "\",\"source\":\"shared words\",\"station\":\"" + st + "\"}"
+  sim.fail_sql_contains = "SELECT station, chat, json FROM draft"
+  let bad_share = bp_call(core2, 3, "shareIn.open", share_params)
+  sim.fail_sql_contains = ""
+  bp_must(bad_share.contains("sql_error") && !bad_share.contains("\"ok\""), "shareIn.open must reject on read error: " + bad_share)
+  // 4. draft.get surfaces sql_error on read failure rather than returning empty draft.
+  let _ = store::put_draft(core2.db, st, "c1", "{\"text\":\"kept words\"}")
+  sim.fail_sql_contains = "SELECT station, chat, json FROM draft"
+  let bad_get = bp_call(core2, 4, "draft.get", "{\"key\":\"" + st + ":c1\"}")
+  sim.fail_sql_contains = ""
+  bp_must(bad_get.contains("sql_error") && !bad_get.contains("\"ok\""), "draft.get must reject on read error: " + bad_get)
+  let ok_get = bp_call(core2, 5, "draft.get", "{\"key\":\"" + st + ":c1\"}")
+  bp_must(ok_get.contains("kept words"), "draft.get recovers cleanly: " + ok_get)
+  // 5. composer.retry surfaces sql_error on unreadable alias instead of silent ok.
+  core2.composers.resolve_alias = fn(_, _) { Some(("c1", "made_retry")) }
+  sim.fail_sql_contains = "SELECT station, chat, json FROM draft"
+  let bad_retry = bp_call(core2, 6, "composer.retry", "{\"key\":\"" + st + ":c1\",\"id\":\"f1\"}")
+  sim.fail_sql_contains = ""
+  bp_must(bad_retry.contains("sql_error") && !bad_retry.contains("\"ok\""), "composer.retry must reject on read error: " + bad_retry)
+}

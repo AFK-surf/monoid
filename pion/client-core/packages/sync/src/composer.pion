@@ -621,10 +621,14 @@ pub fn ComposerManager::value(self : ComposerManager, key : String) -> base_code
   base_codec::json_obj(out)
 }
 
-/// `draft.get` (`composer.ts readDraft`)
-pub fn ComposerManager::read_draft(self : ComposerManager, station : String, chat : String) -> base_codec::Json {
+/// `draft.get` (`composer.ts readDraft`): returns `None` when SQLite failed to read the draft so explicit callers
+/// surface `sql_error` instead of mistaking an unreadable draft for an empty one.
+pub fn ComposerManager::try_read_draft(self : ComposerManager, station : String, chat : String) -> Option[base_codec::Json] {
   let key = draft_key_for(station, chat)
-  let s = self.state_for(key)
+  let s = match self.try_state_for(key) {
+    Some(s) => s
+    None => return None
+  }
   let _ = self.ensure_id(s)
   let d = self.draft_json(s)
   let mut has_waiting = false
@@ -635,17 +639,30 @@ pub fn ComposerManager::read_draft(self : ComposerManager, station : String, cha
     }
   }
   if trim_ws_cm(s.text).length() == 0 && s.quotes.length() == 0 && s.files.length() == 0 && !has_waiting && s.recall.length() == 0 {
-    return base_codec::json_obj([
+    return Some(base_codec::json_obj([
       ("text", base_codec::json_str("")),
       ("quotes", base_codec::json_arr([])),
       ("files", base_codec::json_arr([])),
       ("id", base_codec::json_str(s.id)),
-    ])
+    ]))
   }
   if trim_ws_cm(s.text).length() == 0 && s.quotes.length() == 0 && up_once_files(s.files).length() == 0 && !has_waiting {
-    return ol_with(d, "text", base_codec::json_str(""))
+    return Some(ol_with(d, "text", base_codec::json_str("")))
   }
-  d
+  Some(d)
+}
+
+/// Read-only `draft` topic projection (`composer.ts readDraft`).
+pub fn ComposerManager::read_draft(self : ComposerManager, station : String, chat : String) -> base_codec::Json {
+  match self.try_read_draft(station, chat) {
+    Some(d) => d
+    None => base_codec::json_obj([
+      ("text", base_codec::json_str("")),
+      ("quotes", base_codec::json_arr([])),
+      ("files", base_codec::json_arr([])),
+      ("id", base_codec::json_str("")),
+    ])
+  }
 }
 
 /// `draft.put` (`composer.ts putDraft`)

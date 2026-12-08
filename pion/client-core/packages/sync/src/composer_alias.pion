@@ -518,7 +518,7 @@ fn ComposerManager::try_state_for(self : ComposerManager, raw_key : String) -> O
     s.rev = was_rev
     s.version = was_ver
     s.joined = was_joined
-    return Some(s)
+    return None
   }
   self.draft_saves.remove(key)
   self.draft_saves.remove(alias)
