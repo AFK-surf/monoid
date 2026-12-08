@@ -51,7 +51,7 @@ fn Remoting::describe_rows(self : Remoting, plane : host_mesh::PlaneInbox, ws : 
   let lookups : Array[(Int,String)] = []
   for i in 0..<rows.length() {
     let id = field(rows[i],"id")
-    if id == "" || id.starts_with("sandbox:") { continue }
+    if id == "" || id.starts_with("sandbox:") || field(rows[i],"unprotected") != "" { continue }
     let whole = !(prop(rows[i],"here") is Bool(true)) && field(rows[i],"mode") == ""
     let kept = prop(all,id)
     if whole && kept is Obj(_) {

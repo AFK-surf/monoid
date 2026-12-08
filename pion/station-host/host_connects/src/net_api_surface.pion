@@ -116,8 +116,9 @@ fn slack_post_form(
   }
 }
 
-/// Phase 1 of Slack attachment post (Node `slack/surface.ts:467-470,979-991`):
-/// uploads all staged files BEFORE `chat.postMessage` so an upload failure never sends duplicate text.
+/// Phase 1 of Slack attachment post (Node `slack/surface.ts:464-470,979-991`):
+/// uploads all staged files BEFORE `chat.postMessage` so an upload failure never sends duplicate text,
+/// auto-zipping Slack Connect blocked extensions when `channel` is externally shared.
 pub fn slack_upload_external(
   w : World,
   data : String,
@@ -125,26 +126,9 @@ pub fn slack_upload_external(
   want_ws : String,
   home_ws : String,
   files : Array[(String, String, Int64)],
+  channel : String = "",
 ) -> Result[Array[(String, String)], String] {
-  let uploaded : Array[(String, String)] = []
-  for item in files {
-    let (path, name, size) = item
-    let info = slack_post_form(w, data, connect_id, want_ws, home_ws, "files.getUploadURLExternal", [
-      ("filename", base_codec::json_str(name)),
-      ("length", base_codec::json_str(size.to_string())),
-    ])?
-    let upload_url = j_str(info, "upload_url")
-    let file_id = j_str(info, "file_id")
-    if upload_url == "" || file_id == "" {
-      return Err("slack files.getUploadURLExternal: no upload_url")
-    }
-    let (ust, _) = http_upload_file(upload_url, "", name, path, 30000)?
-    if ust < 200 || ust >= 300 {
-      return Err("Slack file upload returned HTTP " + ust.to_string())
-    }
-    uploaded.push((file_id, name))
-  }
-  Ok(uploaded)
+  slack_upload_external_impl(w, data, connect_id, want_ws, home_ws, channel, files)
 }
 
 /// Phase 2 of Slack attachment post (`files.completeUploadExternal`, Node `slack/surface.ts:510-530`).

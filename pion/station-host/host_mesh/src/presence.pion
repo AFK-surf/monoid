@@ -61,6 +61,7 @@ pub enum PlaneMessage {
   PersistRigPending(String, String, String, String, String, Int64, Channel[Result[Unit, (Int, String)]])
   VerifyRigAdd(String, String, Channel[Option[Bool]])
   TakeRigAdd(String, String, String, String, Option[String], Channel[Result[Option[String], (Int, String)]])
+  RigAddRecovery(RigAddRecoveryOp)
   ReloadCloud(Channel[Unit])
   // config.json's congestion controller changed (api/routes/network.ts): the endpoint's connections from now on take it
   // (mesh.ts `applyNetwork`).
@@ -784,19 +785,16 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
         let _ = reply.send(res)
       }
       Ok(Some(PersistRigFullPending(ws, at_s, reply))) => {
-        let res = persist_rig_full_pending_in_store(store, ws, at_s)
-        if res.is_ok() { p.members_changed(secs); p.rosters_changed() }
-        let _ = reply.send(res)
+        p.handle_persist_rig_full_pending(store, ws, at_s, secs, reply)
       }
       Ok(Some(PersistRigPending(ws, owner, email, name, person, at_s, reply))) => p.rig_pending_asked(store, ws, station_cloud::RigSelf::{ owner: owner, owner_email: email, owner_name: name, person: person }, at_s, secs, reply)
       Ok(Some(VerifyRigAdd(ws, signed_json, reply))) => {
         let _ = reply.send(verify_rig_add_in_store(store, ws, signed_json, clock_now_ms(w) / 1000L))
       }
       Ok(Some(TakeRigAdd(ws, rig_id, rig_owner, signed_json, pin_json, reply))) => {
-        let res = take_rig_add_in_store(store, ws, rig_id, rig_owner, signed_json, pin_json, clock_now_ms(w) / 1000L)
-        if res.is_ok() { p.members_changed(secs); p.rosters_changed() }
-        let _ = reply.send(res)
+        p.handle_take_rig_add(store, ws, rig_id, rig_owner, signed_json, pin_json, clock_now_ms(w) / 1000L, reply)
       }
+      Ok(Some(RigAddRecovery(op))) => p.handle_rig_add_recovery(store, op, clock_now_ms(w) / 1000L)
       Ok(Some(NetworkChanged)) => p.apply_congestion()
       Ok(Some(Fanout(ws,request,ms,reply))) => p.hub_fanout(ws,decoded(request),ms,reply,now,secs)
       Ok(Some(ConnectorRetry(token,why))) => p.hub_connector_retry(token,why,now,secs)

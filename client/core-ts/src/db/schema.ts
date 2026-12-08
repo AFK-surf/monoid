@@ -133,6 +133,12 @@ const UPSERT = `ON CONFLICT (station, thread, seq) DO UPDATE SET
   n = max(said.n, excluded.n),
   at = coalesce(excluded.at, said.at)`;
 
+/// Covering partial index over people's messages in `entry` so `chatOutline` reads `(n, at, author)` without table lookups.
+const ENTRY_PERSON_INDEX =
+  "CREATE INDEX IF NOT EXISTS entry_person ON entry (station, thread, n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.kind'), json_extract(json, '$.authorKind')) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'";
+const ENTRY_PERSON_SQL =
+  "CREATE INDEX entry_person ON entry (station, thread, n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.kind'), json_extract(json, '$.authorKind')) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'";
+
 /// What was said in the threads, for finding messages by their words (`said`): each message's latest text (an edit's
 /// replaces it), kept by triggers on `entry`, so whatever writes entries keeps it, a core that knows nothing of it too.
 /// Searched by scanning it (a few MB of words: no index, as a workspace's search builds none). Not a migration (a
@@ -146,19 +152,37 @@ export function ensureSaid(sql: Sql, snapshot?: SchemaSnapshot): void {
     snap.triggers.has("said_index_put") ||
     snap.triggers.has("said_index_drop") ||
     snap.triggers.has("said_index_set");
-  if (
+  const personWas = snap.indexes.get("entry_person");
+  const personOk = personWas !== undefined && spaced(personWas) === spaced(ENTRY_PERSON_SQL);
+  const coreReady =
     hasSaid &&
     !hasLegacy &&
     snap.indexes.has("entry_edit") &&
-    snap.indexes.has("entry_person") &&
     snap.triggers.has("said_put") &&
-    snap.triggers.has("said_drop")
-  ) {
+    snap.triggers.has("said_drop");
+  if (coreReady && personOk) {
+    return;
+  }
+  // When `said` and the legacy 3-column `entry_person` are already present and usable, upgrade `entry_person` in its
+  // own best-effort transaction so a full disk keeps the legacy index and leaves full-text `said` search working.
+  if (coreReady && personWas !== undefined && !personOk) {
+    try {
+      sql.exec("BEGIN IMMEDIATE");
+      sql.exec(`DROP INDEX entry_person; ${ENTRY_PERSON_INDEX};`);
+      sql.exec("COMMIT");
+    } catch {
+      try {
+        sql.exec("ROLLBACK");
+      } catch {
+        // Rolled back already or never begun.
+      }
+    }
     return;
   }
   const had = hasSaid;
   sql.exec("BEGIN IMMEDIATE");
   try {
+    if (personWas !== undefined && !personOk) sql.exec("DROP INDEX entry_person");
     sql.exec(`
       CREATE TABLE IF NOT EXISTS said (
         id INTEGER PRIMARY KEY, station TEXT NOT NULL, thread INTEGER NOT NULL, seq INTEGER NOT NULL,
@@ -167,9 +191,8 @@ export function ensureSaid(sql: Sql, snapshot?: SchemaSnapshot): void {
       );
       -- A message's edits, by the message (for when the entry its words came from goes).
       CREATE INDEX IF NOT EXISTS entry_edit ON entry (station, thread, json_extract(json, '$.target')) WHERE json_extract(json, '$.kind') = 'edit';
-      -- What people said in a chat, by number (account.ts peopleEntries: a chat's outline reads those alone, not its
-      -- agents' replies).
-      CREATE INDEX IF NOT EXISTS entry_person ON entry (station, thread, n) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person';
+      -- What people said in a chat, by number, covering time & author so chatOutline never reads entry.json.
+      ${ENTRY_PERSON_INDEX};
       CREATE TRIGGER IF NOT EXISTS said_put AFTER INSERT ON entry WHEN ${SAYS("new")}
       BEGIN
         INSERT INTO said (station, thread, seq, n, at, text) VALUES (new.station, new.thread, ${SEQ("new")}, new.n, ${AT("new")}, ${TEXT("new")})
