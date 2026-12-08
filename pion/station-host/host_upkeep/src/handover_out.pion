@@ -321,6 +321,14 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
         Ok(Some(_)) => (); _ => return undo(why_in(o.lang,"notInWorkspaceNow",[]),false)
       }
     }
+    // (one in its cloud archive is brought back whole first: the other station has neither its receipts nor its key,
+    // handover.ts `cloudHere`)
+    if cloud_away(o.data,o.keys) {
+      match cloud_back_ask([],o.keys,true,host_runtime::CancelToken::new()) {
+        Ok(_) => ()
+        Err(e) => return undo(o.lang.tr("station.move.cloudArchived",[("reason",e)]),false)
+      }
+    }
     let (accounts,nowhere,machines) = accounts_of(w,o.data,o.here,db,o.keys)
     match note_out(w,o,"files",[]) { Err(e) => return undo(e,false); Ok(_) => () }
     let begun = match ask(base_codec::json_obj([

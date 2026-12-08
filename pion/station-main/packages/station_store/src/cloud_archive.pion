@@ -18,6 +18,7 @@ pub let CLOUD_ARCHIVE_DDL : String = "CREATE TABLE IF NOT EXISTS cloud_archives 
 "  PRIMARY KEY (conversation_key, target_id)" +
 ");" +
 "CREATE INDEX IF NOT EXISTS cloud_archives_ws_evicted ON cloud_archives (ws, evicted_at);" +
+"CREATE INDEX IF NOT EXISTS cloud_archives_evicted ON cloud_archives (target_id, conversation_key) WHERE evicted_at IS NOT NULL;" +
 "CREATE TABLE IF NOT EXISTS cloud_archive_objects (" +
 "  target_id TEXT NOT NULL, key TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL DEFAULT 0," +
 "  uploaded_at INTEGER NOT NULL, PRIMARY KEY (target_id, key)" +
@@ -216,7 +217,7 @@ pub fn cloud_stranded(db : sql_db::Db, gone : Array[String]) -> Result[Int, sql_
   let list : Array[base_codec::Json] = []
   for g in gone { list.push(base_codec::json_str(g)) }
   let row = db.first(
-    "SELECT COUNT(DISTINCT c.conversation_key) AS n FROM cloud_archives c INDEXED BY cloud_archives_ws_evicted " +
+    "SELECT COUNT(DISTINCT c.conversation_key) AS n FROM cloud_archives c INDEXED BY cloud_archives_evicted " +
     "WHERE c.evicted_at IS NOT NULL AND c.target_id IN (SELECT value FROM json_each(?1)) " +
     "AND NOT EXISTS (SELECT 1 FROM cloud_archives o WHERE o.conversation_key = c.conversation_key AND o.evicted_at IS NOT NULL " +
     "AND o.target_id NOT IN (SELECT value FROM json_each(?1)))",

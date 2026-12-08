@@ -2708,18 +2708,19 @@ export class Store {
   /// `gone` (removed, or pointed elsewhere).
   cloudStranded(gone: readonly string[]): number {
     if (gone.length === 0) return 0;
-    const r = this.#one(`SELECT COUNT(DISTINCT c.conversation_key) AS n FROM cloud_archives c INDEXED BY cloud_archives_ws_evicted
+    const r = this.#one(`SELECT COUNT(DISTINCT c.conversation_key) AS n FROM cloud_archives c INDEXED BY cloud_archives_evicted
       WHERE c.evicted_at IS NOT NULL AND c.target_id IN (SELECT value FROM json_each(?1))
         AND NOT EXISTS (SELECT 1 FROM cloud_archives o WHERE o.conversation_key = c.conversation_key AND o.evicted_at IS NOT NULL
           AND o.target_id NOT IN (SELECT value FROM json_each(?1)))`, JSON.stringify(gone));
     return Number(r?.n ?? 0);
   }
 
-  /// Conversations let go to the cloud with no receipt here (a station restored from a copy): their anchors, a page.
-  cloudUnreceipted(limit = 64): { anchor: string; ws: string | null }[] {
-    return this.#all(`SELECT s.key, s.ws FROM sessions s INDEXED BY sessions_cloud_evicted WHERE s.cloud_evicted_at IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM cloud_archives c WHERE c.conversation_key = COALESCE(NULLIF(s.conv, ''), s.key)) LIMIT ?`, limit)
-      .map((r) => ({ anchor: this.conversationOf(String(r.key)), ws: r.ws == null ? null : String(r.ws) }));
+  /// The workspaces of conversations let go to the cloud with no receipt here (a station restored from a copy): where
+  /// their archives are looked for, "" for the home one (bounded by the workspaces a station is in).
+  cloudUnreceiptedWs(): string[] {
+    return this.#all(`SELECT DISTINCT COALESCE(s.ws, '') AS ws FROM sessions s INDEXED BY sessions_cloud_evicted WHERE s.cloud_evicted_at IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM cloud_archives c WHERE c.conversation_key = COALESCE(NULLIF(s.conv, ''), s.key)) LIMIT 64`)
+      .map((r) => String(r.ws));
   }
 
   cloudObjectHeld(target: string, key: string): number | null {

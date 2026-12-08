@@ -35,6 +35,29 @@ let CLOUD_PUSH_MOST : Int = 67108864
 /// The most asks waiting for the archive's thread.
 let CLOUD_ASKS_MOST : Int = 64
 
+/// Whether any of the conversations of `keys` is in its cloud archive (its sessions' or their threads' marks; a
+/// database before the columns: none).
+pub fn cloud_away(data : String, keys : Array[String]) -> Bool {
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(_) => return false }
+  let list : Array[base_codec::Json] = []
+  for k in keys {
+    let a = sql_db::conversation_of(db, k).unwrap_or(k)
+    for m in conversation_members(db, a) { list.push(base_codec::json_str(m)) }
+  }
+  let ks = base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(list)))
+  let away = match db.first(
+    "SELECT 1 AS x FROM sessions WHERE key IN (SELECT value FROM json_each(?1)) AND cloud_evicted_at IS NOT NULL UNION ALL " +
+    "SELECT 1 AS x FROM thread_sessions ts INDEXED BY thread_sessions_session JOIN threads t ON t.id = ts.thread " +
+    "WHERE ts.session IN (SELECT value FROM json_each(?1)) AND t.cloud_evicted_at IS NOT NULL LIMIT 1",
+    [ks],
+  ) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+  db.close()
+  away
+}
+
 /// Asks the cloud archive's thread for what `threads`' chats and `sessions`' transcripts need, and waits for it. Without
 /// that thread (a test, a rig), the read stays refused.
 pub fn cloud_back_ask(threads : Array[Int64], sessions : Array[String], whole : Bool, cancel : host_runtime::CancelToken) -> Result[Unit, String] {

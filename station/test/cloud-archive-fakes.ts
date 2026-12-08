@@ -25,6 +25,8 @@ export class Bucket {
   missing = new Set<string>();
   failGets = false;
   puts = 0;
+  /// Listings asked of it.
+  lists = 0;
 
   client(): ArchiveClient {
     const self = this;
@@ -55,6 +57,7 @@ export class Bucket {
         return o;
       },
       async listPrefix(prefix: string) {
+        self.lists++;
         if (self.failGets) throw new Error("fetch failed");
         return [...self.objects.keys()].filter((k) => k.startsWith(prefix)).sort();
       },

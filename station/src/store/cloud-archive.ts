@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS cloud_archives (
   PRIMARY KEY (conversation_key, target_id)
 );
 CREATE INDEX IF NOT EXISTS cloud_archives_ws_evicted ON cloud_archives (ws, evicted_at);
+CREATE INDEX IF NOT EXISTS cloud_archives_evicted ON cloud_archives (target_id, conversation_key) WHERE evicted_at IS NOT NULL;
 CREATE TABLE IF NOT EXISTS cloud_archive_objects (
   target_id TEXT NOT NULL,
   key TEXT NOT NULL,

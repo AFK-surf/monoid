@@ -59,6 +59,8 @@ const MANIFESTS_KEPT = 32;
 const HEADS_AT_ONCE = 8;
 /// The most manifests a station restored from a copy reads to find its receipts again (`#recover`).
 const RECOVER_MOST = 20_000;
+/// How long a target's archives searched for receipts are not searched again.
+const RECOVER_AGAIN_MS = 10 * 60_000;
 
 /// The calls of an S3/R2 client the archive makes (s3.ts `S3Client`; a fake in tests).
 export type ArchiveClient = Pick<S3Client, "headObject" | "putObject" | "putStream" | "getObject" | "getObjectStream" | "listPrefix">;
@@ -234,6 +236,8 @@ export class CloudArchive {
         }
         // (the cursor moves on only past a conversation looked at: one left for the next round is not skipped)
         if (checked >= checkMost || (done.sealed >= sealMost && done.evicted >= evictMost)) return done;
+        // (one still to be sealed once this round sealed all it may: left for the next, not passed over)
+        if (done.sealed >= sealMost && this.#needsSeal(anchor)) return done;
         seen.add(anchor);
         checked++;
         this.#cursor = s;
@@ -279,6 +283,15 @@ export class CloudArchive {
     return true;
   }
 
+  /// Whether conversation `anchor` would be sealed into some target now (or brought back whole to be).
+  #needsSeal(anchor: string): boolean {
+    const conv = this.#d.store.cloudConversation(anchor);
+    if (conv.blocked !== null) return false;
+    const receipts = this.#d.store.cloudReceipts(anchor);
+    if (conv.evicted) return !receipts.some((r) => r.evictedAt !== null && receiptFresh(r, conv));
+    return this.#targets(true).some((t) => !receipts.some((r) => r.targetId === t.t.id && receiptFresh(r, conv)));
+  }
+
   async #sealIfStale(anchor: string): Promise<boolean> {
     const conv = this.#d.store.cloudConversation(anchor);
     if (conv.blocked !== null || conv.evicted) return false;
@@ -310,6 +323,7 @@ export class CloudArchive {
     const transcripts: TranscriptFile[] = [];
     let bytesTranscripts = 0;
     for (const f of files) {
+      if (this.#stopping) throw new Error("the station is stopping");
       const t = await this.#putFile(target, ws, base, realData, f);
       transcripts.push(t);
       bytesTranscripts += t.size;
@@ -318,6 +332,7 @@ export class CloudArchive {
     let bytesUploads = 0;
     for (const m of conv.members) {
       for (const file of await uploadsOf(m.workspace, realData)) {
+        if (this.#stopping) throw new Error("the station is stopping");
         const a = await this.#putBlob(target, ws, base, m.key, file);
         attachments.push(a);
         bytesUploads += a.size;
@@ -386,6 +401,7 @@ export class CloudArchive {
     try {
       const buf = Buffer.allocUnsafe(CHUNK_BYTES);
       for (;;) {
+        if (this.#stopping) throw new Error("the station is stopping");
         let got = 0;
         while (got < CHUNK_BYTES) {
           const { bytesRead } = await handle.read(buf, got, CHUNK_BYTES - got, null);
@@ -436,8 +452,10 @@ export class CloudArchive {
     let compSize = 0;
     let rows = 0;
     const store = this.#d.store;
+    const stopping = () => this.#stopping;
     async function* lines(): AsyncIterable<Buffer> {
       for (const page of cloudRows(store.db, conv)) {
+        if (stopping()) throw new Error("the station is stopping");
         const text = page.map((row) => `${JSON.stringify(row)}\n`).join("");
         const b = Buffer.from(text, "utf8");
         plain.update(b);
@@ -634,6 +652,9 @@ export class CloudArchive {
     }
     const targets = this.#d.store.cloudReceipts(anchor).filter((r) => r.targetId === receipt.targetId || receiptFresh(r, conv)).map((r) => r.targetId);
     const plan = { anchor, members: conv.members.map((m) => m.key), threads: conv.threads, maxArchivedAt: conv.maxArchivedAt, maxN: conv.maxN, targets };
+    // (its target as it was checked: one pointed elsewhere meanwhile holds none of it)
+    const now = this.#targets(true).find((t) => t.t.id === target.t.id);
+    if (now === undefined || this.#scope(now) !== this.#scope(target) || now.t.encryptionKey !== target.t.encryptionKey) return false;
     if (!this.#d.store.cloudEvict(plan)) return false;
     for (const path of [...going, ...uploads]) {
       const real = await realpath(path).catch(() => null);
@@ -685,26 +706,34 @@ export class CloudArchive {
     return this.#recovering;
   }
 
+  /// When each `(target, workspace, origin)` was last searched: not searched again within RECOVER_AGAIN_MS (a
+  /// conversation whose archive is nowhere would have every read list the bucket again).
+  readonly #searched = new Map<string, number>();
+
   async #recoverNow(): Promise<void> {
-    const lacking = this.#d.store.cloudUnreceipted();
-    if (lacking.length === 0) return;
-    const wanted = new Map(lacking.map((l) => [l.anchor, l.ws ?? this.#d.home()]));
+    const wss = this.#d.store.cloudUnreceiptedWs().map((w) => (w === "" ? this.#d.home() : w)).filter((w): w is string => w !== null);
+    if (wss.length === 0) return;
     const origins = [...new Set([this.#d.origin(), ...(this.#d.formerly?.() ?? [])])];
-    const wss = new Set([...wanted.values()].filter((w): w is string => w !== null));
     const now = this.#d.now();
-    let read = 0;
     for (const target of this.#targets(false)) {
-      for (const ws of wss) {
+      for (const ws of new Set(wss)) {
         for (const origin of origins) {
+          const at = `${this.#scope(target)}\n${ws}\n${origin}`;
+          const last = this.#searched.get(at);
+          if (last !== undefined && now - last < RECOVER_AGAIN_MS) continue;
+          this.#searched.set(at, now);
           const base = this.#base(target, ws, origin);
+          // Every archive of a conversation away here with no receipt from this target is taken, the newest of each.
           const found = new Map<string, { receipt: CloudReceipt; sealedAt: number }>();
+          let read = 0;
           for (const key of await target.client.listPrefix(`${base}/conv/`)) {
+            if (this.#stopping) return;
             if (!key.endsWith("/manifest.json.enc") || ++read > RECOVER_MOST) continue;
             const archiveId = key.slice(`${base}/conv/`.length, -"/manifest.json.enc".length);
             try {
               const plain = sfb1Open(target.key, this.#ctx(ws, `archive/conv/${archiveId}/manifest`, origin), await target.client.getObject(key, MANIFEST_MOST + 1024 * 1024));
               const m = JSON.parse(plain.toString("utf8")) as Manifest;
-              if (m.v !== 1 || m.archiveId !== archiveId || m.transcriptsComplete !== true || wanted.get(m.conversationKey) !== ws) continue;
+              if (m.v !== 1 || m.archiveId !== archiveId || m.transcriptsComplete !== true || m.ws !== ws) continue;
               const was = found.get(m.conversationKey);
               if (was !== undefined && was.sealedAt >= m.sealedAt) continue;
               found.set(m.conversationKey, {
@@ -720,8 +749,9 @@ export class CloudArchive {
             }
           }
           for (const { receipt } of found.values()) {
+            if (!this.#d.store.cloudConversation(receipt.conversationKey).evicted) continue;
             if (this.#d.store.cloudReceipts(receipt.conversationKey).some((r) => r.targetId === target.t.id)) continue;
-            this.#d.store.putCloudReceiptIf(receipt, () => true);
+            this.#d.store.putCloudReceiptIf(receipt, (c) => c.evicted);
             log.info("copies", "a restored conversation's cloud archive found again", { conversation: receipt.conversationKey, target: target.t.id });
           }
         }

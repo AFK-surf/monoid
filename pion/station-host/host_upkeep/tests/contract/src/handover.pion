@@ -393,6 +393,33 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     debug_assert(ins.answer_from(w,"A","w1",ask_b("h-contract","\"method\":\"handover.held\""),None).is_err(),"a record of no shape is an error")
     return Ok(())
   }
+  if case == "cloud-archived" {
+    // (its conversation in its cloud archive, no archive this station reads now: not handed over, nor started)
+    match sql_db::Db::attach(a + "/stillfail.db") {
+      Ok(db) => {
+        let _ = db.exec("UPDATE sessions SET cloud_evicted_at = 5 WHERE key = '" + KEY + "'; UPDATE threads SET cloud_evicted_at = 5")
+        db.close()
+      }
+      Err(e) => return Err(e.message)
+    }
+    debug_assert(host_upkeep::cloud_away(a,[KEY]),"its conversation is away")
+    debug_assert(!host_upkeep::cloud_away(b,[KEY]),"none there")
+    let hooks = host_upkeep::HandoverHooks::{hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },release_stopped:fn(_ : String) -> Unit { () },changed:fn(_ : Array[String]) -> Unit { () }}
+    let o = host_upkeep::HandOut::{data:a,here:"A",home:"w1",id:"h-cloud",to:"B",to_name:"beta",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,a),stopped_for:"",no_history:false}
+    let asked : Array[String] = []
+    let r = host_upkeep::hand_over(w,o,hooks,fn(req : base_codec::Json, _bytes : Option[String]) -> Result[base_codec::Json,String] {
+      asked.push(base_codec::json_stringify(req))
+      Err("not asked")
+    },fn(_req : base_codec::Json, _f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] { Err("not asked") })
+    match r { Ok(_) => return Err("handed over from a cloud archive this station does not read"); Err(e) => debug_assert(e.contains("cloud archive"),e) }
+    debug_assert(asked.length() == 0,"nothing asked of the other station")
+    debug_assert(said(one(a,"SELECT cloud_evicted_at v FROM sessions WHERE key=?1")) == "5","here as it was")
+    match host_upkeep::restore_session(w,host_runtime::CancelToken::new(),a,KEY) {
+      Ok(_) => return Err("started without what it ran by")
+      Err(e) => debug_assert(e.contains("cloud archive"),e)
+    }
+    return Ok(())
+  }
   if case == "letter-race" {
     // (the other takes no letters; one comes as it goes, after its rows were sent: it stays here, nothing of it there)
     let hooks = host_upkeep::HandoverHooks::{hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },release_stopped:fn(_ : String) -> Unit { () },changed:fn(_ : Array[String]) -> Unit { () }}

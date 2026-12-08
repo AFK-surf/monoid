@@ -137,18 +137,17 @@ export const routes = ({
       } catch (e) {
         return error(400, (e as Error).message);
       }
-      // (a target that holds conversations let go to it stays as it is while nothing else holds them: they are read back
-      // from there alone)
-      const stranded = cloudStranded?.(targetsMoved(readBackupConfig(config.raw()), updated.backup)) ?? 0;
-      if (stranded > 0) {
-        return error(409, `${stranded} archived conversation(s) are kept only in the cloud archive of a target this would remove or change: show them again first, or keep that target as it is`);
-      }
+      let stranded = 0;
       try {
         await config.updateSoon((raw) => {
+          // (a target that holds conversations let go to it stays as it is while nothing else holds them: they are read
+          // back from there alone; checked against the config as it is written)
+          stranded = cloudStranded?.(targetsMoved(readBackupConfig(raw), updated.backup)) ?? 0;
+          if (stranded > 0) throw new Error(`${stranded} archived conversation(s) are kept only in the cloud archive of a target this would remove or change: show them again first, or keep that target as it is`);
           raw.backup = updated.backup;
         });
       } catch (e) {
-        return error(400, (e as Error).message);
+        return error(stranded > 0 ? 409 : 400, (e as Error).message);
       }
       copies.configChanged();
       changed?.();

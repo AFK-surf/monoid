@@ -31,7 +31,7 @@ function rig(o: Opts = {}) {
   r = new Rig({ cold });
   const bucket = new Bucket();
   let now = 0;
-  const cloudOf = (c: { origin?: string; formerly?: string[]; bucket?: string; most?: { check?: number } } = {}) => new CloudArchive({
+  const cloudOf = (c: { origin?: string; formerly?: string[]; bucket?: string; most?: { check?: number; seal?: number } } = {}) => new CloudArchive({
     store: r.store,
     config: () => r.config,
     backup: () => readBackupConfig(o.s3 === false ? { backup: { ...(o.days !== undefined ? { evictArchivedAfterDays: o.days } : {}) } } : targetConfig({ includeTranscripts: o.includeTranscripts, days: o.days, bucket: c.bucket })),
@@ -614,5 +614,46 @@ test("a round that stops at its bound goes on next round from the first conversa
   assert.equal((await cloud.upkeep(later)).sealed, 1);
   assert.equal((await cloud.upkeep(later)).sealed, 1, "the other one, not skipped");
   assert.equal(receipts(r, one.key).length + receipts(r, two.key).length, 2);
+  await r.close();
+});
+
+test("a restored station with many conversations away and some archives nowhere: every one found in one search, a bucket not searched again soon", async () => {
+  const { r, bucket, cloud, cloudOf, at } = rig();
+  const one = await archivedSession(r, "1700000000.000100");
+  const two = await archivedSession(r, "1700000002.000100");
+  const later = Math.max(r.session(one.key).archivedAt!, r.session(two.key).archivedAt!) + 16 * DAY_MS;
+  at(later);
+  assert.equal((await cloud.upkeep(later)).evicted, 2);
+  // (seventy more away whose archives are nowhere, ahead of them in any order)
+  const fake = r.store.db.prepare("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, archived_at, cloud_evicted_at) VALUES (?, 'cl', 'thread', 'claude', 'cc', '/nowhere', ?, 1, 1, 1, 1)");
+  for (let i = 0; i < 70; i++) fake.run(`aaa-${i}`, `tok-gone-${i}`);
+  r.store.db.exec("DELETE FROM cloud_archives");
+  const restored = cloudOf({ origin: "st-new", formerly: ["st"] });
+  r.hub.cloudArchive = restored;
+  await restored.chats([one.thread]);
+  assert.equal(receipts(r, two.key).length, 1, "the other found in the same search");
+  const lists = bucket.lists;
+  await restored.chats([two.thread]);
+  assert.equal(bucket.lists, lists, "found already: nothing listed");
+  // A receipt lost again within the while: the bucket is not listed again, the read refused.
+  r.store.db.exec("DELETE FROM cloud_archives");
+  r.store.db.prepare("UPDATE threads SET cloud_evicted_at = 1 WHERE id = ?").run(two.thread);
+  await assert.rejects(restored.chats([two.thread]));
+  assert.equal(bucket.lists, lists, "not searched again so soon");
+  at(later + 11 * 60_000);
+  await restored.chats([two.thread]);
+  assert.ok(bucket.lists > lists, "searched again after the while");
+  await r.close();
+});
+
+test("a round that sealed all it may leaves the next conversation to be sealed for the next round, not passed over", async () => {
+  const { r, cloudOf } = rig();
+  const sessions = [await archivedSession(r, "1700000000.000100"), await archivedSession(r, "1700000002.000100"), await archivedSession(r, "1700000004.000100")];
+  const cloud = cloudOf({ most: { seal: 1 } });
+  const later = Math.max(...sessions.map((x) => r.session(x.key).archivedAt!)) + 2 * DAY_MS;
+  for (let round = 1; round <= 3; round++) {
+    assert.equal((await cloud.upkeep(later)).sealed, 1, `round ${round}`);
+    assert.equal(sessions.filter((x) => receipts(r, x.key).length === 1).length, round);
+  }
   await r.close();
 });
