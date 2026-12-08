@@ -2257,13 +2257,13 @@ function rekeyOn(inner: Inner, address: string, exit: Exit.Exit<unknown, unknown
 }
 
 /// Whether a new key of vault `id` may be kept here alone, no station taking it (`#rekey`): only where the workspace's
-/// view is read and lists no station, and the vault is held on none here. A view not read, another workspace's or not
-/// of its shape is no workspace without stations (`memberships.ts` `stationsOf`; Pion `try_list_workspace_stations`):
+/// view is read, says it is this workspace's and lists no station, and the vault is held on none here. A view not read,
+/// not naming this workspace or not of its shape is no workspace without stations (`memberships.ts` `stationsOf`; Pion `try_list_workspace_stations`):
 /// taken as one, two devices would each make a key of their own under the same epoch.
 function stationless(inner: Inner, ws: string, id: string): boolean {
   const v = view(inner, ws);
   if (!isObject(v) || !Array.isArray(v.stations) || v.stations.length > 0) return false;
-  if (typeof v.id === "string" && v.id !== "" && v.id !== ws) return false;
+  if (v.id !== ws) return false;
   const h = held(inner, ws);
   return Object.keys(h.on[id] ?? {}).length === 0 && !h.at[id];
 }

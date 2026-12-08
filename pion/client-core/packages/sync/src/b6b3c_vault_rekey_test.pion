@@ -805,3 +805,47 @@ test "vault rekey: the first station away, the second holding the phone's versio
   vt_must(vj_num(v, "seq") == vj_num(phones, "seq") + 1L && vj_num(v, "epoch") == vj_num(old, "epoch") + 1L &&
     !vk_devices(v).contains(vs_phone_device()), "keyed anew from the phone's version on the second: " + base_codec::json_stringify(v))
 }
+
+test "vault rekey: a workspace with no station, the vault held on none: keyed anew here alone only where its view says it is this workspace's and lists no station" {
+  let ok_view = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"stations\":[]}"
+  for c in [
+    (ok_view, true),
+    ("{\"name\":\"W\",\"stations\":[]}", false),
+    ("{\"id\":\"\",\"name\":\"W\",\"stations\":[]}", false),
+    ("{\"id\":123,\"name\":\"W\",\"stations\":[]}", false),
+    ("{\"id\":\"another\",\"name\":\"W\",\"stations\":[]}", false),
+  ] {
+    let (raw, alone) = c
+    let rt = effect::Runtime::new()
+    let st = VtStation::new()
+    let core = vt_core(rt, "rekey-no-station", st, VtHost::new())
+    st.boxes.push(vs_cert(lw_keys().a2_sign, vs_phone_device(), 63, 300))
+    let _ = vt_topic(core, 1, "vaults", "")
+    let _ = rt.run_ready()
+    // (the workspace without stations from here on, its station gone: the vault made on this device alone, sealed to
+    // the phone too)
+    let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(ok_view), base_codec::json_int64(2000L)])
+    st.down = true
+    let made = vt_ok(vt_call(core, 10, "vault.create", "{" + vt_ws() + ",\"name\":\"Personal\"}"))
+    let vid = vj_text(made, "id")
+    let keyed = vk_held_vault(core, vid)
+    vt_must(st.vaults.get(vid).is_none() && vault_keyed_to(keyed, vs_phone_device(), vs_box_of(63)), "made here alone, sealed to the phone: on station " +
+      st.vaults.get(vid).is_some().to_string() + ", keys " + vk_devices(keyed).length().to_string())
+    let h = match core.vault_held(LW_WS) {
+      Ok(x) => VaultHeldEdit::of(x)
+      Err(e) => panic(e.message)
+    }
+    vt_must(vj_fields(h.get_in("on", vid)).length() == 0 && (match vj_str(h.get_in("at", vid)) { Some(at) => at.length() == 0; None => true }),
+      "held on no station")
+    let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw), base_codec::json_int64(3000L)])
+    let keys = lw_keys()
+    let root = lw_genesis(keys, LW_WS)
+    let removed = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(root)), 1.0, "device.remove", form::Json::Obj([("id", lw_s(vs_phone_device()))]))
+    r2_apply(core, [root, removed])
+    let _ = rt.run_ready()
+    let v = vk_held_vault(core, vid)
+    let want = if alone { (vj_num(keyed, "seq") + 1L, 1L) } else { (vj_num(keyed, "seq"), 0L) }
+    vt_must(vj_num(v, "seq") == want.0 && vj_num(v, "epoch") == want.1,
+      raw + ": seq " + vj_num(v, "seq").to_string() + ", epoch " + vj_num(v, "epoch").to_string() + " (keyed anew here alone: " + alone.to_string() + ")")
+  }
+}

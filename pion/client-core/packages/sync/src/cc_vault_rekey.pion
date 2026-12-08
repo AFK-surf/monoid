@@ -878,12 +878,23 @@ fn ClientCore::vault_rekey_write_k(self : ClientCore, a : RekeyAt, local : Array
 }
 
 /// Whether a new key of vault `id` may be kept here alone, no station taking it (`stationless`): only where the
-/// workspace's view is read and lists no station (`try_list_workspace_stations`: None where it is not known, never
-/// taken as none) and the vault is held on none here; otherwise two devices would each make one under the same epoch.
+/// workspace's view is kept, says it is this workspace's (`id`) and lists no station, and the vault is held on none
+/// here. A view not kept, not naming this workspace or not of its shape is no workspace without stations: two devices
+/// would each make a key under the same epoch.
 fn ClientCore::vault_stationless(self : ClientCore, ws : String, id : String) -> Bool {
-  match try_list_workspace_stations(self.db, ws) {
-    Some(xs) => if xs.length() > 0 { return false }
-    None => return false
+  let view = match store::get_workspace(self.db, ws) {
+    sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => return false
+    }
+    _ => return false
+  }
+  if ws.length() == 0 || vj_field(view, "id") != Some(ws) {
+    return false
+  }
+  match base_codec::json_get(view, "stations") {
+    Some(base_codec::Json::Arr(xs)) => if xs.length() > 0 { return false }
+    _ => return false
   }
   match self.vault_held(ws) {
     Ok(x) => {

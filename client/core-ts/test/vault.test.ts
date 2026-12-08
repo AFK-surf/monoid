@@ -2355,6 +2355,33 @@ test("a vault keyed anew with the workspace's stations not known here (its view 
   r.core.close();
 });
 
+test("a workspace with no station, its vault held on none: keyed anew here alone only where its view says it is this workspace's and lists no station", async () => {
+  for (const [view, alone] of [[{}, true], [{ id: undefined }, false], [{ id: "" }, false], [{ id: 123 }, false], [{ id: "another" }, false]] as const) {
+    const r = await rig(false, false, {}, { stations: [] });
+    r.putLock();
+    const { made: id } = await r.ask("vault.setup", {});
+    // (the phone's certificate held here, as a station would have brought it; the key given it here alone)
+    const phoneCert = sign({ v: 1 as const, ws: "ws", device: r.phone.hex, box: boxPublic(fill(7)), at: 2000 }, TAG.box, r.phone);
+    const h = r.core.inner.data.record("vault", "ws") as { boxes: Record<string, BoxCert> };
+    r.core.inner.data.put("vault", "ws", { ...h, boxes: { ...h.boxes, [r.phone.hex]: phoneCert } } as never);
+    await r.ask("vault.addDevice", { vault: id, device: r.phone.hex });
+    const heldOf = () => (r.core.inner.data.record("vault", "ws") as { vaults: Record<string, Vault>; on: Record<string, unknown>; at: Record<string, string> });
+    const keyed = heldOf().vaults[id]!;
+    assert.ok(keyed.keys.some((k) => k.cert.device === r.phone.hex), "the phone given the key");
+    assert.deepEqual([heldOf().on[id], heldOf().at[id]], [undefined, undefined], "held on no station");
+    const was = r.core.inner.data.shared({ topic: "workspace", workspace: "ws" } as never) as Record<string, unknown>;
+    assert.equal(was.id, "ws");
+    r.core.inner.data.set({ topic: "workspace", workspace: "ws" } as never, { ...was, ...view });
+    stationReplies(r.host, (req) => (req.url.includes("/v1/workspaces/ws/lock") ? r.lock : r.st.reply(req)));
+    grow(r, "device.remove", { id: r.phone.hex });
+    await r.core.inner.runner.run(readLock(r.core.inner, "ws"));
+    await r.host.time.pass(500, 10);
+    const v = heldOf().vaults[id]!;
+    assert.deepEqual([v.seq, v.epoch], alone ? [keyed.seq + 1, 1] : [keyed.seq, 0], `${JSON.stringify(view)}: ${alone ? "keyed anew here alone" : "nothing keyed anew here alone"}`);
+    r.core.close();
+  }
+});
+
 test("the device taken out reads nothing of a vault waiting to be keyed anew without it", async () => {
   const r = await rig();
   r.putLock();
