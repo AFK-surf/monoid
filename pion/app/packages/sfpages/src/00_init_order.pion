@@ -63,6 +63,10 @@ let own_pictures : signals::Ref[Int] = signals::ref_new(0)
 // origin: account.mbt:482:1:28:28
 let acc_picture : Double = sf::identity_mark
 
+// (account.pion referral_steps: how many counted referrals make the free plan the standard one, cloud
+// directory/referrals.ts REFERRALS_TO_STANDARD)
+let referral_steps : Int = 3
+
 // origin: account.mbt:487:5:39:39
 pub let acc_narrow_foot : ui::Style = ui::css("w=Full pt=S4")
 

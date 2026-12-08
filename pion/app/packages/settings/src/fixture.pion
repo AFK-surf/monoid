@@ -378,6 +378,7 @@ fn fx_git_identity_json(ws : String) -> codec::Json {
 fn fixture_reset() -> Unit {
   fx_sched.v = ""
   fx_sched_on.v = false
+  fx_referral.v = ""
   fx_progress.v = (10.0, "require", false)
   fx_git_identities.clear()
   fx_git_identities.set("ws1", ("Lin", "lin@spark.example.com"))
@@ -1588,6 +1589,12 @@ pub fn fixture_page(mode : String) -> String {
     "settings-profile-account" => "profile-account:ws1/st1/cc"
     "settings-profiles-station" => "profiles:ws1/st1"
     "settings-me-reading" => "me"
+    // (the account's referrals: one of three counted, at the standard plan already, and a cloud from before that
+    // refuses them, as 账号 is everywhere else)
+    "settings-me-referral" | "settings-me-referral-capped" | "settings-me-referral-old" => {
+      fx_referral.v = if m == "settings-me-referral" { "free" } else { utf16::substr(m, start=21, end=utf16::len(m)) }
+      "me"
+    }
     "settings-usage-details-pending" | "settings-usage-real" => "usage"
     // (its prices of the same workspace's: usage_real's)
     // (its prices of the same workspace's: usage_real's)
@@ -3495,6 +3502,20 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
     Option::None => ()
   }
   match name {
+    // (the account's referral code, its link and what its referrals came to: one of three counted and one signed up
+    // without a station yet; at the standard plan already; else refused, as a cloud from before says an unknown route:
+    // cloud directory/referrals.ts)
+    "account.referral" if fx_referral.v != "free" && fx_referral.v != "capped" => Some(Err(obj([("code", str("not_found")), ("message", str("not found"))])))
+    "account.referral" => {
+      let capped = fx_referral.v == "capped"
+      let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+      let caps = fn(w : Double, m : Double, s : Double, r : Double) { obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
+      Some(Ok(obj([("code", str("DEMA42KP")), ("url", str("https://still.fail/?ref=DEMA42KP")), ("activated", n(if capped { 3.0 } else { 1.0 })), ("pending", n(if capped { 0.0 } else { 1.0 })), ("claimed_by_me", codec::Json::False), ("claimed_activated", codec::Json::False), ("steps", n(if capped { 3.0 } else { 1.0 })), ("plan", str(if capped { "standard" } else { "free" })), ("limits", if capped { caps(5.0, 5.0, 10.0, 10.0) } else { caps(3.0, 3.0, 6.0, 6.0) }), ("cap", caps(5.0, 5.0, 10.0, 10.0))])))
+    }
+    // (an invitation by link to whoever opens it first: workspace.invite without an email, cloud directory/members.ts)
+    // (the one made for another role taken back)
+    "workspace.revokeInvitation" => Some(Ok(obj([])))
+    "workspace.invite" if text(p, "email") == "" => Some(Ok(obj([("token", str("demo-token")), ("id", str("01JDEMO0000000000000000000")), ("expires_at", codec::Json::Number(1700604800.0, Option::None)), ("url", str("https://still.fail/invite#demo-token"))])))
     "workspace.renameStation" => {
       // a name, or (the mark picker's) a mark
       match field(p, "icon") {
