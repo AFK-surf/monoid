@@ -35,6 +35,11 @@ pub fn station_updates_said(core : settings::Core, ws : String) -> String {
 // moved to 00_init_order.pion: station_updates_in_flight
 
 ///|
+/// 全部开启自动更新's own `software.auto` calls not yet answered: what turns its spinner, a row's own call alone not.
+// kept across runs: emptied by station_updates_reset
+// moved to 00_init_order.pion: station_updates_auto_all_in_flight
+
+///|
 /// Whether a "全部更新" press is waiting for all in-flight station updates to settle before updating this app.
 // kept across runs: emptied by station_updates_reset
 // moved to 00_init_order.pion: station_updates_app_queued
@@ -48,17 +53,27 @@ fn station_updates_reset() -> Unit {
   station_updates_watch_core.v = Option::None
   station_updates_app_queued.set(false)
   station_updates_in_flight.set(0)
+  station_updates_auto_all_in_flight.set(0)
 }
 
 ///|
 /// Turn station `station` to update itself (`software.auto` {on: true}, as its page's 自动更新 switch does): what went
 /// wrong said under its row (software_call's `software_failed`); done, it leaves the list (the core lists none that
-/// updates itself unless stale). Counted in flight as an update is, so 全部更新 restarts the app only after it is answered.
-fn station_auto_call(core : settings::Core, station : String) -> Unit {
+/// updates itself unless stale). Counted in flight as an update is, so 全部更新 restarts the app only after it is answered;
+/// asked by 全部开启自动更新 (`bulk`), counted for that foot button too, which turns only while its own calls run.
+fn station_auto_call(core : settings::Core, station : String, bulk? : Bool) -> Unit {
+  let bulk = match bulk { Some(b) => b, None => false }
   station_updates_in_flight.set(station_updates_in_flight.untracked() + 1)
+  if bulk {
+    station_updates_auto_all_in_flight.set(station_updates_auto_all_in_flight.untracked() + 1)
+  }
   software_call(core, station, "software.auto", [("on", codec::Json::True)], after=fn() {
     let n = station_updates_in_flight.untracked()
     station_updates_in_flight.set(if n > 0 { n - 1 } else { 0 })
+    if bulk {
+      let m = station_updates_auto_all_in_flight.untracked()
+      station_updates_auto_all_in_flight.set(if m > 0 { m - 1 } else { 0 })
+    }
   })
 }
 
@@ -208,9 +223,9 @@ pub fn station_updates_dialog(src : sfbase::Source, core : settings::Core, ws : 
     f.show(fn() { collections::arr_iter(listed()).any(fn(it) { settings::flag(Some(it), "canAuto") && settings::text(Some(it), "state") != "updating" }) || any_auto_busy() }, fn(a) {
       sf::button_node(a, fn() { sf::t("web-pages.stationUpdates.enableAutoAll") }, fn() {
         for it in auto_eligible() {
-          station_auto_call(core, settings::text(Some(it), "station"))
+          station_auto_call(core, settings::text(Some(it), "station"), bulk=true)
         }
-      }, tone=.Plain, busy=any_auto_busy, disabled=fn() { station_updates_app_queued.get() || auto_eligible().is_empty() }, loc="src/sfpages/station_updates.pion@stillfail")
+      }, tone=.Plain, busy=fn() { station_updates_auto_all_in_flight.get() > 0 && any_auto_busy() }, disabled=fn() { station_updates_app_queued.get() || auto_eligible().is_empty() }, loc="src/sfpages/station_updates.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/station_updates.pion@stillfail")
     sf::button_node(f, fn() { sf::t("web-pages.stationUpdates.updateAll") }, fn() {
@@ -310,7 +325,7 @@ fn station_update_row_node(row : view::View, core : settings::Core, it : () -> O
       }, loc="src/sfpages/station_updates.pion@stillfail")
       |> ignore
       col.show(fn() { settings::text(it(), "versionText") != "" }, fn(v) {
-        sf::words_node(v, fn() { settings::text(it(), "versionText") }, fn() { su_version_hug }, loc="src/sfpages/station_updates.pion@stillfail") |> ignore
+        sf::words_node(v, fn() { settings::text(it(), "versionText") }, fn() { su_version }, loc="src/sfpages/station_updates.pion@stillfail") |> ignore
       }, loc="src/sfpages/station_updates.pion@stillfail")
       col.show(fn() { settings::text(it(), "detail") != "" || software_failed.get(station) is Option::Some(_) }, fn(w) {
         sf::words_node(w, fn() {

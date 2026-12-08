@@ -464,6 +464,11 @@ test "自动更新 before a row's 更新 turns that station's auto-update on alo
     if !(!su_row_button(t, "Cedar", "自动更新", at).disabled) { panic("\{at}: another row's 自动更新 not held") }
     if !(su_row_button(t, "Willow", "更新", at).disabled) { panic("\{at}: its 更新 held while auto is asked") }
     if !(!collections::opt_unwrap(t.query(.Button, label="重试")).disabled) { panic("\{at}: another row's 重试 not held") }
+    // (one row's own call turns that row alone: 全部开启自动更新 neither turning nor held, Cedar still to be turned on)
+    match t.query(.Button, label="全部开启自动更新") {
+      Some(all) => if all.disabled { panic("\{at}: 全部开启自动更新 turned by one row's call") }
+      None => panic("\{at}: 全部开启自动更新 gone: \{t.semantics_dump()}")
+    }
     // (refused: said under its row, both pressable again)
     (asked[0].done)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("本机已覆盖更新，无法开启自动更新"))]))))
     t.frame()
