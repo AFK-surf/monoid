@@ -264,6 +264,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
       })
       let dev_ev = host_devices::DeviceEventsQueue::new()
+      let rig_tell = RigTellCoalescer::new()
+      let submit_rig_tell = fn(ws : String) -> Bool {
+        if ws == "" || devices.is_none() { return false }
+        waits.submit(RigTell(RigTellJob::{ plane: plane, ws: own_str(ws), box: box }))
+      }
       match devices {
         Some(d) => {
           d.subscribe_device_events(dev_ev)
@@ -485,7 +490,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         tell_terminal_changes(remoting.events,term_ev.drain())
         tell_password_changes(w,s,engine,db,owner,remoting.events,passwords,card_worker,now_tick)
         tell_vault_browser_changes(remoting.events,vault)
-        let had_dev_ev = tell_device_changes(remoting.events,dev_ev.drain())
+        let had_dev_ev = tell_device_changes(remoting.events,dev_ev.drain(),on_rigs_changed=fn(ws : String) -> Unit {
+          rig_tell.trigger(ws, submit_rig_tell)
+        })
         if had_dev_ev || (remoting.has_active_rig_jobs() && now_tick - last_rig_reconcile >= 250L) {
           last_rig_reconcile = now_tick
           remoting.reconcile_rig_revocations(w)
@@ -712,6 +719,17 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let said = match base_codec::json_parse(data_json) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
                 let to = match base_codec::json_parse(to_json) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
                 remoting.events.tell(name, said, to, if key == "" { None } else { Some(key) })
+              }
+              Some(RigsTold(ws, body_opt)) => {
+                match body_opt {
+                  Some(body) => {
+                    let said = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+                    let to = base_codec::json_obj([("workspace", base_codec::json_str(ws))])
+                    remoting.events.tell("rigs", said, to, Some("rigs\u{0}" + ws))
+                  }
+                  None => ()
+                }
+                rig_tell.done(ws, submit_rig_tell)
               }
               Some(MachineProfileFinish(runtime, list_json, done)) => {
                 let r = admin_post_machine_profile_finish(w, db, data, runtime, list_json, connects, owner, admin, events, Some(remoting.events), Some(profile_logins), machine_logins, pending=Some(profiles.pending_overviews))

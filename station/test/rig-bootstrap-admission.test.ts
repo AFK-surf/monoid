@@ -1095,3 +1095,144 @@ test("bodiesSyncWith re-offers incomplete earlier chunk when a second chunk bind
   assert.equal(accepted.size, bodiesMap.size, "all bodies across both chunks converged in a single bodiesSyncWith call");
   assert.equal(offerCalls, 3, "pass 0 sends chunk 0 + chunk 1; pass 1 re-offers incomplete chunk 0");
 });
+
+test("RigMeetLoop.refresh re-probes rigs after cooldown so a rig that goes offline flips to unreached without polling timers", async () => {
+  const rigKey = "aa".repeat(32);
+  const selfKey = "bb".repeat(32);
+  const rigMeta = { id: rigKey, name: "tmp", owner: "alice", owner_email: "alice@example.com", owner_name: "Alice" };
+  const dir = mkdtempSync(join(tmpdir(), "rig-refresh-"));
+  try {
+    writeState(dir, {
+      origin: "https://app.still.fail", station: selfKey, workspace: WS, workspace_name: "Team", name: "peer-a",
+      relay_url: "", relay_urls: [], grant_keys: { keys: [] }, peers: [{ id: selfKey, name: "peer-a" }], revocations: [], rigs: [rigMeta],
+    });
+    const cloud = new Cloud(dir, false);
+    cloud.peersCurrent = true;
+    const db = new DatabaseSync(":memory:");
+    const adds = new RigAdds({ db, cloud, chain: () => null, now: () => NOW });
+
+    let clockMs = 1_000_000;
+    let online = true;
+    let probes = 0;
+    const events: string[] = [];
+    const loop = new RigMeetLoop({
+      cloud,
+      adds,
+      now: () => clockMs,
+      refreshCooldownMs: 10_000,
+      ask: async (_rig, req) => {
+        probes++;
+        assert.equal(req.method, "rig.describe");
+        if (!online) throw new Error("rig unreachable");
+        return { boot: "b1", rev: 1, rig: { owner: "alice", open: true, settings: 1, grants: [], devices: [] } };
+      },
+      onDescribed: () => { events.push(`reached@${clockMs}`); },
+      onDescribeRefused: () => {},
+      onUnreached: (_ws, _rig, _err, startedAt) => { events.push(`unreached@${startedAt}`); },
+      onNoProof: () => {},
+      onForget: () => {},
+    });
+
+    // Initial discovery reaches the rig.
+    loop.look();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(probes, 1);
+    assert.deepEqual(events, ["reached@1000000"]);
+
+    // Within cooldown, refresh does not re-probe.
+    online = false;
+    clockMs += 5_000;
+    loop.refresh(WS);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(probes, 1);
+    assert.deepEqual(events, ["reached@1000000"]);
+
+    // Past cooldown, refresh re-probes and reports the offline rig as unreached with probe start timestamp.
+    clockMs += 5_000;
+    loop.refresh(WS);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(probes, 2);
+    assert.deepEqual(events, ["reached@1000000", "unreached@1010000"]);
+
+    // Once the rig comes back and cooldown elapses, refresh observes it reachable again.
+    online = true;
+    clockMs += 10_000;
+    loop.refresh(WS);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(probes, 3);
+    assert.deepEqual(events, ["reached@1000000", "unreached@1010000", "reached@1020000"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("RigMeetLoop records probe start timestamp on timeout, preserves in-flight forget+look re-probe, and avoids leaking probedAt after forget", async () => {
+  const rigKey = "cc".repeat(32);
+  const selfKey = "dd".repeat(32);
+  const rigMeta = { id: rigKey, name: "tmp", owner: "alice", owner_email: "alice@example.com", owner_name: "Alice" };
+  const dir = mkdtempSync(join(tmpdir(), "rig-inflight-"));
+  try {
+    writeState(dir, {
+      origin: "https://app.still.fail", station: selfKey, workspace: WS, workspace_name: "Team", name: "peer-a",
+      relay_url: "", relay_urls: [], grant_keys: { keys: [] }, peers: [{ id: selfKey, name: "peer-a" }], revocations: [], rigs: [rigMeta],
+    });
+    const cloud = new Cloud(dir, false);
+    cloud.peersCurrent = true;
+    const db = new DatabaseSync(":memory:");
+    const adds = new RigAdds({ db, cloud, chain: () => null, now: () => NOW });
+
+    let clockMs = 2_000_000;
+    let probes = 0;
+    const pending: Array<{ resolve: (v: any) => void; reject: (e: Error) => void }> = [];
+    const unreachedStarts: number[] = [];
+    const describedCount = { n: 0 };
+
+    const loop = new RigMeetLoop({
+      cloud,
+      adds,
+      now: () => clockMs,
+      refreshCooldownMs: 10_000,
+      ask: () => new Promise((resolve, reject) => {
+        probes++;
+        pending.push({ resolve, reject });
+      }),
+      onDescribed: () => { describedCount.n++; },
+      onDescribeRefused: () => {},
+      onUnreached: (_ws, _rig, _err, startedAt) => { unreachedStarts.push(startedAt); },
+      onNoProof: () => {},
+      onForget: () => {},
+    });
+
+    // 1. Start probe #1 at t = 2_000_000; while it is in-flight, forget() + look() runs.
+    loop.look();
+    assert.equal(probes, 1);
+    loop.forget(WS, rigKey);
+    loop.look();
+    // Still in-flight, so probe #2 is queued in #reprobe rather than running concurrently or being dropped.
+    assert.equal(probes, 1);
+
+    // Advance clock by 5 s before probe #1 fails: onUnreached must receive probe start time (2_000_000), not 2_005_000.
+    clockMs += 5_000;
+    pending.shift()!.reject(new Error("timed out"));
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(unreachedStarts, [2_000_000], "onUnreached receives probe start time, not completion time");
+    // Probe #2 MUST have started immediately upon probe #1 completion (not dropped or cooled down for 10 s).
+    assert.equal(probes, 2, "forget+look while in-flight triggers follow-up re-probe immediately");
+
+    // 2. While probe #2 is in-flight, forget() removes the rig (e.g. removed from workspace).
+    // When probe #2 completes, .finally() MUST NOT write a stale #probedAt entry.
+    loop.forget(WS, rigKey);
+    clockMs += 1_000;
+    pending.shift()!.resolve({ boot: "b1", rev: 1, rig: { owner: "alice", open: true, settings: 1, grants: [], devices: [] } });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(describedCount.n, 1);
+
+    // Immediately calling refresh() (0 ms later, well under 10 s cooldown) must probe because #probedAt was not leaked.
+    loop.refresh(WS);
+    assert.equal(probes, 3, "no stale #probedAt entry leaked after forget() during in-flight probe");
+    pending.shift()!.resolve({ boot: "b1", rev: 2, rig: { owner: "alice", open: true, settings: 1, grants: [], devices: [] } });
+    await new Promise((r) => setImmediate(r));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

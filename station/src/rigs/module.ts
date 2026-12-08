@@ -77,7 +77,7 @@ type Described = {
   devices?: (Device & { open: boolean; settings: number })[];
 };
 /// A rig as this station last heard it (`rig`: null, it answered as no rig), and whether it was reached then.
-type Heard = { workspace: string; rig: Described | null; load?: Json; at: number; reached: boolean };
+type Heard = { workspace: string; rig: Described | null; load?: Json; at: number; describedAt: number | null; reached: boolean };
 
 /// How a rig said a grant ended (its `why`), in the chat's words: the station's language.
 const ENDED = new Set(["expired", "idle", "revoked", "released", "closed"]);
@@ -89,6 +89,8 @@ const ASK_MS = 5000;
 export const MEET_CONCURRENCY = 8;
 /// Coalesce burst `tell(ws)` SSE pushes emitted by initial `meet` discovery into one full-list snapshot per window.
 export const MEET_TELL_DEBOUNCE_MS = 50;
+/// Minimum interval between on-demand `GET /rigs` re-probes for the same `(workspace, rig)` pair (event-driven, zero timers).
+export const RIG_REFRESH_COOLDOWN_MS = 10_000;
 /// The most a statement with its person's lock takes (bytes of JSON).
 const SIGNED_MAX = 512 * 1024;
 
@@ -176,11 +178,17 @@ export class RigMeetLoop {
   readonly #ask: (rig: string, request: Json) => Promise<Json>;
   readonly #onDescribed: (ws: string, rig: string, answer: Json) => void;
   readonly #onDescribeRefused: (ws: string, rig: Rig, error: unknown) => void;
-  readonly #onUnreached: (ws: string, rig: Rig, error: unknown) => void;
+  readonly #onUnreached: (ws: string, rig: Rig, error: unknown, startedAt: number) => void;
   readonly #onNoProof: (ws: string) => void;
   readonly #onForget: (ws: string, rig: string) => void;
   readonly #askMs: number;
+  readonly #refreshCooldownMs: number;
+  readonly #now: () => number;
   readonly #asked = new Set<string>();
+  readonly #inFlight = new Set<string>();
+  readonly #queued = new Set<string>();
+  readonly #reprobe = new Map<string, { ws: string; rig: Rig }>();
+  readonly #probedAt = new Map<string, number>();
   readonly #queue: { ws: string; rig: Rig; k: string }[] = [];
   #meeting = 0;
 
@@ -190,10 +198,12 @@ export class RigMeetLoop {
     ask: (rig: string, request: Json) => Promise<Json>;
     onDescribed: (ws: string, rig: string, answer: Json) => void;
     onDescribeRefused: (ws: string, rig: Rig, error: unknown) => void;
-    onUnreached: (ws: string, rig: Rig, error: unknown) => void;
+    onUnreached: (ws: string, rig: Rig, error: unknown, startedAt: number) => void;
     onNoProof: (ws: string) => void;
     onForget: (ws: string, rig: string) => void;
     askMs?: number;
+    refreshCooldownMs?: number;
+    now?: () => number;
   }) {
     this.#cloud = opts.cloud;
     this.#adds = opts.adds;
@@ -204,6 +214,8 @@ export class RigMeetLoop {
     this.#onNoProof = opts.onNoProof;
     this.#onForget = opts.onForget;
     this.#askMs = opts.askMs ?? ASK_MS;
+    this.#refreshCooldownMs = opts.refreshCooldownMs ?? RIG_REFRESH_COOLDOWN_MS;
+    this.#now = opts.now ?? (() => wall.now());
   }
 
   static key(ws: string, rig: string): string {
@@ -211,28 +223,78 @@ export class RigMeetLoop {
   }
 
   markAsked(ws: string, rig: string): void {
-    this.#asked.add(RigMeetLoop.key(ws, rig));
+    const k = RigMeetLoop.key(ws, rig);
+    this.#asked.add(k);
+    this.#probedAt.set(k, this.#now());
   }
 
   forget(ws: string, rig: string): void {
-    this.#asked.delete(RigMeetLoop.key(ws, rig));
+    const k = RigMeetLoop.key(ws, rig);
+    this.#asked.delete(k);
+    this.#probedAt.delete(k);
+    this.#reprobe.delete(k);
   }
 
   /// Called when an unvouched control-plane-listed rig tries to contact this station (`servePeer` or `rig.hello`):
   /// immediately re-probes `rig.proof` while the inbound call stays refused fail-closed.
   kickUnvouched(ws: string, rig: string): void {
     if (!this.#cloud.rigsNamed(ws).some((r) => r.id === rig)) return;
-    this.#asked.delete(RigMeetLoop.key(ws, rig));
+    const k = RigMeetLoop.key(ws, rig);
+    this.#asked.delete(k);
+    this.#probedAt.delete(k);
     this.look();
+  }
+
+  #enqueue(ws: string, rig: Rig, k: string): void {
+    if (this.#inFlight.has(k)) {
+      this.#reprobe.set(k, { ws, rig });
+      return;
+    }
+    if (this.#queued.has(k)) return;
+    this.#queued.add(k);
+    this.#queue.push({ ws, rig, k });
+  }
+
+  /// Event-driven re-probe triggered by `GET /rigs` when a client opens a view showing rigs (or reconnects while showing
+  /// it): re-checks reachability for rigs not probed within `refreshCooldownMs` without any background polling timer.
+  refresh(ws: string): void {
+    if (!this.#cloud.peersCurrent) return;
+    if (!this.#cloud.fullMemberships().some((m) => m.workspace === ws)) return;
+    const now = this.#now();
+    for (const rig of this.#cloud.rigsNamed(ws)) {
+      const k = RigMeetLoop.key(ws, rig.id);
+      if (this.#inFlight.has(k) || this.#queued.has(k)) continue;
+      const last = this.#probedAt.get(k);
+      if (last !== undefined && now - last < this.#refreshCooldownMs) continue;
+      this.#asked.add(k);
+      this.#enqueue(ws, rig, k);
+    }
+    this.#pump();
   }
 
   #pump(): void {
     while (this.#meeting < MEET_CONCURRENCY && this.#queue.length > 0) {
       const next = this.#queue.shift()!;
+      this.#queued.delete(next.k);
       if (!this.#asked.has(next.k)) continue;
+      if (this.#inFlight.has(next.k)) {
+        this.#reprobe.set(next.k, { ws: next.ws, rig: next.rig });
+        continue;
+      }
       this.#meeting++;
-      void this.#meet(next.ws, next.rig).finally(() => {
+      this.#inFlight.add(next.k);
+      const startedAt = this.#now();
+      this.#probedAt.set(next.k, startedAt);
+      void this.#meet(next.ws, next.rig, startedAt).finally(() => {
+        this.#inFlight.delete(next.k);
         this.#meeting--;
+        const again = this.#reprobe.get(next.k);
+        if (again !== undefined) {
+          this.#reprobe.delete(next.k);
+          if (this.#asked.has(next.k)) this.#enqueue(again.ws, again.rig, next.k);
+        } else if (this.#asked.has(next.k)) {
+          this.#probedAt.set(next.k, this.#now());
+        }
         this.#pump();
       });
     }
@@ -247,19 +309,21 @@ export class RigMeetLoop {
         now.add(k);
         if (this.#asked.has(k)) continue;
         this.#asked.add(k);
-        this.#queue.push({ ws: m.workspace, rig, k });
+        this.#enqueue(m.workspace, rig, k);
       }
     }
     for (const k of this.#asked) {
       if (now.has(k)) continue;
       this.#asked.delete(k);
+      this.#probedAt.delete(k);
+      this.#reprobe.delete(k);
       const [ws, rig] = k.split("\0") as [string, string];
       this.#onForget(ws, rig);
     }
     this.#pump();
   }
 
-  async #meet(ws: string, rig: Rig): Promise<void> {
+  async #meet(ws: string, rig: Rig, startedAt: number): Promise<void> {
     const k = RigMeetLoop.key(ws, rig.id);
     try {
       if (this.#cloud.locked(ws === this.#cloud.home() ? null : ws) !== null && !this.#adds.holds(ws, rig)) {
@@ -280,7 +344,7 @@ export class RigMeetLoop {
       }
     } catch (error) {
       if (this.#cloud.locked(ws === this.#cloud.home() ? null : ws) !== null && !this.#adds.holds(ws, rig)) this.#asked.delete(k);
-      this.#onUnreached(ws, rig, error);
+      this.#onUnreached(ws, rig, error, startedAt);
     }
   }
 }
@@ -376,6 +440,7 @@ export const RigsLive = Layer.effectDiscard(
           id: rig.id, name: rig.name, owner: rig.owner, owner_email: rig.owner_email, owner_name: rig.owner_name, code: shortCode(rig.id),
           ...(vouched === undefined ? {} : { vouched }),
           reached: h === undefined ? null : h.reached, at: h?.at ?? null,
+          ...(h?.describedAt != null ? { describedAt: h.describedAt } : {}),
           ...(d === null ? {} : { open: d.open, settings: d.settings, person: d.person, grants: d.grants.map((g) => ({ ...g, stationName: nameOf(cloud, g.station) })), devices: d.devices ?? [] }),
           requests: requests.ofRig(ws, rig.id).filter((r) => r.status === "pending" || r.delivered !== true)
             .map((r) => ({
@@ -424,8 +489,9 @@ export const RigsLive = Layer.effectDiscard(
     /// longer lists ended, with why when it said.
     const take = (ws: string, rig: string, answer: Json, coalesce = false) => {
       if (!order.accept(key(ws, rig), answer?.boot, answer?.rev)) return;
+      const now = wall.now();
       const d = describedOf(answer);
-      heard.set(key(ws, rig), { workspace: ws, rig: d, load: answer?.load ?? null, at: wall.now(), reached: true });
+      heard.set(key(ws, rig), { workspace: ws, rig: d, load: answer?.load ?? null, at: now, describedAt: d !== null ? now : null, reached: true });
       const ended = answer?.ended;
       if (ended !== null && typeof ended === "object" && typeof ended.request === "string" && ended.station === self()) requests.endedThere(ended.request, endedWords(ended.why));
       if (d !== null) {
@@ -446,11 +512,24 @@ export const RigsLive = Layer.effectDiscard(
       else tell(ws);
     };
 
+    const markUnreached = (ws: string, rigId: string, startedAt: number) => {
+      if (!cloud.rigsNamed(ws).some((r) => r.id === rigId)) return;
+      const k = key(ws, rigId);
+      const was = heard.get(k);
+      // Do not let a probe that started before a fresher `rig.hello`/`rig.changed` overwrite newer state.
+      if (was !== undefined && was.at > startedAt) return;
+      heard.set(k, { workspace: ws, rig: was?.rig ?? null, at: startedAt, describedAt: was?.describedAt ?? null, reached: false });
+      tellSoon(ws);
+    };
+
     const meetLoop = new RigMeetLoop({
       cloud,
       adds,
       ask,
-      onDescribed: (ws, rigId, answer) => take(ws, rigId, answer, true),
+      onDescribed: (ws, rigId, answer) => {
+        if (!cloud.rigsNamed(ws).some((r) => r.id === rigId)) return;
+        take(ws, rigId, answer, true);
+      },
       onDescribeRefused: (ws, rig, error) => {
         // If the rig answered NOT_GIVEN (still pinning its workspace lock or waiting for moved-lock state) and this
         // station already holds its owner-signed add, persist a recovery `rig.added` into `rig_outbox` and hand it to
@@ -462,11 +541,9 @@ export const RigsLive = Layer.effectDiscard(
           }
         }
       },
-      onUnreached: (ws, rig, error) => {
-        const was = heard.get(key(ws, rig.id));
-        heard.set(key(ws, rig.id), { workspace: ws, rig: was?.rig ?? null, at: was?.at ?? 0, reached: false });
+      onUnreached: (ws, rig, error, startedAt) => {
+        markUnreached(ws, rig.id, startedAt);
         log.info("rigs", "a rig was not reached; it tells when it is back", { rig: rig.id.slice(0, 12), error: (error as Error).message });
-        tellSoon(ws);
       },
       onNoProof: (ws) => tellSoon(ws),
       onForget: (ws, rig) => {
@@ -647,7 +724,13 @@ export const RigsLive = Layer.effectDiscard(
       }
     };
     const routes: Route[] = [
-      { method: "GET", pattern: /^\/rigs$/, handle: async (r) => answered({ workspace: r.viewer.workspace, rigs: listed(r.viewer.workspace) }) },
+      {
+        method: "GET", pattern: /^\/rigs$/,
+        handle: async (r) => {
+          meetLoop.refresh(r.viewer.workspace);
+          return answered({ workspace: r.viewer.workspace, rigs: listed(r.viewer.workspace) });
+        },
+      },
       {
         // What the rig was told to run, the last of it (kept on the rig, read through this station).
         method: "GET", pattern: /^\/rigs\/([0-9a-f]{64})\/log$/,

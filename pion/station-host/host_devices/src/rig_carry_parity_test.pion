@@ -196,22 +196,110 @@ test "parity(rig-carry): transient waiting/startup refusals retain outbox rows a
   debug_assert(told.length() == 4 && told[3].contains("was granted"), "agent told 'was granted' when heard_and_flush delivers")
   debug_assert(outbox.carry.length() == 0, "carry cleared after heard flush")
 
-  // 5. P1-1: Already-heard rig with empty rig_outbox and undelivered grant flushes immediately on `handle_rig_workspace_snapshot_with` (`station_list`) and leaves no carry armed.
-  record_rig_heard(outbox, "ws-carry", "rig-3", false, "", now_ref[0])
+  // 5. P1-1: Already-heard rig with empty rig_outbox and undelivered grant flushes asynchronously on `handle_rig_workspace_snapshot_async_with` (`GET /rigs`) without blocking the actor on a dead bridge, and leaves no carry armed once async delivery completes.
+  let dead_bridge : Channel[RigHostOp] = Channel::new(1)
+  store.rig_host_bridge = Some(dead_bridge)
+  let _ = record_rig_heard(outbox, "ws-carry", "rig-3", false, "", now_ref[0])
   let g4 = mk_carry_test_grant("rq-4", "ws-carry", "rig-3", now_ref[0])
   rig_reqs.reqs.restore(g4)
   rig_carry_schedule_later(outbox, "ws-carry", "rig-3", now_ref[0])
   debug_assert(rig_outbox_rows(store.db, "ws-carry", "rig-3").length() == 0, "outbox empty for rig-3")
   debug_assert(outbox.carry.length() == 1, "carry armed before station_list snapshot")
+  let probed_batches : Array[(String, String, Int64)] = []
+  let outbox_batches : Array[(String, String, ImmArray[RigPendingGrant])] = []
+  let capture_probe = fn(ws : String, rid : String, started_ms : Int64, _b : Channel[RigHostOp]) -> Unit {
+    probed_batches.push((ws, rid, started_ms))
+  }
+  let capture_outbox = fn(ws : String, rid : String, _rows : ImmArray[(Int64, String, String)], grants : ImmArray[RigPendingGrant], _b : Channel[RigHostOp]) -> Unit {
+    outbox_batches.push((ws, rid, grants))
+  }
   let snap_reply : Channel[Result[String, String]] = Channel::new(1)
-  handle_rig_workspace_snapshot_with(store, rig_reqs, outbox, "ws-carry", "rig-3", now_ref[0] + 1000L, snap_reply, rpc)
-  debug_assert(snap_reply.try_recv() is Ok(Some(Ok(_))), "snapshot reply ok")
+  handle_rig_workspace_snapshot_async_with(store, rig_reqs, "ws-carry", "rig-3", true, now_ref[0] + 1000L, snap_reply, capture_probe, capture_outbox)
+  debug_assert(snap_reply.try_recv() is Ok(Some(Ok(_))), "snapshot replies immediately without blocking actor")
+  debug_assert(!(dead_bridge.try_recv() is Ok(Some(_))), "snapshot must never synchronously send on rig_host_bridge")
+  debug_assert(outbox_batches.length() == 1 && outbox_batches[0].1 == "rig-3" && outbox_batches[0].2.length() == 1, "snapshot dispatches async delivery for undelivered grant")
+  let g4_outcomes : Array[RigGrantDeliveryOutcome] = [RigGrantDeliveryOutcome::GrantDelivered("rq-4", now_ref[0] / 1000L + 3600L, "{\"until\":1700003600}")]
+  handle_rig_outbox_async_done_with(store, rig_reqs, "ws-carry", "rig-3", [].to_imm(), g4_outcomes.to_imm(), false, now_ref[0] + 1100L, capture_outbox)
   match rig_reqs.reqs.get("rq-4") {
-    Some(r) => debug_assert(r.delivered, "station_list snapshot must deliver undelivered grant even when rig already in heard and outbox empty")
+    Some(r) => debug_assert(r.delivered, "station_list snapshot async delivery marks grant delivered even when rig already in heard and outbox empty")
     None => panic("missing rq-4")
   }
-  debug_assert(told.length() == 5 && told[4].contains("was granted"), "agent told 'was granted' on station_list flush")
-  debug_assert(outbox.carry.length() == 0, "carry cleared after station_list flush")
+  debug_assert(told.length() == 5 && told[4].contains("was granted"), "agent told 'was granted' on station_list async flush")
+  debug_assert(outbox.carry.length() == 0, "carry cleared after station_list async flush")
+
+  // 6. Non-blocking async re-probe after RIG_REFRESH_COOLDOWN_MS records probe start time on failure,
+  //    preserves `described_at_ms` & `describe_json`, emits `"rigs-changed"`, ignores stale failures after a fresher
+  //    `rig.hello`, and enforces `RIG_PROBE_CONCURRENCY` (8).
+  let ev_q = DeviceEventsQueue::new()
+  let ev_subs : Array[DeviceEventsQueue] = [ev_q]
+  let probe_t0 = now_ref[0] + 100000L
+  let _ = record_rig_heard(outbox, "ws-carry", "rig-4", true, "{\"boot\":\"b4\",\"rev\":1,\"rig\":{\"owner\":\"alice\",\"open\":true,\"grants\":[]}}", probe_t0)
+  outbox.probed_at.set(rig_pair_key("ws-carry", "rig-4"), probe_t0)
+  probed_batches.clear()
+
+  let r_within : Channel[Result[String, String]] = Channel::new(1)
+  handle_rig_workspace_snapshot_async_with(store, rig_reqs, "ws-carry", "rig-4", true, probe_t0 + 5000L, r_within, capture_probe, capture_outbox)
+  debug_assert(r_within.try_recv() is Ok(Some(Ok(_))), "within-cooldown snapshot replies immediately")
+  debug_assert(probed_batches.length() == 0, "within cooldown must not dispatch async probe")
+
+  let r_after : Channel[Result[String, String]] = Channel::new(1)
+  let probe_start = probe_t0 + 10000L
+  handle_rig_workspace_snapshot_async_with(store, rig_reqs, "ws-carry", "rig-4", true, probe_start, r_after, capture_probe, capture_outbox)
+  debug_assert(r_after.try_recv() is Ok(Some(Ok(_))), "post-cooldown snapshot returns cached value immediately")
+  debug_assert(probed_batches.length() == 1 && probed_batches[0].1 == "rig-4" && probed_batches[0].2 == probe_start, "post-cooldown dispatches async probe with start timestamp")
+
+  // Duplicate GET /rigs while probe is still in-flight does not spawn a second probe.
+  let r_dup : Channel[Result[String, String]] = Channel::new(1)
+  handle_rig_workspace_snapshot_async_with(store, rig_reqs, "ws-carry", "rig-4", true, probe_start + 1000L, r_dup, capture_probe, capture_outbox)
+  debug_assert(probed_batches.length() == 1, "in-flight probe deduplicates concurrent GET /rigs")
+
+  // Probe times out 5 s later: must record probe start time (`probe_start`), keep `described_at_ms == probe_t0`, and emit `"rigs-changed"`.
+  handle_rig_probe_async_done_with(store, rig_reqs, "ws-carry", "rig-4", probe_start, Err("peer request timed out"), probe_start + 5000L, ev_subs, capture_probe, capture_outbox)
+  match outbox.heard.get(rig_pair_key("ws-carry", "rig-4")) {
+    Some(h) => {
+      debug_assert(!h.reached, "failed async re-probe marks rig unreachable")
+      debug_assert(h.at_ms == probe_start, "unreachable records probe start timestamp, not timeout completion time")
+      debug_assert(h.described_at_ms == probe_t0, "described_at_ms stays at last successful describe timestamp")
+      debug_assert(h.describe_json.contains("\"open\":true"), "last-known describe_json preserved")
+    }
+    None => panic("missing heard entry for rig-4")
+  }
+  let evs = ev_q.drain()
+  debug_assert(evs.length() == 1 && evs[0].name == "rigs-changed" && evs[0].workspace == "ws-carry", "probe completion emits rigs-changed event")
+
+  // Snapshot with refresh=false returns describedAt == probe_t0 without triggering a new probe.
+  let r_ro : Channel[Result[String, String]] = Channel::new(1)
+  handle_rig_workspace_snapshot_async_with(store, rig_reqs, "ws-carry", "rig-4", false, probe_start + 99999L, r_ro, capture_probe, capture_outbox)
+  match r_ro.try_recv() {
+    Ok(Some(Ok(body))) => {
+      debug_assert(body.contains("\"describedAt\":" + probe_t0.to_string()), "snapshot includes preserved describedAt")
+      debug_assert(body.contains("\"at\":" + probe_start.to_string()), "snapshot includes probe start at")
+    }
+    _ => panic("missing read-only snapshot")
+  }
+  debug_assert(probed_batches.length() == 1, "refresh=false never dispatches probes")
+
+  // Stale probe failure that started before a fresher `rig.hello` MUST NOT clobber newer `reached=true`.
+  let hello_t = probe_start + 20000L
+  handle_rig_heard_async_with(store, rig_reqs, "ws-carry", "rig-4", "{\"boot\":\"b4\",\"rev\":2,\"rig\":{\"owner\":\"alice\",\"open\":false,\"grants\":[]}}", hello_t, capture_outbox, event_subs=ev_subs)
+  let _ = ev_q.drain()
+  handle_rig_probe_async_done_with(store, rig_reqs, "ws-carry", "rig-4", hello_t - 500L, Err("peer request timed out"), hello_t + 4500L, ev_subs, capture_probe, capture_outbox)
+  match outbox.heard.get(rig_pair_key("ws-carry", "rig-4")) {
+    Some(h) => debug_assert(h.reached && h.at_ms == hello_t && h.described_at_ms == hello_t, "stale failure must not overwrite fresher rig.hello")
+    None => panic("missing heard entry")
+  }
+  debug_assert(ev_q.drain().length() == 0, "ignored stale failure emits no rigs-changed event")
+
+  // Bounded concurrency: requesting 10 unprobed rigs dispatches at most RIG_PROBE_CONCURRENCY (8) at once,
+  // then pumps the remaining 2 as probes finish.
+  probed_batches.clear()
+  let ten_csv = "c0,c1,c2,c3,c4,c5,c6,c7,c8,c9"
+  let r_ten : Channel[Result[String, String]] = Channel::new(1)
+  handle_rig_workspace_snapshot_async_with(store, rig_reqs, "ws-bulk", ten_csv, true, hello_t + 50000L, r_ten, capture_probe, capture_outbox)
+  debug_assert(r_ten.try_recv() is Ok(Some(Ok(_))), "bulk snapshot replies immediately")
+  debug_assert(probed_batches.length() == RIG_PROBE_CONCURRENCY, "at most RIG_PROBE_CONCURRENCY probes run concurrently")
+  handle_rig_probe_async_done_with(store, rig_reqs, "ws-bulk", "c0", hello_t + 50000L, Err("offline"), hello_t + 55000L, ev_subs, capture_probe, capture_outbox)
+  debug_assert(probed_batches.length() == RIG_PROBE_CONCURRENCY + 1, "completing 1 probe pumps the next queued rig")
 
   store.close()
 }

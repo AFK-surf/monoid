@@ -136,6 +136,7 @@ enum Job {
   // A member's share of a chat with other workspaces, or a host they take chats from (xshare_pages.pion).
   XshareAsked(XshareHandle, XPage, host_mesh::MemberAsk)
   RigAsked(MemberRig)
+  RigTell(RigTellJob)
   DriveAsked(MemberDrive)
   SessionFileAsked(MemberSessionFile)
   ArchiveReadAsked(MemberArchiveRead)
@@ -409,6 +410,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(MoveAsked(job)) => job.run()
           Some(XshareAsked(x, page, ask)) => { let (status, body) = x.page(page); ask.answer(status, "application/json", body) }
           Some(RigAsked(job)) => job.run(dev_worker)
+          Some(RigTell(job)) => job.run(dev_worker)
           Some(DriveAsked(job)) => job.run(w, stop_tok)
           Some(SessionFileAsked(job)) => job.run()
           Some(ArchiveReadAsked(job)) => job.run()
@@ -535,6 +537,9 @@ fn refuse_wait_job(job : Job) -> Unit {
     MoveAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     XshareAsked(_, _, ask) => ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     RigAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    RigTell(j) => {
+      if j.box.try_send(Request::RigsTold(own_str(j.ws), None)) { wake() }
+    }
     DriveAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     SessionFileAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     ArchiveReadAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")

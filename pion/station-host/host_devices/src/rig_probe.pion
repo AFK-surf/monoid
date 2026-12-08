@@ -1,0 +1,199 @@
+// Non-blocking on-demand `rig.describe` probe scheduler and cached workspace snapshot builder
+// (1:1 with Node `station/src/rigs/module.ts` `RigMeetLoop.refresh` + `GET /rigs`).
+// Never blocks `DevicesActor`: `GET /rigs` immediately returns cached state, dispatches bounded
+// off-actor `rig.describe` probes after `RIG_REFRESH_COOLDOWN_MS`, and emits `"rigs-changed"`
+// when a probe completes so `host_sessions` pushes a fresh `"rigs"` SSE snapshot.
+import "base_codec"
+import "host_runtime"
+import "station_rig"
+
+fn emit_rigs_changed(event_subs : Array[DeviceEventsQueue], ws : String) -> Unit {
+  if ws == "" || event_subs.length() == 0 { return }
+  emit_device_event(event_subs, DeviceEvent::{
+    workspace: ws,
+    email: "",
+    name: "rigs-changed",
+    key: "rigs-changed\u{0}" + ws,
+    data_json: base_codec::json_stringify(base_codec::json_obj([("workspace", base_codec::json_str(ws))])),
+  })
+}
+
+fn spawn_rig_probe_dispatch(
+  s : Scope,
+  actor_mailbox : host_runtime::Mailbox[DeviceCommand],
+) -> (String, String, Int64, Channel[RigHostOp]) -> Unit {
+  fn(ws_copy : String, rig_copy : String, started_at_ms : Int64, bridge : Channel[RigHostOp]) -> Unit {
+    spawn(s, fn() -> Unit {
+      if !bridge.send(RigHostOp::ProbeRigDescribe(ws_copy, rig_copy, started_at_ms, RIG_PROBE_ASK_MS)) {
+        let _ = actor_mailbox.send(DeviceCommand::RigProbeAsyncDone(ws_copy, rig_copy, started_at_ms, Err("rig host bridge stopped")))
+      }
+    })
+  }
+}
+
+fn pump_rig_probes_with(
+  store : DevicesStore,
+  outbox : RigOutboxState,
+  now_ms : Int64,
+  probe_dispatch_fn : (String, String, Int64, Channel[RigHostOp]) -> Unit,
+) -> Unit {
+  let bridge = match store.rig_host_bridge {
+    Some(b) => b
+    None => return
+  }
+  while outbox.probe_in_flight.length() < RIG_PROBE_CONCURRENCY && outbox.probe_head < outbox.probe_queue.length() {
+    let pair = outbox.probe_queue[outbox.probe_head]
+    outbox.probe_head = outbox.probe_head + 1
+    if outbox.probe_head >= outbox.probe_queue.length() {
+      outbox.probe_queue.clear()
+      outbox.probe_head = 0
+    }
+    let (ws, rid) = pair
+    let k = rig_pair_key(ws, rid)
+    let _ = outbox.probe_queued.remove(k)
+    if outbox.probe_in_flight.contains(k) { continue }
+    outbox.probe_in_flight.set(k, true)
+    outbox.probed_at.set(k, now_ms)
+    probe_dispatch_fn(own_str(ws), own_str(rid), now_ms, bridge)
+  }
+}
+
+fn handle_rig_probe_async_done_with(
+  store : DevicesStore,
+  rig_reqs : RigReqHostState,
+  ws : String,
+  rig_id : String,
+  started_at_ms : Int64,
+  res : Result[String, String],
+  now_ms : Int64,
+  event_subs : Array[DeviceEventsQueue],
+  probe_dispatch_fn : (String, String, Int64, Channel[RigHostOp]) -> Unit,
+  outbox_dispatch_fn : (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit,
+) -> Unit {
+  let outbox = rig_reqs.outbox
+  let k = rig_pair_key(ws, rig_id)
+  let _ = outbox.probe_in_flight.remove(k)
+  outbox.probed_at.set(k, now_ms)
+  let changed = match res {
+    Ok(raw_json) => {
+      let c = match base_codec::json_parse(raw_json) {
+        Ok(desc_j) => {
+          if rig_snapshot_order_accept(outbox, ws, rig_id, desc_j) {
+            let updated = record_rig_heard(outbox, ws, rig_id, true, raw_json, now_ms)
+            reconcile_rig_snapshot(store, rig_reqs, ws, rig_id, desc_j)
+            updated
+          } else {
+            record_rig_heard(outbox, ws, rig_id, true, "", now_ms)
+          }
+        }
+        Err(_) => record_rig_heard(outbox, ws, rig_id, true, "", now_ms)
+      }
+      match outbox.carry.get(k) {
+        Some(e) if e.over => { let _ = outbox.carry.remove(k) }
+        _ => ()
+      }
+      dispatch_rig_outbox_async_with(store, rig_reqs, ws, rig_id, outbox_dispatch_fn)
+      c
+    }
+    Err(_) => record_rig_heard(outbox, ws, rig_id, false, "", started_at_ms)
+  }
+  if changed { emit_rigs_changed(event_subs, ws) }
+  pump_rig_probes_with(store, outbox, now_ms, probe_dispatch_fn)
+}
+
+fn handle_rig_workspace_snapshot_async_with(
+  store : DevicesStore,
+  rig_reqs : RigReqHostState,
+  ws : String,
+  rig_ids_csv : String,
+  refresh : Bool,
+  now_ms : Int64,
+  reply : Channel[Result[String, String]],
+  probe_dispatch_fn : (String, String, Int64, Channel[RigHostOp]) -> Unit,
+  outbox_dispatch_fn : (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit,
+) -> Unit {
+  let outbox = rig_reqs.outbox
+  let rig_ids = if rig_ids_csv == "" { [] } else { rig_ids_csv.split(",") }
+  let out : Array[(String, base_codec::Json)] = []
+  let has_bridge = store.rig_host_bridge.is_some()
+  for rid in rig_ids {
+    if rid == "" { continue }
+    let k = rig_pair_key(ws, rid)
+    if refresh && has_bridge {
+      if !outbox.probe_in_flight.contains(k) && !outbox.probe_queued.contains(k) {
+        let needs_probe = match outbox.probed_at.get(k) {
+          Some(last_ms) => now_ms - last_ms >= RIG_REFRESH_COOLDOWN_MS
+          None => match outbox.heard.get(k) {
+            Some(h) => now_ms - h.at_ms >= RIG_REFRESH_COOLDOWN_MS
+            None => true
+          }
+        }
+        if needs_probe {
+          outbox.probe_queued.set(k, true)
+          outbox.probe_queue.push((own_str(ws), own_str(rid)))
+        }
+      }
+      if rig_outbox_rows(store.db, ws, rid).length() > 0 || rig_reqs.reqs.undelivered(ws, rid).length() > 0 {
+        match outbox.carry.get(k) {
+          Some(e) if e.over => { let _ = outbox.carry.remove(k) }
+          _ => ()
+        }
+        dispatch_rig_outbox_async_with(store, rig_reqs, ws, rid, outbox_dispatch_fn)
+      }
+    }
+    let h_opt = outbox.heard.get(k)
+    let req_arr : Array[base_codec::Json] = []
+    let open_reqs = rig_reqs.reqs.of_rig(ws, rid)
+    for r in open_reqs {
+      let is_pending = match r.status { station_rig::RequestStatus::Pending => true; _ => false }
+      if is_pending || !r.delivered {
+        let eff_to = match r.signed { Some(s) => s.body.timeout; None => r.timeout }
+        let rf : Array[(String, base_codec::Json)] = [
+          ("id", base_codec::json_str(r.id)),
+          ("station", base_codec::json_str(store.station_id)),
+          ("session", base_codec::json_str(r.session)),
+          ("chat", base_codec::json_str(r.chat)),
+          ("title", base_codec::json_str(r.title)),
+          ("by", base_codec::json_str(r.by)),
+          ("reason", base_codec::json_str(r.reason)),
+          ("timeout", host_form_to_base(station_rig::timeout_to_json(eff_to))),
+          ("at", base_codec::json_int64(r.at)),
+          ("status", base_codec::json_str(station_rig::request_status_str(r.status))),
+        ]
+        match r.device {
+          Some(d) => {
+            rf.push(("device", base_codec::json_str(d)))
+            rf.push(("deviceName", base_codec::json_str(r.device_name.unwrap_or(""))))
+          }
+          None => ()
+        }
+        req_arr.push(base_codec::json_obj(rf))
+      }
+    }
+    let item_fields : Array[(String, base_codec::Json)] = [
+      ("requests", base_codec::json_arr(req_arr)),
+    ]
+    match h_opt {
+      Some(h) => {
+        item_fields.push(("reached", base_codec::json_bool(h.reached)))
+        if h.at_ms > 0L { item_fields.push(("at", base_codec::json_int64(h.at_ms))) } else { item_fields.push(("at", base_codec::json_null())) }
+        if h.described_at_ms > 0L { item_fields.push(("describedAt", base_codec::json_int64(h.described_at_ms))) }
+        if h.describe_json != "" {
+          match base_codec::json_parse(h.describe_json) {
+            Ok(dj) => item_fields.push(("describe", dj))
+            Err(_) => ()
+          }
+        }
+      }
+      None => {
+        item_fields.push(("reached", base_codec::json_null()))
+        item_fields.push(("at", base_codec::json_null()))
+      }
+    }
+    out.push((rid, base_codec::json_obj(item_fields)))
+  }
+  if refresh && has_bridge {
+    pump_rig_probes_with(store, outbox, now_ms, probe_dispatch_fn)
+  }
+  let _ = reply.send(Ok(base_codec::json_stringify(base_codec::json_obj(out))))
+}

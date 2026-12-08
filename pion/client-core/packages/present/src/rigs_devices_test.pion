@@ -65,7 +65,7 @@ fn rdt_said() -> Array[RigsSaid] {
     RigsSaid::{
       address: "w/st2",
       station: "st2",
-      rigs: rdt_list(rdt_j("{\"rigs\":[{\"id\":\"rig1\",\"at\":9,\"reached\":false,\"open\":true,\"vouched\":true,\"grants\":[],\"requests\":[{\"id\":\"q3\",\"status\":\"granted\"}],\"devices\":[]}]}"), "rigs"),
+      rigs: rdt_list(rdt_j("{\"rigs\":[{\"id\":\"rig1\",\"at\":20000,\"reached\":false,\"open\":true,\"vouched\":true,\"grants\":[],\"requests\":[{\"id\":\"q3\",\"status\":\"granted\"}],\"devices\":[]}]}"), "rigs"),
     },
     // (a station taken out of the workspace says nothing more of its rigs)
     RigsSaid::{ address: "w/gone", station: "gone", rigs: rdt_list(rdt_j("{\"rigs\":[{\"id\":\"rig2\",\"at\":99,\"open\":true,\"requests\":[{\"id\":\"qx\"}]}]}"), "rigs") },
@@ -182,4 +182,89 @@ test "devices: a rig's devices with the grants of the rig (whole) and of the dev
   rdt_must(gs.length() == 2 && rdt_f(gs[0], "whole") == "true" && rdt_f(gs[1], "whole") == "false" && rdt_f(gs[1], "request") == "\"g2\"", "the rig's and its own: " + rdt_s(d))
   let qs = rdt_list(d, "requests")
   rdt_must(qs.length() == 2 && rdt_f(qs[0], "station") == "\"w/st1\"" && rdt_f(qs[1], "id") == "\"q4\"", "every station's: " + rdt_s(d))
+}
+
+test "rigs and devices: a fresher unreached report overrides stale reached while keeping last-known open, grants and devices" {
+  let said = [
+    RigsSaid::{
+      address: "w/st1",
+      station: "st1",
+      rigs: rdt_list(
+        rdt_j(
+          "{\"rigs\":[{\"id\":\"rig1\",\"at\":1000,\"describedAt\":1000,\"reached\":true,\"open\":true,\"grants\":[{\"request\":\"g1\",\"station\":\"st1\"}],\"devices\":[{\"id\":\"d1\",\"name\":\"UART\",\"kind\":\"serial\",\"target\":\"/dev/tty\",\"baud\":115200,\"open\":false}],\"requests\":[]}]}",
+        ),
+        "rigs",
+      ),
+    },
+    RigsSaid::{
+      address: "w/st2",
+      station: "st2",
+      rigs: rdt_list(rdt_j("{\"rigs\":[{\"id\":\"rig1\",\"at\":20000,\"reached\":false,\"requests\":[]}]}"), "rigs"),
+    },
+  ]
+  let r1 = rdt_list(rigs_value(rdt_viewer(false), rdt_view(), said), "rigs")[0]
+  rdt_must(rdt_f(r1, "reached") == "false" && rdt_f(r1, "known") == "true" && rdt_f(r1, "open") == "true", "fresher unreached wins while open/known stay: " + rdt_s(r1))
+  rdt_must(rdt_list(r1, "grants").length() == 1, "last-known grants stay: " + rdt_s(r1))
+  let devs = rdt_list(devices_value(rdt_viewer(false), rdt_view(), said, []), "devices")
+  rdt_must(devs.length() == 1 && rdt_f(devs[0], "online") == "false", "device kept with online=false: " + rdt_s(base_codec::json_arr(devs)))
+}
+
+test "rigs and devices: describedAt prevents a failing station's stale snapshot from overwriting a newer description" {
+  let said = [
+    RigsSaid::{
+      address: "w/st2",
+      station: "st2",
+      rigs: rdt_list(rdt_j("{\"rigs\":[{\"id\":\"rig1\",\"at\":2000,\"describedAt\":2000,\"reached\":true,\"open\":false,\"grants\":[],\"devices\":[],\"requests\":[]}]}"), "rigs"),
+    },
+    RigsSaid::{
+      address: "w/st1",
+      station: "st1",
+      rigs: rdt_list(
+        rdt_j(
+          "{\"rigs\":[{\"id\":\"rig1\",\"at\":30000,\"describedAt\":1000,\"reached\":false,\"open\":true,\"grants\":[{\"request\":\"g1\",\"station\":\"st1\"}],\"devices\":[{\"id\":\"d1\",\"name\":\"OldUART\",\"kind\":\"serial\",\"target\":\"/dev/tty\",\"baud\":115200,\"open\":false}],\"requests\":[]}]}",
+        ),
+        "rigs",
+      ),
+    },
+  ]
+  let r1 = rdt_list(rigs_value(rdt_viewer(false), rdt_view(), said), "rigs")[0]
+  rdt_must(rdt_f(r1, "reached") == "false", "fresher unreached past window flips offline: " + rdt_s(r1))
+  rdt_must(rdt_f(r1, "open") == "false" && rdt_list(r1, "grants").length() == 0, "newer describedAt wins over failing station's stale snapshot: " + rdt_s(r1))
+  let devs = rdt_list(devices_value(rdt_viewer(false), rdt_view(), said, []), "devices")
+  rdt_must(devs.length() == 0, "stale devices do not revert newer snapshot: " + rdt_s(base_codec::json_arr(devs)))
+}
+
+test "rigs and devices: partial reachability stays online within window and flips offline once stale or all fail" {
+  let partial = [
+    RigsSaid::{
+      address: "w/st1",
+      station: "st1",
+      rigs: rdt_list(
+        rdt_j(
+          "{\"rigs\":[{\"id\":\"rig1\",\"at\":100200,\"describedAt\":100200,\"reached\":true,\"open\":true,\"grants\":[],\"devices\":[{\"id\":\"d1\",\"name\":\"UART\",\"kind\":\"serial\",\"target\":\"/dev/tty\",\"baud\":115200,\"open\":false}],\"requests\":[]}]}",
+        ),
+        "rigs",
+      ),
+    },
+    RigsSaid::{
+      address: "w/st2",
+      station: "st2",
+      rigs: rdt_list(rdt_j("{\"rigs\":[{\"id\":\"rig1\",\"at\":105000,\"reached\":false,\"requests\":[]}]}"), "rigs"),
+    },
+  ]
+  let r_up = rdt_list(rigs_value(rdt_viewer(false), rdt_view(), partial), "rigs")[0]
+  rdt_must(rdt_f(r_up, "reached") == "true", "healthy station keeps rig online within probe/cooldown window: " + rdt_s(r_up))
+  let devs_up = rdt_list(devices_value(rdt_viewer(false), rdt_view(), partial, []), "devices")
+  rdt_must(devs_up.length() == 1 && rdt_f(devs_up[0], "online") == "true", "device stays online under partial reachability: " + rdt_s(base_codec::json_arr(devs_up)))
+
+  let stale = [
+    partial[0],
+    RigsSaid::{
+      address: "w/st2",
+      station: "st2",
+      rigs: rdt_list(rdt_j("{\"rigs\":[{\"id\":\"rig1\",\"at\":120000,\"reached\":false,\"requests\":[]}]}"), "rigs"),
+    },
+  ]
+  let r_down = rdt_list(rigs_value(rdt_viewer(false), rdt_view(), stale), "rigs")[0]
+  rdt_must(rdt_f(r_down, "reached") == "false", "stale reached:true beyond window flips offline: " + rdt_s(r_down))
 }

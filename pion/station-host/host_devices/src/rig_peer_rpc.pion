@@ -15,6 +15,7 @@ pub enum RigHostOp {
   JoinWorkspace(String, String, Option[String], String, Channel[Result[(String, String, String), String]])
   VerifyAdd(String, String, Channel[Option[Bool]])
   ForwardRigGrant(String, String, String, Channel[Result[String, String]])
+  ProbeRigDescribe(String, String, Int64, Int64)
 }
 
 fn push_rig_device_event(event_subs : Array[DeviceEventsQueue], workspace : String, name : String, now_ms : Int64) -> Unit {
@@ -761,10 +762,21 @@ pub fn DevicesService::rig_outbox_enqueue_and_flush(
   reply.recv().unwrap_or(Err("devices actor stopped"))
 }
 
+pub fn DevicesService::on_rig_probe_done(
+  self : DevicesService,
+  workspace : String,
+  rig_id : String,
+  started_at_ms : Int64,
+  res : Result[String, String],
+) -> Unit {
+  let _ = self.mailbox.send(DeviceCommand::RigProbeAsyncDone(workspace, rig_id, started_at_ms, res))
+}
+
 pub fn DevicesService::rig_workspace_snapshot(
   self : DevicesService,
   workspace : String,
   rig_ids : Array[String],
+  refresh : Bool = true,
 ) -> Result[String, String] {
   let sb = StringBuilder()
   for i in 0..<rig_ids.length() {
@@ -772,7 +784,7 @@ pub fn DevicesService::rig_workspace_snapshot(
     sb.write_string(rig_ids[i])
   }
   let reply : Channel[Result[String, String]] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::RigWorkspaceSnapshot(workspace, sb.to_string(), reply)) {
+  if !self.mailbox.send(DeviceCommand::RigWorkspaceSnapshot(workspace, sb.to_string(), refresh, reply)) {
     return Err("devices actor stopped")
   }
   reply.recv().unwrap_or(Err("devices actor stopped"))
