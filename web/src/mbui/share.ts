@@ -47,11 +47,18 @@ const POPUP_STAYS_MS = 1500;
 
 type ExtensionRuntime = { sendMessage(id: string, message: unknown, answer: (reply: unknown) => void): void; lastError?: unknown };
 
+/// Open a new tab if the browser allows it. Otherwise continue in the share window and leave it open.
+function openShareTab(url: string): boolean {
+  if (window.open(url, "_blank")) return true;
+  location.replace(url);
+  return false;
+}
+
 /// From the extension's window: the chat at `url` in the browser's still.fail tab, which the extension finds (or opens)
-/// and goes to, closing this window (apps/extension/background.js). With no extension to ask (or one that cannot), in
-/// a new tab, this window closing after.
+/// and goes to, closing this window (apps/extension/background.js). If the extension cannot open the chat, use
+/// a new tab or continue in this window.
 function openFromPopup(s: Shared, url: string): void {
-  const alone = () => { window.open(url, "_blank"); setTimeout(() => window.close(), POPUP_STAYS_MS); };
+  const alone = () => { if (openShareTab(url)) setTimeout(() => window.close(), POPUP_STAYS_MS); };
   const runtime = (globalThis as { chrome?: { runtime?: ExtensionRuntime } }).chrome?.runtime;
   if (!s.ext || !runtime?.sendMessage) return alone();
   try {
@@ -89,7 +96,7 @@ export function takeShare(post: (channel: string, json: string) => void, wrapOpe
         const q = new URLSearchParams(search);
         q.delete("popup");
         q.delete("ext");
-        window.open(`${location.origin}/share?${q}`, "_blank");
+        if (!openShareTab(`${location.origin}/share?${q}`)) return;
       }
       window.close();
     },
