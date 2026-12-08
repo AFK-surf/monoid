@@ -46,6 +46,35 @@ test("the push service refusing for a moment is tried again online too, once", a
   assert.equal(t.keys(), before, "online again with nothing waiting asks nothing");
 });
 
+test("coming back online before the request fails still retries the subscription", async () => {
+  const t = ways();
+  const firstKey = Promise.withResolvers<string>();
+  let requests = 0;
+  const p = new PushSubscriber({ ...t.w, key: () => ++requests === 1 ? firstKey.promise : t.w.key() });
+  const first = p.subscribe();
+  t.online();
+  t.online();
+  assert.equal(requests, 1, "the first request is still running");
+  firstKey.reject(new TypeError("Failed to fetch"));
+  await first;
+  await settled();
+  assert.equal(requests, 2);
+  assert.equal(p.waiting, false);
+  assert.equal(t.given.length, 1);
+});
+
+test("coming back online during a successful subscription does not start another request", async () => {
+  const t = ways();
+  const key = Promise.withResolvers<string>();
+  const p = new PushSubscriber({ ...t.w, key: () => key.promise });
+  const first = p.subscribe();
+  t.online();
+  key.resolve("AQID");
+  await first;
+  await settled();
+  assert.equal(t.given.length, 1);
+});
+
 test("not allowed to notify: nothing asked, nothing waiting", async () => {
   const t = ways({ allowed: false });
   const p = new PushSubscriber(t.w);
