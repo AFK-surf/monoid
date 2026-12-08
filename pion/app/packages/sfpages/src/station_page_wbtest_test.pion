@@ -2438,6 +2438,14 @@ test "归档后本地保留: shown only where the station says it, the steps wit
   if !(keys(45.0) == ["7", "15", "30", "45", "90", "0"]) { panic("evict custom 45 kept in order: \{repr_array(keys(45.0))}") }
   if !(keys(365.0) == ["7", "15", "30", "90", "365", "0"]) { panic("evict custom 365 before never: \{repr_array(keys(365.0))}") }
   if !(copies_evict_chosen("45", 45.0) == Some(45.0) && copies_evict_chosen("45", 15.0) is Option::None) { panic("evict chosen of those offered") }
+  // (in English a day of one is said as one: the count given as `n`, its `one` chosen)
+  sf::set_words(sfbase::fill)
+  sf::set_language(Some("en"))
+  let en_one = copies_evict_choices(1.0)
+  let en_seven = copies_evict_choices(7.0)
+  sf::set_language(Option::None)
+  if !(en_one.contains(("1", "1 day")) && en_one.contains(("7", "7 days")) && en_one.contains(("15", "15 days (default)"))) { panic("en days: \{repr_array(collections::arr_map(en_one, fn(c) { c.1 }))}") }
+  if !(en_seven.contains(("7", "7 days"))) { panic("en 7 days") }
   // (a station before the cloud archive says none: nothing to set; a whole number from 0 up is the station's)
   let bk = fn(v : codec::Json) { Some(settings::obj([("evictArchivedAfterDays", v)])) }
   if !(copies_evict_of(Some(settings::obj([]))) is Option::None) { panic("absent: none") }
@@ -2465,7 +2473,7 @@ test "归档后本地保留: shown only where the station says it, the steps wit
     t.set_frame_period(1000.0 / fps)
     t.run_for(ui::move_most_ms)
     if !(t.find("归档后本地保留") is Some(_)) { panic("evict label: \{at}") }
-    if !(t.find("已归档的对话完整存入 S3/R2 云端归档后，本机再保留这么多天，到期才删除本地副本；没存入云端归档的对话不会删。打开或取消归档时自动从云端取回。") is Some(_)) { panic("evict note whole: \{at}") }
+    if !(t.find("对话归档满这么多天、且已完整存入 S3/R2 云端归档后，才删除本机副本；没存入云端归档的不会删。打开或取消归档时自动从云端取回。") is Some(_)) { panic("evict note whole: \{at}") }
     // (under 上传限速, in the same group)
     let up_y = collections::opt_unwrap(t.find("上传限速")).1
     let ev_y = collections::opt_unwrap(t.find("归档后本地保留")).1
@@ -2474,7 +2482,7 @@ test "归档后本地保留: shown only where the station says it, the steps wit
     if !(t.squeeze_faults() == []) { panic("squeeze evict \{at}: \{repr_array(collections::arr_map(t.squeeze_faults(), fn(e) { utf16::debug_quote(e) }))}") }
     t.click(.Button, label="归档后本地保留: 15 天（默认）")
     t.run_for(ui::move_most_ms)
-    if !(t.find("永久保留（关闭自动卸载）") is Some(_)) { panic("never offered: \{at}") }
+    if !(t.find("永久保留（不自动删除）") is Some(_)) { panic("never offered: \{at}") }
     t.tap_text("30 天")
     t.run_for(ui::move_most_ms)
     if !(calls.length() == 1) { panic("one call: \{at}") }
@@ -2487,7 +2495,7 @@ test "归档后本地保留: shown only where the station says it, the steps wit
     refuse.v = true
     t.click(.Button, label="归档后本地保留: 15 天（默认）")
     t.run_for(ui::move_most_ms)
-    t.tap_text("永久保留（关闭自动卸载）")
+    t.tap_text("永久保留（不自动删除）")
     t.run_for(ui::move_most_ms)
     if !(calls.length() == 2 && settings::number(Some(calls[1]), "evictArchivedAfterDays") == 0.0) { panic("0 sent for never: \{at}") }
     if !(sfbase::toast_words() == "无法保存备份设置：2 个已归档对话只保存在这个 S3/R2 目标的云端归档里，不能删除或改动它；请先取消归档这些对话（会自动取回本机），或保持这个目标不变") { panic("refusal said: \{at}: \{sfbase::toast_words()}") }
@@ -2542,4 +2550,47 @@ test "归档后本地保留: shown only where the station says it, the steps wit
       if !(settings::field(Some(c), f) is Option::None) { panic("\{f} not sent with the days") }
     }
   }
+  // A station from before the cloud archive (Maple says no days) beside one that keeps them: the days sent to Willow
+  // alone, Maple not asked with nothing but its address, said as not updated
+  let old_calls : Array[codec::Json] = []
+  let mixed = setting_tester(.Backup, 390.0, platform=2, mode="settings-backup", h=2600.0, over=fn(s) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let got = s.topic(name, params).get().snapshot()
+      let maple = match collections::ordered_map_get_mapkey(params, "station") { Some(codec::Json::String(a)) => a.ends_with("st2"); _ => false }
+      match got.value {
+        Some(codec::Json::Object(m)) if name == "stationPart" && maple => {
+          let o = m.copy()
+          match collections::ordered_map_get_mapkey(m, "backup") {
+            Some(codec::Json::Object(b)) => {
+              let bo = b.copy()
+              bo.remove("evictArchivedAfterDays")
+              o.set("backup", codec::Json::Object(bo))
+            }
+            _ => ()
+          }
+          sfbase::Topic::{ ..got, value: Some(codec::Json::Object(o)) }
+        }
+        _ => got
+      }
+    }, call: fn(name, params, done) {
+      if name == "copies.setSettings" {
+        old_calls.push(params)
+        done(Ok(settings::obj([])))
+        return
+      }
+      (s.call)(name, params, done)
+    } }
+  })
+  mixed.run_for(ui::move_most_ms)
+  mixed.click(.Button, label="批量设置")
+  presented_in(mixed)
+  mixed.click(.Button, label="归档后本地保留: 保持各台原样")
+  mixed.run_for(ui::move_most_ms)
+  mixed.tap_text("30 天")
+  mixed.run_for(ui::move_most_ms)
+  mixed.click(.Button, label="应用修改")
+  presented_in(mixed)
+  if !(old_calls.length() == 1) { panic("the station that keeps days alone asked: \{old_calls.length()}") }
+  if !(settings::text(Some(old_calls[0]), "station").ends_with("st1") && settings::number(Some(old_calls[0]), "evictArchivedAfterDays") == 30.0) { panic("30 days to Willow") }
+  if !(sfbase::toast_words() == "已应用到 1 台，1 台离线或版本过旧未更新") { panic("Maple said not updated: \{sfbase::toast_words()}") }
 }

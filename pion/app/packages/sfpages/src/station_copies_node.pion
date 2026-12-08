@@ -399,12 +399,15 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
     }
     let total = signals::untracked(stations_list).length()
     let capable = signals::untracked(online_targets).length()
-    let skipped = if total > capable { total - capable } else { 0 }
+    // (a station given nothing it takes beyond its own address, one from before a field asked of it, is not asked:
+    // counted with those that could not be)
+    let sent = collections::arr_filter(targets, fn(t) { build_params(t.0, t.1, t.3).length() > 1 })
+    let skipped = (if total > capable { total - capable } else { 0 }) + (targets.length() - sent.length())
     applying.set(true)
     let ok_count = signals::ref_new(0)
     let fail_count = signals::ref_new(0)
     let first_err = signals::ref_new("")
-    let skipped_ = skipped; let targets_ = targets; ()
+    let skipped_ = skipped; let targets_ = sent; ()
     backup_node_run_step(applying, build_params, core, fail_count, first_err, ok_count, skipped_, targets_, 0)
   }
   let apply_s3_upsert = fn(entry : codec::Json, is_edit : Bool, edit_key : String, shut : () -> Unit) -> Unit {
@@ -581,7 +584,7 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
         let ev_val = if ev == "keep" { None } else { copies_evict_chosen(ev, copies_evict_default) }
         let targets = signals::untracked(online_targets)
         shut()
-        apply_fields(targets, fn(addr, self_id, _) {
+        apply_fields(targets, fn(addr, self_id, bk) {
           let params : Array[(String, codec::Json)] = [("station", settings::str(addr))]
           match m {
             "auto" => params.push(("mode", settings::str("auto")))
@@ -600,9 +603,10 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
             Some(n) => params.push(("uploadMbps", codec::Json::Number(n, Option::None)))
             Option::None => ()
           }
+          // (only to a station that says it keeps them: one from before the cloud archive takes no such field)
           match ev_val {
-            Some(n) => params.push(("evictArchivedAfterDays", codec::Json::Number(n, Option::None)))
-            Option::None => ()
+            Some(n) if copies_evict_of(bk) is Some(_) => params.push(("evictArchivedAfterDays", codec::Json::Number(n, Option::None)))
+            _ => ()
           }
           match acc {
             "on" => params.push(("acceptOthers", codec::Json::True))
