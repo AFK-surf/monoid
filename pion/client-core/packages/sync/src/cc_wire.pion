@@ -221,7 +221,7 @@ pub fn ClientCore::encode_call_event(
       None => protocol::encode_core_event(ev)
     }
     protocol::CoreEvent::Ok(id, _, _) | protocol::CoreEvent::Err(id, _) =>
-    match self.auth.take_call_gen(id) {
+    match self.auth.take_call_gen(self.call_gen_owner, id) {
       Some(g) => protocol::encode_sub_event_with_auth(ev, g)
       None => protocol::encode_core_event(ev)
     }
@@ -509,7 +509,10 @@ pub fn ClientCore::handle_wire(self : ClientCore, json_text : String, bytes : Op
             Some(e) => return Some(protocol::encode_core_event(protocol::CoreEvent::Err(id, e)))
             None => ()
           }
-          self.begin_call_wire_gen(id, call_name, params)
+          match self.begin_call_wire_gen(id, call_name, params) {
+            Some(e) => return Some(protocol::encode_core_event(protocol::CoreEvent::Err(id, e)))
+            None => ()
+          }
         }
         _ => ()
       }

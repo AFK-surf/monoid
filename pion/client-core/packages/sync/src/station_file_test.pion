@@ -530,29 +530,42 @@ test "call_wire_gens: duplicate in-flight id collision fails closed, verify_call
   }
   sx_must(core.auth.call_gen_count() == 0, "collided entry fully released after both calls finish")
   // 2. Shared AuthGenTracker across two cores (multi-account slots): retiring slot B (`stop()` + `leave_shared_auth()`)
-  // is idempotent, removes ONLY slot B's entries, and preserves slot A's share even on a cross-slot shared id.
+  // is idempotent, removes ONLY slot B's entries, and preserves slot A's share even on a cross-slot shared id
+  // including when the first-registered slot finishes before retiring.
   let core_b = ClientCore::new(OPS_WS, DL_ST, rt, core.db, st.transport(), fn() -> Unit {}, shared_auth=Some(core.auth))
-  core.auth.note_call_gen(core.call_gen_owner, 40L, OPS_WS + "\u{0}", protocol::WireOutGen::{ conn, auth_gen: Some(ag2), vault_gen: None })
-  core.auth.note_call_gen(core_b.call_gen_owner, 41L, OPS_WS + "\u{0}", protocol::WireOutGen::{ conn, auth_gen: Some(ag2), vault_gen: None })
+  sx_must(core.auth.note_call_gen(core.call_gen_owner, 40L, OPS_WS + "\u{0}", protocol::WireOutGen::{ conn, auth_gen: Some(ag2), vault_gen: None }), "note 40")
+  sx_must(core.auth.note_call_gen(core_b.call_gen_owner, 41L, OPS_WS + "\u{0}", protocol::WireOutGen::{ conn, auth_gen: Some(ag2), vault_gen: None }), "note 41")
   // Cross-slot shared id=42 (slot B first, slot A second): retiring slot B twice (`stop` + `leave_shared_auth`) leaves slot A's collided record intact.
-  core.auth.note_call_gen(core_b.call_gen_owner, 42L, OPS_WS + "\u{0}", protocol::WireOutGen::{ conn, auth_gen: Some(ag2), vault_gen: None })
-  core.auth.note_call_gen(core.call_gen_owner, 42L, OPS_WS + "\u{0}", protocol::WireOutGen::{ conn, auth_gen: Some(ag2), vault_gen: None })
+  sx_must(core.auth.note_call_gen(core_b.call_gen_owner, 42L, OPS_WS + "\u{0}", protocol::WireOutGen::{ conn, auth_gen: Some(ag2), vault_gen: None }), "note 42 B")
+  sx_must(core.auth.note_call_gen(core.call_gen_owner, 42L, OPS_WS + "\u{0}", protocol::WireOutGen::{ conn, auth_gen: Some(ag2), vault_gen: None }), "note 42 A")
+  // Cross-slot shared id=43 (slot B first, slot A second): slot B finishes FIRST, then slot B retires -> slot A's share MUST survive!
+  sx_must(core.auth.note_call_gen(core_b.call_gen_owner, 43L, OPS_WS + "\u{0}", protocol::WireOutGen::{ conn, auth_gen: Some(ag2), vault_gen: None }), "note 43 B")
+  sx_must(core.auth.note_call_gen(core.call_gen_owner, 43L, OPS_WS + "\u{0}", protocol::WireOutGen::{ conn, auth_gen: Some(ag2), vault_gen: None }), "note 43 A")
+  sx_must(core.auth.take_call_gen(core_b.call_gen_owner, 43L).is_none(), "collided 43 B finishes fail-closed")
   core_b.stop()
   core_b.leave_shared_auth()
   sx_must(core.auth.peek_call_gen(41L).is_none(), "retired slot entry removed")
   sx_must(core.auth.peek_call_gen(40L).is_some(), "active slot entry preserved")
-  sx_must(core.auth.call_gen_count() == 2, "cross-slot shared id survives retiring slot B's stop()+leave_shared_auth()")
-  sx_must(core.auth.peek_call_gen(42L).is_none(), "cross-slot shared id stays collided fail-closed")
-  let _ = core.auth.take_call_gen(42L)
-  let _ = core.auth.take_call_gen(40L)
+  sx_must(core.auth.call_gen_count() == 3, "cross-slot shared ids 42 and 43 both survive slot B's finish + stop()+leave_shared_auth()")
+  sx_must(core.auth.peek_call_gen(42L).is_none() && core.auth.peek_call_gen(43L).is_none(), "cross-slot shared ids stay collided fail-closed")
+  let _ = core.auth.take_call_gen(core.call_gen_owner, 43L)
+  let _ = core.auth.take_call_gen(core.call_gen_owner, 42L)
+  let _ = core.auth.take_call_gen(core.call_gen_owner, 40L)
   sx_must(core.auth.call_gen_count() == 0, "all slot entries released cleanly")
-  // 3. Capacity cap preserves all already-accepted streams and fails closed on excess new calls only.
-  for i in 0..<(MAX_CALL_WIRE_GENS + 25) {
-    core.auth.note_call_gen(core.call_gen_owner, 1000L + i.to_int64(), OPS_WS + "\u{0}", protocol::WireOutGen::{ conn, auth_gen: Some(ag2), vault_gen: None })
+  // 3. Capacity cap preserves all already-accepted streams and rejects excess new calls at ingress before dispatch.
+  for i in 0..<MAX_CALL_WIRE_GENS {
+    sx_must(core.auth.note_call_gen(core.call_gen_owner, 1000L + i.to_int64(), OPS_WS + "\u{0}", protocol::WireOutGen::{ conn, auth_gen: Some(ag2), vault_gen: None }), "fill cap")
   }
   sx_must(core.auth.call_gen_count() == MAX_CALL_WIRE_GENS, "bounded at MAX_CALL_WIRE_GENS: " + core.auth.call_gen_count().to_string())
+  let seen_before = st.seen.length()
+  let overflow_req = "{\"id\":" + (1000 + MAX_CALL_WIRE_GENS).to_string() + ",\"call\":\"station.file\",\"params\":" + sf_params(",\"progress\":true") + ",\"auth\":{\"conn\":" + conn.to_string() + ",\"workspace\":\"" + OPS_WS + "\",\"authGen\":" + ag2.to_string() + "}}"
+  match core.handle_wire(overflow_req) {
+    Some((j, _)) => sx_must(j.contains("\"too_many_requests\""), "overflow call rejected before dispatch: " + j)
+    None => sx_must(false, "overflow call must fail synchronously at ingress")
+  }
+  let _ = rt.run_ready()
+  sx_must(st.seen.length() == seen_before, "overflow call was never dispatched to station")
   sx_must(core.auth.peek_call_gen(1000L).is_some(), "oldest accepted stream preserved")
   sx_must(core.auth.peek_call_gen(1000L + (MAX_CALL_WIRE_GENS - 1).to_int64()).is_some(), "last accepted stream preserved")
-  sx_must(core.auth.peek_call_gen(1000L + MAX_CALL_WIRE_GENS.to_int64()).is_none(), "overflowing new call fails closed without evicting accepted streams")
   core.auth.clear_call_gens()
 }

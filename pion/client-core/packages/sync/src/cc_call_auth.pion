@@ -296,7 +296,7 @@ pub fn AuthGenTracker::note_call_gen(
   id : Int64,
   scope_key : String,
   gen : protocol::WireOutGen,
-) -> Unit {
+) -> Bool {
   match self.call_wire_gens.get(id) {
     Some(existing) => {
       let first_owner = if existing.owners.length() > 0 { existing.owners[0] } else { -1L }
@@ -306,15 +306,16 @@ pub fn AuthGenTracker::note_call_gen(
       if first_owner != owner || existing.scope_key != scope_key || !wire_out_gen_eq(existing.gen, gen) {
         existing.collided = true
       }
-      return
+      return true
     }
     None => ()
   }
-  // Never evict already-accepted in-flight streams when at capacity: fail closed on excess new calls only.
+  // Never evict already-accepted in-flight streams when at capacity: reject excess new calls at ingress.
   if self.call_wire_gens.length() >= MAX_CALL_WIRE_GENS {
-    return
+    return false
   }
   self.call_wire_gens.set(id, CallWireGenEntry::{ owners: [owner], scope_key, gen, collided: false })
+  true
 }
 
 pub fn AuthGenTracker::peek_call_gen(self : AuthGenTracker, id : Int64) -> Option[protocol::WireOutGen] {
@@ -324,7 +325,7 @@ pub fn AuthGenTracker::peek_call_gen(self : AuthGenTracker, id : Int64) -> Optio
   }
 }
 
-pub fn AuthGenTracker::take_call_gen(self : AuthGenTracker, id : Int64) -> Option[protocol::WireOutGen] {
+pub fn AuthGenTracker::take_call_gen(self : AuthGenTracker, owner : Int64, id : Int64) -> Option[protocol::WireOutGen] {
   match self.call_wire_gens.get(id) {
     None => None
     Some(e) => {
@@ -332,7 +333,26 @@ pub fn AuthGenTracker::take_call_gen(self : AuthGenTracker, id : Int64) -> Optio
       if e.owners.length() <= 1 {
         self.call_wire_gens.remove(id)
       } else {
-        let _ = e.owners.pop()
+        // Remove one entry belonging to `owner` (fall back to popping the tail only if `owner` is absent).
+        let kept : Array[Int64] = []
+        let mut removed = false
+        for o in e.owners {
+          if !removed && o == owner {
+            removed = true
+          } else {
+            kept.push(o)
+          }
+        }
+        e.owners.clear()
+        if removed {
+          for o in kept {
+            e.owners.push(o)
+          }
+        } else {
+          for i in 0..<(kept.length() - 1) {
+            e.owners.push(kept[i])
+          }
+        }
       }
       out
     }
@@ -383,7 +403,7 @@ fn ClientCore::finish_call_wire_gen(self : ClientCore, ev : protocol::CoreEvent)
   match ev {
     protocol::CoreEvent::Ok(id, _, _) | protocol::CoreEvent::Err(id, _) =>
     if id >= 0L {
-      let _ = self.auth.take_call_gen(id)
+      let _ = self.auth.take_call_gen(self.call_gen_owner, id)
     }
     _ => ()
   }
@@ -391,9 +411,10 @@ fn ClientCore::finish_call_wire_gen(self : ClientCore, ev : protocol::CoreEvent)
 
 /// Capture and record the outbound `WireOutGen` for call `id` on a handshaked connection (`core.ts` `callGen`),
 /// stamped on every progress `Value` and final `Ok`/`Err` frame for that call.
-pub fn ClientCore::begin_call_wire_gen(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Unit {
+/// Returns a `too_many_requests` error before dispatch if the connection already holds `MAX_CALL_WIRE_GENS` calls.
+pub fn ClientCore::begin_call_wire_gen(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Option[protocol::CoreError] {
   if id < 0L || name == "client.syncAuth" || !self.auth.call_gen_active() {
-    return
+    return None
   }
   let t = self.call_auth_target(name, params)
   let gen_ws = match t.workspace {
@@ -430,11 +451,14 @@ pub fn ClientCore::begin_call_wire_gen(self : ClientCore, id : Int64, name : Str
     None
   }
   let scope_key = gen_ws.unwrap_or("") + "\u{0}" + gen_vault.unwrap_or("")
-  self.auth.note_call_gen(self.call_gen_owner, id, scope_key, protocol::WireOutGen::{
+  if !self.auth.note_call_gen(self.call_gen_owner, id, scope_key, protocol::WireOutGen::{
     conn: self.auth.conn_seq(),
     auth_gen: Some(auth_gen),
     vault_gen,
-  })
+  }) {
+    return Some(protocol::CoreError::{ code: "too_many_requests", message: "too many in-flight calls" })
+  }
+  None
 }
 
 /// `verifyFor` of a call asked of `t` (`auth-gen.ts` `verifyCallAuth`, its protected write held only once the

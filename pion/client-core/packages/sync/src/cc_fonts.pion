@@ -475,7 +475,7 @@ fn ClientCore::call_fonts(self : ClientCore, id : Int64, call_name : String, par
     Some(old) => self.device_pages.fonts.cancel_waiter(old)
     None => ()
   }
-  let wire_gen = self.auth.take_call_gen(id)
+  let wire_gen = self.auth.take_call_gen(self.call_gen_owner, id)
   let call = FontCall::{ active: true, keep_bytes: if call_name == "fonts.keep" { bytes } else { None }, wire_gen }
   calls.set(id, call)
   let sink = self.wire_sink

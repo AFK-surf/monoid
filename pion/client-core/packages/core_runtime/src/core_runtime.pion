@@ -96,7 +96,17 @@ fn emit_fatal(reason : String) -> Unit {
 /// call's captured `WireOutGen` when the connection is handshaked.
 fn emit_reply(ev : protocol::CoreEvent) -> Unit {
   let (out_j, out_b) = match g_session[0] {
-    Some(sess) => sess.core.encode_call_event(ev)
+    Some(dev) => {
+      let owner_sess = match ev {
+        protocol::CoreEvent::Ok(id, _, _) | protocol::CoreEvent::Err(id, _) | protocol::CoreEvent::Value(id, _, _) =>
+        match dev.slots.calls.get(id) {
+          Some(sub) => match slot_of(dev, sub) { Some(s) => s; None => dev }
+          None => dev
+        }
+        _ => dev
+      }
+      owner_sess.core.encode_call_event(ev)
+    }
     None => protocol::encode_core_event(ev)
   }
   emit_wire(out_j, payload=out_b)
@@ -243,7 +253,13 @@ fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol
         }
         None => ()
       }
-      sess.core.begin_call_wire_gen(id, call_name, params)
+      match sess.core.begin_call_wire_gen(id, call_name, params) {
+        Some(e) => {
+          emit_plain_reply(protocol::CoreEvent::Err(id, e))
+          return
+        }
+        None => ()
+      }
     }
     _ => ()
   }
