@@ -57,7 +57,7 @@ import { JobsStore } from "./jobs.ts";
 import { KEPT_ALL, KeptValues } from "./kept.ts";
 import { KeptCacheStore } from "./kept-cache.ts";
 import { LogsStore } from "./logs.ts";
-import { type ChatColumnsMade, SLACK_SAID_BOT_BACKFILL_KEY, ensureChatColumns, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, giveBackRoomStep, migrate, readSchemaSnapshot, versionOf } from "./schema.ts";
+import { type ChatColumnsMade, SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY, ensureChatColumns, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, giveBackRoomStep, migrate, readSchemaSnapshot, versionOf } from "./schema.ts";
 import { SessionsThreadsStore, counted, placeTurn, sameTurns } from "./sessions-threads.ts";
 import { SlackSaidStore, type SlackSaidRange } from "./slack-said.ts";
 export type { SlackSaidRange };
@@ -218,10 +218,10 @@ export class AccountDb {
       }
       const metaRows = this.sql.all("SELECT key, value FROM meta WHERE key IN ('account', ?)", [SLACK_SAID_BOT_BACKFILL_KEY]);
       let hadAccount = false;
-      let pendingBotBackfill = false;
+      let botBackfillDone = false;
       for (const r of metaRows) {
         if (r[0] === "account") hadAccount = true;
-        else if (r[0] === SLACK_SAID_BOT_BACKFILL_KEY) pendingBotBackfill = true;
+        else if (r[0] === SLACK_SAID_BOT_BACKFILL_KEY && r[1] === SLACK_SAID_BOT_BACKFILL_DONE) botBackfillDone = true;
       }
       if (!hadAccount) this.sql.run("INSERT INTO meta (key, value) VALUES ('account', ?)", [sub]);
       ensureLetters(sql, snapshot);
@@ -243,7 +243,7 @@ export class AccountDb {
         // No room to derive them: the rows another core wrote are read by the columns they have, this time.
         console.error("still.fail core: a chat's columns could not be derived:", e instanceof Error ? e.message : String(e));
       }
-      const slackOpened = this.#slack.open(snapshot, pendingBotBackfill);
+      const slackOpened = this.#slack.open(snapshot, botBackfillDone);
       if (slackOpened.deferAtIndex) this.#pendingLogNumbers.push("slack_said_at");
       this.#pendingSlackBotBackfill = slackOpened.backfillBot;
       this.#logs.openEvicted(snapshot);
@@ -645,9 +645,8 @@ export class AccountDb {
         const [station, session] = res.changed;
         this.#logs.invalidateUsed();
         this.#keptCache.invalidate();
-        const topic: Topic = { topic: "$slack", station, session };
         const changes: Changes = { topics: new Map(), chats: new Map(), readChats: new Map(), logs: new Map(), firstChats: new Set(), freed: [], came: [] };
-        changes.topics.set(topicKey(topic), topic);
+        changes.logs.set(K("slack", station, session), ["slack", station, session]);
         this.onCommit(changes);
       }
       if (res.status === "done") this.#pendingSlackBotBackfill = false;

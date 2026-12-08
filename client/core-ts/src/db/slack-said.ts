@@ -3,7 +3,7 @@ import { readItem, type Said } from "../elsewhere.ts";
 import type { SqlRow, SqlValue } from "../host.ts";
 import { equal } from "../util.ts";
 import { type DbEnv, HEARD, type J, K, parse, slackId } from "./collection.ts";
-import { SLACK_SAID_BOT_BACKFILL_KEY, type SchemaSnapshot, ensureSlackSaidOnOpen, ensureSlackWho } from "./schema.ts";
+import { SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY, type SchemaSnapshot, ensureSlackSaidOnOpen, ensureSlackWho } from "./schema.ts";
 
 export type SlackSaidRange = { own?: string | null; minAt?: number | null; maxAt?: number | null };
 
@@ -34,10 +34,10 @@ export class SlackSaidStore {
     this.#env = env;
   }
 
-  open(snapshot?: SchemaSnapshot, pendingBotBackfill?: boolean): { deferAtIndex: boolean; backfillBot: boolean } {
+  open(snapshot?: SchemaSnapshot, botBackfillDone?: boolean): { deferAtIndex: boolean; backfillBot: boolean } {
     const sql = this.#env.sql;
     try {
-      const { fillNow, deferAtIndex, backfillBot } = ensureSlackSaidOnOpen(sql, snapshot, pendingBotBackfill);
+      const { fillNow, deferAtIndex, backfillBot } = ensureSlackSaidOnOpen(sql, snapshot, botBackfillDone);
       this.#slackSaidMade = true;
       this.#slackSaidHasBot = true;
       let who = false;
@@ -63,15 +63,21 @@ export class SlackSaidStore {
   backfillBotStep(): { status: "done" | "more"; changed: [string, string] | null } {
     if (!this.hasSlackSaid()) return { status: "done", changed: null };
     const sql = this.#env.sql;
-    const rawCursor = sql.all("SELECT value FROM meta WHERE key = ? LIMIT 1", [SLACK_SAID_BOT_BACKFILL_KEY])[0]?.[0];
-    if (typeof rawCursor !== "string") return { status: "done", changed: null };
+    let rawCursor: SqlValue | undefined;
+    try {
+      rawCursor = sql.all("SELECT value FROM meta WHERE key = ? LIMIT 1", [SLACK_SAID_BOT_BACKFILL_KEY])[0]?.[0];
+    } catch {
+      return { status: "done", changed: null };
+    }
+    if (rawCursor === SLACK_SAID_BOT_BACKFILL_DONE) return { status: "done", changed: null };
+    const cursor = typeof rawCursor === "string" ? rawCursor : "";
     let nextRow: SqlRow | undefined;
-    if (rawCursor === "") {
-      nextRow = sql.all("SELECT station, session FROM transcript ORDER BY station, session LIMIT 1")[0];
+    if (cursor === "") {
+      nextRow = sql.all("SELECT station, session FROM transcript WHERE station >= '' ORDER BY station, session LIMIT 1")[0];
     } else {
       let prev: unknown = null;
       try {
-        prev = JSON.parse(rawCursor);
+        prev = JSON.parse(cursor);
       } catch {
         prev = null;
       }
@@ -80,13 +86,13 @@ export class SlackSaidStore {
           sql.all("SELECT station, session FROM transcript WHERE station = ? AND session > ? ORDER BY station, session LIMIT 1", [prev[0], prev[1]])[0] ??
           sql.all("SELECT station, session FROM transcript WHERE station > ? ORDER BY station, session LIMIT 1", [prev[0]])[0];
       } else {
-        nextRow = sql.all("SELECT station, session FROM transcript ORDER BY station, session LIMIT 1")[0];
+        nextRow = sql.all("SELECT station, session FROM transcript WHERE station >= '' ORDER BY station, session LIMIT 1")[0];
       }
     }
     if (nextRow === undefined) {
       sql.exec("BEGIN IMMEDIATE");
       try {
-        sql.run("DELETE FROM meta WHERE key = ?", [SLACK_SAID_BOT_BACKFILL_KEY]);
+        sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [SLACK_SAID_BOT_BACKFILL_KEY, SLACK_SAID_BOT_BACKFILL_DONE]);
         sql.exec("COMMIT");
       } catch (e) {
         try {
@@ -118,6 +124,7 @@ export class SlackSaidStore {
       } catch {
         // Rolled back already.
       }
+      this.onRollback();
       throw e;
     }
     return { status: "more", changed: changed ? [station, session] : null };
@@ -301,7 +308,11 @@ export class SlackSaidStore {
   /// `slack_said` made now: filled from the transcripts held.
   #fillSlackSaid(): void {
     const sessions = this.#env.sql.all("SELECT DISTINCT station, session FROM transcript");
-    if (sessions.length === 0) return;
+    const hasMeta = this.#env.sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").length > 0;
+    if (sessions.length === 0) {
+      if (hasMeta) this.#env.sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [SLACK_SAID_BOT_BACKFILL_KEY, SLACK_SAID_BOT_BACKFILL_DONE]);
+      return;
+    }
     this.#env.sql.exec("BEGIN IMMEDIATE");
     this.#fillingSaid = true;
     try {
@@ -309,6 +320,7 @@ export class SlackSaidStore {
         const items = this.#env.sql.all("SELECT i, json FROM transcript WHERE station = ? AND session = ? ORDER BY i", [station as string, session as string]).map((r) => [r[0] as number, parse(r[1])] as [number, J]);
         this.readSlackSaid(station as string, session as string, items);
       }
+      if (hasMeta) this.#env.sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [SLACK_SAID_BOT_BACKFILL_KEY, SLACK_SAID_BOT_BACKFILL_DONE]);
       this.#env.sql.exec("COMMIT");
     } catch (e) {
       try {

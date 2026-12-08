@@ -84,6 +84,8 @@ static pthread_mutex_t A_lock = PTHREAD_MUTEX_INITIALIZER;
 // one-time JNI class/method init (strictly nested inside or independent of A_lock, never acquires A_lock)
 static pthread_mutex_t A_init_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t A_dir_lock = PTHREAD_MUTEX_INITIALIZER;
+// short leaf lock guarding java_send against concurrent sf_engine_stop (never held while joining the core thread)
+static pthread_mutex_t A_send_lock = PTHREAD_MUTEX_INITIALIZER;
 
 // What the shell says and offers of a tapped view, from its threads (shell_say, shell_media), while a core runs:
 // `tap_open` under T_lock, closed before the engine stops, so nothing reaches the app after.
@@ -327,10 +329,10 @@ static void JNICALL java_send(JNIEnv *env, jclass cls, jstring json) {
   size_t n = 0;
   char *s = utf8_of(env, json, &n);
   if (!s) return;
-  pthread_mutex_lock(&A_lock);
+  pthread_mutex_lock(&A_send_lock);
   sf_engine *e = atomic_load_explicit(&A.engine, memory_order_acquire);
   if (e) sf_engine_receive(e, s, n, NULL, 0);
-  pthread_mutex_unlock(&A_lock);
+  pthread_mutex_unlock(&A_send_lock);
   free(s);
 }
 
@@ -634,7 +636,9 @@ static void core_stop(void) {
   adb_bind(env, JNI_FALSE);
   (*env)->CallVoidMethod(env, A.listener, A.closing);
   cleared(env);
+  pthread_mutex_lock(&A_send_lock);
   sf_engine *e = atomic_exchange_explicit(&A.engine, NULL, memory_order_acq_rel);
+  pthread_mutex_unlock(&A_send_lock);
   if (e) sf_engine_stop(e);  // joins the core's thread
   atomic_store_explicit(&A.dead, 0, memory_order_release);
   atomic_store_explicit(&A.on_message, NULL, memory_order_release);

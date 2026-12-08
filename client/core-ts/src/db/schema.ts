@@ -140,9 +140,11 @@ const ENTRY_PERSON_SQL =
   "CREATE INDEX entry_person ON entry (station, thread, n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot'), json_extract(json, '$.kind'), json_extract(json, '$.authorKind')) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'";
 const SAID_STATION_AT_INDEX = "CREATE INDEX IF NOT EXISTS said_station_at ON said (station, at DESC, seq DESC)";
 const SLACK_SAID_AT_INDEX = "CREATE INDEX IF NOT EXISTS slack_said_at ON slack_said (station, session, at, dest)";
-/// Durable resumable cursor in `meta` while upgrading `slack_said` (`bot` flags and `group`/`comma` surfaces) in the
-/// background after cold open. Empty string means start from the first `(station, session)` in `transcript`.
+/// Durable resumable state in `meta` for the `slack_said` `bot` / `group` / `comma` backfill:
+/// missing or `""` starts from the first `(station, session)` in `transcript`, JSON `[station, session]` resumes after
+/// that session, and `"done"` marks completion (0 writes on steady-state cold open).
 export const SLACK_SAID_BOT_BACKFILL_KEY = "slack_said_bot_backfill";
+export const SLACK_SAID_BOT_BACKFILL_DONE = "done";
 
 /// Upgrades or creates `entry_person` in place inside a best-effort atomic transaction so a full disk leaves any
 /// existing index intact. Zero-write no-op when `entry_person` already matches `ENTRY_PERSON_SQL`.
@@ -205,7 +207,7 @@ function ensureSaidInner(sql: Sql, snapshot: SchemaSnapshot | undefined, deferNo
   if (coreReady && (!personOk || !hasStationAt)) {
     const deferred: string[] = [];
     const buildPersonNow = !personOk && (!deferNonEmpty || sql.all("SELECT 1 FROM entry WHERE station >= '' LIMIT 1").length === 0);
-    const buildStationAtNow = !hasStationAt && (!deferNonEmpty || sql.all("SELECT 1 FROM said LIMIT 1").length === 0);
+    const buildStationAtNow = !hasStationAt && (!deferNonEmpty || sql.all("SELECT 1 FROM said WHERE station >= '' LIMIT 1").length === 0);
     if (!personOk && !buildPersonNow) deferred.push("entry_person");
     if (!hasStationAt && !buildStationAtNow) deferred.push("said_station_at");
     if (buildPersonNow || buildStationAtNow) {
@@ -1171,15 +1173,15 @@ export function ensureSlackSaid(sql: Sql, snapshot?: SchemaSnapshot): boolean {
 
 /// Cold-open variant of `ensureSlackSaid`: never scans `transcript` synchronously when adding `bot`, and defers
 /// `slack_said_at` index creation when `slack_said` is non-empty.
-export function ensureSlackSaidOnOpen(sql: Sql, snapshot?: SchemaSnapshot, pendingBotBackfill?: boolean): SlackSaidOpenResult {
-  return ensureSlackSaidInner(sql, snapshot, true, pendingBotBackfill);
+export function ensureSlackSaidOnOpen(sql: Sql, snapshot?: SchemaSnapshot, botBackfillDone?: boolean): SlackSaidOpenResult {
+  return ensureSlackSaidInner(sql, snapshot, true, botBackfillDone);
 }
 
 function ensureSlackSaidInner(
   sql: Sql,
   snapshot: SchemaSnapshot | undefined,
   deferNonEmpty: boolean,
-  pendingBotBackfill: boolean | undefined,
+  botBackfillDone: boolean | undefined,
 ): SlackSaidOpenResult {
   const handleAtIndex = (): boolean => {
     if (snapshot !== undefined && snapshot.indexes.has("slack_said_at")) return false;
@@ -1192,34 +1194,33 @@ function ensureSlackSaidInner(
     }
     return false;
   };
-  const hasMetaMarker = (): boolean => {
+  const hasMeta = snapshot !== undefined ? snapshot.tables.has("meta") : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").length > 0;
+  const isBackfillDone = (): boolean => {
+    if (!hasMeta) return true;
+    if (botBackfillDone !== undefined) return botBackfillDone;
     try {
-      return sql.all("SELECT 1 FROM meta WHERE key = ? LIMIT 1", [SLACK_SAID_BOT_BACKFILL_KEY]).length > 0;
+      return sql.all("SELECT value FROM meta WHERE key = ? LIMIT 1", [SLACK_SAID_BOT_BACKFILL_KEY])[0]?.[0] === SLACK_SAID_BOT_BACKFILL_DONE;
     } catch {
-      return false;
+      return true;
     }
   };
-  const markBotBackfill = (): void => {
-    if (snapshot === undefined || snapshot.tables.has("meta")) {
-      sql.exec(
-        `INSERT OR REPLACE INTO meta (key, value) SELECT '${SLACK_SAID_BOT_BACKFILL_KEY}', '' WHERE EXISTS (SELECT 1 FROM transcript LIMIT 1)`,
-      );
-    }
+  const clearBackfillDone = (): void => {
+    if (hasMeta) sql.run("DELETE FROM meta WHERE key = ?", [SLACK_SAID_BOT_BACKFILL_KEY]);
   };
   const had = snapshot ? snapshot.tables.has("slack_said") : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_said'").length > 0;
   const cols = had ? new Set(sql.all("PRAGMA table_info(slack_said)").map((c) => String(c[1]))) : null;
   if (cols !== null && cols.has("refused") && cols.has("agent_identity") && cols.has("bot")) {
     const deferAtIndex = handleAtIndex();
-    return { fillNow: false, deferAtIndex, backfillBot: pendingBotBackfill ?? hasMetaMarker() };
+    return { fillNow: false, deferAtIndex, backfillBot: !isBackfillDone() };
   }
-  // Upgrading an existing table that lacks `bot`: add the column and durably record a resumable background backfill
-  // marker inside ONE atomic transaction so cold open never scans/parses 256 MB–1 GB of `transcript` rows and an
-  // interrupted upgrade resumes cleanly on the next launch.
+  // Upgrading an existing table that lacks `bot`: add the column and clear any stale done sentinel atomically
+  // (returning `fillNow: false`), so cold open never scans/parses 256 MB–1 GB of `transcript` rows and an
+  // interrupted upgrade (including DBs that already added `bot` before this fix) resumes cleanly in the background.
   if (cols !== null && cols.has("refused") && cols.has("agent_identity") && !cols.has("bot")) {
     sql.exec("BEGIN IMMEDIATE");
     try {
       sql.exec("ALTER TABLE slack_said ADD COLUMN bot INTEGER NOT NULL DEFAULT 0");
-      markBotBackfill();
+      clearBackfillDone();
       sql.exec("COMMIT");
     } catch (e) {
       try {
@@ -1230,7 +1231,7 @@ function ensureSlackSaidInner(
       throw e;
     }
     const deferAtIndex = handleAtIndex();
-    return { fillNow: false, deferAtIndex, backfillBot: hasMetaMarker() };
+    return { fillNow: false, deferAtIndex, backfillBot: hasMeta };
   }
   // Upgrading an existing table that only lacks `agent_identity`: backfill outgoing rows in one atomic SQL statement
   // via primary-key lookup on `transcript(station, session, i)` instead of scanning and JSON-parsing the entire
@@ -1244,7 +1245,7 @@ function ensureSlackSaidInner(
       sql.exec("ALTER TABLE slack_said ADD COLUMN agent_identity TEXT");
       if (addingBot) {
         sql.exec("ALTER TABLE slack_said ADD COLUMN bot INTEGER NOT NULL DEFAULT 0");
-        markBotBackfill();
+        clearBackfillDone();
       }
       sql.exec(`UPDATE slack_said
         SET agent_identity = (
@@ -1267,7 +1268,7 @@ function ensureSlackSaidInner(
       throw e;
     }
     const deferAtIndex = handleAtIndex();
-    return { fillNow: false, deferAtIndex, backfillBot: addingBot ? hasMetaMarker() : (pendingBotBackfill ?? hasMetaMarker()) };
+    return { fillNow: false, deferAtIndex, backfillBot: addingBot ? hasMeta : !isBackfillDone() };
   }
   sql.exec(`CREATE TABLE IF NOT EXISTS slack_said (
     station TEXT NOT NULL, session TEXT NOT NULL, i INTEGER NOT NULL, k INTEGER NOT NULL, out INTEGER NOT NULL, call TEXT,

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { Data, dbName } from "../src/data.ts";
-import { SLACK_SAID_BOT_BACKFILL_KEY } from "../src/db/schema.ts";
+import { SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY } from "../src/db/schema.ts";
 import { Bridge, BridgeHost, type Native } from "../src/hosts/bridge.ts";
 import { NodeSql } from "../src/hosts/node-sql.ts";
 import type { SqlValue } from "../src/host.ts";
@@ -159,7 +159,7 @@ test("pre-#11144/#11187 non-empty DB upgrade defers large indexes and slack_said
   const cols = sql.all("PRAGMA table_info(slack_said)").map((r) => String(r[1]));
   assert.ok(cols.includes("bot"), "bot column added on upgrade");
   const marker = sql.all("SELECT value FROM meta WHERE key = ?", [SLACK_SAID_BOT_BACKFILL_KEY]);
-  assert.deepEqual(marker, [[""]], "resumable backfill marker recorded on upgrade");
+  assert.deepEqual(marker, [], "done sentinel absent until background backfill finishes");
   // Queries still work before background steps finish.
   assert.equal(reopened.data.peopleOutline(ST, 7, 40).length, 20);
   assert.ok(reopened.data.slackSaid(ST, "s1").length >= 1);
@@ -178,7 +178,7 @@ test("pre-#11144/#11187 non-empty DB upgrade defers large indexes and slack_said
   reopened.runner.shutdown();
 
   assert.ok(maxRowLen > 0 && maxRowLen < 1024, `32 KB tool_result blobs must be filtered out in SQL, max row was ${maxRowLen}`);
-  assert.deepEqual(sql.all("SELECT value FROM meta WHERE key = ?", [SLACK_SAID_BOT_BACKFILL_KEY]), []);
+  assert.deepEqual(sql.all("SELECT value FROM meta WHERE key = ?", [SLACK_SAID_BOT_BACKFILL_KEY]), [[SLACK_SAID_BOT_BACKFILL_DONE]]);
   const entryPersonDdl = String(sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'")[0]?.[0] ?? "");
   assert.ok(entryPersonDdl.includes("$.at") && entryPersonDdl.includes("$.fromBot"), `upgraded entry_person: ${entryPersonDdl}`);
   const idxs = sql
@@ -214,7 +214,7 @@ test("pre-#11144/#11187 non-empty DB upgrade defers large indexes and slack_said
   resumed.runner.shutdown();
 
   assert.deepEqual(scannedSessions, ["s2", "s3"], "resumes from persisted cursor without rescanning s1");
-  assert.deepEqual(sql.all("SELECT value FROM meta WHERE key = ?", [SLACK_SAID_BOT_BACKFILL_KEY]), []);
+  assert.deepEqual(sql.all("SELECT value FROM meta WHERE key = ?", [SLACK_SAID_BOT_BACKFILL_KEY]), [[SLACK_SAID_BOT_BACKFILL_DONE]]);
   assert.deepEqual(sql.all("SELECT session, i, dest, user, bot FROM slack_said ORDER BY session, i"), rows);
 
   // 4. Subsequent steady-state cold open performs 0 DDL writes.
@@ -323,4 +323,48 @@ test("BridgeHost and makeClientHubPqKey delegate ML-DSA-87 keygen/sign to native
   assert.equal(pqFallback.pkSha256, pqNative.pkSha256);
   const sigFallback = pqFallback.sign(msg);
   assert.equal(ml_dsa87.verify(fromBase64(sigFallback), utf8(msg), reference.publicKey), true);
+});
+
+test("already-migrated DB with bot column but missing done sentinel (killed mid-#11187 fill) heals in background and notifies slack log/query subscribers", async () => {
+  const sql = new NodeSql(new DatabaseSync(":memory:"), true);
+  const first = await openData(sql);
+  first.data.putItems("transcript", ST, "s1", [
+    [0, { kind: "user", text: '<message via="slack" thread="C1/1.0" from="B_BOT" bot ts="100.0">bot</message>' }],
+    [1, { kind: "user", text: '<message via="group" thread="G1/2.0" from="U_GRP" ts="101.0">grp</message>' }],
+  ]);
+  await run(first.data.written);
+  first.runner.shutdown();
+
+  // Simulate #11187 having autocommitted `ALTER TABLE slack_said ADD COLUMN bot` and getting killed during `#fillSlackSaid()`:
+  // `bot` column ALREADY exists, old rows still have bot=0, group row is missing, and meta done sentinel is absent.
+  sql.exec(`
+    DELETE FROM slack_said WHERE dest NOT LIKE 'C%';
+    UPDATE slack_said SET bot = 0;
+    DELETE FROM meta WHERE key = '${SLACK_SAID_BOT_BACKFILL_KEY}';
+  `);
+
+  const reopened = await openData(sql);
+  const logEvents: [string, string, string][] = [];
+  reopened.data.onLogChange((table, station, id) => logEvents.push([table, station, id]));
+  // Read before backfill finishes so the reactive $slack-said cache is primed with stale data.
+  const before = reopened.data.slackSaid(ST, "s1");
+  assert.equal(before.length, 1);
+  assert.equal(before[0]!.bot, false);
+
+  await run(reopened.data.logNumbersEnsured);
+  // Reactive slack log notification MUST have fired so views and caches refresh!
+  assert.deepEqual(logEvents, [["slack", ST, "s1"]], "background backfill must emit slack log change notification");
+  const after = reopened.data.slackSaid(ST, "s1");
+  assert.equal(after.length, 2);
+  assert.equal(after[0]!.bot, true);
+  assert.equal(after[1]!.to, "G1/2.0");
+  assert.deepEqual(sql.all("SELECT value FROM meta WHERE key = ?", [SLACK_SAID_BOT_BACKFILL_KEY]), [[SLACK_SAID_BOT_BACKFILL_DONE]]);
+  reopened.runner.shutdown();
+});
+
+test("ML-DSA-87 keygen matches Rust/OpenSSL test vector for 0x42*32 seed", () => {
+  const seed42 = new Uint8Array(32).fill(0x42);
+  const pq = makeClientHubPqKey(seed42);
+  // Pinned against client/shell/src/tests.rs::mldsa87_matches_openssl_and_rejects_invalid_inputs (OpenSSL 3.5 + Rust ml-dsa).
+  assert.equal(pq.pkSha256, "45a9a541defc3959ee916f5fa0a692dd5fb2141256e8ae59d700cf1fea16aafa");
 });

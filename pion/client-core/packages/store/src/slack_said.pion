@@ -16,8 +16,10 @@ pub let SLACK_SAID_DDL : String = "CREATE TABLE IF NOT EXISTS slack_said (\n    
 /// Index for window- and thread-filtered `slack_said` reads (`slack_said_range`), identical to TS `schema.ts`.
 pub let SLACK_SAID_AT_DDL : String = "CREATE INDEX IF NOT EXISTS slack_said_at ON slack_said (station, session, at, dest)"
 
-/// Durable resumable cursor key in `meta` for background `slack_said` `bot`/`group`/`comma` backfill (`schema.ts`).
+/// Durable resumable state in `meta` for background `slack_said` `bot`/`group`/`comma` backfill (`schema.ts`):
+/// missing or `""` starts from the first `(station, session)`, JSON `[station, session]` resumes, `"done"` finishes.
 pub let SLACK_SAID_BOT_BACKFILL_KEY : String = "slack_said_bot_backfill"
+pub let SLACK_SAID_BOT_BACKFILL_DONE : String = "done"
 
 /// `ensureSlackWho`'s table and the index finding a person's rows in `slack_said`, as written.
 pub let SLACK_WHO_DDL : String = "CREATE TABLE IF NOT EXISTS slack_who (\n    station TEXT NOT NULL, user TEXT NOT NULL, first INTEGER NOT NULL, who TEXT NOT NULL, at INTEGER NOT NULL,\n    PRIMARY KEY (station, user)\n  ) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS slack_said_user ON slack_said (station, user)"
@@ -164,10 +166,31 @@ fn ss_ensure_at_index(db : sql::Sql) -> Unit {
   }
 }
 
-fn ss_mark_bot_backfill(b : sql::Burst) -> sql::SqlResult[Unit] {
-  b.exec(
-    "INSERT OR REPLACE INTO meta (key, value) SELECT 'slack_said_bot_backfill', '' WHERE EXISTS (SELECT 1 FROM transcript LIMIT 1)"
-  )
+fn ss_has_meta(db : sql::Sql) -> Bool {
+  match db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'") {
+    sql::SqlResult::Ok(rows) => rows.length() > 0
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+fn ss_clear_bot_backfill_done(b : sql::Burst, has_meta : Bool) -> sql::SqlResult[Unit] {
+  if !has_meta {
+    return sql::SqlResult::Ok(())
+  }
+  match b.run("DELETE FROM meta WHERE key = ?", params=[ss_str(SLACK_SAID_BOT_BACKFILL_KEY)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}
+
+fn ss_mark_bot_backfill_done(b : sql::Burst, has_meta : Bool) -> sql::SqlResult[Unit] {
+  if !has_meta {
+    return sql::SqlResult::Ok(())
+  }
+  match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[ss_str(SLACK_SAID_BOT_BACKFILL_KEY), ss_str(SLACK_SAID_BOT_BACKFILL_DONE)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
 }
 
 /// `ensureSlackSaid`: made where missing, its `refused`, `agent_identity`, and `bot` added where lacking; whether it was
@@ -182,13 +205,14 @@ pub fn ensure_slack_said(db : sql::Sql) -> sql::SqlResult[Bool] {
     return sql::SqlResult::Ok(false)
   }
   if had && has_refused && has_identity && !has_bot {
+    let has_meta = ss_has_meta(db)
     let b = sql::Burst::new(db)
     return match b.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       match b.exec("ALTER TABLE slack_said ADD COLUMN bot INTEGER NOT NULL DEFAULT 0") {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
-      ss_mark_bot_backfill(b)
+      ss_clear_bot_backfill_done(b, has_meta)
     }) {
       sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => {
@@ -198,6 +222,7 @@ pub fn ensure_slack_said(db : sql::Sql) -> sql::SqlResult[Bool] {
     }
   }
   if had && has_refused && !has_identity {
+    let has_meta = ss_has_meta(db)
     let b = sql::Burst::new(db)
     return match b.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       match b.exec("ALTER TABLE slack_said ADD COLUMN agent_identity TEXT") {
@@ -209,7 +234,7 @@ pub fn ensure_slack_said(db : sql::Sql) -> sql::SqlResult[Bool] {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
-        match ss_mark_bot_backfill(b) {
+        match ss_clear_bot_backfill_done(b, has_meta) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
@@ -295,52 +320,53 @@ pub fn open_slack(db : sql::Sql, read : Option[(Int, base_codec::Json) -> SlackR
 /// tracked by `meta['slack_said_bot_backfill']`. Returns `Some((station, session, changed))` while more sessions may
 /// remain, or `None` once finished (deleting the marker) or when no backfill is pending.
 pub fn slack_said_backfill_step(db : sql::Sql, read : (Int, base_codec::Json) -> SlackRead) -> Option[(String, String, Bool)] {
-  if !has_slack_said(db) {
+  if !has_slack_said(db) || !ss_has_meta(db) {
     return None
   }
   let raw_cursor = match db.all("SELECT value FROM meta WHERE key = ? LIMIT 1", params=[ss_str(SLACK_SAID_BOT_BACKFILL_KEY)]) {
     sql::SqlResult::Ok(rows) if rows.length() > 0 => sql::col_text(rows[0], 0)
-    _ => return None
+    sql::SqlResult::Ok(_) => ""
+    sql::SqlResult::Err(_) => return None
+  }
+  if raw_cursor == SLACK_SAID_BOT_BACKFILL_DONE {
+    return None
   }
   let next_row : Option[Array[base_codec::Json]] = if raw_cursor == "" {
-    match db.all("SELECT station, session FROM transcript ORDER BY station, session LIMIT 1") {
+    match db.all("SELECT station, session FROM transcript WHERE station >= '' ORDER BY station, session LIMIT 1") {
       sql::SqlResult::Ok(rows) if rows.length() > 0 => Some(rows[0])
       _ => None
     }
   } else {
     let parsed : Option[(String, String)] = match base_codec::json_parse(raw_cursor) {
       base_codec::JsonParseResult::Ok(base_codec::Json::Arr(items)) if items.length() >= 2 =>
-        match (items[0], items[1]) {
-          (base_codec::Json::Str(s0), base_codec::Json::Str(s1)) => Some((s0, s1))
-          _ => None
-        }
+      match (items[0], items[1]) {
+        (base_codec::Json::Str(s0), base_codec::Json::Str(s1)) => Some((s0, s1))
+        _ => None
+      }
       _ => None
     }
     match parsed {
       Some((prev_st, prev_sess)) =>
-        match db.all("SELECT station, session FROM transcript WHERE station = ? AND session > ? ORDER BY station, session LIMIT 1", params=[ss_str(prev_st), ss_str(prev_sess)]) {
-          sql::SqlResult::Ok(rows) if rows.length() > 0 => Some(rows[0])
-          _ =>
-            match db.all("SELECT station, session FROM transcript WHERE station > ? ORDER BY station, session LIMIT 1", params=[ss_str(prev_st)]) {
-              sql::SqlResult::Ok(rows) if rows.length() > 0 => Some(rows[0])
-              _ => None
-            }
-        }
-      None =>
-        match db.all("SELECT station, session FROM transcript ORDER BY station, session LIMIT 1") {
+      match db.all("SELECT station, session FROM transcript WHERE station = ? AND session > ? ORDER BY station, session LIMIT 1", params=[ss_str(prev_st), ss_str(prev_sess)]) {
+        sql::SqlResult::Ok(rows) if rows.length() > 0 => Some(rows[0])
+        _ =>
+        match db.all("SELECT station, session FROM transcript WHERE station > ? ORDER BY station, session LIMIT 1", params=[ss_str(prev_st)]) {
           sql::SqlResult::Ok(rows) if rows.length() > 0 => Some(rows[0])
           _ => None
         }
+      }
+      None =>
+      match db.all("SELECT station, session FROM transcript WHERE station >= '' ORDER BY station, session LIMIT 1") {
+        sql::SqlResult::Ok(rows) if rows.length() > 0 => Some(rows[0])
+        _ => None
+      }
     }
   }
   match next_row {
     None => {
       let b = sql::Burst::new(db)
       let _ = b.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-        match b.run("DELETE FROM meta WHERE key = ?", params=[ss_str(SLACK_SAID_BOT_BACKFILL_KEY)]) {
-          sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-        }
+        ss_mark_bot_backfill_done(b, true)
       })
       None
     }
@@ -390,7 +416,11 @@ pub fn fill_slack_said(db : sql::Sql, read : (Int, base_codec::Json) -> SlackRea
     sql::SqlResult::Ok(rows) => rows
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
+  let has_meta = ss_has_meta(db)
   if sessions.length() == 0 {
+    if has_meta {
+      let _ = db.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[ss_str(SLACK_SAID_BOT_BACKFILL_KEY), ss_str(SLACK_SAID_BOT_BACKFILL_DONE)])
+    }
     return sql::SqlResult::Ok(())
   }
   let b = sql::Burst::new(db)
@@ -421,7 +451,7 @@ pub fn fill_slack_said(db : sql::Sql, read : (Int, base_codec::Json) -> SlackRea
         sql::SqlResult::Ok(_) => ()
       }
     }
-    sql::SqlResult::Ok(())
+    ss_mark_bot_backfill_done(b, has_meta)
   })
 }
 

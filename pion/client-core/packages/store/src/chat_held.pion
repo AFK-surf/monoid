@@ -218,7 +218,7 @@ pub fn people_outline(db : sql::Sql, station : String, thread : Int, up_to : Int
   let q_params = [base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_int(up_to)]
   let first = match db.all(q, params=q_params) {
     sql::SqlResult::Err(e) if e.message.contains("no such index") =>
-      db.all("SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot') FROM entry WHERE station = ?1 AND thread = ?2 AND n BETWEEN 1 AND ?3 AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n", params=q_params)
+    db.all("SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot') FROM entry WHERE station = ?1 AND thread = ?2 AND n BETWEEN 1 AND ?3 AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n", params=q_params)
     other => other
   }
   match first {

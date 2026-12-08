@@ -80,7 +80,7 @@ fn ensure_open_schema(db : sql::Sql, names : Map[String, Bool]) -> sql::SqlResul
       _ => ()
     }
   }
-  if missing(["said_station_at", "said_at"]) && table_is_empty(db, "SELECT 1 FROM said LIMIT 1") {
+  if missing(["said_station_at", "said_at"]) && table_is_empty(db, "SELECT 1 FROM said WHERE station >= '' LIMIT 1") {
     match db.exec(sql_budget_said_indexes()) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()

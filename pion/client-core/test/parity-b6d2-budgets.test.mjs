@@ -4328,7 +4328,7 @@ test("pre-bot slack_said and missing large indexes defer off cold open and backf
     const cols = upgraded.all("PRAGMA table_info(slack_said)").map((r) => String(r[1]));
     assert.ok(cols.includes("bot"), "bot column added on cold open");
     const marker = upgraded.all("SELECT value FROM meta WHERE key = 'slack_said_bot_backfill'");
-    assert.deepEqual(marker, [[""]], "resumable backfill marker stored atomically");
+    assert.deepEqual(marker, [], "done sentinel absent until background backfill finishes");
 
     // 3) Background maintenance creates all deferred indexes and completes resumable bot/group/comma backfill.
     const deferred = await pion.call(upgraded, "l5real.runDeferredUpgrades", {});
@@ -4340,7 +4340,7 @@ test("pre-bot slack_said and missing large indexes defer off cold open and backf
     assert.deepEqual(idxs, ["said_at", "said_station_at", "slack_said_at"]);
     const epAfter = String(upgraded.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'")[0][0]);
     assert.ok(epAfter.includes("$.at") && epAfter.includes("$.fromBot"), `upgraded entry_person: ${epAfter}`);
-    assert.deepEqual(upgraded.all("SELECT value FROM meta WHERE key = 'slack_said_bot_backfill'"), []);
+    assert.deepEqual(upgraded.all("SELECT value FROM meta WHERE key = 'slack_said_bot_backfill'"), [["done"]]);
     const rows = upgraded.all("SELECT session, i, dest, user, bot FROM slack_said ORDER BY session, i");
     assert.deepEqual(rows, [
       ["s1", 0, "C1/1.0", "U_HUMAN", 0],
@@ -4353,5 +4353,14 @@ test("pre-bot slack_said and missing large indexes defer off cold open and backf
     const steady = await pion.call(upgraded, "l5real.initPionDb", {});
     assert.equal(steady.count.writes, 0, `steady cold open must write nothing: ${JSON.stringify(steady.count.by)}`);
     assert.equal(steady.count.transactions, 0);
+
+    // 5) Recovery case: DB already has `bot` column (killed mid-#11187 fill) with missing done sentinel heals in background.
+    upgraded.exec("DELETE FROM slack_said WHERE dest NOT LIKE 'C%'; UPDATE slack_said SET bot = 0; DELETE FROM meta WHERE key = 'slack_said_bot_backfill'");
+    const healOpen = await pion.call(upgraded, "l5real.initPionDb", {});
+    assert.equal(healOpen.count.writes, 0, "cold open on pre-sentinel bot-column DB performs 0 writes");
+    const healed = await pion.call(upgraded, "l5real.runDeferredUpgrades", {});
+    assert.equal(healed.ok.backfillSteps, 2, `expected 2 heal backfill steps: ${JSON.stringify(healed.ok)}`);
+    assert.deepEqual(upgraded.all("SELECT value FROM meta WHERE key = 'slack_said_bot_backfill'"), [["done"]]);
+    assert.deepEqual(upgraded.all("SELECT session, i, dest, user, bot FROM slack_said ORDER BY session, i"), rows);
   } finally { upgraded.close(); }
 });
