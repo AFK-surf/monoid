@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createHash, createHmac } from "node:crypto";
 import { baseFile } from "../scripts/release-deltas.ts";
 import {
   aheadOf,
@@ -325,7 +324,7 @@ test("deleting: a key that will not go is said and left for the next prune, the 
     if (key === keys[9]) throw new Error("other side closed");
     return new Response(null, { status: key === keys[5] ? 404 : 204 });
   }, (line) => lines.push(line));
-  assert.deepEqual(result, { deleted: 8, left: 2 });
+  assert.deepEqual(result, { deleted: 8, left: 2, stoppedByBudget: false });
   assert.deepEqual(asked.sort(), [...keys].sort());
   assert.deepEqual(lines, [
     `deleting ${keys[2]} failed (500): the next prune deletes it`,
@@ -387,9 +386,25 @@ test("ciNativePastCutoff and listKeys: stops paginating once lexicographical 10-
   );
   assert.equal(budgeted.truncatedByBudget, true);
   assert.deepEqual(budgeted.keys, ["k-0"]);
+
+  // A mid-request timeout on page 2 once past deadline preserves page 1's keys for deletion.
+  let clock2 = 0;
+  const abortedMidPage = await listKeys(
+    async (cursor) => {
+      if (cursor === "") {
+        clock2 = 40_000;
+        return { result: [{ key: "k-page1" }], result_info: { cursor: "p2", is_truncated: true } };
+      }
+      clock2 = 55_000;
+      throw new Error("The operation was aborted due to timeout");
+    },
+    { deadlineMs: 50_000, nowMs: () => clock2 },
+  );
+  assert.equal(abortedMidPage.truncatedByBudget, true);
+  assert.deepEqual(abortedMidPage.keys, ["k-page1"]);
 });
 
-test("S3 DeleteObjects XML, error parsing, and SigV4 signing match AWS S3 canonicalization", () => {
+test("S3 DeleteObjects XML, error parsing, and SigV4 signing match independently cross-verified S3Client vector", () => {
   const xml = s3DeleteObjectsXml(["staged/ci-natives/1-a/k1", "weird/<&>\"'key"]);
   assert.equal(
     xml,
@@ -406,36 +421,27 @@ test("S3 DeleteObjects XML, error parsing, and SigV4 signing match AWS S3 canoni
   const creds = { accessKeyId: "AK_TEST", secretAccessKey: "SK_TEST", sessionToken: "TOK_TEST" };
   const signed = signS3DeleteObjects(creds, account, "stillfail-releases", xml, new Date("2026-12-08T03:30:00.000Z"));
   assert.equal(signed.url, `https://${account}.r2.cloudflarestorage.com/stillfail-releases?delete`);
-  assert.equal(signed.headers["content-md5"], createHash("md5").update(xml).digest("base64"));
-  assert.equal(signed.headers["x-amz-content-sha256"], createHash("sha256").update(xml).digest("hex"));
+  // Hardcoded golden hashes/signature cross-verified byte-for-byte against station/src/replica/s3.ts S3Client.signRequest
+  // (forcePathStyle: true, region: "auto", POST /stillfail-releases?delete=).
+  assert.equal(signed.headers["content-md5"], "Q27yVIBNW8e8qimIimgC4Q==");
+  assert.equal(signed.headers["x-amz-content-sha256"], "c52c095ed5d7b9dd3575330bb626f47f1733a18d2a1946046faf67ade713feb4");
   assert.equal(signed.headers["x-amz-date"], "20261208T033000Z");
   assert.equal(signed.headers["x-amz-security-token"], "TOK_TEST");
-  const expectedCanonical =
-    `POST\n/stillfail-releases\ndelete=\n` +
-    `content-md5:${signed.headers["content-md5"]}\n` +
-    `content-type:application/xml\n` +
-    `host:${account}.r2.cloudflarestorage.com\n` +
-    `x-amz-content-sha256:${signed.headers["x-amz-content-sha256"]}\n` +
-    `x-amz-date:20261208T033000Z\n` +
-    `x-amz-security-token:TOK_TEST\n\n` +
-    `content-md5;content-type;host;x-amz-content-sha256;x-amz-date;x-amz-security-token\n` +
-    signed.headers["x-amz-content-sha256"];
-  const stringToSign = `AWS4-HMAC-SHA256\n20261208T033000Z\n20261208/auto/s3/aws4_request\n${createHash("sha256").update(expectedCanonical).digest("hex")}`;
-  const kDate = createHmac("sha256", "AWS4SK_TEST").update("20261208").digest();
-  const kRegion = createHmac("sha256", kDate).update("auto").digest();
-  const kService = createHmac("sha256", kRegion).update("s3").digest();
-  const kSigning = createHmac("sha256", kService).update("aws4_request").digest();
-  const expectedSig = createHmac("sha256", kSigning).update(stringToSign).digest("hex");
   assert.equal(
     signed.headers.authorization,
-    `AWS4-HMAC-SHA256 Credential=AK_TEST/20261208/auto/s3/aws4_request, SignedHeaders=content-md5;content-type;host;x-amz-content-sha256;x-amz-date;x-amz-security-token, Signature=${expectedSig}`,
+    "AWS4-HMAC-SHA256 Credential=AK_TEST/20261208/auto/s3/aws4_request, SignedHeaders=content-md5;content-type;host;x-amz-content-sha256;x-amz-date;x-amz-security-token, Signature=cd6afd8f52fa7580caaa0e765941b827ffade6cd25f1e048fb49bb8d16610201",
   );
 });
 
-test("issueR2DeleteCredentials: prefers delete-only actions and falls back to object-read-write on 400", async () => {
+test("issueR2DeleteCredentials: refuses empty prefixes, prefers delete-only actions, and falls back to object-read-write on 400", async () => {
   const account = "0123456789abcdef0123456789abcdef";
   const parentId = "abcdef0123456789abcdef0123456789";
+  assert.equal(
+    await issueR2DeleteCredentials(async () => { throw new Error("must not call fetch"); }, "tok", account, "stillfail-releases", []),
+    null,
+  );
   const bodies: Record<string, unknown>[] = [];
+  const warns: string[] = [];
   const fetchFn: Fetch = async (url, init) => {
     if (url.endsWith(`/accounts/${account}/tokens/verify`)) {
       return new Response(JSON.stringify({ success: true, result: { id: parentId, status: "active" } }), { status: 200 });
@@ -447,8 +453,11 @@ test("issueR2DeleteCredentials: prefers delete-only actions and falls back to ob
       result: { accessKeyId: "ak", secretAccessKey: "sk", sessionToken: "st" },
     }), { status: 200 });
   };
-  const issued = await issueR2DeleteCredentials(fetchFn, "tok", account, "stillfail-releases", ["staged/ci-natives/"]);
+  const issued = await issueR2DeleteCredentials(fetchFn, "tok", account, "stillfail-releases", ["staged/ci-natives/"], "actions-first", {
+    log: (line) => warns.push(line),
+  });
   assert.deepEqual(issued, { creds: { accessKeyId: "ak", secretAccessKey: "sk", sessionToken: "st" }, usedActions: false });
+  assert.match(warns[0] ?? "", /HTTP 400/);
   assert.deepEqual(bodies[0], {
     bucket: "stillfail-releases",
     parentAccessKeyId: parentId,
@@ -465,19 +474,27 @@ test("issueR2DeleteCredentials: prefers delete-only actions and falls back to ob
   });
 });
 
-test("deleteDoomedBulk: batches deletes, reports per-key XML errors, triggers fallback on probe 403, and respects deadline", async () => {
+test("deleteDoomedBulk: batches deletes, reports per-key XML errors, logs probe 403 refusal, and respects deadline before probe", async () => {
   const account = "0123456789abcdef0123456789abcdef";
   const creds = { accessKeyId: "ak", secretAccessKey: "sk", sessionToken: "st" };
   const keys = Array.from({ length: 7 }, (_, i) => `staged/ci-natives/1-a/${i}`);
 
-  // Probe 403 immediately requests fallback without issuing further batches.
+  // Already past deadline before probe: sends 0 requests.
+  const expiredBeforeProbe = await deleteDoomedBulk(keys, creds, account, "stillfail-releases", async () => {
+    throw new Error("must not call fetch past deadline");
+  }, sleeper().sleep, { batchSize: 3, deadlineMs: 1_000, nowMs: () => 1_000 });
+  assert.deepEqual(expiredBeforeProbe, { deleted: 0, left: 7, stoppedByBudget: true, fallback: false });
+
+  // Probe 403 immediately requests fallback without issuing further batches and logs HTTP status + XML Code.
   let probeCalls = 0;
+  const probeLogs: string[] = [];
   const denied = await deleteDoomedBulk(keys, creds, account, "stillfail-releases", async () => {
     probeCalls++;
-    return new Response("forbidden", { status: 403 });
-  }, sleeper().sleep, { batchSize: 3 });
+    return new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 });
+  }, sleeper().sleep, { batchSize: 3, log: (l) => probeLogs.push(l) });
   assert.equal(probeCalls, 1);
   assert.deepEqual(denied, { deleted: 0, left: 7, stoppedByBudget: false, fallback: true });
+  assert.deepEqual(probeLogs, ["release-prune: R2 S3 bulk DeleteObjects probe refused (HTTP 403 AccessDenied)"]);
 
   // Normal batched execution with a partial XML error and a transient 429 retry.
   const lines: string[] = [];
@@ -569,5 +586,5 @@ test("CI archive cleanup CLI: stops listing at 7-day cutoff and bulk-deletes via
   );
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.match(run.stdout, /20 expired CI chunks to delete/);
-  assert.match(run.stdout, /deleted 20 \(0 left for next prune\)/);
+  assert.match(run.stdout, /deleted 20 via R2 S3 bulk DeleteObjects \(delete-only actions\) \(0 left for next prune\)/);
 });

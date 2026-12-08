@@ -268,28 +268,48 @@ export const retryAfterMs = (response: Response): number => {
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 export type Sleep = (ms: number) => Promise<void>;
 
+function remainingBudgetMs(defaultMs: number, deadlineMs: number | undefined, nowMs: () => number): number | null {
+  if (deadlineMs === undefined) return defaultMs;
+  const remaining = deadlineMs - nowMs();
+  if (remaining <= 0) return null;
+  return Math.max(1, Math.min(defaultMs, remaining));
+}
+
 /**
  * Cloudflare's REST API asked up to three times: a connection reset or a request past its 30 s (thrown), a 429 (after
  * its Retry-After) or another answer neither 2xx nor 404 is asked again; the third answer is returned as it is, the
  * third throw thrown.
  */
-export async function apiWithRetry(fetchFn: Fetch, sleep: Sleep, token: string, path: string, init: RequestInit = {}): Promise<Response> {
+export async function apiWithRetry(
+  fetchFn: Fetch,
+  sleep: Sleep,
+  token: string,
+  path: string,
+  init: RequestInit = {},
+  options: { deadlineMs?: number | undefined; nowMs?: () => number } = {},
+): Promise<Response> {
   const headers = { ...(init.headers as Record<string, string> | undefined), Authorization: `Bearer ${token}` };
+  const nowMs = options.nowMs ?? Date.now;
   for (let attempt = 1; ; attempt++) {
+    const timeoutMs = remainingBudgetMs(30_000, options.deadlineMs, nowMs);
+    if (timeoutMs === null) throw new Error(`time budget exceeded before requesting ${path}`);
     let response: Response;
     try {
       response = await fetchFn(`https://api.cloudflare.com/client/v4${path}`, {
-        ...init, headers, signal: AbortSignal.timeout(30_000),
+        ...init, headers, signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
-      if (attempt === 3) throw error;
-      await sleep(5_000);
+      const waitMs = 5_000;
+      if (attempt === 3 || (options.deadlineMs !== undefined && nowMs() + waitMs >= options.deadlineMs)) throw error;
+      await sleep(waitMs);
       continue;
     }
     if (response.ok || response.status === 404 || attempt === 3) return response;
     // (the body read and dropped, so that the connection goes back to the pool)
     await response.arrayBuffer().catch(() => {});
-    await sleep(response.status === 429 ? retryAfterMs(response) : 5_000);
+    const waitMs = response.status === 429 ? retryAfterMs(response) : 5_000;
+    if (options.deadlineMs !== undefined && nowMs() + waitMs >= options.deadlineMs) return response;
+    await sleep(waitMs);
   }
 }
 
@@ -314,7 +334,16 @@ export async function listKeys(
       truncatedByBudget = true;
       break;
     }
-    const page = await fetchPage(cursor);
+    let page: ListPage;
+    try {
+      page = await fetchPage(cursor);
+    } catch (error) {
+      if (pages > 0 && options.deadlineMs !== undefined && nowMs() >= options.deadlineMs) {
+        truncatedByBudget = true;
+        break;
+      }
+      throw error;
+    }
     pages++;
     let stopped = false;
     for (const o of page.result) {
@@ -423,24 +452,30 @@ export function signS3DeleteObjects(
 }
 
 /**
- * Issues short-lived R2 S3 temporary credentials scoped to `prefixes` (when provided) for bulk `DeleteObjects`.
- * Returns `null` when the token cannot verify or issue temp credentials so callers fall back to REST `DELETE`.
+ * Issues short-lived R2 S3 temporary credentials strictly scoped to non-empty `prefixes` for bulk `DeleteObjects`.
+ * Refuses empty prefixes so it can never mint bucket-wide credentials; returns `null` when the token cannot verify or
+ * issue temp credentials so callers fall back to REST `DELETE`.
  */
 export async function issueR2DeleteCredentials(
   fetchFn: Fetch,
   token: string,
   account: string,
   bucket: string,
-  prefixes?: string[],
+  prefixes: string[],
   mode: "actions-first" | "permission-only" = "actions-first",
+  options: { deadlineMs?: number | undefined; nowMs?: () => number; log?: (line: string) => void } = {},
 ): Promise<{ creds: R2TempCreds; usedActions: boolean } | null> {
-  if (!/^[a-f0-9]{32}$/.test(account)) return null;
+  if (!/^[a-f0-9]{32}$/.test(account) || prefixes.length === 0 || prefixes.some((p) => !p)) return null;
+  const nowMs = options.nowMs ?? Date.now;
+  const log = options.log ?? console.warn;
   const cfJson = async (path: string, init: RequestInit = {}): Promise<{ ok: boolean; status: number; result: any }> => {
+    const timeoutMs = remainingBudgetMs(15_000, options.deadlineMs, nowMs);
+    if (timeoutMs === null) return { ok: false, status: 0, result: null };
     try {
       const response = await fetchFn(`https://api.cloudflare.com/client/v4${path}`, {
         ...init,
         headers: { ...(init.headers as Record<string, string> | undefined), Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       const body = await response.json().catch(() => null);
       const result = body && typeof body === "object" && body.success ? body.result : null;
@@ -454,21 +489,26 @@ export async function issueR2DeleteCredentials(
     verified = await cfJson("/user/tokens/verify");
   }
   const parentId = typeof verified.result?.id === "string" ? verified.result.id : "";
-  if (!verified.ok || verified.result?.status !== "active" || !/^[a-f0-9]{32}$/.test(parentId)) return null;
+  if (!verified.ok || verified.result?.status !== "active" || !/^[a-f0-9]{32}$/.test(parentId)) {
+    log(`release-prune: could not verify Cloudflare token for R2 temp credentials (HTTP ${verified.status})`);
+    return null;
+  }
 
-  const base = { bucket, parentAccessKeyId: parentId, ...(prefixes?.length ? { prefixes } : {}), ttlSeconds: 900 };
+  const base = { bucket, parentAccessKeyId: parentId, prefixes, ttlSeconds: 900 };
   const attempts: { payload: Record<string, unknown>; usedActions: boolean }[] = mode === "permission-only"
     ? [{ payload: { ...base, permission: "object-read-write" }, usedActions: false }]
     : [
         { payload: { ...base, actions: ["DeleteObject", "DeleteObjects"] }, usedActions: true },
         { payload: { ...base, permission: "object-read-write" }, usedActions: false },
       ];
+  let lastStatus = 0;
   for (const { payload, usedActions } of attempts) {
     const granted = await cfJson(`/accounts/${account}/r2/temp-access-credentials`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
+    lastStatus = granted.status;
     if (granted.ok) {
       const { accessKeyId, secretAccessKey, sessionToken } = granted.result ?? {};
       if (typeof accessKeyId === "string" && accessKeyId && typeof secretAccessKey === "string" && secretAccessKey && typeof sessionToken === "string" && sessionToken) {
@@ -477,7 +517,11 @@ export async function issueR2DeleteCredentials(
     }
     // Only fall through to the broader permission tier when the endpoint rejects the granular actions payload.
     if (granted.status !== 400 && granted.status !== 422) break;
+    if (usedActions) {
+      log(`release-prune: R2 temp credentials rejected delete-only actions (HTTP ${granted.status}); retrying with object-read-write`);
+    }
   }
+  log(`release-prune: could not issue R2 temp credentials (HTTP ${lastStatus}); falling back to per-object REST DELETE`);
   return null;
 }
 
@@ -508,45 +552,60 @@ export async function deleteDoomedBulk(
   const batches: string[][] = [];
   for (let i = 0; i < doomed.length; i += batchSize) batches.push(doomed.slice(i, i + batchSize));
   if (batches.length === 0) return { deleted: 0, left: 0, stoppedByBudget: false, fallback: false };
+  if (options.deadlineMs !== undefined && nowMs() >= options.deadlineMs) {
+    return { deleted: 0, left: doomed.length, stoppedByBudget: true, fallback: false };
+  }
 
-  const sendBatch = async (batch: string[], probe: boolean): Promise<{ left: number; fallback: boolean }> => {
+  const sendBatch = async (batch: string[], probe: boolean): Promise<{ left: number; fallback: boolean; stoppedByBudget: boolean }> => {
     const body = s3DeleteObjectsXml(batch);
     for (let attempt = 1; ; attempt++) {
+      const timeoutMs = remainingBudgetMs(30_000, options.deadlineMs, nowMs);
+      if (timeoutMs === null) return { left: batch.length, fallback: false, stoppedByBudget: true };
       let response: Response;
       try {
         const { url, headers } = signS3DeleteObjects(creds, account, bucket, body, nowDate());
-        response = await fetchFn(url, { method: "POST", headers, body, signal: AbortSignal.timeout(30_000) });
+        response = await fetchFn(url, { method: "POST", headers, body, signal: AbortSignal.timeout(timeoutMs) });
       } catch (error) {
-        if (attempt === 3) {
+        const waitMs = 5_000;
+        if (attempt === 3 || (options.deadlineMs !== undefined && nowMs() + waitMs >= options.deadlineMs)) {
+          const stopped = options.deadlineMs !== undefined && nowMs() + waitMs >= options.deadlineMs;
           log(`bulk deleting ${batch.length} keys failed (${error instanceof Error ? error.message : String(error)}): the next prune deletes them`);
-          return { left: batch.length, fallback: false };
+          return { left: batch.length, fallback: false, stoppedByBudget: stopped };
         }
-        await sleep(5_000);
+        await sleep(waitMs);
         continue;
       }
       if (probe && (response.status === 400 || response.status === 401 || response.status === 403)) {
-        await response.arrayBuffer().catch(() => {});
-        return { left: batch.length, fallback: true };
+        const text = await response.text().catch(() => "");
+        const codeMatch = /<Code>([^<]+)<\/Code>/.exec(text);
+        const code = codeMatch ? ` ${unescapeXml(codeMatch[1]!)}` : "";
+        log(`release-prune: R2 S3 bulk DeleteObjects probe refused (HTTP ${response.status}${code})`);
+        return { left: batch.length, fallback: true, stoppedByBudget: false };
       }
       if (response.ok) {
         const xml = await response.text();
         const errors = parseDeleteErrors(xml);
         if (errors === null) {
           log(`bulk deleting ${batch.length} keys returned an unexpected body: the next prune deletes them`);
-          return { left: batch.length, fallback: false };
+          return { left: batch.length, fallback: false, stoppedByBudget: false };
         }
         for (const err of errors) {
           log(`deleting ${err.key || "(unknown key)"} failed (${err.code}): the next prune deletes it`);
         }
-        return { left: Math.min(errors.length, batch.length), fallback: false };
+        return { left: Math.min(errors.length, batch.length), fallback: false, stoppedByBudget: false };
       }
       if (attempt === 3) {
         await response.arrayBuffer().catch(() => {});
         log(`bulk deleting ${batch.length} keys failed (${response.status}): the next prune deletes them`);
-        return { left: batch.length, fallback: false };
+        return { left: batch.length, fallback: false, stoppedByBudget: false };
       }
       await response.arrayBuffer().catch(() => {});
-      await sleep(response.status === 429 ? retryAfterMs(response) : 5_000);
+      const waitMs = response.status === 429 ? retryAfterMs(response) : 5_000;
+      if (options.deadlineMs !== undefined && nowMs() + waitMs >= options.deadlineMs) {
+        log(`bulk deleting ${batch.length} keys stopped at time budget after HTTP ${response.status}: the next prune deletes them`);
+        return { left: batch.length, fallback: false, stoppedByBudget: true };
+      }
+      await sleep(waitMs);
     }
   };
 
@@ -554,20 +613,26 @@ export async function deleteDoomedBulk(
   if (first.fallback) return { deleted: 0, left: doomed.length, stoppedByBudget: false, fallback: true };
 
   let left = first.left;
-  let stoppedByBudget = false;
+  let stoppedByBudget = first.stoppedByBudget;
   let next = 1;
-  const worker = async () => {
-    while (next < batches.length) {
-      if (options.deadlineMs !== undefined && nowMs() >= options.deadlineMs) {
-        stoppedByBudget = true;
-        return;
+  if (!stoppedByBudget) {
+    const worker = async () => {
+      while (next < batches.length) {
+        if (options.deadlineMs !== undefined && nowMs() >= options.deadlineMs) {
+          stoppedByBudget = true;
+          return;
+        }
+        const idx = next++;
+        const res = await sendBatch(batches[idx]!, false);
+        left += res.left;
+        if (res.stoppedByBudget) {
+          stoppedByBudget = true;
+          return;
+        }
       }
-      const idx = next++;
-      const res = await sendBatch(batches[idx]!, false);
-      left += res.left;
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(S3_DELETE_CONCURRENCY, batches.length - 1) }, () => worker()));
+    };
+    await Promise.all(Array.from({ length: Math.min(S3_DELETE_CONCURRENCY, batches.length - 1) }, () => worker()));
+  }
   for (let i = next; i < batches.length; i++) left += batches[i]!.length;
   return { deleted: doomed.length - left, left, stoppedByBudget, fallback: false };
 }
@@ -581,7 +646,7 @@ export async function deleteDoomed(
   del: (key: string) => Promise<Response>,
   log: (line: string) => void = console.error,
   options: { deadlineMs?: number | undefined; nowMs?: () => number } = {},
-): Promise<{ deleted: number; left: number; stoppedByBudget?: boolean }> {
+): Promise<{ deleted: number; left: number; stoppedByBudget: boolean }> {
   let left = 0;
   let stoppedByBudget = false;
   const nowMs = options.nowMs ?? Date.now;
@@ -603,7 +668,7 @@ export async function deleteDoomed(
       }
     }));
   }
-  return stoppedByBudget ? { deleted: doomed.length - left, left, stoppedByBudget } : { deleted: doomed.length - left, left };
+  return { deleted: doomed.length - left, left, stoppedByBudget };
 }
 
 export function parseMaxSeconds(argv: string[]): number | undefined {
@@ -625,14 +690,16 @@ if (import.meta.main) {
   const ciNativesOnly = process.argv.includes("--ci-natives-only");
   const maxSeconds = parseMaxSeconds(process.argv.slice(2));
   const deadlineMs = maxSeconds === undefined ? undefined : startedAtMs + maxSeconds * 1000;
-  const listDeadlineMs = maxSeconds === undefined ? undefined : startedAtMs + Math.min(maxSeconds / 2, Math.max(1, maxSeconds - 30)) * 1000;
+  // Spend at most half of `--max-seconds` on listing so the second half always makes forward deletion progress.
+  const listDeadlineMs = maxSeconds === undefined ? undefined : startedAtMs + (maxSeconds / 2) * 1000;
   const token = process.env.CLOUDFLARE_API_TOKEN;
   if (!token) throw new Error("CLOUDFLARE_API_TOKEN is not set");
 
   const sleep: Sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const api = (path: string, init: RequestInit = {}) => apiWithRetry(fetch, sleep, token, path, init);
-  const json = async (path: string): Promise<any> => {
-    const response = await api(path);
+  const api = (path: string, init: RequestInit = {}, reqDeadlineMs: number | undefined = deadlineMs) =>
+    apiWithRetry(fetch, sleep, token, path, init, { deadlineMs: reqDeadlineMs });
+  const json = async (path: string, reqDeadlineMs: number | undefined = deadlineMs): Promise<any> => {
+    const response = await api(path, {}, reqDeadlineMs);
     if (!response.ok) throw new Error(`${path}: ${response.status} ${await response.text()}`);
     return response.json();
   };
@@ -653,7 +720,7 @@ if (import.meta.main) {
       const query = new URLSearchParams({ per_page: "1000" });
       if (ciNativesOnly) query.set("prefix", CI_NATIVE_PREFIX);
       if (cursor) query.set("cursor", cursor);
-      return json(`${objects}?${query}`);
+      return json(`${objects}?${query}`, listDeadlineMs);
     },
     ciNativesOnly
       ? { stopAt: (key) => ciNativePastCutoff(key, now), deadlineMs: listDeadlineMs }
@@ -700,9 +767,10 @@ if (import.meta.main) {
   let left = doomed.length;
   let stoppedByBudget = false;
   let usedBulk = false;
-  if (doomed.length >= BULK_DELETE_THRESHOLD) {
-    const prefixes = ciNativesOnly ? [CI_NATIVE_PREFIX] : undefined;
-    let issued = await issueR2DeleteCredentials(fetch, token, account!, BUCKET, prefixes, "actions-first");
+  let bulkViaActions = false;
+  if (ciNativesOnly && doomed.length >= BULK_DELETE_THRESHOLD) {
+    const prefixes = [CI_NATIVE_PREFIX];
+    let issued = await issueR2DeleteCredentials(fetch, token, account!, BUCKET, prefixes, "actions-first", { deadlineMs });
     while (issued) {
       const bulk = await deleteDoomedBulk(doomed, issued.creds, account!, BUCKET, fetch, sleep, { deadlineMs });
       if (!bulk.fallback) {
@@ -710,10 +778,12 @@ if (import.meta.main) {
         left = bulk.left;
         stoppedByBudget = bulk.stoppedByBudget;
         usedBulk = true;
+        bulkViaActions = issued.usedActions;
         break;
       }
       if (issued.usedActions) {
-        issued = await issueR2DeleteCredentials(fetch, token, account!, BUCKET, prefixes, "permission-only");
+        console.warn("release-prune: retrying R2 S3 bulk DeleteObjects with object-read-write temp credentials");
+        issued = await issueR2DeleteCredentials(fetch, token, account!, BUCKET, prefixes, "permission-only", { deadlineMs });
         continue;
       }
       console.warn("release-prune: R2 S3 bulk DeleteObjects was refused; falling back to per-object REST DELETE");
@@ -724,8 +794,9 @@ if (import.meta.main) {
     const res = await deleteDoomed(doomed, (key) => api(`${objects}/${encodeObjectKey(key)}`, { method: "DELETE" }), console.error, { deadlineMs });
     deleted = res.deleted;
     left = res.left;
-    stoppedByBudget = res.stoppedByBudget === true;
+    stoppedByBudget = res.stoppedByBudget;
   }
   const suffix = stoppedByBudget || listTruncated ? "; time budget reached" : "";
-  console.log(`deleted ${deleted} (${left} left for next prune${suffix})`);
+  const via = usedBulk ? ` via R2 S3 bulk DeleteObjects (${bulkViaActions ? "delete-only actions" : "object-read-write"})` : "";
+  console.log(`deleted ${deleted}${via} (${left} left for next prune${suffix})`);
 }
