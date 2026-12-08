@@ -19,6 +19,7 @@ struct CaBucket {
   multiparts : Map[String, Map[Int, Bytes]]
   mut fail_puts : Bool
   mut fail_gets : Bool
+  mut fail_lists : Bool
   mut head_mode : String
   mut puts : Int
   mut lists : Int
@@ -26,7 +27,7 @@ struct CaBucket {
 }
 
 fn CaBucket::new() -> CaBucket {
-  CaBucket::{ objects: Map::new(), missing: Map::new(), multiparts: Map::new(), fail_puts: false, fail_gets: false, head_mode: "ok", puts: 0, lists: 0, multiparts_completed: 0 }
+  CaBucket::{ objects: Map::new(), missing: Map::new(), multiparts: Map::new(), fail_puts: false, fail_gets: false, fail_lists: false, head_mode: "ok", puts: 0, lists: 0, multiparts_completed: 0 }
 }
 
 fn ca_query_param(url : String, name : String) -> Option[String] {
@@ -115,6 +116,7 @@ fn CaBucket::send(self : CaBucket, bucket_name : String) -> (String, String, Map
     }
     if method == "GET" && url.contains("list-type=2") {
       self.lists = self.lists + 1
+      if self.fail_lists { return Err("list failed") }
       let pfx = ca_query_param(url, "prefix").unwrap_or("")
       let sb = StringBuilder::new()
       sb.write_string("<ListBucketResult><IsTruncated>false</IsTruncated>")
@@ -213,6 +215,8 @@ fn CaRig::cloud(
   is_stopping : () -> Bool = fn() -> Bool { false },
   yield_asks : () -> Unit = fn() -> Unit {},
   on_evicted : (Array[Int64], Array[String]) -> Unit = fn(_ : Array[Int64], _ : Array[String]) -> Unit {},
+  pace : () -> Option[station_replica::S3Pace] = fn() -> Option[station_replica::S3Pace] { None },
+  config_held : (() -> Result[Bool, String]) -> Result[Bool, String] = fn(f : () -> Result[Bool, String]) -> Result[Bool, String] { f() },
 ) -> CloudArchive {
   CloudArchive::new(CloudArchiveConfig::{
     data: self.root,
@@ -222,6 +226,8 @@ fn CaRig::cloud(
     backup: fn() -> station_replica::NormalizedBackupConfig { ca_backup_cfg(s3_on, include_transcripts, days, bucket_name) },
     now: fn() -> Int64 { self.now_ref[0] },
     send: self.bucket.send(bucket_name),
+    pace: pace,
+    config_held: config_held,
     restoring: fn(_ : String) -> Bool { false },
     profiles: fn() -> Array[(String, String)] { [("cc", self.home_dir)] },
     locate_fn: ca_test_locate(self.home_dir),
