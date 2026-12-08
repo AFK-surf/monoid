@@ -16,6 +16,8 @@ import "protocol"
 
 /// How long a station not seen by the cloud stays one that may keep the lock (`SEEN_SECS`).
 let PERSONAL_SEEN_SECS : Double = 2678400.0
+let UNANSWERED_STATIONS_MAX : Int = 3
+let UNANSWERED_WORKSPACES_MAX : Int = 3
 
 /// What the latest read of all of a person's stations heard of their lock (`LockRead`).
 struct LockRead {
@@ -26,6 +28,8 @@ struct LockRead {
   roots : Array[String]
   unasked : Array[String]
   unreached : Array[String]
+  unanswered : Array[String]
+  unanswered_all : Array[String]
   elsewhere : Array[Array[form::Json]]
 }
 
@@ -51,6 +55,7 @@ struct PersonalRead {
   answered : Map[String, Bool]
   mut fresh_answered : Bool
   mut reached_answered : Bool
+  mut unanswered : Array[String]
   /// Reads numbered as they begin (`#heardNo`), the one after which `seen` was last put (`#seenBy`).
   mut heard_no : Int
   mut seen_by : Int
@@ -105,6 +110,7 @@ fn PersonalRead::new() -> PersonalRead {
     answered: Map::new(),
     fresh_answered: false,
     reached_answered: false,
+    unanswered: [],
     heard_no: 0,
     seen_by: 0,
     read_no: 0,
@@ -253,9 +259,10 @@ fn codec_strings(v : Option[base_codec::Json]) -> Array[String] {
 
 // ── the person's stations (`personStations`, `answered`, `unasked`, `words`) ──
 
-/// The stations each workspace's view lists, with when the cloud last saw each (seconds; None where it says none).
-fn ClientCore::personal_listed(self : ClientCore, ws : String) -> Array[(String, Option[Double])] {
-  let out : Array[(String, Option[Double])] = []
+/// The stations each workspace's view lists, with when the cloud last saw each (seconds; None where it says none)
+/// and their display label (name or 8-char id prefix).
+fn ClientCore::personal_listed_named(self : ClientCore, ws : String) -> Array[(String, Option[Double], String)] {
+  let out : Array[(String, Option[Double], String)] = []
   let raw = match store::get_workspace(self.db, ws) {
     sql::SqlResult::Ok(Some(row)) =>
     match base_codec::json_parse(row.json) {
@@ -273,12 +280,26 @@ fn ClientCore::personal_listed(self : ClientCore, ws : String) -> Array[(String,
               Some(base_codec::Json::Num(n, _)) => Some(n)
               _ => None
             }
-            out.push((id, seen))
+            let label = match base_codec::json_get(xs[i], "name") {
+              Some(base_codec::Json::Str(name)) => if name.length() > 0 { name } else { id.slice(0, if id.length() < 8 { id.length() } else { 8 }) }
+              _ => id.slice(0, if id.length() < 8 { id.length() } else { 8 })
+            }
+            out.push((id, seen, label))
           }
           _ => ()
         }
       } }
     _ => ()
+  }
+  out
+}
+
+/// The stations each workspace's view lists, with when the cloud last saw each (seconds; None where it says none).
+fn ClientCore::personal_listed(self : ClientCore, ws : String) -> Array[(String, Option[Double])] {
+  let named = self.personal_listed_named(ws)
+  let out : Array[(String, Option[Double])] = []
+  for i in 0..<named.length() {
+    out.push((named[i].0, named[i].1))
   }
   out
 }
@@ -529,6 +550,7 @@ fn ClientCore::personal_refresh_k(
   join : Bool = false,
   // (none answering, the cloud read: not for a read the Hub's stations were left out of, whose cloud is a hint alone)
   cloud : Bool = true,
+  corroborate : Bool = false,
 ) -> Unit {
   self.personal_loaded_k(fence, fn() -> Unit {
     // (what is kept not read: no read goes by a lock not known, `#read` failing the refresh)
@@ -576,14 +598,40 @@ fn ClientCore::personal_refresh_k(
               Some(e) => { k(Err(e)); return }
               None => ()
             }
-            let made = match no {
-              Some(x) => Some(self.personal_heard_of(x, cs, rd.fresh_answered, rd.reached_answered, self.personal_others_in(cs)))
-              None => None
+            match no {
+              Some(x) => {
+                let stations_fresh = rd.fresh_answered
+                let reached = rd.reached_answered
+                let unanswered = rd.unanswered
+                let elsewhere = self.personal_others_in(cs)
+                let wal_root = match self.tofu_wal_now() {
+                  Some(w) => {
+                    let r = vj_text(w, "root")
+                    if r.length() > 0 { Some(r) } else { None }
+                  }
+                  None => None
+                }
+                let mut no_competing = true
+                for i in 0..<cs.length() {
+                  if cs[i].length() == 0 || self.personal_is_left(cs[i]) {
+                    continue
+                  }
+                  let r = personal_root_of(cs[i])
+                  if wal_root != Some(r) {
+                    no_competing = false
+                  }
+                }
+                if corroborate && cloud && !stations_fresh && self.person_lock_entries.length() == 0 && no_competing {
+                  self.personal_corroborate_cloud_k(fence, n, x, cs, reached, elsewhere, unanswered, k)
+                  return
+                }
+                k(Ok(Some(self.personal_heard_of(x, cs, stations_fresh, reached, elsewhere, unanswered=unanswered))))
+              }
+              None => k(Ok(None))
             }
-            k(Ok(made))
           }, record=Some((cs, replace_now)), pin_failed=fn(e) { storage_error[0] = Some(e) })
         }
-        None => if cloud { self.personal_read_cloud_k(fence, n, no, k) } else { k(Ok(None)) }
+        None => if cloud { self.personal_read_cloud_k(fence, n, no, k, corroborate=corroborate) } else { k(Ok(None)) }
       }
     }, join=join)
   })
@@ -595,6 +643,7 @@ fn ClientCore::personal_refresh_with_pin_k(
   fence : PersonalFence,
   at : Option[String],
   k : (Result[Option[LockRead], protocol::CoreError]) -> Unit,
+  corroborate : Bool = false,
 ) -> Unit {
   let answered = [false]
   let once = fn(r : Result[Option[LockRead], protocol::CoreError]) -> Unit {
@@ -606,7 +655,7 @@ fn ClientCore::personal_refresh_with_pin_k(
   if self.person_lock_entries.length() > 0 {
     self.pair_after(LOCK_ASKED_MS, "personal read deadline", fn() -> Unit { once(Ok(None)) })
   }
-  self.personal_refresh_k(fence, at, once)
+  self.personal_refresh_k(fence, at, once, corroborate=corroborate)
 }
 
 /// A reply after its request's wait can still advance the verified pin or bring a fork of it.
@@ -656,11 +705,12 @@ fn ClientCore::personal_read_cloud_k(
   n : Int,
   no : Option[Int],
   k : (Result[Option[LockRead], protocol::CoreError]) -> Unit,
+  corroborate : Bool = false,
 ) -> Unit {
   let sub = fence.sub
   let may = fn() -> Bool { self.personal_fence_broken(fence).is_none() }
   let rd = self.lock_writes.personal.read
-  let heard = fn(entries : Array[form::Json]) -> Unit {
+  let heard = fn(entries : Array[form::Json], entries_explicit : Bool) -> Unit {
     let storage_error : Array[Option[protocol::CoreError]] = [None]
     self.personal_heard_k(fence, entries, [], PersonalHeardFrom::{ chains: None, n: n, no: no }, fn() -> Unit {
       match self.personal_fence_broken(fence) {
@@ -674,15 +724,22 @@ fn ClientCore::personal_read_cloud_k(
         Some(e) => { k(Err(e)); return }
         None => ()
       }
-      // (the cloud tells of no lock elsewhere; fresh only where no station that may keep it was not asked)
+      // Cloud Account DO is account-wide across every workspace: explicit empty `entries: []` (or a valid chain for
+      // WAL resume) confirms absence of any competing root; malformed responses or invalid chains stay fail-closed.
+      let cloud_fresh = entries_explicit && (corroborate || self.personal_unasked().length() == 0) && (entries.length() == 0 || personal_check(entries, sub).is_some())
+      let store_fresh = if corroborate && (self.personal_unasked().length() > 0 || rd.unanswered.length() > 0) { false } else { cloud_fresh }
       let made = match no {
-        Some(x) => Some(self.personal_heard_of(x, [entries], self.personal_unasked().length() == 0, if self.personal_stations().length() == 0 { true } else { rd.reached_answered }, []))
+        Some(x) => Some(self.personal_heard_of(x, [entries], cloud_fresh, if self.personal_stations().length() == 0 { true } else { rd.reached_answered }, [], unanswered=rd.unanswered, store_fresh=Some(store_fresh)))
         None => None
       }
       k(Ok(made))
     }, record=if entries.length() > 0 { Some(([entries], false)) } else { None }, pin_failed=fn(e) { storage_error[0] = Some(e) })
   }
-  self.cloud_lock_req_k(sub, "GET", PERSONAL_LOCK_PATH, None, LOCK_ASKED_MS, may, fn(step : CloudLockStep) -> Unit {
+  let fg_corroborate = corroborate && self.person_lock_entries.length() == 0
+  let unasked_now = self.personal_unasked()
+  let fallback_to_fail_closed = fg_corroborate && (rd.unanswered.length() > 0 || unasked_now.length() > 0)
+  let timeout_ms = if fg_corroborate { CLOUD_WRITE_MS } else { LOCK_ASKED_MS }
+  self.cloud_lock_req_k(sub, "GET", PERSONAL_LOCK_PATH, None, timeout_ms, may, fn(step : CloudLockStep) -> Unit {
     match self.personal_fence_broken(fence) {
       Some(e) => {
         k(Err(e))
@@ -690,12 +747,51 @@ fn ClientCore::personal_read_cloud_k(
       }
       None => ()
     }
-    let entries = match step {
+    if fg_corroborate {
+      let wal_root = match self.tofu_wal_now() {
+        Some(w) => {
+          let r = vj_text(w, "root")
+          if r.length() > 0 { Some(r) } else { None }
+        }
+        None => None
+      }
+      let late_chains = self.personal_late_station_chains(wal_root)
+      if late_chains.length() > 0 {
+        let (late_best, late_more) = self.personal_best(late_chains, self.verified_person_crypto())
+        let storage_error : Array[Option[protocol::CoreError]] = [None]
+        self.personal_heard_k(fence, late_best, late_more, PersonalHeardFrom::{ chains: Some(late_chains), n: self.personal_next_heard(), no: no }, fn() -> Unit {
+          match self.personal_fence_broken(fence) {
+            Some(e) => { k(Err(e)); return }
+            None => ()
+          }
+          match storage_error[0] {
+            Some(e) => { k(Err(e)); return }
+            None => ()
+          }
+          let made = match no {
+            Some(x) => Some(self.personal_heard_of(x, late_chains, false, rd.reached_answered, self.personal_others_in(late_chains), unanswered=rd.unanswered))
+            None => None
+          }
+          k(Ok(made))
+        }, record=Some((late_chains, false)), pin_failed=fn(e) { storage_error[0] = Some(e) })
+        return
+      }
+    }
+    let (entries, entries_explicit) = match step {
       CloudLockStep::Done(j) => match cloud_lock_entries_of(j) {
-        Some(xs) => xs
-        None => []
+        Some(xs) => (xs, true)
+        None => ([], false)
       }
       CloudLockStep::Refused(e, _, _) => {
+        if fallback_to_fail_closed {
+          let reached = rd.unanswered.length() == 0 && (self.personal_stations().length() == 0 || rd.reached_answered)
+          let made = match no {
+            Some(x) => Some(self.personal_heard_of(x, [], false, reached, [], unanswered=rd.unanswered, store_fresh=Some(false)))
+            None => None
+          }
+          k(Ok(made))
+          return
+        }
         k(Err(e))
         return
       }
@@ -713,14 +809,14 @@ fn ClientCore::personal_read_cloud_k(
           _ => []
         }
         if olds.length() > 0 && personal_root_of(olds) == personal_root_of(pinned) {
-          heard(olds)
+          heard(olds, true)
         } else {
-          heard(entries)
+          heard(entries, entries_explicit)
         }
       })
       return
     }
-    heard(entries)
+    heard(entries, entries_explicit)
   })
 }
 
@@ -932,24 +1028,45 @@ fn ClientCore::personal_read_ended(self : ClientCore, fence : PersonalFence, ans
   let linked = self.linked_workspaces()
   let mut all_recent = answered_now.length() > 0
   let mut reached = true
+  let unanswered : Array[String] = []
   let wss = self.personal_owned_workspaces()
   for i in 0..<wss.length() {
     let is_linked = linked.contains(wss[i])
-    let listed = self.personal_listed(wss[i])
+    let listed = self.personal_listed_named(wss[i])
+    let missing : Array[String] = []
+    let seen_ids : Map[String, Bool] = Map::new()
     for j in 0..<listed.length() {
       match listed[j].1 {
         Some(seen) => if at - seen <= PERSONAL_SEEN_SECS && !answered_now.contains(listed[j].0) {
           all_recent = false
           if is_linked {
             reached = false
+            if !seen_ids.contains(listed[j].0) {
+              seen_ids.set(listed[j].0, true)
+              missing.push(listed[j].2)
+            }
           }
         }
         None => ()
       }
     }
+    if missing.length() > 0 {
+      let ws_name = self.personal_workspace_name(wss[i])
+      let shown = if missing.length() <= UNANSWERED_STATIONS_MAX {
+        missing.join(", ")
+      } else {
+        let head : Array[String] = []
+        for k in 0..<UNANSWERED_STATIONS_MAX {
+          head.push(missing[k])
+        }
+        head.join(", ") + " +" + (missing.length() - UNANSWERED_STATIONS_MAX).to_string()
+      }
+      unanswered.push(ws_name + " (" + shown + ")")
+    }
   }
   rd.fresh_answered = all_recent
   rd.reached_answered = reached
+  rd.unanswered = unanswered
 }
 
 /// The chain pinned carried to each station read last that lacks some of it and keeps what a device brings as another

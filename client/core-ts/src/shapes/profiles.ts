@@ -380,7 +380,8 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["runtime", "String", { doc: "The runtime its calls ran on (`claude`, `codex`, `agy`, ...)." }],
     ["runtimeText", "String", { said: true, doc: "The runtime's name (format.ts `runtimeLabel`)." }],
     ["n", vec("f64"), { doc: "Its numbers, in model-cache.ts `CACHE_SPAN`'s order: the hit rate and the prefix drop rate in tenths of a percent\n(the drop -1: no continuation), prompt tokens taken in and prefix tokens sent again in thousands, continuations, those\nthat lost their prefix within the cache's time on the same account, after its time, to another account, and what the\nprefixes sent again cost past a cache read in dollars at list prices (-1: a model with no price)." }],
-    ["trend", "String", { doc: "The hit rate of the window ending at each point, a character a point of model-cache.ts `TREND_LEVELS` (`.`:\nnothing taken in): 6 hours 24 quarter hours apart each of the hour before, 24 hours an hour apart each of 3, the week 28\nsix hours apart each of a day; empty for rows past CACHE_TRENDS_MOST." }],
+    ["trend", "String", { doc: "The hit rate of each non-overlapping slot (tenths of a percent, 0..1000), two characters a slot of model-cache.ts\n`TREND_LEVELS` (base-64 high/low; `..`: nothing taken in): 6 hours 24 quarter hours, 24 hours 24 hours, the week 28\nsix-hour slots; empty for rows past CACHE_TRENDS_MOST." }],
+    ["drops", "String", { doc: "Prefix-loss events per slot, `;`-separated (matching `trend`'s slots): empty between `;` when a slot had none, else\n`hot,ttl,switch` in base-36; empty string when no slot had any drop or for rows past CACHE_TRENDS_MOST." }],
   ], { doc: "A model's caching on one runtime over the span asked." }),
   PoolSpeed: struct([
     ["quarters", vec("f64"), { doc: "Tokens a second (to a tenth; -1: none timed) the last 6 hours, 24 a quarter hour apart, each of the hour before it; the last now's." }],

@@ -16,6 +16,15 @@ import "ui"
 import "view"
 
 ///|
+/// Prefix-loss counts for one time slot of a model's trend.
+#derive(Eq)
+struct OvCacheDrop {
+  hot : Int
+  ttl : Int
+  switched : Int
+}
+
+///|
 /// A model's caching on one runtime over the span shown (the core's `ModelCacheRow`).
 #derive(Eq)
 struct OvCacheRow {
@@ -30,25 +39,91 @@ struct OvCacheRow {
   switched : Int
   penalty : Double
   trend : Array[Double]
+  drops : Array[OvCacheDrop]
 }
 
 ///|
-/// A trend point's levels as the core writes them (`TREND_LEVELS`), each the hit rate in 63rds; `.` none.
+/// A trend slot's base-64 alphabet (`TREND_LEVELS`); two chars per slot encode 0..1000 tenths of a percent (`..`: none).
 let ov_cache_levels : String = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_"
+
+///|
+fn ov_cache_level(c : Int) -> Int {
+  for j in 0..<ov_cache_levels.length() {
+    if ov_cache_levels.code_unit_at(j) == c {
+      return j
+    }
+  }
+  -1
+}
 
 ///|
 fn ov_cache_trend(s : String) -> Array[Double] {
   let out : Array[Double] = []
-  for i in 0..<s.length() {
+  let mut i = 0
+  while i + 1 < s.length() {
+    let hi = ov_cache_level(s.code_unit_at(i))
+    let lo = ov_cache_level(s.code_unit_at(i + 1))
+    out.push(if hi < 0 || lo < 0 { -1.0 } else { (hi * 64 + lo).to_double() / 10.0 })
+    i += 2
+  }
+  out
+}
+
+///|
+fn ov_cache_b36(s : String, start : Int, end : Int) -> Int {
+  let mut acc = 0
+  for i in start..<end {
     let c = s.code_unit_at(i)
-    let mut level = -1
-    for j in 0..<ov_cache_levels.length() {
-      if ov_cache_levels.code_unit_at(j) == c {
-        level = j
-        break
-      }
+    let d = if c >= 48 && c <= 57 {
+      c - 48
+    } else if c >= 97 && c <= 122 {
+      c - 87
+    } else if c >= 65 && c <= 90 {
+      c - 55
+    } else {
+      0
     }
-    out.push(if level < 0 { -1.0 } else { level.to_double() / 63.0 * 100.0 })
+    acc = acc * 36 + d
+  }
+  acc
+}
+
+///|
+fn ov_cache_drops(s : String) -> Array[OvCacheDrop] {
+  let out : Array[OvCacheDrop] = []
+  if s.length() == 0 {
+    return out
+  }
+  let mut start = 0
+  let n = s.length()
+  for i in 0..<(n + 1) {
+    if i == n || s.code_unit_at(i) == 59 {
+      if i == start {
+        out.push(OvCacheDrop::{ hot: 0, ttl: 0, switched: 0 })
+      } else {
+        let mut c1 = -1
+        let mut c2 = -1
+        for j in start..<i {
+          if s.code_unit_at(j) == 44 {
+            if c1 < 0 {
+              c1 = j
+            } else if c2 < 0 {
+              c2 = j
+            }
+          }
+        }
+        if c1 >= 0 && c2 >= 0 {
+          out.push(OvCacheDrop::{
+            hot: ov_cache_b36(s, start, c1),
+            ttl: ov_cache_b36(s, c1 + 1, c2),
+            switched: ov_cache_b36(s, c2 + 1, i),
+          })
+        } else {
+          out.push(OvCacheDrop::{ hot: 0, ttl: 0, switched: 0 })
+        }
+      }
+      start = i + 1
+    }
   }
   out
 }
@@ -75,6 +150,7 @@ fn ov_cache_row_of(j : codec::Json) -> OvCacheRow {
     switched: at(7).to_int(),
     penalty: at(8),
     trend: ov_cache_trend(settings::text(v, "trend")),
+    drops: ov_cache_drops(settings::text(v, "drops")),
   }
 }
 
@@ -135,29 +211,102 @@ fn ov_cache_drop_ink(pm : Double) -> Int64 {
 }
 
 ///|
-/// The hit rate's trend, 0% at the bottom and 100% at the top: a run of points one line, one alone a dot, none a gap,
-/// the last at the right edge.
-fn ov_cache_plot(points : Array[Double], w : Double, h : Double) -> (Array[paint::Shape], Array[paint::Line]) {
+/// The hit rate's trend over per-slot stacked prefix-loss bars (hot eviction in red, TTL expiry in amber, account
+/// switch in blue). The curve's Y range tightens around the observed values (minimum 3 percentage points) so small
+/// drops near 95–100% stay legible.
+fn ov_cache_plot(points : Array[Double], drops : Array[OvCacheDrop], w : Double, h : Double) -> (Array[paint::Rect], Array[paint::Shape], Array[paint::Line]) {
   let n = points.length()
   if w <= 10.0 || n < 2 {
-    return ([], [])
+    return ([], [], [])
   }
   let t = sf::theme()
   let pad = 3.0
-  let x_of = fn(i : Int) -> Double { i.to_double() / (n - 1).to_double() * w }
-  // (from the lowest rate shown, a tenth below and down to whole tens, to 100%: a rate that keeps near the top still
-  // shows how it moves)
-  let mut low = 100.0
-  for p in points {
-    if p >= 0.0 && p < low {
-      low = p
+  let y_top = pad
+  let y_bot = h - pad
+  let plot_h = y_bot - y_top
+  let slot_w = w / n.to_double()
+  let x_of = fn(i : Int) -> Double { (i.to_double() + 0.5) * slot_w }
+  let rects : Array[paint::Rect] = []
+  let shapes : Array[paint::Shape] = []
+  let lines : Array[paint::Line] = [paint::line([(0.0, y_bot), (w, y_bot)], width=1.0, color=t.p.line)]
+  // Stacked bars for per-slot prefix-loss events, drawn behind the hit-rate curve.
+  let mut max_drop = 0
+  let drop_n = collections::cmp_minimum(n, drops.length())
+  for i in 0..<drop_n {
+    let d = drops[i]
+    let tot = d.hot + d.ttl + d.switched
+    if tot > max_drop {
+      max_drop = tot
     }
   }
-  let floor = collections::cmp_maximum(0.0, ((low - 5.0) / 10.0).floor() * 10.0)
-  let y_of = fn(v : Double) -> Double { pad + (1.0 - (collections::cmp_minimum(100.0, v) - floor) / (100.0 - floor)) * (h - pad * 2.0) }
-  let shapes : Array[paint::Shape] = []
-  let lines : Array[paint::Line] = [paint::line([(0.0, h - pad), (w, h - pad)], width=1.0, color=t.p.line)]
+  if max_drop > 0 {
+    let bar_w = collections::cmp_minimum(10.0, collections::cmp_maximum(2.0, slot_w * 0.56))
+    let bar_max_h = plot_h * 0.62
+    let r = collections::cmp_minimum(2.0, bar_w * 0.4)
+    let c_hot = sf::alpha(t.p.red, if t.dark { 0.65 } else { 0.55 })
+    let c_ttl = sf::alpha(t.p.warn_ink, if t.dark { 0.60 } else { 0.48 })
+    let c_sw = sf::alpha(t.p.blue, if t.dark { 0.65 } else { 0.55 })
+    for i in 0..<drop_n {
+      let d = drops[i]
+      let tot = d.hot + d.ttl + d.switched
+      if tot <= 0 {
+        continue
+      }
+      let total_h = collections::cmp_maximum(3.0, tot.to_double() / max_drop.to_double() * bar_max_h)
+      let mut h_hot = if d.hot > 0 { collections::cmp_maximum(1.5, d.hot.to_double() / tot.to_double() * total_h) } else { 0.0 }
+      let mut h_ttl = if d.ttl > 0 { collections::cmp_maximum(1.5, d.ttl.to_double() / tot.to_double() * total_h) } else { 0.0 }
+      let mut h_sw = if d.switched > 0 { collections::cmp_maximum(1.5, d.switched.to_double() / tot.to_double() * total_h) } else { 0.0 }
+      let sum_h = h_hot + h_ttl + h_sw
+      if sum_h > total_h && sum_h > 0.0 {
+        let scale = total_h / sum_h
+        h_hot = h_hot * scale
+        h_ttl = h_ttl * scale
+        h_sw = h_sw * scale
+      }
+      let bx = x_of(i) - bar_w * 0.5
+      let mut y_cur = y_bot
+      if h_hot > 0.0 {
+        let top_here = h_ttl <= 0.0 && h_sw <= 0.0
+        let cr = if top_here { (r, r, 0.0, 0.0) } else { (0.0, 0.0, 0.0, 0.0) }
+        rects.push(paint::rect_of(bx, y_cur - h_hot, bar_w, h_hot, color=c_hot, corners=cr))
+        y_cur = y_cur - h_hot
+      }
+      if h_ttl > 0.0 {
+        let top_here = h_sw <= 0.0
+        let cr = if top_here { (r, r, 0.0, 0.0) } else { (0.0, 0.0, 0.0, 0.0) }
+        rects.push(paint::rect_of(bx, y_cur - h_ttl, bar_w, h_ttl, color=c_ttl, corners=cr))
+        y_cur = y_cur - h_ttl
+      }
+      if h_sw > 0.0 {
+        rects.push(paint::rect_of(bx, y_cur - h_sw, bar_w, h_sw, color=c_sw, corners=(r, r, 0.0, 0.0)))
+      }
+    }
+  }
+  let mut low = 100.0
+  let mut high = -1.0
+  for p in points {
+    if p >= 0.0 {
+      if p < low {
+        low = p
+      }
+      if p > high {
+        high = p
+      }
+    }
+  }
+  if high < 0.0 {
+    return (rects, shapes, lines)
+  }
+  let ceiling = if high >= 97.0 { 100.0 } else { collections::cmp_minimum(100.0, (high + 2.0).ceil()) }
+  let span = collections::cmp_maximum(3.0, (ceiling - low) * 1.25)
+  let floor = collections::cmp_maximum(0.0, ceiling - span)
+  let denom = collections::cmp_maximum(0.1, ceiling - floor)
+  let y_of = fn(v : Double) -> Double {
+    let clamped = collections::cmp_minimum(ceiling, collections::cmp_maximum(floor, v))
+    y_top + (1.0 - (clamped - floor) / denom) * plot_h
+  }
   let ink = t.p.accent
+  let fill_alpha = if max_drop > 0 { if t.dark { 0.06 } else { 0.04 } } else { if t.dark { 0.10 } else { 0.08 } }
   let mut i = 0
   while i < n {
     if points[i] < 0.0 {
@@ -176,14 +325,14 @@ fn ov_cache_plot(points : Array[Double], w : Double, h : Double) -> (Array[paint
     } else {
       let area = line.copy()
       area.push(x_of(i - 1))
-      area.push(h - pad)
+      area.push(y_bot)
       area.push(x_of(start))
-      area.push(h - pad)
-      shapes.push(paint::shape_of([(area, true)], fill=sf::alpha(ink, if t.dark { 0.10 } else { 0.08 })))
-      lines.push(paint::line(ov_flat_to_pairs(line), width=1.6, color=ink))
+      area.push(y_bot)
+      shapes.push(paint::shape_of([(area, true)], fill=sf::alpha(ink, fill_alpha)))
+      lines.push(paint::line(ov_flat_to_pairs(line), width=1.8, color=ink))
     }
   }
-  (shapes, lines)
+  (rects, shapes, lines)
 }
 
 ///|
@@ -238,13 +387,14 @@ fn ov_cache_row_node(r : view::View, row : () -> OvCacheRow, plot_w : () -> Doub
     })
   })
   r.show(fn() { row().trend.length() > 1 }, at_once=true, fn(tr) {
-    let plot = signals::computed(fn(_) { ov_cache_plot(row().trend, plot_w(), 28.0) })
+    let plot = signals::computed(fn(_) { ov_cache_plot(row().trend, row().drops, plot_w(), 40.0) })
     tr.box(fn(cv) {
       cv
-      .height(.Is(Some(28.0)))
+      .height(.Is(Some(40.0)))
       .says(.Is(Some(view::said(.Image, label=ov_pick("缓存率走势", "快取命中率走勢", "Cache hit trend", "キャッシュ率の推移", "캐시 적중률 추이")))))
-      .shapes(.By(fn() { plot.get().0 }))
-      .lines(.By(fn() { plot.get().1 }))
+      .rects(.By(fn() { plot.get().0 }))
+      .shapes(.By(fn() { plot.get().1 }))
+      .lines(.By(fn() { plot.get().2 }))
       |> ignore
     })
     |> ignore

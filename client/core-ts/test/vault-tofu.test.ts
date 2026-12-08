@@ -6748,22 +6748,23 @@ test("TOFU R16 invariants: old-client rekey epoch mismatch detected & healed, la
   }
 });
 
-test("beginBatch begins no genesis where not every station answered keeping none (one offline, another answering `[]`): personal_unknown, nobody asked", async () => {
+test("beginBatch fails closed when a station is offline and Cloud is down, and succeeds via Cloud CAS when Cloud confirms empty (FB-126)", async () => {
   const cluster = makeStationCluster();
   const cloud = makeCloud();
   const a = makeDevice("Mac A", 181, cluster, cloud);
   try {
     cluster.setAllAnswered(false);
+    cloud.setOnline(false);
     const prompts = a.prompts.length;
     await assert.rejects(
       a.runner.run(a.lock.beginBatch(ALICE, { ws: WS, devices: [], certs: {}, reason: "on" })),
       (e: unknown) => e instanceof CoreError && e.code === "personal_unknown",
     );
-    assert.equal(cluster.chains.size, 0, "no genesis brought");
+    assert.equal(cluster.chains.size, 0, "no genesis brought while Cloud is down");
     assert.equal(a.lock.tofuWal(ALICE), null);
     assert.equal(a.prompts.length, prompts, "nobody asked");
-    // Every station answering, keeping none: begun.
-    cluster.setAllAnswered(true);
+    // Cloud reachable and confirms `entries: []` even while another station remains offline (FB-126): begun via Cloud CAS.
+    cloud.setOnline(true);
     const done = await a.runner.run(a.lock.beginBatch(ALICE, { ws: WS, devices: [], certs: {}, reason: "on" }));
     assert.equal(cluster.chains.has(done.root), true);
   } finally {

@@ -3481,6 +3481,9 @@ const answeredOf = new WeakMap<Inner, Map<string, Set<string>>>();
 const freshAnsweredOf = new WeakMap<Inner, Map<string, boolean>>();
 /// Whether every recent station of the workspaces asked (linked now) answered it.
 const reachedAnsweredOf = new WeakMap<Inner, Map<string, boolean>>();
+/// Per-workspace summaries (`Workspace (st1, st2)`) of recent stations in linked workspaces that did not answer the latest full read.
+const unansweredOf = new WeakMap<Inner, Map<string, string[]>>();
+const UNANSWERED_STATIONS_MAX = 3;
 /// Of each person's own lock, per core (`personalStations` `carry`): what each station showed at its last read (by its
 /// address, the hashes of the chains it keeps), the entries a station showed or took this run, what was carried where.
 const personShown = new WeakMap<Inner, { last: Map<string, Map<string, Set<string>>>; shown: Map<string, Set<string>>; carried: Set<string> }>();
@@ -3639,21 +3642,41 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
           let allRecent = answeredNow.size > 0;
           // (every station asked that may keep it answered: those of workspaces not linked, not asked, aside)
           let reached = true;
+          const unanswered: string[] = [];
           const atSec = now(inner);
           for (const [ws, owner] of inner.workspaces.owned()) {
             if (owner !== sub) continue;
             const linked = workspaceLinked(inner, ws);
-            for (const s of arr(get(view(inner, ws), "stations"))) {
+            const wsView = view(inner, ws);
+            const missing: string[] = [];
+            const seenIds = new Set<string>();
+            for (const s of arr(get(wsView, "stations"))) {
               if (typeof s?.id === "string" && typeof s.last_seen === "number" && atSec - s.last_seen <= SEEN_SECS && !answeredNow.has(s.id)) {
                 allRecent = false;
-                if (linked) reached = false;
+                if (linked) {
+                  reached = false;
+                  if (!seenIds.has(s.id)) {
+                    seenIds.add(s.id);
+                    missing.push(str(s.name) || s.id.slice(0, 8));
+                  }
+                }
               }
+            }
+            if (missing.length > 0) {
+              const wsName = str(get(wsView, "name")) || ws;
+              const shown = missing.length <= UNANSWERED_STATIONS_MAX
+                ? missing.join(", ")
+                : `${missing.slice(0, UNANSWERED_STATIONS_MAX).join(", ")} +${missing.length - UNANSWERED_STATIONS_MAX}`;
+              unanswered.push(`${wsName} (${shown})`);
             }
           }
           fm.set(sub, allRecent);
           let rm = reachedAnsweredOf.get(inner);
           if (rm === undefined) reachedAnsweredOf.set(inner, (rm = new Map()));
           rm.set(sub, reached);
+          let um = unansweredOf.get(inner);
+          if (um === undefined) unansweredOf.set(inner, (um = new Map()));
+          um.set(sub, unanswered);
         }
         const ok = answers.filter((r) => r._tag === "Success");
         const refused = answers.some((r) => r._tag === "Failure" && r.failure.code === "lock_unconfirmed");
@@ -3671,6 +3694,7 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
     answered,
     freshAnswered: (sub) => freshAnsweredOf.get(inner)?.get(sub) === true,
     reachedAnswered: (sub) => reachedAnsweredOf.get(inner)?.get(sub) === true,
+    unanswered: (sub) => unansweredOf.get(inner)?.get(sub) ?? [],
     unasked: (sub) => {
       const at = now(inner);
       // (a station also of a workspace linked is asked there)

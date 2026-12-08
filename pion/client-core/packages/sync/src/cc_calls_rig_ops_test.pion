@@ -788,10 +788,29 @@ test "4H-25 R2 rig.setMode tasks: her stations not all heard keeping none: nothi
   let p = "{\"workspace\":\"" + LW_WS + "\",\"station\":\"" + LW_ST + "\",\"mode\":\"tasks\"}"
   pt_call(w.core, 1, "rig.setMode", p)
   let _ = w.rt.run_ready()
-  w.rt.advance(20000)
+  w.rt.advance(LOCK_OTHERS_MS + 10)
+  let _ = w.rt.run_ready()
+  rg_must(w.cloud.waiting() == 1 && w.cloud.asked[0].1 == "GET", "corroborates with Cloud GET")
+  w.cloud.reply(503, base_codec::json_obj([("error", base_codec::json_str("down"))]))
   let _ = w.rt.run_ready()
   rg_must(pt_err(pt_answer(w.core, 1)) == "personal_unknown", "not heard none: " + pt_err(pt_answer(w.core, 1)))
-  rg_must(w.h.asked.length() == 0 && w.core.personal_standing() == "none" && w.cloud.asked.length() == 0 && cloud.asked.length() == 0, "nothing begun, nobody asked")
+  rg_must(w.h.asked.length() == 0 && w.core.personal_standing() == "none" && w.cloud.asked.length() == 1 && w.cloud.asked[0].1 == "GET" && cloud.asked.length() == 0, "Cloud GET corroboration failed -> nothing begun, nobody asked")
+  // FB-126: when Cloud GET explicitly confirms `entries: []` while the second station remains silent, rig.setMode proceeds to Cloud CAS.
+  w.s1.routes.set("POST /lock/person", (200, "{}"))
+  w.s1.routes.set("POST /mode", (200, "{}"))
+  pt_call(w.core, 3, "rig.setMode", p)
+  let _ = w.rt.run_ready()
+  if w.cloud.waiting() == 0 {
+    w.rt.advance(LOCK_OTHERS_MS + 10)
+    let _ = w.rt.run_ready()
+  }
+  rg_must(w.cloud.waiting() == 1 && w.cloud.asked[w.cloud.asked.length() - 1].1 == "GET", "second try corroborates with Cloud GET")
+  w.cloud.reply(200, base_codec::json_obj([("entries", base_codec::json_arr([]))]))
+  let _ = w.rt.run_ready()
+  rg_must(w.cloud.waiting() == 1 && w.cloud.asked[w.cloud.asked.length() - 1].1 == "POST", "commits personal genesis via Cloud CAS")
+  w.cloud.reply(200, base_codec::json_obj([("entries", base_codec::json_arr([]))]))
+  let _ = w.rt.run_ready()
+  rg_must(w.core.personal_standing() == "member" && !w.core.lock_writes.personal.read.fresh_answered, "genesis pinned via Cloud CAS while station-only fresh_answered stays false")
   // with her lock pinned: the station's taking it, landing after the workspace is confirmed again, is not taken
   let st = LwStation::new(w.rt)
   let (core, _, g) = rg_core(w.rt, "ro-mode-late", lw_seed(253), st)
