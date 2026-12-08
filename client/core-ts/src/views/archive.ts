@@ -293,7 +293,7 @@ export function archiveNote(online: number, kept: string[], days: number, loadin
   if (online === 0 && kept.length === 0) return t("core-views.archive.none_online");
   if (days === 0 && loading) return t("core-views.archive.reading");
   if (days === 0 && errors === 0) return t(searched ? "core-views.archive.no_match" : "core-views.archive.empty");
-  if (kept.length > 0) return t("core-views.archive.cached", { names: kept.join("、") });
+  if (kept.length > 0) return t("core-views.archive.cached", { names: kept.join("、") }); // non-ui: the list separator search.ts joins station names with
   return null;
 }
 
