@@ -2122,7 +2122,7 @@ export interface PrefsView {
 	moveTo?: Record<string, string>;
 	/**
 	 * The built-in browser's store each account's pages keep their sign-ins in on this device, by account: a random
-	 * name of it (16 bytes in hex), made anew as the account signs out, switches away or its browser data is cleared. Never an address.
+	 * name of it (16 bytes in hex), made anew as the account signs out or its browser data is cleared. Never an address.
 	 */
 	webPartitions?: Record<string, string>;
 	/**

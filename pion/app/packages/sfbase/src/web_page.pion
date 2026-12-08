@@ -1014,6 +1014,10 @@ pub fn web_tab_opener(n : view::View, id : String, open : (String) -> Unit) -> U
 fn web_open_tab(at : WebPageAt, url : String, gesture : Bool) -> Unit {
   guard web_signed_in(at) else { return }
   match web_link(url) {
+    // (one no person set off, where the host says so (web_gesture_said: WebView2, whose own popup blocking is off
+    // under the app): nowhere, never tabs opened by a page's script; Apple's WebKit and WebKitGTK open none such
+    // themselves)
+    WebLink::Inside(_) if web_gesture_said() && !gesture => ()
     WebLink::Inside(u) =>
     match web_openers.get(at.id) {
       Some(open) => open(u)

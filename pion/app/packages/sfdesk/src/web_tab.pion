@@ -157,6 +157,27 @@ struct WebWindowTabs {
 }
 
 ///|
+/// Each window of its own with tabs' ⌘T and ⌘⇧[ ⌘⇧] (its new tab, a step between its tabs), by window: what the
+/// window's keys reach where the keyboard's focus is in its page's web view (window_zoom's web_window_key).
+let web_window_tab_keys : collections::OrderedMap[Int, (() -> Unit, (Int) -> Bool)] = collections::ordered_map_new()
+
+///|
+/// In this window (a window of its own with tabs): its new tab (`by` 0), else a step `by` between its tabs. Whether
+/// one was there.
+fn web_window_tab_key(by : Int) -> Bool {
+  match web_window_tab_keys.get(ui::current_window_id()) {
+    Some((new_tab, step)) =>
+    if by == 0 {
+      new_tab()
+      true
+    } else {
+      step(by)
+    }
+    Option::None => false
+  }
+}
+
+///|
 /// Chat `r`'s page of the open web `first` in a window of its own `n` (tab_window_node's): its tabs over the page (a
 /// strip once it has more than one, the page's ⌘T, `target="_blank"` new ones in it), the one in front under the bar
 /// every page of the open web has (`Lone`), each its own view, never loaded again as they change; 移到侧边 sends the
@@ -197,14 +218,19 @@ fn web_window_tabs_node(n : view::View, app_src : sfbase::Source, src : sfbase::
     }
   }
   // (a page of its own for one of its tabs' new windows, or ⌘T's, of the same account)
-  let open_here = fn(url : String) {
-    guard web_tab(first) is Some((_, _, owner)) && owner == web_tab_owner(r) else { return }
+  let open_here = fn(url : String) -> Option[sfbase::WebSession] {
+    guard web_tab(first) is Some((_, _, owner)) && owner == web_tab_owner(r) else { return Option::None }
     let at = sfbase::web_page_new_at(url, owner)
     sfbase::web_tab_adopt(at)
-    if sfbase::web_session(at) is Some(_) {
-      add(sfbase::web_tab_key(at))
-    } else {
-      sfbase::web_tab_left(at.id)
+    match sfbase::web_session(at) {
+      Some(s) => {
+        add(sfbase::web_tab_key(at))
+        Some(s)
+      }
+      Option::None => {
+        sfbase::web_tab_left(at.id)
+        Option::None
+      }
     }
   }
   let close_tab = fn(tab : String) {
@@ -214,10 +240,19 @@ fn web_window_tabs_node(n : view::View, app_src : sfbase::Source, src : sfbase::
     }
     drop(tab)
   }
-  // (⌘T, its +: a tab of the page in front's address)
+  // (⌘T, its +: a tab of the page in front's address, its address picked to be written over as it is drawn: typed
+  // into at once)
   let new_tab = fn() {
     match web_tab(w.front.untracked()) {
-      Some((id, url, _)) => open_here(sfbase::web_tab_url_now(id, url))
+      Some((id, url, _)) =>
+      match open_here(sfbase::web_tab_url_now(id, url)) {
+        Some(s) =>
+        ui::after_drawn_frame(fn() {
+          s.field.focus()
+          s.field.pick(0, utf16::len(s.field.text()))
+        })
+        Option::None => ()
+      }
       None => ()
     }
   }
@@ -229,6 +264,11 @@ fn web_window_tabs_node(n : view::View, app_src : sfbase::Source, src : sfbase::
     true
   }
   add(first)
+  // (its keys as the window takes them, the keyboard's focus in its page's web view: window_zoom's web_window_key)
+  if wid > 0 {
+    web_window_tab_keys.set(wid, (new_tab, step))
+    n.owns(fn() { web_window_tab_keys.remove(wid) }) |> ignore
+  }
   // (its tabs its own from here, not the window's one tab: as it closes, those still in it let go of, never one put
   // back beside its chat, sfbase's window_gives_back)
   if wid > 0 {
@@ -316,7 +356,7 @@ fn web_window_tabs_node(n : view::View, app_src : sfbase::Source, src : sfbase::
         }
       }
       // (⌘W: the one in front closed, the window with its last)
-      let keys = sfpages::WebKeys::{ ..sfpages::web_keys(), close: Some(fn() { close_tab(tab) }), beside: Some(beside), quote: Some(fn(s) { sfbase::web_quote(s, r) }), open_tab: Some(open_here), under_top: Some(fn() { w.tabs.get().length() > 1 }) }
+      let keys = sfpages::WebKeys::{ ..sfpages::web_keys(), close: Some(fn() { close_tab(tab) }), beside: Some(beside), quote: Some(fn(s) { sfbase::web_quote(s, r) }), open_tab: Some(fn(url) { open_here(url) |> ignore }), under_top: Some(fn() { w.tabs.get().length() > 1 }) }
       web_tab_page_node(b, src, r, tab, sfpages::WebPageIn::Lone, beside, fn() { close_tab(tab) }, keys=keys)
     })
   })

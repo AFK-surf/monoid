@@ -644,3 +644,81 @@ test "web page: links set to open in the system's browser: a link tapped opens t
   wpt_check(writes.v == 0 && wpt_opened(t) == 0, "nothing of the app's browser: \{writes.v} \{wpt_opened(t)}")
   wpb_answers_let_go()
 }
+
+///|
+test "web page: on Windows a page's new window no person set off opens no tab; a person's opens one (60 fps)" {
+  let t = wpt_side_desk(60.0, platform=3)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let _ = wpt_tab_took()
+  let id = wpt_view_id()
+  t.browser_follows(id, "https://example.com/popup", new_window=true, user_gesture=false)
+  wpt_settle(t)
+  wpt_check(wpt_tabs().0.length() == 1 && wpt_opened(t) == 1, "a script's: none: \{wpt_tabs().0.length()}")
+  t.browser_follows(id, "https://example.com/asked", new_window=true, user_gesture=true)
+  wpt_settle(t)
+  wpt_check(wpt_tabs().0.length() == 2 && wpt_opened(t) == 2, "a person's: one: \{wpt_tabs().0.length()}")
+}
+
+///|
+test "web page: a window of its own's keys with no field of the app's focused (its page's web view's, a Mac's): ⌘T a tab, its address picked to be typed over; ⌘⇧[ ⌘⇧] between them; a chat's ⌘F its own beside a page (60 fps)" {
+  let t = wpt_side_desk(60.0)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let _ = wpt_tab_took()
+  wpt_window(t)
+  wpt_settle(t)
+  let wid = t.windows_beside()[0].0
+  let tabs_in = fn() {
+    let n = signals::ref_new(0)
+    t.in_window(wid, fn() { n.v = t.all(.Tab).length() })
+    n.v
+  }
+  t.in_window(wid, fn() { t.key(ui::key_of_char('t'), mods=ui::mod_cmd) })
+  wpt_settle(t)
+  wpt_settle(t)
+  wpt_check(tabs_in() == 2, "⌘T: \{tabs_in()}")
+  let focused = signals::ref_new(false)
+  t.in_window(wid, fn() {
+    match t.query(.TextField, label=sf::t("web-pages.webPage.address")) {
+      Some(f) => focused.v = f.focused
+      Option::None => ()
+    }
+  })
+  wpt_check(focused.v, "its address focused to be typed over")
+  // (none of the app's focused, as with the web view's: the window's keys)
+  t.in_window(wid, fn() {
+    t.key(ui::key_escape)
+    t.key(ui::key_of_char(']'), mods=ui::mod_cmd | ui::mod_shift_key)
+  })
+  wpt_settle(t)
+  let front = signals::ref_new(-1)
+  t.in_window(wid, fn() {
+    let all = t.all(.Tab)
+    for i in 0..<all.length() {
+      if all[i].selected == Some(true) {
+        front.v = i
+      }
+    }
+  })
+  wpt_check(front.v == 0, "⌘⇧]: the first again: \{front.v}")
+}
+
+///|
+test "web page: beside a chat on a Mac, ⌘F with the chat's composer focused is the chat's, never the page's find (60 fps)" {
+  let t = wpt_side_desk(60.0)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let _ = wpt_tab_took()
+  let id = wpt_view_id()
+  match collections::arr_iter(t.all(.TextField)).find_first(fn(f) { f.label != sf::t("web-pages.webPage.address") }) {
+    Some(f) => {
+      t.tap(f.rect.0 + 20.0, f.rect.1 + f.rect.3 / 2.0)
+      t.frame()
+    }
+    Option::None => wpt_check(false, "no composer")
+  }
+  t.key(ui::key_of_char('f'), mods=ui::mod_cmd)
+  wpt_settle(t)
+  wpt_check(t.browser_finds(id).is_empty() && t.query(.TextField, label=sf::t("web-pages.webPage.find")) is Option::None, "not the page's find")
+}
