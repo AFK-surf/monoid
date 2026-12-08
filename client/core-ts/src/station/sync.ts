@@ -43,7 +43,7 @@ import { Relays } from "./machine-logins.ts";
 import { Retold } from "./retold.ts";
 import { Seen } from "./seen.ts";
 import { FirstRound, isEvents } from "./first-round.ts";
-import { dayOf, holdsWhole, sameDetailCoverage, usageHistoryRange, withPart } from "./usage-part.ts";
+import { dayOf, holdsWhole, sameDetailCoverage, sameOwnersCoverage, usageHistoryRange, withPart } from "./usage-part.ts";
 import { threadAfter, threadAfterLetters } from "./thread-after.ts";
 import { reprojectChatRow, sidecarOf, type SharedSidecar } from "../chat-row.ts";
 import type { SharedMeta } from "../db/chats.ts";
@@ -2585,7 +2585,7 @@ export class StationsSync {
         const part = dayOf(changed, offset);
         const put = (answer: unknown) => {
           const held = this.#core.data.shared(topic);
-          if (holdsWhole(held, from) && sameDetailCoverage(held, answer)) return withPart(held, answer, part.day, part.from);
+          if (holdsWhole(held, from) && sameDetailCoverage(held, answer) && sameOwnersCoverage(held, answer, part.day)) return withPart(held, answer, part.day, part.from);
           // What is held was let go meanwhile: read whole as it is shown next.
           if (link) {
             link.usageCurrent = false;

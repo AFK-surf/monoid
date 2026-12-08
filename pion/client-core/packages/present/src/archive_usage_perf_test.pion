@@ -69,7 +69,7 @@ fn archive_usage_fixture() -> (Array[UsageSource], Array[base_codec::Json]) {
     sources.push(UsageSource::{ address, name: "station-" + station.to_string(), online: true, value: UsageRead::Said(base_codec::json_obj([
       ("since", base_codec::json_int(0)), ("rows", base_codec::json_arr(rows)),
       ("people", base_codec::json_obj(people)), ("threads", base_codec::json_obj(threads)),
-    ])) })
+    ])), fallback_owners: None, fallback_people: None })
   }
   (sources, members)
 }

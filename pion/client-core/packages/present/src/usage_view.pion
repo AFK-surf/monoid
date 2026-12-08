@@ -446,43 +446,48 @@ pub fn usage_view(
     let has_pic = match cj_text(x, "picture") { Some(_) => 1; None => 0 }
     has_em + has_nm + has_pic
   }
+  let absorb_people = fn(people_j : Option[base_codec::Json]) -> Unit {
+    match people_j {
+      Some(base_codec::Json::Obj(ps)) => {
+        for pair in ps {
+          let (ref_k, p) = pair
+          if cj_is_obj(p) {
+            let pk = usage_person_ref(ref_k)
+            match heard.get(pk) {
+              None => heard.set(pk, p)
+              Some(was) => {
+                if person_score(p) > person_score(was) {
+                  heard.set(pk, p)
+                }
+              }
+            }
+          }
+        }
+      }
+      _ => ()
+    }
+  }
   for s in sources {
     if !uv_counted(s) {
       continue
     }
     match uv_ok_of(s.value) {
-      Some(v_doc) => {
-        match cj_get(v_doc, "people") {
-          Some(base_codec::Json::Obj(ps)) => {
-            for pair in ps {
-              let (ref_k, p) = pair
-              if cj_is_obj(p) {
-                let pk = usage_person_ref(ref_k)
-                match heard.get(pk) {
-                  None => heard.set(pk, p)
-                  Some(was) => {
-                    if person_score(p) > person_score(was) {
-                      heard.set(pk, p)
-                    }
-                  }
-                }
-              }
-            }
-          }
-          _ => ()
-        }
-      }
+      Some(v_doc) => absorb_people(cj_get(v_doc, "people"))
       None => ()
     }
+    absorb_people(s.fallback_people)
   }
-  let person_of = fn(station_people : base_codec::Json, ref_opt : Option[String]) -> Option[base_codec::Json] {
+  let person_of = fn(station_people : base_codec::Json, fallback_people : base_codec::Json, ref_opt : Option[String]) -> Option[base_codec::Json] {
     let ref_s = match ref_opt {
       Some(r) => r
       None => return None
     }
     let here_opt = match cj_get(station_people, ref_s) {
-      Some(h) => if cj_is_obj(h) { Some(h) } else { None }
-      None => None
+      Some(h) if cj_is_obj(h) => Some(h)
+      _ => match cj_get(fallback_people, ref_s) {
+        Some(h) if cj_is_obj(h) => Some(h)
+        _ => None
+      }
     }
     let there_opt = heard.get(usage_person_ref(ref_s))
     match (here_opt, there_opt) {
@@ -605,8 +610,16 @@ pub fn usage_view(
     let place : Option[String] = if several { Some(s.name) } else { None }
     let threads = cj_at(v_doc, "threads")
     let station_people = cj_at(v_doc, "people")
+    let fallback_people = match s.fallback_people {
+      Some(fp) => fp
+      None => base_codec::Json::Null
+    }
     let station_profiles = cj_at(v_doc, "profiles")
     let station_owners = cj_at(v_doc, "owners")
+    let fallback_owners = match s.fallback_owners {
+      Some(fo) => fo
+      None => base_codec::Json::Null
+    }
     let first_detail_day : Option[String] = match cj_num(v_doc, "detailSince") {
       Some(dsn) => if (dsn - dsn) == 0.0 { Some(usage_local_day(dsn.floor().to_int64(), offset_min)) } else { None }
       None => None
@@ -625,7 +638,7 @@ pub fn usage_view(
     let people_cache : Map[String, (Bool, base_codec::Json, String, String)] = Map::new()
     let mut no_reference : Option[(Bool, base_codec::Json, String, String)] = None
     let resolve_person = fn(reference : Option[String]) -> (Bool, base_codec::Json, String, String) {
-      let known = person_of(station_people, reference)
+      let known = person_of(station_people, fallback_people, reference)
       let raw = match known {
         Some(p) => p
         None => base_codec::json_obj([
@@ -644,11 +657,13 @@ pub fn usage_view(
       }
       (known.is_some(), person, mn_lower(key), cj_string(cj_at(person, "shown"), "display").unwrap_or(""))
     }
+    let station_rows = cj_arr(v_doc, "rows")
+    let row_fb_cell : Array[UsageRowFallbacks] = []
     let station_profiles_seen : Map[String, Bool] = Map::new()
     let thread_cache : Map[Int64, (base_codec::Json, String, Bool)] = Map::new()
     let profile_cache : Map[String, (Option[base_codec::Json], String)] = Map::new()
     let station_prefix = s.address + "/"
-    for row in cj_arr(v_doc, "rows") {
+    for row in station_rows {
       let day = match cj_get(row, "day") { Some(base_codec::Json::Str(ds)) => ds; _ => "" }
       let mut skip_before_fdd = false
       match first_detail_day {
@@ -673,12 +688,13 @@ pub fn usage_view(
       }
       let raw_ref = match cj_get(row, "person") { Some(base_codec::Json::Str(ps)) => Some(ps); _ => None }
       let session = match cj_get(row, "session") { Some(base_codec::Json::Str(ss)) => ss; _ => "" }
+      let thread_opt : Option[Int64] = match cj_num(row, "thread") {
+        Some(tn) => if pt_safe_int(tn) && tn >= 0.0 { Some(tn.to_int64()) } else { None }
+        None => None
+      }
       let managed = session.starts_with(USAGE_CMFT_SESSION)
-      let resolved_owner : Option[String] = if raw_ref == Some(USAGE_AUTOMATED) && !managed && session != "" {
-        match cj_get(station_owners, session) {
-          Some(base_codec::Json::Str(o)) if o != "" && o != USAGE_AUTOMATED => Some(o)
-          _ => None
-        }
+      let resolved_owner : Option[String] = if raw_ref == Some(USAGE_AUTOMATED) && !managed {
+        uv_resolve_auto_owner(station_owners, fallback_owners, station_rows, first_detail_day, row_fb_cell, session, thread_opt)
       } else {
         None
       }
@@ -731,10 +747,6 @@ pub fn usage_view(
       let (person_key, person_name, person_sub, person_value) = match own {
         Some((own_key, own_name, sub)) => (own_key, own_name, Some(sub), base_codec::Json::Null)
         None => (key, name, None, if known_person { person } else { base_codec::Json::Null })
-      }
-      let thread_opt : Option[Int64] = match cj_num(row, "thread") {
-        Some(tn) => if pt_safe_int(tn) && tn >= 0.0 { Some(tn.to_int64()) } else { None }
-        None => None
       }
       let (known, own_chat_key, titled) = match thread_opt {
         Some(th) => match thread_cache.get(th) {

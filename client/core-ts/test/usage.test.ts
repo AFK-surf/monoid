@@ -297,7 +297,10 @@ test("turns_no_person_started_are_their_own_row_never_the_last_who_spoke_and_the
   // seen alone, by its key
   const alone = usageView([{ address: "ws/st", name: "studio", online: true, value: ok(said) }], 7, NOW, 480, {}, [], { only: { list: "people", key: "system:auto" } });
   assert.equal(alone.tiles[0].value, "$2.00");
-  assert.equal(v.hasAutoOwner, undefined, "without owners metadata, toggle is not advertised");
+  // Same-session human rows let older stations without `owners` still offer autoToOwner attribution.
+  assert.equal(v.hasAutoOwner, true);
+  const orphan = station([{ ...row("2026-10-02", "system:auto", 8, "cc", "gpt-6", 2, 2), session: "chat:orphan" }]);
+  assert.equal(usageView([{ address: "ws/st", name: "studio", online: true, value: ok(orphan) }], 7, NOW, 480, {}, []).hasAutoOwner, undefined, "truly ownerless automated rows do not advertise toggle");
   assert.ok("ok" in (conform("UsageView", v) as J));
 });
 
@@ -324,6 +327,38 @@ test("autoToOwner_attributes_automated_turns_to_each_session_owner_while_keeping
   assert.equal(onlyAlice.tiles[0].value, "$5.00");
   assert.equal(onlyAlice.hasAutoOwner, true);
   assert.ok("ok" in (conform("UsageView", on) as J));
+});
+
+test("autoToOwner_falls_back_to_client_chat_creators_and_earlier_session_rows_on_older_stations", () => {
+  // Older station without `owners`:
+  // - chat:c-cross had a human turn by a@x on an earlier day (even outside the 7d day filter) and system:auto today
+  // - chat:c-sub has only system:auto rows, resolved via client-cached fallbackOwners + fallbackPeople
+  // - chat:c-thread-peer shares thread 9 with b@x on another session
+  // - chat:orphan has nothing and stays system:auto
+  const oldStation = station([
+    { ...row("2026-09-20", "a@x", 7, "cc", "gpt-6", 1, 1), session: "chat:c-cross" },
+    { ...row("2026-10-02", "system:auto", 7, "cc", "gpt-6", 2, 4), session: "chat:c-cross" },
+    { ...row("2026-10-02", "system:auto", 8, "cc", "gpt-6", 2, 3), session: "chat:c-sub" },
+    { ...row("2026-10-02", "b@x", 9, "cc", "gpt-6", 1, 2), session: "chat:c-main" },
+    { ...row("2026-10-02", "system:auto", 9, "cc", "gpt-6", 1, 1), session: "chat:c-helper" },
+    { ...row("2026-10-02", "system:auto", 10, "cc", "gpt-6", 1, 0.5), session: "chat:orphan" },
+  ]);
+  const v = usageView([{
+    address: "ws/old",
+    name: "legacy",
+    online: true,
+    value: ok(oldStation),
+    fallbackOwners: { "chat:c-sub": "c@x" },
+    fallbackPeople: { "c@x": { id: "c@x", name: "Carol", email: "c@x", via: "cloud" } },
+  }], 7, NOW, 480, {}, [], { day: "2026-10-02", autoToOwner: true });
+  assert.equal(v.hasAutoOwner, true);
+  assert.deepEqual(v.lists[0].items.map((p: J) => [p.key, p.title, p.costText]), [
+    ["a@x", "a@x", "$4.00"],
+    ["c@x", "Carol", "$3.00"],
+    ["b@x", "b@x", "$3.00"],
+    ["system:auto", "自动任务 / 无人值守", "$0.50"],
+  ]);
+  assert.ok("ok" in (conform("UsageView", v) as J));
 });
 
 test("comma_for_teams_managed_chats_are_one_row_among_people_and_chats_and_their_accounts_stay_whole", () => {

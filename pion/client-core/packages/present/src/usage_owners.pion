@@ -1,0 +1,158 @@
+// Fallback owner resolution for automated (`system:auto`) usage rows when a station did not emit `owners`
+// (older stations, offline caches, or deleted sessions), 1:1 with `client/core-ts/src/views/usage.ts`.
+
+import "base_codec"
+import "protocol"
+
+struct UsageRowFallbacks {
+  by_session : Map[String, String]
+  by_thread : Map[Int64, String]
+}
+
+fn uv_build_row_fallbacks(
+  station_rows : Array[base_codec::Json],
+  first_detail_day : Option[String],
+) -> UsageRowFallbacks {
+  let session_earliest : Map[String, String] = Map::new()
+  let session_weights : Map[String, UsageWeightMap] = Map::new()
+  let session_keys : Array[String] = []
+  let thread_earliest : Map[Int64, String] = Map::new()
+  let thread_weights : Map[Int64, UsageWeightMap] = Map::new()
+  let thread_keys : Array[Int64] = []
+  for r in station_rows {
+    let d = match cj_get(r, "day") { Some(base_codec::Json::Str(ds)) => ds; _ => "" }
+    let mut skip_before = false
+    match first_detail_day {
+      Some(fdd) => if protocol::compare_utf16(d, fdd) < 0 { skip_before = true }
+      None => ()
+    }
+    if skip_before {
+      continue
+    }
+    let p = match cj_get(r, "person") {
+      Some(base_codec::Json::Str(ps)) if ps != "" && ps != USAGE_AUTOMATED => ps
+      _ => continue
+    }
+    let sk = match cj_get(r, "session") { Some(base_codec::Json::Str(ss)) => ss; _ => "" }
+    if sk.starts_with(USAGE_CMFT_SESSION) {
+      continue
+    }
+    let r_cost = cj_num(r, "cost").unwrap_or(0.0)
+    let r_calls = cj_num(r, "calls").unwrap_or(0.0)
+    let w = if r_cost > 0.0 { r_cost } else { r_calls * 1.0e-9 }
+    if sk != "" {
+      match session_earliest.get(sk) {
+        None => {
+          session_earliest.set(sk, d)
+          let wm = UsageWeightMap::{ keys: [p], vals: Map::new() }
+          wm.vals.set(p, w)
+          session_weights.set(sk, wm)
+          session_keys.push(sk)
+        }
+        Some(ed) => {
+          let cmp = protocol::compare_utf16(d, ed)
+          if cmp < 0 {
+            session_earliest.set(sk, d)
+            let wm = UsageWeightMap::{ keys: [p], vals: Map::new() }
+            wm.vals.set(p, w)
+            session_weights.set(sk, wm)
+          } else if cmp == 0 {
+            uv_bump(session_weights, sk, p, w)
+          }
+        }
+      }
+    }
+    let th_opt : Option[Int64] = match cj_num(r, "thread") {
+      Some(tn) => if pt_safe_int(tn) && tn >= 0.0 { Some(tn.to_int64()) } else { None }
+      None => None
+    }
+    match th_opt {
+      Some(th) => match thread_earliest.get(th) {
+        None => {
+          thread_earliest.set(th, d)
+          let wm = UsageWeightMap::{ keys: [p], vals: Map::new() }
+          wm.vals.set(p, w)
+          thread_weights.set(th, wm)
+          thread_keys.push(th)
+        }
+        Some(ed) => {
+          let cmp = protocol::compare_utf16(d, ed)
+          if cmp < 0 {
+            thread_earliest.set(th, d)
+            let wm = UsageWeightMap::{ keys: [p], vals: Map::new() }
+            wm.vals.set(p, w)
+            thread_weights.set(th, wm)
+          } else if cmp == 0 {
+            match thread_weights.get(th) {
+              Some(wm) => match wm.vals.get(p) {
+                Some(prev_w) => wm.vals.set(p, prev_w + w)
+                None => {
+                  wm.keys.push(p)
+                  wm.vals.set(p, w)
+                }
+              }
+              None => ()
+            }
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  let by_session : Map[String, String] = Map::new()
+  let by_thread : Map[Int64, String] = Map::new()
+  for sk in session_keys {
+    match session_weights.get(sk) {
+      Some(wm) => match uv_most_in(wm.vals, wm.keys) {
+        Some(winner) => by_session.set(sk, winner)
+        None => ()
+      }
+      None => ()
+    }
+  }
+  for th in thread_keys {
+    match thread_weights.get(th) {
+      Some(wm) => match uv_most_in(wm.vals, wm.keys) {
+        Some(winner) => by_thread.set(th, winner)
+        None => ()
+      }
+      None => ()
+    }
+  }
+  UsageRowFallbacks::{ by_session, by_thread }
+}
+
+fn uv_resolve_auto_owner(
+  station_owners : base_codec::Json,
+  fallback_owners : base_codec::Json,
+  station_rows : Array[base_codec::Json],
+  first_detail_day : Option[String],
+  row_fb_cell : Array[UsageRowFallbacks],
+  session : String,
+  thread_opt : Option[Int64],
+) -> Option[String] {
+  if session != "" {
+    match cj_get(station_owners, session) {
+      Some(base_codec::Json::Str(o)) if o != "" && o != USAGE_AUTOMATED => return Some(o)
+      _ => ()
+    }
+    match cj_get(fallback_owners, session) {
+      Some(base_codec::Json::Str(o)) if o != "" && o != USAGE_AUTOMATED => return Some(o)
+      _ => ()
+    }
+  }
+  if row_fb_cell.length() == 0 {
+    row_fb_cell.push(uv_build_row_fallbacks(station_rows, first_detail_day))
+  }
+  let fb = row_fb_cell[0]
+  if session != "" {
+    match fb.by_session.get(session) {
+      Some(o) => return Some(o)
+      None => ()
+    }
+  }
+  match thread_opt {
+    Some(th) => fb.by_thread.get(th)
+    None => None
+  }
+}

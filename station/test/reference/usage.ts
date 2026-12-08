@@ -126,23 +126,176 @@ export function usage(s: Store, lang: Lang, from: bigint, to: bigint, utcOffsetM
     }
   }
   // Session owners for automated (`system:auto`) rows, so the usage view can attribute automated work to each
-  // session's owner when toggled on (sessions.created_by, falling back to threads.created_by for deleted sessions).
+  // session's owner when toggled on: sessions.created_by, thread created_by, local opened_chats ancestors,
+  // earliest human entry/turn/usage history, and visible thread participants.
   const owners: Record<string, string> = {};
   if (includeMetadata) {
+    const validOwner = (v: unknown): string | null => (typeof v === "string" && v !== "" && v !== AUTOMATED_PERSON ? v : null);
     const ownerMap = new Map<string, string>();
     const sessionCreators = new Map<string, string | null>();
+    const sessionThreadCreators = new Map<string, string | null>();
+    const sessionHistoryOwners = new Map<string, string | null>();
+    const sessionAncestors = new Map<string, string[]>();
+    const entryThreadOwners = new Map<number, string | null>();
+    const triedOwnerKeys = new Set<string>();
+    let fallbackSchemaChecked = false;
+    let hasOpenedChats = false;
+    let hasTurnsPerson = false;
+    let hasEntries = false;
+    let hasUsage15m = false;
+    let hasUsage = false;
+    let visibleThreadPeople: Map<number, string> | null = null;
     let sessionCreatorStmt: ReturnType<typeof s.db.prepare> | null = null;
-    for (const r of rows) {
-      if (r.person !== AUTOMATED_PERSON || !r.session || ownerMap.has(r.session)) continue;
-      let owner: string | null | undefined = sessionCreators.get(r.session);
-      if (owner === undefined) {
-        sessionCreatorStmt ??= s.db.prepare("SELECT created_by FROM sessions WHERE key = ?");
-        const hit = sessionCreatorStmt.get(r.session) as { created_by: string | null } | undefined;
-        const cb = typeof hit?.created_by === "string" && hit.created_by !== "" && hit.created_by !== AUTOMATED_PERSON ? hit.created_by : null;
-        sessionCreators.set(r.session, cb);
-        owner = cb;
+    let homeThreadCreatorStmt: ReturnType<typeof s.db.prepare> | null = null;
+    let joinedThreadCreatorStmt: ReturnType<typeof s.db.prepare> | null = null;
+    let openedParentStmt: ReturnType<typeof s.db.prepare> | null = null;
+    let turnsPersonStmt: ReturnType<typeof s.db.prepare> | null = null;
+    let homeThreadIdStmt: ReturnType<typeof s.db.prepare> | null = null;
+    let entryAuthorStmt: ReturnType<typeof s.db.prepare> | null = null;
+    let usage15mPersonStmt: ReturnType<typeof s.db.prepare> | null = null;
+    let usagePersonStmt: ReturnType<typeof s.db.prepare> | null = null;
+    const ensureFallbackSchema = () => {
+      if (fallbackSchemaChecked) return;
+      fallbackSchemaChecked = true;
+      const hasTable = (name: string) => s.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
+      hasOpenedChats = hasTable("opened_chats");
+      hasTurnsPerson = s.db.prepare("SELECT 1 AS x FROM pragma_table_info('turns') WHERE name = 'person' LIMIT 1").get() !== undefined;
+      hasEntries = hasTable("entries");
+      hasUsage15m = hasTable("usage_15m");
+      hasUsage = hasTable("usage");
+    };
+    const sessionCreatorOf = (sk: string): string | null => {
+      let cached = sessionCreators.get(sk);
+      if (cached !== undefined) return cached;
+      sessionCreatorStmt ??= s.db.prepare("SELECT created_by FROM sessions WHERE key = ?");
+      const hit = sessionCreatorStmt.get(sk) as { created_by: string | null } | undefined;
+      cached = validOwner(hit?.created_by);
+      sessionCreators.set(sk, cached);
+      return cached;
+    };
+    const sessionThreadCreatorOf = (sk: string): string | null => {
+      let cached = sessionThreadCreators.get(sk);
+      if (cached !== undefined) return cached;
+      homeThreadCreatorStmt ??= s.db.prepare("SELECT created_by FROM threads WHERE home = ? AND created_by IS NOT NULL AND created_by != '' AND created_by != 'system:auto' ORDER BY id ASC LIMIT 1");
+      let looked = validOwner((homeThreadCreatorStmt.get(sk) as { created_by: string | null } | undefined)?.created_by);
+      if (looked === null) {
+        joinedThreadCreatorStmt ??= s.db.prepare("SELECT t.created_by FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ? AND t.created_by IS NOT NULL AND t.created_by != '' AND t.created_by != 'system:auto' ORDER BY ts.joined_at ASC, ts.rowid ASC LIMIT 1");
+        looked = validOwner((joinedThreadCreatorStmt.get(sk) as { created_by: string | null } | undefined)?.created_by);
       }
+      sessionThreadCreators.set(sk, looked);
+      return looked;
+    };
+    const localAncestorsOf = (sk: string): string[] => {
+      const cached = sessionAncestors.get(sk);
+      if (cached !== undefined) return cached;
+      const out: string[] = [];
+      if (hasOpenedChats) {
+        openedParentStmt ??= s.db.prepare("SELECT parent FROM opened_chats WHERE child_station = '' AND child = ? AND parent_station = ''");
+        const visited = new Set<string>([sk]);
+        let cur = sk;
+        for (let step = 0; step < 8; step++) {
+          const hit = openedParentStmt.get(cur) as { parent: string | null } | undefined;
+          const p = typeof hit?.parent === "string" && hit.parent !== "" ? hit.parent : null;
+          if (p === null || visited.has(p)) break;
+          visited.add(p);
+          out.push(p);
+          cur = p;
+        }
+      }
+      sessionAncestors.set(sk, out);
+      return out;
+    };
+    const entryOwnerOfThread = (th: number): string | null => {
+      if (!hasEntries) return null;
+      let cached = entryThreadOwners.get(th);
+      if (cached !== undefined) return cached;
+      entryAuthorStmt ??= s.db.prepare("SELECT author FROM entries WHERE thread = ? AND kind = 'message' AND author_kind = 'person' AND author != '' AND author != 'system:auto' ORDER BY n ASC LIMIT 1");
+      cached = validOwner((entryAuthorStmt.get(th) as { author: string | null } | undefined)?.author);
+      entryThreadOwners.set(th, cached);
+      return cached;
+    };
+    const historyOwnerOf = (sk: string): string | null => {
+      let cached = sessionHistoryOwners.get(sk);
+      if (cached !== undefined) return cached;
+      let looked: string | null = null;
+      if (hasTurnsPerson) {
+        turnsPersonStmt ??= s.db.prepare("SELECT person FROM turns WHERE session_key = ? AND person IS NOT NULL AND person != '' AND person != 'system:auto' ORDER BY started_at ASC, id ASC LIMIT 1");
+        looked = validOwner((turnsPersonStmt.get(sk) as { person: string | null } | undefined)?.person);
+      }
+      if (looked === null && hasEntries) {
+        homeThreadIdStmt ??= s.db.prepare("SELECT id FROM threads WHERE home = ? ORDER BY id ASC LIMIT 1");
+        const hit = homeThreadIdStmt.get(sk) as { id: number | null } | undefined;
+        if (typeof hit?.id === "number") looked = entryOwnerOfThread(hit.id);
+      }
+      if (looked === null && hasUsage15m) {
+        usage15mPersonStmt ??= s.db.prepare("SELECT person FROM usage_15m WHERE session = ? AND person != '' AND person != 'system:auto' ORDER BY quarter ASC, person ASC LIMIT 1");
+        looked = validOwner((usage15mPersonStmt.get(sk) as { person: string | null } | undefined)?.person);
+      }
+      if (looked === null && !hasUsage15m && hasUsage) {
+        usagePersonStmt ??= s.db.prepare("SELECT person FROM usage WHERE session = ? AND person IS NOT NULL AND person != '' AND person != 'system:auto' ORDER BY at ASC, person ASC LIMIT 1");
+        looked = validOwner((usagePersonStmt.get(sk) as { person: string | null } | undefined)?.person);
+      }
+      sessionHistoryOwners.set(sk, looked);
+      return looked;
+    };
+    const visibleThreadPeopleMap = (): Map<number, string> => {
+      if (visibleThreadPeople !== null) return visibleThreadPeople;
+      visibleThreadPeople = new Map<number, string>();
+      const earliestDay = new Map<number, string>();
+      const dayCalls = new Map<number, Map<string, number>>();
+      for (const r of rows) {
+        if (r.thread === null) continue;
+        const p = validOwner(r.person);
+        if (p === null) continue;
+        const prevDay = earliestDay.get(r.thread);
+        if (prevDay === undefined || byBytes(r.day, prevDay) < 0) {
+          earliestDay.set(r.thread, r.day);
+          dayCalls.set(r.thread, new Map([[p, r.calls]]));
+        } else if (r.day === prevDay) {
+          const m = dayCalls.get(r.thread)!;
+          m.set(p, (m.get(p) ?? 0) + r.calls);
+        }
+      }
+      for (const [th, m] of dayCalls) {
+        let bestP = "";
+        let bestC = -1;
+        for (const [p, c] of m) {
+          if (bestP === "" || c > bestC || (c === bestC && byBytes(p, bestP) < 0)) {
+            bestP = p;
+            bestC = c;
+          }
+        }
+        if (bestP !== "") visibleThreadPeople.set(th, bestP);
+      }
+      return visibleThreadPeople;
+    };
+    for (const r of rows) {
+      if (r.person !== AUTOMATED_PERSON || !r.session || r.session.startsWith("channel:") || ownerMap.has(r.session)) continue;
+      const tryKey = `${r.session}\u0000${r.thread === null ? "" : String(r.thread)}`;
+      if (triedOwnerKeys.has(tryKey)) continue;
+      triedOwnerKeys.add(tryKey);
+      let owner = sessionCreatorOf(r.session);
       if (owner === null && r.thread !== null) owner = threadCreators.get(r.thread) ?? null;
+      if (owner === null) {
+        ensureFallbackSchema();
+        owner = sessionThreadCreatorOf(r.session);
+        const ancestors = owner === null ? localAncestorsOf(r.session) : [];
+        if (owner === null) {
+          for (const anc of ancestors) {
+            owner = sessionCreatorOf(anc) ?? sessionThreadCreatorOf(anc);
+            if (owner !== null) break;
+          }
+        }
+        if (owner === null && r.thread !== null) owner = entryOwnerOfThread(r.thread);
+        if (owner === null) owner = historyOwnerOf(r.session);
+        if (owner === null) {
+          for (const anc of ancestors) {
+            owner = historyOwnerOf(anc);
+            if (owner !== null) break;
+          }
+        }
+        if (owner === null && r.thread !== null) owner = visibleThreadPeopleMap().get(r.thread) ?? null;
+      }
       if (owner !== null) ownerMap.set(r.session, owner);
     }
     for (const k of [...ownerMap.keys()].sort(byBytes)) owners[k] = ownerMap.get(k)!;

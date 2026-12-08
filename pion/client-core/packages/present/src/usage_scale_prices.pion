@@ -25,6 +25,8 @@ pub struct UsageSource {
   pub name : String
   pub online : Bool
   pub value : UsageRead
+  pub fallback_owners : Option[base_codec::Json]
+  pub fallback_people : Option[base_codec::Json]
 }
 
 pub struct UsagePick {

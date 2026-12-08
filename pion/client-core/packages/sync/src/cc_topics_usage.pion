@@ -91,6 +91,139 @@ fn cctu_day_epoch_ms(day : String) -> Option[Int64] {
   }
 }
 
+fn cctu_person_ref_of(p : base_codec::Json) -> Option[(String, base_codec::Json)] {
+  if !present::cj_is_obj(p) {
+    return None
+  }
+  let id_opt = present::cj_text(p, "id")
+  let em_opt = present::cj_text(p, "email")
+  let ref_opt = match id_opt {
+    Some(id) => Some(id)
+    None => em_opt
+  }
+  match ref_opt {
+    Some(r) if r != "system:auto" && em_opt != Some("system:auto") => Some((r, p))
+    _ => None
+  }
+}
+
+fn cctu_chat_owner_of(doc : base_codec::Json) -> Option[(String, base_codec::Json)] {
+  if !present::cj_is_obj(doc) {
+    return None
+  }
+  match cctu_person_ref_of(present::cj_at(doc, "creator")) {
+    Some(hit) => return Some(hit)
+    None => ()
+  }
+  for p in present::cj_arr(doc, "people") {
+    match cctu_person_ref_of(p) {
+      Some(hit) => return Some(hit)
+      None => ()
+    }
+  }
+  None
+}
+
+fn ClientCore::fallback_owners_for_usage_doc(
+  self : ClientCore,
+  station : String,
+  doc : base_codec::Json,
+) -> (Option[base_codec::Json], Option[base_codec::Json]) {
+  if !present::cj_is_obj(doc) || present::cj_true(doc, "detailsPreparing") {
+    return (None, None)
+  }
+  let owners_j = present::cj_at(doc, "owners")
+  let missing_keys : Array[String] = []
+  let missing_threads : Map[String, Option[Int]] = Map::new()
+  for r in present::cj_arr(doc, "rows") {
+    match (base_codec::json_get(r, "person"), present::cj_string(r, "session")) {
+      (Some(base_codec::Json::Str("system:auto")), Some(sk)) if sk.length() > 0 && !sk.starts_with("channel:") => {
+        let already = match base_codec::json_get(owners_j, sk) {
+          Some(base_codec::Json::Str(o)) if o.length() > 0 && o != "system:auto" => true
+          _ => false
+        }
+        if already {
+          continue
+        }
+        let th_opt : Option[Int] = match present::cj_num(r, "thread") {
+          Some(tn) if tn >= 0.0 && tn == tn.floor() && tn <= 2147483647.0 => Some(tn.to_int())
+          _ => None
+        }
+        match missing_threads.get(sk) {
+          None => {
+            missing_keys.push(sk)
+            missing_threads.set(sk, th_opt)
+          }
+          Some(None) => if th_opt.is_some() { missing_threads.set(sk, th_opt) }
+          Some(Some(_)) => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  if missing_keys.length() == 0 {
+    return (None, None)
+  }
+  let owner_fields : Array[(String, base_codec::Json)] = []
+  let people_fields : Array[(String, base_codec::Json)] = []
+  let seen_people : Map[String, Bool] = Map::new()
+  let owner_from_rec = fn(rec : store::ChatRecord) -> Option[(String, base_codec::Json)] {
+    cctu_chat_owner_of(cctu_parse_or_null(rec.json))
+  }
+  for sk in missing_keys {
+    let mut found : Option[(String, base_codec::Json)] = None
+    match store::get_chat_by_key(self.db, station, 0, sk) {
+      sql::SqlResult::Ok(Some(rec)) => found = owner_from_rec(rec)
+      _ => ()
+    }
+    if found.is_none() {
+      match store::get_chat_by_key(self.db, station, 1, sk) {
+        sql::SqlResult::Ok(Some(rec)) => found = owner_from_rec(rec)
+        _ => ()
+      }
+    }
+    if found.is_none() {
+      match store::get_chat_by_session_any(self.db, station, sk) {
+        sql::SqlResult::Ok(Some(rec)) => found = owner_from_rec(rec)
+        _ => ()
+      }
+    }
+    if found.is_none() {
+      match missing_threads.get(sk) {
+        Some(Some(th)) => match store::get_chat_by_thread_any(self.db, station, th) {
+          sql::SqlResult::Ok(Some(rec)) => found = owner_from_rec(rec)
+          _ => ()
+        }
+        _ => ()
+      }
+    }
+    if found.is_none() {
+      match store::chat_named_of_agent(self.db, station, sk) {
+        sql::SqlResult::Ok(Some((cid, _))) => match store::get_chat_by_key(self.db, station, 0, cid) {
+          sql::SqlResult::Ok(Some(rec)) => found = owner_from_rec(rec)
+          _ => ()
+        }
+        _ => ()
+      }
+    }
+    match found {
+      Some((ref_s, person_j)) => {
+        owner_fields.push((sk, base_codec::json_str(ref_s)))
+        if seen_people.get(ref_s).is_none() {
+          seen_people.set(ref_s, true)
+          people_fields.push((ref_s, person_j))
+        }
+      }
+      None => ()
+    }
+  }
+  if owner_fields.length() == 0 {
+    (None, None)
+  } else {
+    (Some(base_codec::json_obj(owner_fields)), Some(base_codec::json_obj(people_fields)))
+  }
+}
+
 /// Build `Array[present::UsageSource]` for `ws_scope` from `briefs` and stored usage documents.
 fn ClientCore::collect_usage_sources(
   self : ClientCore,
@@ -99,6 +232,7 @@ fn ClientCore::collect_usage_sources(
   scope_ok : Bool,
   include_workspace_doc : Bool,
   online_only_values : Bool = false,
+  with_fallback_owners : Bool = false,
 ) -> (Array[present::UsageSource], Option[Int64]) {
   let sources : Array[present::UsageSource] = []
   let mut max_day_ms : Option[Int64] = None
@@ -150,11 +284,21 @@ fn ClientCore::collect_usage_sources(
         }
       }
     }
+    let (fb_owners, fb_people) = if with_fallback_owners {
+      match read_val {
+        present::UsageRead::Said(doc) => self.fallback_owners_for_usage_doc(b.address, doc)
+        _ => (None, None)
+      }
+    } else {
+      (None, None)
+    }
     sources.push(present::UsageSource::{
       address: b.address,
       name: if b.name.length() > 0 { b.name } else { b.address },
       online: on,
       value: read_val,
+      fallback_owners: fb_owners,
+      fallback_people: fb_people,
     })
   }
   if include_workspace_doc && ws_scope.length() > 0 {
@@ -173,6 +317,8 @@ fn ClientCore::collect_usage_sources(
             name: ws_scope,
             online: true,
             value: present::UsageRead::Said(stamped),
+            fallback_owners: None,
+            fallback_people: None,
           })
         }
       }
@@ -439,7 +585,7 @@ fn ClientCore::usage_topic_value(self : ClientCore, topic : protocol::Topic, wan
   let briefs = self.briefs_or_overview_fallback(ws_scope, scope_ok)
   let raw_now = self.rt.now()
   let offset = self.utc_offset_min
-  let (sources, max_day_ms) = self.collect_usage_sources(ws_scope, briefs, scope_ok, ws_doc_ok)
+  let (sources, max_day_ms) = self.collect_usage_sources(ws_scope, briefs, scope_ok, ws_doc_ok, with_fallback_owners=!want_prices)
   let now_ms = match max_day_ms {
     Some(dms) => if raw_now < 946684800000L { dms } else { raw_now }
     None => raw_now

@@ -2,7 +2,7 @@
 // the same as reading it all again would have given.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { dayOf, holdsWhole, sameDetailCoverage, usageHistoryRange, withPart } from "../src/station/usage-part.ts";
+import { dayOf, holdsWhole, sameDetailCoverage, sameOwnersCoverage, usageHistoryRange, withPart } from "../src/station/usage-part.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
@@ -152,4 +152,28 @@ test("refreshing a bounded history changes its lifetime total without counting t
   assert.equal(updated.partialHistory.cardsIncomplete, true);
   assert.equal(updated.partialHistory.tokensComplete, true);
   assert.deepEqual(updated.partialHistory.days.map((d: J) => d.day), ["2026-11-02"]);
+});
+
+test("sameOwnersCoverage forces a whole refresh when an upgraded station sends owners into pre-upgrade automated rows", () => {
+  const heldPreUpgrade: J = {
+    rows: [
+      { ...row("2026-11-01", "chat:c-old", "m", 1), person: "system:auto" },
+      { ...row("2026-11-02", "chat:c-new", "m", 1), person: "system:auto" },
+    ],
+  };
+  const partWithOwners: J = {
+    rows: [{ ...row("2026-11-02", "chat:c-new", "m", 2), person: "system:auto" }],
+    owners: { "chat:c-new": "a@x" },
+  };
+  assert.equal(sameOwnersCoverage(heldPreUpgrade, partWithOwners, "2026-11-02"), false);
+  assert.equal(sameOwnersCoverage({ ...heldPreUpgrade, owners: { "chat:c-old": "a@x" } }, partWithOwners, "2026-11-02"), true);
+  assert.equal(sameOwnersCoverage(heldPreUpgrade, { rows: partWithOwners.rows }, "2026-11-02"), true);
+  // Managed channel: sessions and same-day automated rows do not need a whole re-read.
+  const heldOnlyManagedAndToday: J = {
+    rows: [
+      { ...row("2026-11-01", "channel:cmft:t-1", "m", 1), person: "system:auto" },
+      { ...row("2026-11-02", "chat:c-new", "m", 1), person: "system:auto" },
+    ],
+  };
+  assert.equal(sameOwnersCoverage(heldOnlyManagedAndToday, partWithOwners, "2026-11-02"), true);
 });
