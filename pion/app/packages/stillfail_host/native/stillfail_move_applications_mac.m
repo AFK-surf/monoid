@@ -1,13 +1,16 @@
 // macOS startup prompt to move the app bundle into `/Applications` (or `~/Applications` when
 // `/Applications` is not writable) when launched from Downloads, Desktop, a mounted volume, or
 // Gatekeeper App Translocation. Mirrors the classic LetsMove flow hardened for modern macOS:
-// resolves App Translocation via Security.framework, copies with `/usr/bin/ditto` into a same-volume
-// staging path, strips `com.apple.quarantine`, atomically replaces an existing non-running copy
-// (moving the old copy and writable source to Trash), relaunches after the old PID exits, and exits
-// cleanly before the core or main window starts.
+// resolves App Translocation via Security.framework, compares CFBundleVersion so an older copy in
+// Downloads never downgrades a newer installation in Applications, skips non-LaunchServices and
+// pending-updater launches, cleans dead staging/backup dirs, copies with `/usr/bin/ditto` into a
+// same-volume staging path, strips `com.apple.quarantine`, atomically replaces an existing
+// non-running copy, relaunches after the old PID exits, trashes writable source only after
+// relaunch spawn succeeds, and exits cleanly before the core or main window starts.
 //
 // Define `SF_MOVE_APPS_PURE` in unit tests (`stillfail_move_applications_mac_test.m`) to compile all
-// decision, localization, quarantine-stripping, and filesystem install logic without showing UI.
+// decision, localization, version-comparison, updater-state, quarantine-stripping, and filesystem
+// install logic without showing UI.
 #import <Foundation/Foundation.h>
 #include <TargetConditionals.h>
 
@@ -18,6 +21,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <limits.h>
+#include <signal.h>
 #include <spawn.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -33,6 +37,12 @@
 extern char **environ;
 
 static NSString *const kSFMoveSuppressKey = @"SFMoveToApplicationsSuppress";
+
+typedef NS_ENUM(NSInteger, SFMovePromptMode) {
+  SFMovePromptFresh = 0,
+  SFMovePromptReplace = 1,
+  SFMovePromptOpenExisting = 2,
+};
 
 @interface SFMoveCopy : NSObject
 @property(nonatomic, copy) NSString *title;
@@ -150,6 +160,9 @@ static BOOL sf_move_should_skip_env(const char *(*get_env)(const char *)) {
     "MBUI_HEADLESS",
     "MBUI_DRIVE",
     "MBUI_DRIVE_B64",
+    "MBUI_SHOT_DIR",
+    "MBUI_BENCH",
+    "MBUI_SAFE",
     "STILLFAIL_UPDATER_NONCE",
     "CI",
     "GITHUB_ACTIONS",
@@ -159,6 +172,39 @@ static BOOL sf_move_should_skip_env(const char *(*get_env)(const char *)) {
     if (v && *v) return YES;
   }
   return NO;
+}
+
+static BOOL sf_move_should_skip_launch(pid_t ppid, const char *(*get_env)(const char *)) {
+  if (sf_move_should_skip_env(get_env)) return YES;
+  // Explicit developer/QA opt-in for testing from a terminal.
+  if (get_env) {
+    const char *force = get_env("MBUI_FORCE_MOVE_PROMPT");
+    if (force && strcmp(force, "1") == 0) return NO;
+  }
+  // Finder double-click and `/usr/bin/open` both spawn via LaunchServices (`launchd`, PID 1).
+  // Direct binary invocations from terminals, debuggers, CI harnesses, or agent scripts have ppid != 1
+  // and must never block on a modal startup dialog.
+  return ppid != 1;
+}
+
+static BOOL sf_move_has_pending_updater_work(NSString *updaterStateDir) {
+  if (updaterStateDir.length == 0) return NO;
+  NSFileManager *fm = NSFileManager.defaultManager;
+  NSString *pendingPath = [updaterStateDir stringByAppendingPathComponent:@"pending-apply.json"];
+  if ([fm fileExistsAtPath:pendingPath]) return YES;
+
+  NSString *statePath = [updaterStateDir stringByAppendingPathComponent:@"state.json"];
+  NSData *data = [NSData dataWithContentsOfFile:statePath];
+  if (data.length == 0) return NO;
+  id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+  if (![obj isKindOfClass:NSDictionary.class]) return NO;
+  id rawState = [(NSDictionary *)obj objectForKey:@"state"];
+  if (![rawState isKindOfClass:NSString.class]) return NO;
+  NSString *st = [(NSString *)rawState lowercaseString];
+  if (st.length == 0 || [st isEqualToString:@"idle"] || [st isEqualToString:@"committed"]) {
+    return NO;
+  }
+  return YES;
 }
 
 static NSString *sf_move_canonical_bundle_name(NSString *cfBundleName, NSString *sourcePath) {
@@ -176,6 +222,61 @@ static NSString *sf_move_canonical_bundle_name(NSString *cfBundleName, NSString 
     base = sourcePath.lastPathComponent;
   }
   return base;
+}
+
+static NSComparisonResult sf_move_compare_versions(NSString *a, NSString *b) {
+  NSString *sa = a ?: @"";
+  NSString *sb = b ?: @"";
+  if (sa.length == 0 && sb.length == 0) return NSOrderedSame;
+  if (sa.length == 0) return NSOrderedAscending;
+  if (sb.length == 0) return NSOrderedDescending;
+
+  NSArray<NSString *> *pa = [sa componentsSeparatedByString:@"."];
+  NSArray<NSString *> *pb = [sb componentsSeparatedByString:@"."];
+  NSUInteger count = MAX(pa.count, pb.count);
+  for (NSUInteger i = 0; i < count; i++) {
+    NSString *ca = i < pa.count ? pa[i] : @"0";
+    NSString *cb = i < pb.count ? pb[i] : @"0";
+    NSComparisonResult r = [ca compare:cb options:NSNumericSearch];
+    if (r != NSOrderedSame) return r;
+  }
+  return NSOrderedSame;
+}
+
+static NSDictionary *sf_move_read_bundle_info(NSString *bundlePath) {
+  if (bundlePath.length == 0) return nil;
+  NSString *plistPath = [bundlePath stringByAppendingPathComponent:@"Contents/Info.plist"];
+  return [NSDictionary dictionaryWithContentsOfFile:plistPath];
+}
+
+static NSString *sf_move_read_bundle_string_key(NSString *bundlePath, NSString *key) {
+  NSDictionary *info = sf_move_read_bundle_info(bundlePath);
+  id v = info[key];
+  return [v isKindOfClass:NSString.class] ? (NSString *)v : nil;
+}
+
+static SFMovePromptMode sf_move_decide_mode(
+    BOOL destExists,
+    NSString *currentVersion,
+    NSString *existingVersion,
+    BOOL destWritable) {
+  if (!destWritable) {
+    return SFMovePromptOpenExisting;
+  }
+  if (!destExists) {
+    return SFMovePromptFresh;
+  }
+  // If the destination is not a valid bundle (e.g. broken symlink or missing CFBundleVersion),
+  // allow replacing it with the running copy.
+  if (existingVersion.length == 0) {
+    return SFMovePromptReplace;
+  }
+  // Only replace when the running copy is strictly newer than the installed copy; otherwise
+  // offer to open the installed copy instead of silently downgrading it.
+  if (sf_move_compare_versions(currentVersion, existingVersion) == NSOrderedDescending) {
+    return SFMovePromptReplace;
+  }
+  return SFMovePromptOpenExisting;
 }
 
 static NSString *sf_move_pick_destination_dir(
@@ -219,27 +320,37 @@ static NSString *sf_move_lang_code(NSString *locale) {
 static SFMoveCopy *sf_move_copy_for_locale(
     NSString *locale,
     NSString *appName,
-    BOOL replacingExisting,
+    SFMovePromptMode mode,
     BOOL usingUserApps) {
   NSString *name = appName.length > 0 ? appName : @"Monoid";
   NSString *lang = sf_move_lang_code(locale);
   SFMoveCopy *c = [SFMoveCopy new];
 
   if ([lang isEqualToString:@"zh-Hans"]) {
-    c.title = usingUserApps
-        ? [NSString stringWithFormat:@"将 %@ 移到你的应用程序文件夹？", name]
-        : [NSString stringWithFormat:@"将 %@ 移到应用程序文件夹？", name];
-    if (replacingExisting) {
+    if (mode == SFMovePromptOpenExisting) {
+      c.title = usingUserApps
+          ? [NSString stringWithFormat:@"~/Applications 中已有 %@", name]
+          : [NSString stringWithFormat:@"应用程序文件夹中已有 %@", name];
       c.message = usingUserApps
-          ? [NSString stringWithFormat:@"~/Applications 中已存在 %@，继续操作会将其替换为当前版本。", name]
-          : [NSString stringWithFormat:@"“应用程序”文件夹中已存在 %@，继续操作会将其替换为当前版本。", name];
+          ? [NSString stringWithFormat:@"~/Applications 中已安装相同或更新版本的 %@，是否直接打开已安装版本？", name]
+          : [NSString stringWithFormat:@"“应用程序”文件夹中已安装相同或更新版本的 %@，是否直接打开已安装版本？", name];
+      c.moveButton = @"打开已安装版本";
     } else {
-      c.message = usingUserApps
-          ? @"当前账户无法写入系统“应用程序”文件夹，将移至“~/Applications”，便于从访达和聚焦打开并确保自动更新正常运行。"
-          : @"这样可以从访达和聚焦直接打开，并确保应用内自动更新正常运行。";
+      c.title = usingUserApps
+          ? [NSString stringWithFormat:@"将 %@ 移到你的应用程序文件夹？", name]
+          : [NSString stringWithFormat:@"将 %@ 移到应用程序文件夹？", name];
+      if (mode == SFMovePromptReplace) {
+        c.message = usingUserApps
+            ? [NSString stringWithFormat:@"~/Applications 中已存在旧版 %@，继续操作会将其替换为当前版本。", name]
+            : [NSString stringWithFormat:@"“应用程序”文件夹中已存在旧版 %@，继续操作会将其替换为当前版本。", name];
+      } else {
+        c.message = usingUserApps
+            ? @"当前账户无法写入系统“应用程序”文件夹，将移至“~/Applications”，便于从访达和聚焦打开并确保自动更新正常运行。"
+            : @"这样可以从访达和聚焦直接打开，并确保应用内自动更新正常运行。";
+      }
+      c.moveButton = @"移到应用程序文件夹";
     }
-    c.moveButton = @"移到应用程序文件夹";
-    c.skipButton = @"暂不移动";
+    c.skipButton = mode == SFMovePromptOpenExisting ? @"继续使用当前副本" : @"暂不移动";
     c.suppressButton = @"不再提示";
     c.errTitle = [NSString stringWithFormat:@"无法移动 %@", name];
     c.errRunning = usingUserApps
@@ -250,20 +361,30 @@ static SFMoveCopy *sf_move_copy_for_locale(
   }
 
   if ([lang isEqualToString:@"zh-Hant"]) {
-    c.title = usingUserApps
-        ? [NSString stringWithFormat:@"將 %@ 移到你的應用程式資料夾？", name]
-        : [NSString stringWithFormat:@"將 %@ 移到應用程式資料夾？", name];
-    if (replacingExisting) {
+    if (mode == SFMovePromptOpenExisting) {
+      c.title = usingUserApps
+          ? [NSString stringWithFormat:@"~/Applications 中已有 %@", name]
+          : [NSString stringWithFormat:@"應用程式資料夾中已有 %@", name];
       c.message = usingUserApps
-          ? [NSString stringWithFormat:@"~/Applications 中已存在 %@，繼續操作會將其取代為目前版本。", name]
-          : [NSString stringWithFormat:@"「應用程式」資料夾中已存在 %@，繼續操作會將其取代為目前版本。", name];
+          ? [NSString stringWithFormat:@"~/Applications 中已安裝相同或更新版本的 %@，是否直接開啟已安裝版本？", name]
+          : [NSString stringWithFormat:@"「應用程式」資料夾中已安裝相同或更新版本的 %@，是否直接開啟已安裝版本？", name];
+      c.moveButton = @"開啟已安裝版本";
     } else {
-      c.message = usingUserApps
-          ? @"目前帳號無法寫入系統「應用程式」資料夾，將移至「~/Applications」，以便從 Finder 和 Spotlight 開啟並確保自動更新正常運作。"
-          : @"這樣可以從 Finder 和 Spotlight 直接開啟，並確保 App 內自動更新正常運作。";
+      c.title = usingUserApps
+          ? [NSString stringWithFormat:@"將 %@ 移到你的應用程式資料夾？", name]
+          : [NSString stringWithFormat:@"將 %@ 移到應用程式資料夾？", name];
+      if (mode == SFMovePromptReplace) {
+        c.message = usingUserApps
+            ? [NSString stringWithFormat:@"~/Applications 中已存在舊版 %@，繼續操作會將其取代為目前版本。", name]
+            : [NSString stringWithFormat:@"「應用程式」資料夾中已存在舊版 %@，繼續操作會將其取代為目前版本。", name];
+      } else {
+        c.message = usingUserApps
+            ? @"目前帳號無法寫入系統「應用程式」資料夾，將移至「~/Applications」，以便從 Finder 和 Spotlight 開啟並確保自動更新正常運作。"
+            : @"這樣可以從 Finder 和 Spotlight 直接開啟，並確保 App 內自動更新正常運作。";
+      }
+      c.moveButton = @"移到應用程式資料夾";
     }
-    c.moveButton = @"移到應用程式資料夾";
-    c.skipButton = @"暫不移動";
+    c.skipButton = mode == SFMovePromptOpenExisting ? @"繼續使用目前副本" : @"暫不移動";
     c.suppressButton = @"不再提示";
     c.errTitle = [NSString stringWithFormat:@"無法移動 %@", name];
     c.errRunning = usingUserApps
@@ -274,16 +395,30 @@ static SFMoveCopy *sf_move_copy_for_locale(
   }
 
   if ([lang isEqualToString:@"ja"]) {
-    c.title = [NSString stringWithFormat:@"「%@」をアプリケーションフォルダに移動しますか？", name];
-    if (replacingExisting) {
-      c.message = [NSString stringWithFormat:@"アプリケーションフォルダにはすでに「%@」が存在します。移動すると現在のバージョンで置き換えられます。", name];
-    } else {
+    if (mode == SFMovePromptOpenExisting) {
+      c.title = usingUserApps
+          ? [NSString stringWithFormat:@"~/Applications に「%@」がすでにあります", name]
+          : [NSString stringWithFormat:@"アプリケーションフォルダに「%@」がすでにあります", name];
       c.message = usingUserApps
-          ? @"システムのアプリケーションフォルダに書き込めないため、~/Applications に移動します。Finder や Spotlight から開け、アプリ内アップデートも正常に動作します。"
-          : @"Finder や Spotlight からすぐに開けるようになり、アプリ内アップデートも正常に動作します。";
+          ? [NSString stringWithFormat:@"~/Applications に同じかより新しいバージョンの「%@」があります。そちらを開きますか？", name]
+          : [NSString stringWithFormat:@"アプリケーションフォルダに同じかより新しいバージョンの「%@」があります。そちらを開きますか？", name];
+      c.moveButton = @"インストール済みを開く";
+    } else {
+      c.title = usingUserApps
+          ? [NSString stringWithFormat:@"「%@」を ~/Applications に移動しますか？", name]
+          : [NSString stringWithFormat:@"「%@」をアプリケーションフォルダに移動しますか？", name];
+      if (mode == SFMovePromptReplace) {
+        c.message = usingUserApps
+            ? [NSString stringWithFormat:@"~/Applications にはすでに旧バージョンの「%@」が存在します。移動すると現在のバージョンで置き換えられます。", name]
+            : [NSString stringWithFormat:@"アプリケーションフォルダにはすでに旧バージョンの「%@」が存在します。移動すると現在のバージョンで置き換えられます。", name];
+      } else {
+        c.message = usingUserApps
+            ? @"システムのアプリケーションフォルダに書き込めないため、~/Applications に移動します。Finder や Spotlight から開け、アプリ内アップデートも正常に動作します。"
+            : @"Finder や Spotlight からすぐに開けるようになり、アプリ内アップデートも正常に動作します。";
+      }
+      c.moveButton = @"アプリケーションに移動";
     }
-    c.moveButton = @"アプリケーションに移動";
-    c.skipButton = @"移動しない";
+    c.skipButton = mode == SFMovePromptOpenExisting ? @"このまま続ける" : @"移動しない";
     c.suppressButton = @"次回から表示しない";
     c.errTitle = [NSString stringWithFormat:@"「%@」を移動できませんでした", name];
     c.errRunning = usingUserApps
@@ -294,16 +429,30 @@ static SFMoveCopy *sf_move_copy_for_locale(
   }
 
   if ([lang isEqualToString:@"ko"]) {
-    c.title = [NSString stringWithFormat:@"‘%@’을(를) 응용 프로그램 폴더로 이동할까요?", name];
-    if (replacingExisting) {
-      c.message = [NSString stringWithFormat:@"응용 프로그램 폴더에 이미 ‘%@’이(가) 있습니다. 이동하면 현재 버전으로 바꿉니다.", name];
-    } else {
+    if (mode == SFMovePromptOpenExisting) {
+      c.title = usingUserApps
+          ? [NSString stringWithFormat:@"~/Applications에 ‘%@’이(가) 이미 있습니다", name]
+          : [NSString stringWithFormat:@"응용 프로그램 폴더에 ‘%@’이(가) 이미 있습니다", name];
       c.message = usingUserApps
-          ? @"시스템 응용 프로그램 폴더에 쓸 수 없어 ~/Applications로 이동합니다. Finder 및 Spotlight에서 바로 열 수 있으며 자동 업데이트도 정상적으로 작동합니다."
-          : @"Finder 및 Spotlight에서 바로 열 수 있으며 앱 내 자동 업데이트도 정상적으로 작동합니다.";
+          ? [NSString stringWithFormat:@"~/Applications에 같거나 더 새로운 버전의 ‘%@’이(가) 설치되어 있습니다. 해당 버전을 열까요?", name]
+          : [NSString stringWithFormat:@"응용 프로그램 폴더에 같거나 더 새로운 버전의 ‘%@’이(가) 설치되어 있습니다. 해당 버전을 열까요?", name];
+      c.moveButton = @"설치된 버전 열기";
+    } else {
+      c.title = usingUserApps
+          ? [NSString stringWithFormat:@"‘%@’을(를) ~/Applications로 이동할까요?", name]
+          : [NSString stringWithFormat:@"‘%@’을(를) 응용 프로그램 폴더로 이동할까요?", name];
+      if (mode == SFMovePromptReplace) {
+        c.message = usingUserApps
+            ? [NSString stringWithFormat:@"~/Applications에 이전 버전의 ‘%@’이(가) 있습니다. 이동하면 현재 버전으로 바꿉니다.", name]
+            : [NSString stringWithFormat:@"응용 프로그램 폴더에 이전 버전의 ‘%@’이(가) 있습니다. 이동하면 현재 버전으로 바꿉니다.", name];
+      } else {
+        c.message = usingUserApps
+            ? @"시스템 응용 프로그램 폴더에 쓸 수 없어 ~/Applications로 이동합니다. Finder 및 Spotlight에서 바로 열 수 있으며 자동 업데이트도 정상적으로 작동합니다."
+            : @"Finder 및 Spotlight에서 바로 열 수 있으며 앱 내 자동 업데이트도 정상적으로 작동합니다.";
+      }
+      c.moveButton = @"응용 프로그램으로 이동";
     }
-    c.moveButton = @"응용 프로그램으로 이동";
-    c.skipButton = @"이동하지 않음";
+    c.skipButton = mode == SFMovePromptOpenExisting ? @"현재 복사본 계속 사용" : @"이동하지 않음";
     c.suppressButton = @"다시 묻지 않기";
     c.errTitle = [NSString stringWithFormat:@"‘%@’을(를) 이동할 수 없습니다", name];
     c.errRunning = usingUserApps
@@ -314,20 +463,30 @@ static SFMoveCopy *sf_move_copy_for_locale(
   }
 
   // English (default)
-  c.title = usingUserApps
-      ? [NSString stringWithFormat:@"Move \"%@\" to your Applications folder?", name]
-      : [NSString stringWithFormat:@"Move \"%@\" to the Applications folder?", name];
-  if (replacingExisting) {
+  if (mode == SFMovePromptOpenExisting) {
+    c.title = usingUserApps
+        ? [NSString stringWithFormat:@"\"%@\" is already in ~/Applications", name]
+        : [NSString stringWithFormat:@"\"%@\" is already in Applications", name];
     c.message = usingUserApps
-        ? [NSString stringWithFormat:@"\"%@\" already exists in ~/Applications. Moving it will replace the existing version.", name]
-        : [NSString stringWithFormat:@"\"%@\" already exists in the Applications folder. Moving it will replace the existing version.", name];
+        ? [NSString stringWithFormat:@"The same or a newer version of \"%@\" is already installed in ~/Applications. Open the installed version instead?", name]
+        : [NSString stringWithFormat:@"The same or a newer version of \"%@\" is already installed in the Applications folder. Open the installed version instead?", name];
+    c.moveButton = @"Open Installed Version";
   } else {
-    c.message = usingUserApps
-        ? @"The system Applications folder is not writable. Moving to ~/Applications lets you open it from Finder and Spotlight and allows automatic updates to work properly."
-        : @"This lets you open it from Finder and Spotlight and allows automatic updates to work properly.";
+    c.title = usingUserApps
+        ? [NSString stringWithFormat:@"Move \"%@\" to your Applications folder?", name]
+        : [NSString stringWithFormat:@"Move \"%@\" to the Applications folder?", name];
+    if (mode == SFMovePromptReplace) {
+      c.message = usingUserApps
+          ? [NSString stringWithFormat:@"An older version of \"%@\" exists in ~/Applications. Moving it will replace the existing version.", name]
+          : [NSString stringWithFormat:@"An older version of \"%@\" exists in the Applications folder. Moving it will replace the existing version.", name];
+    } else {
+      c.message = usingUserApps
+          ? @"The system Applications folder is not writable. Moving to ~/Applications lets you open it from Finder and Spotlight and allows automatic updates to work properly."
+          : @"This lets you open it from Finder and Spotlight and allows automatic updates to work properly.";
+    }
+    c.moveButton = @"Move to Applications";
   }
-  c.moveButton = @"Move to Applications";
-  c.skipButton = @"Do Not Move";
+  c.skipButton = mode == SFMovePromptOpenExisting ? @"Keep Using This Copy" : @"Do Not Move";
   c.suppressButton = @"Do not ask again";
   c.errTitle = [NSString stringWithFormat:@"Could not move \"%@\"", name];
   c.errRunning = usingUserApps
@@ -348,6 +507,39 @@ static BOOL sf_move_is_on_read_only_volume(NSString *path) {
   struct statfs st;
   if (statfs(path.fileSystemRepresentation, &st) != 0) return YES;
   return (st.f_flags & MNT_RDONLY) != 0;
+}
+
+static void sf_move_cleanup_stale_temps(NSString *destDir, NSString *bundleName) {
+  if (destDir.length == 0 || bundleName.length == 0) return;
+  NSFileManager *fm = NSFileManager.defaultManager;
+  NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:destDir error:nil];
+  if (entries.count == 0) return;
+  NSString *installPrefix = [NSString stringWithFormat:@".%@.install-", bundleName];
+  NSString *oldPrefix = [NSString stringWithFormat:@".%@.old-", bundleName];
+  pid_t selfPid = getpid();
+
+  for (NSString *entry in entries) {
+    NSString *rest = nil;
+    if ([entry hasPrefix:installPrefix]) {
+      rest = [entry substringFromIndex:installPrefix.length];
+    } else if ([entry hasPrefix:oldPrefix]) {
+      rest = [entry substringFromIndex:oldPrefix.length];
+    } else {
+      continue;
+    }
+    NSRange dash = [rest rangeOfString:@"-"];
+    if (dash.location == NSNotFound || dash.location == 0) continue;
+    NSString *pidStr = [rest substringToIndex:dash.location];
+    char *endptr = NULL;
+    long parsed = strtol(pidStr.UTF8String, &endptr, 10);
+    if (!endptr || *endptr != '\0' || parsed <= 1 || parsed > INT_MAX) continue;
+    pid_t pid = (pid_t)parsed;
+    if (pid == selfPid) continue;
+    if (kill(pid, 0) != 0 && errno == ESRCH) {
+      NSString *full = [destDir stringByAppendingPathComponent:entry];
+      [fm removeItemAtPath:full error:nil];
+    }
+  }
 }
 
 static void sf_move_strip_quarantine_tree(const char *path) {
@@ -435,6 +627,8 @@ static BOOL sf_move_install_bundle(
     if (outDestPath) *outDestPath = destPath;
     return YES;
   }
+
+  sf_move_cleanup_stale_temps(canonDestDir, bundleName);
 
   NSString *token = [NSString stringWithFormat:@"%d-%@", (int)getpid(), NSUUID.UUID.UUIDString];
   NSString *stagingPath =
@@ -563,7 +757,7 @@ static const char *sf_move_getenv(const char *name) { return getenv(name); }
 
 void stillfail_host_mac_maybe_move_to_applications(void) {
   @autoreleasepool {
-    if (sf_move_should_skip_env(sf_move_getenv)) return;
+    if (sf_move_should_skip_launch(getppid(), sf_move_getenv)) return;
 
     NSBundle *bundle = NSBundle.mainBundle;
     NSString *bundlePath = bundle.bundlePath;
@@ -586,6 +780,18 @@ void stillfail_host_mac_maybe_move_to_applications(void) {
         NSSearchPathForDirectoriesInDomains(NSApplicationDirectory, NSAllDomainsMask, YES);
     if (sf_move_is_in_applications_dir(originalPath, appDirs)) return;
 
+    // If an in-app update handoff/recovery is pending for this bundle, let `update_startup_check()`
+    // finish cleanly on this launch instead of moving the bundle out from under it.
+    NSString *bundleId = bundle.bundleIdentifier;
+    if (bundleId.length > 0) {
+      NSString *appSupport =
+          NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject
+          ?: [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support"];
+      NSString *updaterDir = [[appSupport stringByAppendingPathComponent:bundleId]
+          stringByAppendingPathComponent:@"updater"];
+      if (sf_move_has_pending_updater_work(updaterDir)) return;
+    }
+
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     if ([defaults boolForKey:kSFMoveSuppressKey]) return;
 
@@ -594,16 +800,41 @@ void stillfail_host_mac_maybe_move_to_applications(void) {
         ?: @"/Applications";
     NSString *userApps =
         NSSearchPathForDirectoriesInDomains(NSApplicationDirectory, NSUserDomainMask, YES).firstObject;
-    BOOL usingUserApps = NO;
-    NSString *destDir = sf_move_pick_destination_dir(systemApps, userApps, &usingUserApps);
-    if (destDir.length == 0) return;
 
     NSString *cfBundleName = [bundle.infoDictionary objectForKey:@"CFBundleName"];
     NSString *bundleName = sf_move_canonical_bundle_name(
         [cfBundleName isKindOfClass:NSString.class] ? cfBundleName : nil,
         originalPath);
-    NSString *destPath = [destDir stringByAppendingPathComponent:bundleName];
-    BOOL replacingExisting = sf_move_entry_exists(destPath);
+
+    NSString *currentVersion = sf_move_read_bundle_string_key(bundlePath, @"CFBundleVersion");
+
+    BOOL usingUserApps = NO;
+    NSString *destDir = sf_move_pick_destination_dir(systemApps, userApps, &usingUserApps);
+    NSString *destPath = nil;
+    BOOL destWritable = YES;
+
+    // For non-admin users who cannot write to `/Applications`: if the same app is already installed
+    // in `/Applications`, offer to open that installation rather than creating a duplicate in
+    // `~/Applications`.
+    if (usingUserApps || destDir.length == 0) {
+      NSString *sysCandidate =
+          [sf_move_canonical_path(systemApps) stringByAppendingPathComponent:bundleName];
+      NSString *sysBundleId = sf_move_read_bundle_string_key(sysCandidate, @"CFBundleIdentifier");
+      if (bundleId.length > 0 && sysBundleId.length > 0 && [sysBundleId isEqualToString:bundleId]) {
+        destDir = sf_move_canonical_path(systemApps);
+        destPath = sysCandidate;
+        usingUserApps = NO;
+        destWritable = NO;
+      }
+    }
+    if (destDir.length == 0) return;
+    if (destPath.length == 0) {
+      destPath = [destDir stringByAppendingPathComponent:bundleName];
+    }
+
+    BOOL destExists = sf_move_entry_exists(destPath);
+    NSString *existingVersion = destExists ? sf_move_read_bundle_string_key(destPath, @"CFBundleVersion") : nil;
+    SFMovePromptMode mode = sf_move_decide_mode(destExists, currentVersion, existingVersion, destWritable);
 
     id rawDisplay = [bundle objectForInfoDictionaryKey:@"CFBundleDisplayName"]
         ?: [bundle objectForInfoDictionaryKey:@"CFBundleName"];
@@ -613,7 +844,7 @@ void stillfail_host_mac_maybe_move_to_applications(void) {
 
     const char *envLocale = getenv("MBUI_LOCALE");
     NSString *locale = (envLocale && *envLocale) ? @(envLocale) : NSLocale.preferredLanguages.firstObject;
-    SFMoveCopy *copy = sf_move_copy_for_locale(locale, appName, replacingExisting, usingUserApps);
+    SFMoveCopy *copy = sf_move_copy_for_locale(locale, appName, mode, usingUserApps);
 
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
@@ -644,23 +875,39 @@ void stillfail_host_mac_maybe_move_to_applications(void) {
       return;
     }
 
-    NSString *bundleId = bundle.bundleIdentifier;
-    if (sf_move_is_running_at_path(bundleId, destPath)) {
-      sf_move_show_error_alert(copy.errTitle, copy.errRunning);
-      return;
-    }
-
     // Copy from the original on-disk bundle when it exists (so we can also trash the Downloads copy);
     // fall back to the active bundlePath if the original is unavailable.
     NSString *copySource = [NSFileManager.defaultManager fileExistsAtPath:originalPath]
         ? originalPath
         : bundlePath;
     BOOL sourceReadOnly = sf_move_is_on_read_only_volume(copySource);
-    BOOL trashSource = !sourceReadOnly && [copySource isEqualToString:originalPath];
+    BOOL shouldTrashSource = !sourceReadOnly && [copySource isEqualToString:originalPath] &&
+        ![sf_move_canonical_path(copySource) isEqualToString:sf_move_canonical_path(destPath)];
+
+    if (mode == SFMovePromptOpenExisting) {
+      if (sf_move_relaunch_after_exit(destPath)) {
+        if (shouldTrashSource) {
+          (void)[NSFileManager.defaultManager trashItemAtURL:[NSURL fileURLWithPath:copySource]
+                                            resultingItemURL:nil
+                                                       error:nil];
+        }
+        _exit(0);
+      }
+      fprintf(stderr, "stillfail_move_applications_mac: relaunch failed for %s\n", destPath.UTF8String);
+      sf_move_show_error_alert(copy.errTitle, copy.errGeneric);
+      return;
+    }
+
+    if (sf_move_is_running_at_path(bundleId, destPath)) {
+      sf_move_show_error_alert(copy.errTitle, copy.errRunning);
+      return;
+    }
 
     NSString *installedPath = nil;
     NSString *installErr = nil;
-    if (!sf_move_install_bundle(copySource, destDir, bundleName, sourceReadOnly, trashSource, &installedPath, &installErr)) {
+    // Do not trash source inside install_bundle; only trash after relaunch spawn succeeds so a
+    // failed relaunch never leaves the user running out of Trash.
+    if (!sf_move_install_bundle(copySource, destDir, bundleName, sourceReadOnly, NO, &installedPath, &installErr)) {
       fprintf(stderr, "stillfail_move_applications_mac: install failed: %s\n",
               installErr ? installErr.UTF8String : "unknown error");
       sf_move_show_error_alert(copy.errTitle, copy.errGeneric);
@@ -668,10 +915,16 @@ void stillfail_host_mac_maybe_move_to_applications(void) {
     }
 
     if (sf_move_relaunch_after_exit(installedPath)) {
+      if (shouldTrashSource) {
+        (void)[NSFileManager.defaultManager trashItemAtURL:[NSURL fileURLWithPath:copySource]
+                                          resultingItemURL:nil
+                                                     error:nil];
+      }
       _exit(0);
     }
     fprintf(stderr, "stillfail_move_applications_mac: relaunch failed for %s\n",
             installedPath.UTF8String);
+    sf_move_show_error_alert(copy.errTitle, copy.errGeneric);
   }
 }
 

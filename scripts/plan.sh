@@ -122,12 +122,12 @@ decide() {
   # Exercise the GitHub-hosted web and Mac release paths, without secrets or publishing, when their CI changes.
   release_smoke=false
   if [ "${GITHUB_REF:-}" != refs/heads/main ] && { [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] || has '^(\.github/workflows/pipeline\.yml$|\.github/deploy\.sh$|\.github/actions/(setup|natives|pion-ui)/|scripts/release\.sh$)'; }; then release_smoke=true; fi
-  # The checks only a Mac can run (check-mac: Swift's still.fail Helper, the iOS app's product test, and the launcher's
+  # The checks only a Mac can run (check-mac: Swift's still.fail Helper, the iOS app's product test, Apple native host tests, and the launcher's
   # tests on macOS, whose own code there finds a front
   # left from before by proc_listpids and KERN_PROCARGS2; `check` runs them on Linux): only when one of them or CI's
   # own files changed.
   check_mac=false
-  if has '^(station/native/helper/|station/native/launcher/|vendor/(PermissionFlow|serve-sim)/|pion/app/scripts/(ios-product-test\.(sh|m)|ios-bundle\.sh)$|pion/app/native/apple_product\.h$|pion/app/ios/|pion/app/packages/stillfail_host/native/stillfail_reports_apple(_test)?\.m$)' || has_but '^\.github/' "$standalone_wf"; then check_mac=true; fi
+  if has '^(station/native/helper/|station/native/launcher/|vendor/(PermissionFlow|serve-sim)/|pion/app/scripts/(ios-product-test\.(sh|m)|ios-bundle\.sh)$|pion/app/native/apple_product\.h$|pion/app/ios/|pion/app/packages/stillfail_host/native/stillfail_(reports_apple|move_applications_mac)(_test)?\.m$)' || has_but '^\.github/' "$standalone_wf"; then check_mac=true; fi
   # Queue only the Rust test shards whose sources, vendored crates, or build setup changed
   # (all 9 crates when range=all or setup-native-linux/setup-linux/setup-mac changed).
   local rust_all=false

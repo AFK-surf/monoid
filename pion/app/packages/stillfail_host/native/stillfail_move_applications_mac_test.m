@@ -1,5 +1,6 @@
-// Unit tests for macOS "Move to Applications" decision logic, 5-language copy, quarantine stripping,
-// and atomic bundle installation/replacement.
+// Unit tests for macOS "Move to Applications" decision logic, version downgrade protection,
+// LaunchServices / pending-updater guards, stale-temp cleanup, 5-language copy, quarantine
+// stripping, and atomic bundle installation/replacement.
 // Run on macOS (and in pipeline.yml `check-mac`):
 //   clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function -fsanitize=address,undefined \
 //     -framework Foundation -framework AppKit \
@@ -64,27 +65,79 @@ static void test_path_checks(void) {
   check(!sf_move_is_bundle_path(@""), "empty path is not bundle");
 }
 
-static void test_env_skip(void) {
+static void test_env_and_launch_skip(void) {
   g_fake_env = @{};
   check(!sf_move_should_skip_env(fake_getenv), "empty env does not skip");
+  check(!sf_move_should_skip_launch(1, fake_getenv), "ppid == 1 (LaunchServices) prompts");
+  check(sf_move_should_skip_launch(4242, fake_getenv), "ppid != 1 (terminal/CI/script) skips");
+
+  g_fake_env = @{@"MBUI_FORCE_MOVE_PROMPT" : @"1"};
+  check(!sf_move_should_skip_launch(4242, fake_getenv), "MBUI_FORCE_MOVE_PROMPT=1 allows terminal testing");
 
   g_fake_env = @{@"MBUI_NO_MOVE_PROMPT" : @"0"};
   check(!sf_move_should_skip_env(fake_getenv), "MBUI_NO_MOVE_PROMPT=0 does not skip");
 
   g_fake_env = @{@"MBUI_NO_MOVE_PROMPT" : @"1"};
   check(sf_move_should_skip_env(fake_getenv), "MBUI_NO_MOVE_PROMPT=1 skips");
+  check(sf_move_should_skip_launch(1, fake_getenv), "MBUI_NO_MOVE_PROMPT=1 skips even with ppid == 1");
 
   NSArray<NSString *> *vars = @[
     @"MBUI_PROBE", @"MBUI_FILM", @"MBUI_SCRIPT", @"MBUI_RECORD", @"MBUI_LATENCY",
     @"MBUI_WINDOW", @"MBUI_TEST_FPS", @"MBUI_A11Y_SELFCHECK", @"MBUI_CORE_TRACE",
-    @"MBUI_CORE_DATA", @"MBUI_AUTH_DRY", @"MBUI_HEADLESS", @"MBUI_DRIVE", @"MBUI_DRIVE_B64", @"STILLFAIL_UPDATER_NONCE",
+    @"MBUI_CORE_DATA", @"MBUI_AUTH_DRY", @"MBUI_HEADLESS", @"MBUI_DRIVE", @"MBUI_DRIVE_B64",
+    @"MBUI_SHOT_DIR", @"MBUI_BENCH", @"MBUI_SAFE", @"STILLFAIL_UPDATER_NONCE",
     @"CI", @"GITHUB_ACTIONS",
   ];
   for (NSString *k in vars) {
     g_fake_env = @{k : @"1"};
     check(sf_move_should_skip_env(fake_getenv), k.UTF8String);
+    check(sf_move_should_skip_launch(1, fake_getenv), k.UTF8String);
   }
   g_fake_env = nil;
+}
+
+static void test_version_and_mode_decision(void) {
+  check(sf_move_compare_versions(@"999", @"1000") == NSOrderedAscending, "999 < 1000 numeric");
+  check(sf_move_compare_versions(@"1200", @"1200") == NSOrderedSame, "1200 == 1200");
+  check(sf_move_compare_versions(@"1300", @"1200") == NSOrderedDescending, "1300 > 1200");
+  check(sf_move_compare_versions(@"0.1.99", @"0.1.100") == NSOrderedAscending, "0.1.99 < 0.1.100");
+  check(sf_move_compare_versions(@"0.1.1200", @"0.1.1199") == NSOrderedDescending, "0.1.1200 > 0.1.1199");
+
+  check(sf_move_decide_mode(NO, @"1200", nil, YES) == SFMovePromptFresh, "missing dest -> Fresh");
+  check(sf_move_decide_mode(YES, @"1300", @"1200", YES) == SFMovePromptReplace, "newer current -> Replace");
+  check(sf_move_decide_mode(YES, @"1200", @"1200", YES) == SFMovePromptOpenExisting, "equal version -> OpenExisting (no overwrite)");
+  check(sf_move_decide_mode(YES, @"1100", @"1200", YES) == SFMovePromptOpenExisting, "older current -> OpenExisting (prevents downgrade)");
+  check(sf_move_decide_mode(YES, @"1200", nil, YES) == SFMovePromptReplace, "broken dest with no version -> Replace");
+  check(sf_move_decide_mode(YES, @"1300", @"1200", NO) == SFMovePromptOpenExisting, "unwritable system Apps existing -> OpenExisting");
+}
+
+static void test_pending_updater_guard(void) {
+  NSFileManager *fm = NSFileManager.defaultManager;
+  NSString *tmp = [NSTemporaryDirectory()
+      stringByAppendingPathComponent:[NSString stringWithFormat:@"sf-move-upd-%@", NSUUID.UUID.UUIDString]];
+  [fm createDirectoryAtPath:tmp withIntermediateDirectories:YES attributes:nil error:nil];
+
+  check(!sf_move_has_pending_updater_work(tmp), "empty updater dir does not skip");
+
+  NSString *statePath = [tmp stringByAppendingPathComponent:@"state.json"];
+  [@"{\"state\":\"idle\"}" writeToFile:statePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+  check(!sf_move_has_pending_updater_work(tmp), "idle state does not skip");
+
+  [@"{\"state\":\"committed\"}" writeToFile:statePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+  check(!sf_move_has_pending_updater_work(tmp), "committed state does not skip");
+
+  [@"{\"state\":\"swapping\"}" writeToFile:statePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+  check(sf_move_has_pending_updater_work(tmp), "swapping state skips");
+
+  [@"{\"state\":\"trial\"}" writeToFile:statePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+  check(sf_move_has_pending_updater_work(tmp), "trial state skips");
+
+  [fm removeItemAtPath:statePath error:nil];
+  NSString *pendingPath = [tmp stringByAppendingPathComponent:@"pending-apply.json"];
+  [@"{}" writeToFile:pendingPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+  check(sf_move_has_pending_updater_work(tmp), "pending-apply.json skips");
+
+  [fm removeItemAtPath:tmp error:nil];
 }
 
 static void test_bundle_name_normalization(void) {
@@ -114,18 +167,31 @@ static void test_localization(void) {
 
   NSArray<NSString *> *locales = @[ @"zh-CN", @"zh-TW", @"en-US", @"ja-JP", @"ko-KR" ];
   for (NSString *loc in locales) {
-    SFMoveCopy *c1 = sf_move_copy_for_locale(loc, @"Monoid", NO, NO);
-    check_contains(c1.title, @"Monoid", "title includes app name");
-    check(c1.message.length > 10, "non-empty message");
-    check(c1.moveButton.length > 0 && c1.skipButton.length > 0 && c1.suppressButton.length > 0, "buttons non-empty");
-    check(c1.errTitle.length > 0 && c1.errRunning.length > 0 && c1.errGeneric.length > 0, "errors non-empty");
+    SFMoveCopy *cFresh = sf_move_copy_for_locale(loc, @"Monoid", SFMovePromptFresh, NO);
+    check_contains(cFresh.title, @"Monoid", "fresh title includes app name");
+    check(cFresh.message.length > 10, "fresh non-empty message");
+    check(cFresh.moveButton.length > 0 && cFresh.skipButton.length > 0 && cFresh.suppressButton.length > 0, "buttons non-empty");
+    check(cFresh.errTitle.length > 0 && cFresh.errRunning.length > 0 && cFresh.errGeneric.length > 0, "errors non-empty");
 
-    SFMoveCopy *c2 = sf_move_copy_for_locale(loc, @"Monoid", YES, NO);
-    check(![c2.message isEqualToString:c1.message], "replace message differs from fresh message");
-    check_contains(c2.message, @"Monoid", "replace message includes app name");
-    SFMoveCopy *c3 = sf_move_copy_for_locale(loc, @"Monoid", NO, YES);
-    check_contains(c3.message, @"~/Applications", "userApps message names ~/Applications");
-    check_contains(c3.errRunning, @"~/Applications", "userApps errRunning names ~/Applications");
+    SFMoveCopy *cReplace = sf_move_copy_for_locale(loc, @"Monoid", SFMovePromptReplace, NO);
+    check(![cReplace.message isEqualToString:cFresh.message], "replace message differs from fresh message");
+    check_contains(cReplace.message, @"Monoid", "replace message includes app name");
+
+    SFMoveCopy *cOpen = sf_move_copy_for_locale(loc, @"Monoid", SFMovePromptOpenExisting, NO);
+    check(![cOpen.moveButton isEqualToString:cFresh.moveButton], "openExisting button differs from move button");
+    check_contains(cOpen.title, @"Monoid", "openExisting title includes app name");
+    check_contains(cOpen.message, @"Monoid", "openExisting message includes app name");
+
+    SFMoveCopy *cUserFresh = sf_move_copy_for_locale(loc, @"Monoid", SFMovePromptFresh, YES);
+    check_contains(cUserFresh.message, @"~/Applications", "userApps fresh message names ~/Applications");
+    check_contains(cUserFresh.errRunning, @"~/Applications", "userApps errRunning names ~/Applications");
+
+    SFMoveCopy *cUserReplace = sf_move_copy_for_locale(loc, @"Monoid", SFMovePromptReplace, YES);
+    check_contains(cUserReplace.message, @"~/Applications", "userApps replace message names ~/Applications");
+
+    SFMoveCopy *cUserOpen = sf_move_copy_for_locale(loc, @"Monoid", SFMovePromptOpenExisting, YES);
+    check_contains(cUserOpen.title, @"~/Applications", "userApps openExisting title names ~/Applications");
+    check_contains(cUserOpen.message, @"~/Applications", "userApps openExisting message names ~/Applications");
   }
 }
 
@@ -138,7 +204,8 @@ static void make_fake_bundle(NSString *bundlePath, NSString *version) {
   [fm createDirectoryAtPath:fw withIntermediateDirectories:YES attributes:nil error:nil];
   NSString *plist = [NSString stringWithFormat:
       @"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-       "<plist version=\"1.0\"><dict><key>CFBundleVersion</key><string>%@</string></dict></plist>\n", version];
+       "<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>build.monoid.desktop</string>"
+       "<key>CFBundleVersion</key><string>%@</string></dict></plist>\n", version];
   [plist writeToFile:[contents stringByAppendingPathComponent:@"Info.plist"]
           atomically:YES encoding:NSUTF8StringEncoding error:nil];
   [@"#!/bin/sh\nexit 0\n" writeToFile:[macos stringByAppendingPathComponent:@"monoid"]
@@ -169,10 +236,23 @@ static void test_destination_and_install_e2e(void) {
   check(isUser && [picked hasSuffix:@"/Applications"], "falls back to ~/Applications when system Apps read-only");
   chmod(sysDir.fileSystemRepresentation, 0755);
 
+  // Stale temp cleanup: removes dead-PID staging/backup dirs, preserves current-PID dir.
+  NSString *staleDead = [sysDir stringByAppendingPathComponent:@".monoid.app.install-999999-dead"];
+  NSString *staleLive = [sysDir stringByAppendingPathComponent:
+      [NSString stringWithFormat:@".monoid.app.old-%d-live", (int)getpid()]];
+  [fm createDirectoryAtPath:staleDead withIntermediateDirectories:YES attributes:nil error:nil];
+  [fm createDirectoryAtPath:staleLive withIntermediateDirectories:YES attributes:nil error:nil];
+  sf_move_cleanup_stale_temps(sysDir, @"monoid.app");
+  check(![fm fileExistsAtPath:staleDead], "stale temp from dead PID cleaned");
+  check([fm fileExistsAtPath:staleLive], "temp owned by live PID preserved");
+  [fm removeItemAtPath:staleLive error:nil];
+
   // Fresh install from Downloads/monoid 2.app with quarantine xattr and symlink.
   NSString *downloads = [tmp stringByAppendingPathComponent:@"Downloads"];
   NSString *srcApp = [downloads stringByAppendingPathComponent:@"monoid 2.app"];
   make_fake_bundle(srcApp, @"100");
+  check_eq(sf_move_read_bundle_string_key(srcApp, @"CFBundleVersion"), @"100", "reads CFBundleVersion");
+  check_eq(sf_move_read_bundle_string_key(srcApp, @"CFBundleIdentifier"), @"build.monoid.desktop", "reads CFBundleIdentifier");
   const char *qval = "0081;65550000;Safari;";
   setxattr(srcApp.fileSystemRepresentation, "com.apple.quarantine", qval, strlen(qval), 0, XATTR_NOFOLLOW);
   NSString *srcExe = [srcApp stringByAppendingPathComponent:@"Contents/MacOS/monoid"];
@@ -199,8 +279,7 @@ static void test_destination_and_install_e2e(void) {
   make_fake_bundle(srcApp2, @"200");
   ok = sf_move_install_bundle(srcApp2, sysDir, @"monoid.app", YES, YES, &destPath, &err);
   check(ok, "replace install succeeds");
-  NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[destPath stringByAppendingPathComponent:@"Contents/Info.plist"]];
-  check_eq(info[@"CFBundleVersion"], @"200", "replaced bundle has version 200");
+  check_eq(sf_move_read_bundle_string_key(destPath, @"CFBundleVersion"), @"200", "replaced bundle has version 200");
   check([fm fileExistsAtPath:srcApp2], "sourceReadOnly=YES keeps source untouched");
 
   // Verify no leftover hidden staging/backup dirs in destDir.
@@ -212,10 +291,8 @@ static void test_destination_and_install_e2e(void) {
   [fm createDirectoryAtPath:badSrc withIntermediateDirectories:YES attributes:nil error:nil];
   ok = sf_move_install_bundle(badSrc, sysDir, @"monoid.app", NO, NO, &destPath, &err);
   check(!ok && err.length > 0, "invalid source rejected");
-  info = [NSDictionary dictionaryWithContentsOfFile:
-      [[sf_move_canonical_path(sysDir) stringByAppendingPathComponent:@"monoid.app"]
-          stringByAppendingPathComponent:@"Contents/Info.plist"]];
-  check_eq(info[@"CFBundleVersion"], @"200", "existing destination untouched after failed install");
+  NSString *canonInstalled = [sf_move_canonical_path(sysDir) stringByAppendingPathComponent:@"monoid.app"];
+  check_eq(sf_move_read_bundle_string_key(canonInstalled, @"CFBundleVersion"), @"200", "existing destination untouched after failed install");
 
   // Replacing a broken symlink at destination succeeds cleanly.
   NSString *brokenDest = [sf_move_canonical_path(sysDir) stringByAppendingPathComponent:@"broken-dest.app"];
@@ -232,7 +309,9 @@ static void test_destination_and_install_e2e(void) {
 int main(void) {
   @autoreleasepool {
     test_path_checks();
-    test_env_skip();
+    test_env_and_launch_skip();
+    test_version_and_mode_decision();
+    test_pending_updater_guard();
     test_bundle_name_normalization();
     test_localization();
     test_destination_and_install_e2e();
