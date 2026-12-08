@@ -16,8 +16,8 @@ mkdir -p "$DIR/js"
 PION_WASM_RT="${PION_WASM_RT:-$PIONC_SHARE/pion_wasm_rt.mjs}"
 if [ -f "$PION_WASM_RT" ]; then
   cp "$PION_WASM_RT" "$DIR/js/pion_wasm_rt.mjs"
-elif [ ! -f "$DIR/js/pion_wasm_rt.mjs" ]; then
-  echo "pion/rules/build.sh: missing pion_wasm_rt.mjs at $PION_WASM_RT" >&2
+else
+  echo "pion/rules/build.sh: missing pion_wasm_rt.mjs at $PION_WASM_RT (pass PION_WASM_RT matching PIONC)" >&2
   exit 1
 fi
 
