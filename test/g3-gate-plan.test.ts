@@ -530,7 +530,7 @@ test("scripts/check.sh does not duplicate root test/**/*.test.ts steps when pnpm
   let matched = 0;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i] ?? "";
-    if (!/\bstep\b.*\bnode --test\b.*\s+test\/[^\s"']+\.test\.ts(?:\s|$)/.test(line)) continue;
+    if (!/\bstep\b.*\bnode --test\b.*\s+test\/[^\s"';]+\.test\.ts(?:[\s;]|$)/.test(line)) continue;
     matched++;
     // Inspect only the inline `if ...; then step ...` or the immediately enclosing `if`/`else`
     // block, stopping at any preceding `fi` so an adjacent guarded block can never mask a missing guard.
@@ -557,7 +557,7 @@ test("scripts/check.sh does not duplicate root test/**/*.test.ts steps when pnpm
       `scripts/check.sh:${i + 1} runs a root test/*.test.ts file without guarding on $tests_ran = 0 (duplicates pnpm test): ${line.trim()}`,
     );
   }
-  assert.ok(matched >= 10, `expected at least 10 root test/*.test.ts steps in scripts/check.sh, saw ${matched}`);
+  assert.ok(matched >= 13, `expected at least 13 root test/*.test.ts steps in scripts/check.sh, saw ${matched}`);
   // Files outside test/**/*.test.ts (scripts/*.test.ts, *.test.mjs, station/test/*.test.ts) must still run when tests_ran=1.
   assert.match(check, /if \[ \$tests_ran = 1 \]; then\n\s+step "release included-changes manifest test" node --test scripts\/release-included\.test\.ts/);
   assert.match(check, /node --test scripts\/gate-rerun-check\.test\.mjs/);
