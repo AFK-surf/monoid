@@ -476,8 +476,20 @@ fn test_wave11_signin_slack_external_http_e2e(w : World, base : String) -> Resul
         err_msg = Some("missing screen/browser%3AT1 link in Slack POST body: " + body1)
         host_runtime::cancel(stop); stop_stub(); return
       }
-      if body1.contains("blocks=") || body1.contains("\"signin\"") {
-        err_msg = Some("Slack sign_in must post non-card text without blocks/card: " + body1)
+      // Node `station/src/slack/surface.ts:472-495` sends plain markdown blocks for non-card posts (never interactive card/actions/button blocks).
+      let blocks1 = w7_form_param(body1, "blocks")
+      let mut only_markdown_blocks = false
+      match base_codec::json_parse(blocks1) {
+        Ok(Arr(bs)) if bs.length() > 0 => {
+          only_markdown_blocks = true
+          for b in bs {
+            if w7_json_str(b, "type") != "markdown" { only_markdown_blocks = false }
+          }
+        }
+        _ => ()
+      }
+      if !only_markdown_blocks || blocks1.contains("\"actions\"") || blocks1.contains("\"button\"") || body1.contains("\"signin\"") {
+        err_msg = Some("Slack sign_in must post plain markdown blocks without interactive card/actions: " + body1)
         host_runtime::cancel(stop); stop_stub(); return
       }
 

@@ -1,0 +1,93 @@
+import "base_codec"
+import "host_http"
+import "host_upkeep"
+
+// Workspace-scoped profile availability refusals (`station/src/sessions/config.ts` `noProfileHereCode`
+// and `station/src/sessions/accounts.ts` `station.profile.notHere`).
+// Evaluates strictly in Node's order:
+// 1. If the station has enabled profiles for `mode` but NONE is allowed in `ws`, returns
+//    `station.session.noProfileLent` (when every enabled profile is borrowed from another station)
+//    or `station.session.noProfileHere` (otherwise).
+// 2. Otherwise, if `wanted` names any profile (single or subset) that exists for `mode` and is
+//    disallowed in `ws`, returns `station.profile.notHere`.
+// Uses `copy_serves(entry, ws, home)` directly on the parsed `config.json` entry (zero per-entry disk reads).
+
+fn workspace_profile_refusal_code(
+  cfg : base_codec::Json,
+  data : String,
+  mode : String,
+  wanted : Array[String],
+  ws : Option[String],
+  home : Option[String],
+) -> Option[(String, Array[(String, String)])] {
+  let raw = match prop(cfg, "profiles") { Arr(v) => v; _ => return None }
+  let mut enabled_for_rt = 0
+  let mut allowed_for_ws = 0
+  let lent_names : Array[String] = []
+  let mut all_lent = true
+  let mut blocked_wanted : Option[String] = None
+  for entry in raw {
+    if prop(entry, "enabled") is Bool(false) { continue }
+    let id = field(entry, "id")
+    if id == "" { continue }
+    let prof = match parse_profile_config(cfg, data, id, mode) { Ok(p) => p; Err(_) => continue }
+    enabled_for_rt += 1
+    let serves = profile_allowed_in(entry, prof, ws, home) && (!is_borrowed(entry) || copy_serves(entry, ws, home))
+    if serves {
+      allowed_for_ws += 1
+    } else {
+      if is_borrowed(entry) {
+        lent_names.push(profile_label_in_cfg(cfg, id))
+      } else {
+        all_lent = false
+      }
+      if blocked_wanted.is_none() && has_name(wanted, id) {
+        blocked_wanted = Some(profile_label_in_cfg(cfg, id))
+      }
+    }
+  }
+  if enabled_for_rt == 0 { return None }
+  if allowed_for_ws == 0 {
+    let rt_title = runtime_title_of(mode)
+    if all_lent && lent_names.length() > 0 {
+      return Some(("station.session.noProfileLent", [("runtime", rt_title), ("profiles", lent_names.join(", "))]))
+    }
+    return Some(("station.session.noProfileHere", [("runtime", rt_title)]))
+  }
+  match blocked_wanted {
+    Some(label) => Some(("station.profile.notHere", [("profile", label)]))
+    None => None
+  }
+}
+
+fn workspace_profile_refusal(
+  w : World,
+  data : String,
+  lang : String,
+  mode : String,
+  wanted : Array[String],
+  ws : Option[String],
+  home : Option[String],
+) -> Option[host_http::Reply] {
+  let cfg = match disk_json(w, data + "/config.json") { Ok(c) => c; Err(_) => return None }
+  let (key, args) = match workspace_profile_refusal_code(cfg, data, mode, wanted, ws, home) { Some(v) => v; None => return None }
+  let words0 = host_upkeep::config_lang(w, data)
+  let words = if lang != "" { words0.in_lang(lang) } else { words0 }
+  Some(said_coded(words, 400, key, args=args))
+}
+
+fn workspace_profile_refusal_text(
+  w_opt : Option[World],
+  data : String,
+  lang : String,
+  mode : String,
+  wanted : Array[String],
+  ws : Option[String],
+  home : Option[String],
+) -> Option[String] {
+  let cfg = match failover_disk_json(w_opt, data + "/config.json") { Ok(c) => c; Err(_) => return None }
+  let (key, args) = match workspace_profile_refusal_code(cfg, data, mode, wanted, ws, home) { Some(v) => v; None => return None }
+  let words0 = failover_words(w_opt, data)
+  let words = if lang != "" { words0.in_lang(lang) } else { words0 }
+  Some(words.tr(key, args))
+}

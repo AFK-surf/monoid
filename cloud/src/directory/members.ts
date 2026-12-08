@@ -311,7 +311,9 @@ export class DirectoryMembers {
       if (ownerRemoved) this.#host.notifyStationPeers(workspace);
     }
     const appleTokens: string[] = [];
+    let keysRevoked = 0;
     this.#db.ctx.storage.transactionSync(() => {
+      keysRevoked = this.#host.revokeAdminKeysOf(sub);
       for (const row of this.#db.rows("SELECT refresh_token FROM apple_identities WHERE user_sub = ? AND refresh_token IS NOT NULL", sub)) {
         if (typeof row.refresh_token === "string" && row.refresh_token) appleTokens.push(row.refresh_token);
       }
@@ -330,7 +332,7 @@ export class DirectoryMembers {
     });
     this.#host.resetDevicesSeen({ sub });
     this.#host.tell([sub], LIST);
-    this.#host.adminChanged("users", "workspaces", "feedback");
+    this.#host.adminChanged("users", "workspaces", "feedback", ...(keysRevoked > 0 ? (["keys"] as const) : []));
     await this.#host.delivered();
     return { appleTokens };
   }
