@@ -532,12 +532,26 @@ test("scripts/check.sh does not duplicate root test/**/*.test.ts steps when pnpm
     const line = lines[i] ?? "";
     if (!/\bstep\b.*\bnode --test\b.*\s+test\/[^\s"']+\.test\.ts(?:\s|$)/.test(line)) continue;
     matched++;
-    // Allow either an inline guard (`if ... [ $tests_ran = 0 ] ... step ...`) or a surrounding
-    // `if [ $tests_ran = 0 ]` / `if [ $tests_ran = 1 ] ... else` block within the preceding 6 lines.
-    const ctx = lines.slice(Math.max(0, i - 6), i + 1).join("\n");
-    const guarded =
-      /\[\s*\$tests_ran\s*=\s*0\s*\]/.test(ctx) ||
-      (/\[\s*\$tests_ran\s*=\s*1\s*\]/.test(ctx) && /\belse\b/.test(ctx));
+    // Inspect only the inline `if ...; then step ...` or the immediately enclosing `if`/`else`
+    // block, stopping at any preceding `fi` so an adjacent guarded block can never mask a missing guard.
+    let guarded = /\[\s*\$tests_ran\s*=\s*0\s*\]/.test(line);
+    if (!guarded) {
+      let sawElse = false;
+      for (let j = i - 1; j >= Math.max(0, i - 6); j--) {
+        const prev = (lines[j] ?? "").trim();
+        if (prev === "fi" || /\bfi$/.test(prev)) break;
+        if (prev === "else") {
+          sawElse = true;
+          continue;
+        }
+        if (/^if\b/.test(prev)) {
+          if (/\[\s*\$tests_ran\s*=\s*0\s*\]/.test(prev) || (sawElse && /^\s*if\s+\[\s*\$tests_ran\s*=\s*1\s*\];\s*then$/.test(prev))) {
+            guarded = true;
+          }
+          break;
+        }
+      }
+    }
     assert.ok(
       guarded,
       `scripts/check.sh:${i + 1} runs a root test/*.test.ts file without guarding on $tests_ran = 0 (duplicates pnpm test): ${line.trim()}`,

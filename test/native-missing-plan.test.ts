@@ -517,7 +517,7 @@ exit 1
           WAIT_SHELL_RESERVE: "16",
         },
       }, (err, stdout, stderr) => {
-        const status = err ? (typeof err.code === "number" ? err.code : 1) : 0;
+        const status = err ? (typeof err.code === "number" ? err.code : null) : 0;
         const log = readFileSync(calls, "utf8").split("\n").filter(Boolean);
         resolve({ res: { status, stdout, stderr }, log });
       });
@@ -738,8 +738,10 @@ exit 1
       assert.equal(otherRescueHandoff.res.status, 0, otherRescueHandoff.res.stdout + otherRescueHandoff.res.stderr);
       assert.match(otherRescueHandoff.res.stdout, /handing off cleanly to downstream jobs/);
     },
-    // 15. Cross-SHA rapid-merge: keeps polling native.ts missing and exits 0 once its exact content key lands,
-    // but refuses blind handoff (exit 1) if the same-slot cross-SHA job has not published K1 by deadline.
+    // 15. Cross-SHA rapid-merge (Commit A touched launcher -> main-natives-linux 300 active; Commit B did not touch
+    // launcher so same-SHA mn_run is empty, and Commit C superseded B's pipeline -> completed cancelled): B keeps
+    // polling native.ts missing and exits 0 once its exact content key lands, but refuses blind handoff (exit 1)
+    // if the same-slot cross-SHA job (e.g. a different key K2 or runner-only) has not published K1 by deadline.
     async () => {
       const crossShaPublished = await runWait({
         ref: "refs/heads/main",
@@ -851,9 +853,9 @@ test("wait-shell.sh under with-timeout.sh hands off (exit 0, not 124) even when 
 if [ "$1" = "scripts/native.ts" ] && [ "$2" = "missing" ]; then
   n=$(cat "${tickFile}")
   echo $((n + 1)) > "${tickFile}"
-  # Tick 0 (initial check) returns immediately; tick 1 (ordinary loop poll) hangs 12 s
-  # (longer than outer JOB_END - 5 = +10 s) to prove run_bounded cuts it at JOB_END - 11 (+4 s) and hands off 0.
-  if [ "$n" -gt 0 ]; then sleep 12; fi
+  # Tick 0 (initial check) returns immediately; tick 1 (ordinary loop poll) hangs 15 s
+  # (longer than outer JOB_END - 5 = +13 s) to prove run_bounded cuts it at JOB_END - 11 (+7 s; >=6 s tick-0 margin) and hands off 0.
+  if [ "$n" -gt 0 ]; then sleep 15; fi
   echo "shell-station:linux-arm64"
   exit 0
 fi
@@ -873,7 +875,7 @@ exit 1
 `);
   chmodSync(join(bin, "node"), 0o755);
   chmodSync(join(bin, "gh"), 0o755);
-  const jobEnd = Math.floor(Date.now() / 1000) + 15;
+  const jobEnd = Math.floor(Date.now() / 1000) + 18;
   const res = spawnSync("bash", [
     join(root, "scripts/with-timeout.sh"),
     `@${jobEnd - 5}`,
