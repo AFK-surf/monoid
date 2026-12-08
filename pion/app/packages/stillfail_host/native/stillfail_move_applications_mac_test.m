@@ -103,12 +103,16 @@ static void test_version_and_mode_decision(void) {
   check(sf_move_compare_versions(@"0.1.99", @"0.1.100") == NSOrderedAscending, "0.1.99 < 0.1.100");
   check(sf_move_compare_versions(@"0.1.1200", @"0.1.1199") == NSOrderedDescending, "0.1.1200 > 0.1.1199");
 
-  check(sf_move_decide_mode(NO, @"1200", nil, YES) == SFMovePromptFresh, "missing dest -> Fresh");
-  check(sf_move_decide_mode(YES, @"1300", @"1200", YES) == SFMovePromptReplace, "newer current -> Replace");
-  check(sf_move_decide_mode(YES, @"1200", @"1200", YES) == SFMovePromptOpenExisting, "equal version -> OpenExisting (no overwrite)");
-  check(sf_move_decide_mode(YES, @"1100", @"1200", YES) == SFMovePromptOpenExisting, "older current -> OpenExisting (prevents downgrade)");
-  check(sf_move_decide_mode(YES, @"1200", nil, YES) == SFMovePromptReplace, "broken dest with no version -> Replace");
-  check(sf_move_decide_mode(YES, @"1300", @"1200", NO) == SFMovePromptOpenExisting, "unwritable system Apps existing -> OpenExisting");
+  check(sf_move_decide_mode(NO, @"1200", nil, YES, YES) == SFMovePromptFresh, "missing dest -> Fresh");
+  check(sf_move_decide_mode(NO, @"1200", nil, YES, NO) == SFMovePromptNone, "missing unwritable dest -> None");
+  check(sf_move_decide_mode(YES, @"1300", @"1200", YES, YES) == SFMovePromptReplace, "newer current -> Replace");
+  check(sf_move_decide_mode(YES, @"1200", @"1200", YES, YES) == SFMovePromptOpenExisting, "equal version -> OpenExisting (no overwrite)");
+  check(sf_move_decide_mode(YES, @"1100", @"1200", YES, YES) == SFMovePromptOpenExisting, "older current -> OpenExisting (prevents downgrade)");
+  check(sf_move_decide_mode(YES, @"1200", nil, YES, YES) == SFMovePromptReplace, "broken dest with no version -> Replace");
+  check(sf_move_decide_mode(YES, @"1300", @"1200", YES, NO) == SFMovePromptNone, "unwritable older system copy must not downgrade newer download");
+  check(sf_move_decide_mode(YES, @"1200", @"1200", YES, NO) == SFMovePromptOpenExisting, "unwritable equal system copy -> OpenExisting");
+  check(sf_move_decide_mode(YES, @"1100", @"1200", YES, NO) == SFMovePromptOpenExisting, "unwritable newer system copy -> OpenExisting");
+  check(sf_move_decide_mode(YES, @"1300", @"1200", NO, YES) == SFMovePromptNone, "unrelated bundle ID at dest -> None");
 }
 
 static void test_pending_updater_guard(void) {
@@ -120,17 +124,26 @@ static void test_pending_updater_guard(void) {
   check(!sf_move_has_pending_updater_work(tmp), "empty updater dir does not skip");
 
   NSString *statePath = [tmp stringByAppendingPathComponent:@"state.json"];
-  [@"{\"state\":\"idle\"}" writeToFile:statePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
-  check(!sf_move_has_pending_updater_work(tmp), "idle state does not skip");
+  [@"{\"phase\":\"idle\"}" writeToFile:statePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+  check(!sf_move_has_pending_updater_work(tmp), "idle phase does not skip");
 
-  [@"{\"state\":\"committed\"}" writeToFile:statePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
-  check(!sf_move_has_pending_updater_work(tmp), "committed state does not skip");
+  [@"{\"phase\":\"committed\"}" writeToFile:statePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+  check(!sf_move_has_pending_updater_work(tmp), "committed phase does not skip");
+
+  [@"{\"phase\":\"staged\"}" writeToFile:statePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+  check(!sf_move_has_pending_updater_work(tmp), "staged phase does not skip");
 
   [@"{\"state\":\"swapping\"}" writeToFile:statePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
-  check(sf_move_has_pending_updater_work(tmp), "swapping state skips");
+  check(!sf_move_has_pending_updater_work(tmp), "unknown state field without phase does not trigger");
 
-  [@"{\"state\":\"trial\"}" writeToFile:statePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
-  check(sf_move_has_pending_updater_work(tmp), "trial state skips");
+  [@"{\"phase\":\"swapping\"}" writeToFile:statePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+  check(sf_move_has_pending_updater_work(tmp), "swapping phase skips");
+
+  [@"{\"phase\":\"rolling_back\"}" writeToFile:statePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+  check(sf_move_has_pending_updater_work(tmp), "rolling_back phase skips");
+
+  [@"{\"phase\":\"trial\"}" writeToFile:statePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+  check(sf_move_has_pending_updater_work(tmp), "trial phase skips");
 
   [fm removeItemAtPath:statePath error:nil];
   NSString *pendingPath = [tmp stringByAppendingPathComponent:@"pending-apply.json"];

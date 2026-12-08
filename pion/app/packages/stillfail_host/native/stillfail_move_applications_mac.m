@@ -39,6 +39,7 @@ extern char **environ;
 static NSString *const kSFMoveSuppressKey = @"SFMoveToApplicationsSuppress";
 
 typedef NS_ENUM(NSInteger, SFMovePromptMode) {
+  SFMovePromptNone = -1,
   SFMovePromptFresh = 0,
   SFMovePromptReplace = 1,
   SFMovePromptOpenExisting = 2,
@@ -198,13 +199,12 @@ static BOOL sf_move_has_pending_updater_work(NSString *updaterStateDir) {
   if (data.length == 0) return NO;
   id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
   if (![obj isKindOfClass:NSDictionary.class]) return NO;
-  id rawState = [(NSDictionary *)obj objectForKey:@"state"];
-  if (![rawState isKindOfClass:NSString.class]) return NO;
-  NSString *st = [(NSString *)rawState lowercaseString];
-  if (st.length == 0 || [st isEqualToString:@"idle"] || [st isEqualToString:@"committed"]) {
-    return NO;
-  }
-  return YES;
+  id rawPhase = [(NSDictionary *)obj objectForKey:@"phase"];
+  if (![rawPhase isKindOfClass:NSString.class]) return NO;
+  NSString *phase = [(NSString *)rawPhase lowercaseString];
+  return [phase isEqualToString:@"swapping"] ||
+         [phase isEqualToString:@"rolling_back"] ||
+         [phase isEqualToString:@"trial"];
 }
 
 static NSString *sf_move_canonical_bundle_name(NSString *cfBundleName, NSString *sourcePath) {
@@ -259,22 +259,23 @@ static SFMovePromptMode sf_move_decide_mode(
     BOOL destExists,
     NSString *currentVersion,
     NSString *existingVersion,
+    BOOL sameBundleId,
     BOOL destWritable) {
-  if (!destWritable) {
-    return SFMovePromptOpenExisting;
-  }
   if (!destExists) {
-    return SFMovePromptFresh;
+    return destWritable ? SFMovePromptFresh : SFMovePromptNone;
   }
-  // If the destination is not a valid bundle (e.g. broken symlink or missing CFBundleVersion),
-  // allow replacing it with the running copy.
+  // Never overwrite or launch an unrelated app that merely shares the same filename.
+  if (!sameBundleId) {
+    return SFMovePromptNone;
+  }
+  // If the destination is a broken symlink or missing CFBundleVersion, replace when writable.
   if (existingVersion.length == 0) {
-    return SFMovePromptReplace;
+    return destWritable ? SFMovePromptReplace : SFMovePromptNone;
   }
-  // Only replace when the running copy is strictly newer than the installed copy; otherwise
-  // offer to open the installed copy instead of silently downgrading it.
+  // Only replace when the running copy is strictly newer and the destination is writable;
+  // when existing >= current, offer to open the installed copy instead of downgrading.
   if (sf_move_compare_versions(currentVersion, existingVersion) == NSOrderedDescending) {
-    return SFMovePromptReplace;
+    return destWritable ? SFMovePromptReplace : SFMovePromptNone;
   }
   return SFMovePromptOpenExisting;
 }
@@ -813,18 +814,22 @@ void stillfail_host_mac_maybe_move_to_applications(void) {
     NSString *destPath = nil;
     BOOL destWritable = YES;
 
-    // For non-admin users who cannot write to `/Applications`: if the same app is already installed
-    // in `/Applications`, offer to open that installation rather than creating a duplicate in
-    // `~/Applications`.
+    // For non-admin users who cannot write to `/Applications`: if `/Applications` already has
+    // the same app at an equal or newer version, offer to open it rather than duplicating into
+    // `~/Applications`. If the downloaded copy is strictly newer and `~/Applications` is writable,
+    // keep `~/Applications` as the target so the user is not downgraded to an old system copy.
     if (usingUserApps || destDir.length == 0) {
       NSString *sysCandidate =
           [sf_move_canonical_path(systemApps) stringByAppendingPathComponent:bundleName];
       NSString *sysBundleId = sf_move_read_bundle_string_key(sysCandidate, @"CFBundleIdentifier");
       if (bundleId.length > 0 && sysBundleId.length > 0 && [sysBundleId isEqualToString:bundleId]) {
-        destDir = sf_move_canonical_path(systemApps);
-        destPath = sysCandidate;
-        usingUserApps = NO;
-        destWritable = NO;
+        NSString *sysVer = sf_move_read_bundle_string_key(sysCandidate, @"CFBundleVersion");
+        if (sf_move_decide_mode(YES, currentVersion, sysVer, YES, NO) == SFMovePromptOpenExisting) {
+          destDir = sf_move_canonical_path(systemApps);
+          destPath = sysCandidate;
+          usingUserApps = NO;
+          destWritable = NO;
+        }
       }
     }
     if (destDir.length == 0) return;
@@ -834,7 +839,14 @@ void stillfail_host_mac_maybe_move_to_applications(void) {
 
     BOOL destExists = sf_move_entry_exists(destPath);
     NSString *existingVersion = destExists ? sf_move_read_bundle_string_key(destPath, @"CFBundleVersion") : nil;
-    SFMovePromptMode mode = sf_move_decide_mode(destExists, currentVersion, existingVersion, destWritable);
+    NSString *existingBundleId = destExists ? sf_move_read_bundle_string_key(destPath, @"CFBundleIdentifier") : nil;
+    // Treat broken symlinks / corrupt bundles (no Info.plist bundleId) as replaceable; only reject
+    // an existing valid bundle whose CFBundleIdentifier belongs to a different app.
+    BOOL sameBundleId = !destExists || existingBundleId.length == 0 ||
+        (bundleId.length > 0 && [existingBundleId isEqualToString:bundleId]);
+    SFMovePromptMode mode =
+        sf_move_decide_mode(destExists, currentVersion, existingVersion, sameBundleId, destWritable);
+    if (mode == SFMovePromptNone) return;
 
     id rawDisplay = [bundle objectForInfoDictionaryKey:@"CFBundleDisplayName"]
         ?: [bundle objectForInfoDictionaryKey:@"CFBundleName"];
