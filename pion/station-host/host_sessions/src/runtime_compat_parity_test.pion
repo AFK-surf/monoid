@@ -589,5 +589,21 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
     Ok(Some(_)) => panic("legacy stream must not emit any frame on checkedAt-only update")
     _ => ()
   }
+
+  // 4) Sub-minute resetsAt/expiry jitter across whole-minute boundary suppressed (both with and without checkedAt); real shifts emit.
+  let jitter_base = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"quota\":{\"state\":\"ok\",\"checkedAt\":3601000,\"windows\":[{\"usedPercent\":100,\"resetsAt\":1796853599590}],\"scoped\":[{\"usedPercent\":100,\"resetsAt\":1796853599590}],\"resetExpiries\":[1798265880297],\"resets\":[{\"id\":\"r1\",\"left\":1,\"expiries\":[1798265880297]}]}},{\"id\":\"p2\",\"runtime\":\"claude\",\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":10,\"resetsAt\":1796745599771}]}}]}"
+  let jitter_next = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"claude\",\"quota\":{\"state\":\"ok\",\"checkedAt\":3901000,\"windows\":[{\"usedPercent\":100,\"resetsAt\":1796853600504}],\"scoped\":[{\"usedPercent\":100,\"resetsAt\":1796853600504}],\"resetExpiries\":[1798265879810],\"resets\":[{\"id\":\"r1\",\"left\":1,\"expiries\":[1798265879810]}]}},{\"id\":\"p2\",\"runtime\":\"claude\",\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":10,\"resetsAt\":1796745600220}]}}]}"
+  let jitter_shift = jitter_next.replace("1796853600504", "1796871600123")
+  let jitter_zero = jitter_next.replace("1796745600220", "0")
+  let jitter_null = jitter_next.replace("1796745600220", "null")
+  debug_assert(compute_overview_patch(jitter_base, jitter_next, profile_patch=true).is_none(), "sub-minute resetsAt/expiry jitter must return None")
+  debug_assert(overviews_comparable_equal(jitter_base, jitter_next), "overviews_comparable_equal must ignore sub-minute resetsAt/expiry jitter")
+  let shift_patch = match compute_overview_patch(jitter_next, jitter_shift, profile_patch=true) {
+    Some(s) => s
+    None => panic("real +5h resetsAt shift must emit profilesPatch")
+  }
+  debug_assert(shift_patch.contains("\"profilesPatch\"") && shift_patch.contains("1796871600123") && !shift_patch.contains("\"p2\""), "real shift emits single-profile patch with exact raw ms: " + shift_patch)
+  debug_assert(compute_overview_patch(jitter_next, jitter_zero, profile_patch=true).is_some(), "positive -> 0 resetsAt must emit")
+  debug_assert(compute_overview_patch(jitter_zero, jitter_null, profile_patch=true).is_some(), "0 -> null resetsAt must emit")
   db.close()
 }

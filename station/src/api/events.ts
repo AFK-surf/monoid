@@ -252,6 +252,53 @@ function profileVisibilitySignature(p: unknown): string {
   ]);
 }
 
+const QUOTA_RESET_BUCKET_MS = 60_000;
+
+function normalizeQuotaResetStamp(v: unknown): unknown {
+  if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return v;
+  return Math.max(1, Math.round(v / QUOTA_RESET_BUCKET_MS));
+}
+
+function normalizeQuotaWindows(v: unknown): unknown {
+  if (!Array.isArray(v)) return v;
+  return v.map((w) => {
+    if (w === null || typeof w !== "object" || Array.isArray(w) || !Object.hasOwn(w, "resetsAt")) return w;
+    const rec = w as Record<string, unknown>;
+    const norm = normalizeQuotaResetStamp(rec.resetsAt);
+    return norm === rec.resetsAt ? w : { ...rec, resetsAt: norm };
+  });
+}
+
+function normalizeQuotaResets(v: unknown): unknown {
+  if (!Array.isArray(v)) return v;
+  return v.map((r) => {
+    if (r === null || typeof r !== "object" || Array.isArray(r) || !Array.isArray((r as Record<string, unknown>).expiries)) return r;
+    const rec = r as Record<string, unknown>;
+    return { ...rec, expiries: (rec.expiries as unknown[]).map(normalizeQuotaResetStamp) };
+  });
+}
+
+function normalizeQuotaComparableFields(quota: Record<string, unknown>): Record<string, unknown> {
+  let copy: Record<string, unknown> | null = null;
+  if (Array.isArray(quota.windows)) {
+    copy ??= { ...quota };
+    copy.windows = normalizeQuotaWindows(quota.windows);
+  }
+  if (Array.isArray(quota.scoped)) {
+    copy ??= { ...quota };
+    copy.scoped = normalizeQuotaWindows(quota.scoped);
+  }
+  if (Array.isArray(quota.resetExpiries)) {
+    copy ??= { ...quota };
+    copy.resetExpiries = quota.resetExpiries.map(normalizeQuotaResetStamp);
+  }
+  if (Array.isArray(quota.resets)) {
+    copy ??= { ...quota };
+    copy.resets = normalizeQuotaResets(quota.resets);
+  }
+  return copy ?? quota;
+}
+
 function normalizeProfileComparable(p: unknown): unknown {
   if (p === null || typeof p !== "object" || Array.isArray(p)) return p;
   const rec = p as Record<string, unknown>;
@@ -266,15 +313,22 @@ function normalizeProfileComparable(p: unknown): unknown {
   }
   const quota = rec.quota;
   let quotaAt: number | undefined;
-  if (quota !== null && typeof quota === "object" && !Array.isArray(quota) && Object.hasOwn(quota, "checkedAt")) {
-    const { checkedAt, ...rest } = quota as Record<string, unknown>;
-    copy ??= { ...rec };
-    if (typeof checkedAt === "number") {
-      quotaAt = checkedAt;
-      // Hour-bucket `quota.checkedAt` so same-hour polls stay silent while hour crossings emit once to refresh `profilePace`.
-      copy.quota = { ...rest, checkedAt: Math.floor(checkedAt / 3_600_000) };
-    } else {
-      copy.quota = rest;
+  if (quota !== null && typeof quota === "object" && !Array.isArray(quota)) {
+    const qRec = quota as Record<string, unknown>;
+    const normalized = normalizeQuotaComparableFields(qRec);
+    if (Object.hasOwn(qRec, "checkedAt")) {
+      const { checkedAt, ...rest } = normalized;
+      copy ??= { ...rec };
+      if (typeof checkedAt === "number") {
+        quotaAt = checkedAt;
+        // Hour-bucket `quota.checkedAt` so same-hour polls stay silent while hour crossings emit once to refresh `profilePace`.
+        copy.quota = { ...rest, checkedAt: Math.floor(checkedAt / 3_600_000) };
+      } else {
+        copy.quota = rest;
+      }
+    } else if (normalized !== qRec) {
+      copy ??= { ...rec };
+      copy.quota = normalized;
     }
   }
   if (checkAt !== undefined && quotaAt !== undefined) {

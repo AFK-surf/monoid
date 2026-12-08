@@ -1021,8 +1021,8 @@ fn same_profile_quota(before : Option[base_codec::Json], after : base_codec::Jso
         }
         None => ()
       }
-      base_codec::json_stringify(without_key(prev, "checkedAt")) ==
-      base_codec::json_stringify(without_key(after, "checkedAt"))
+      base_codec::json_stringify(without_key(normalize_quota_comparable_fields(prev), "checkedAt")) ==
+      base_codec::json_stringify(without_key(normalize_quota_comparable_fields(after), "checkedAt"))
     }
   }
 }

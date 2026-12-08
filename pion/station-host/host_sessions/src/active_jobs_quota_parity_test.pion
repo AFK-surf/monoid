@@ -482,6 +482,29 @@ test "parity(quota-dedup): background apply_quota_checked suppresses changed=tru
   let (ch7, _, _) = door.apply_quota_checked(db, "dedup-1", q_same_new_hour, 3605000L, t1, g1, Some(prof), None, words)
   debug_assert(!ch7, "subsequent tick in new hour must report changed=false")
 
+  // 6. Sub-minute resetsAt/expiry jitter across whole-minute boundary stays silent while preserving raw ms; real shifts emit.
+  let q_jitter_a = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":3610000,\"windows\":[{\"key\":\"7d\",\"used\":100,\"resetsAt\":1796853599590}],\"scoped\":[{\"key\":\"7d-fable\",\"used\":100,\"resetsAt\":1796853599590}],\"resetExpiries\":[1798265880297],\"resets\":[{\"id\":\"r1\",\"left\":1,\"expiries\":[1798265880297]}]}"
+  let q_jitter_b = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":3910000,\"windows\":[{\"key\":\"7d\",\"used\":100,\"resetsAt\":1796853600504}],\"scoped\":[{\"key\":\"7d-fable\",\"used\":100,\"resetsAt\":1796853600504}],\"resetExpiries\":[1798265879810],\"resets\":[{\"id\":\"r1\",\"left\":1,\"expiries\":[1798265879810]}]}"
+  let q_real_shift = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":4210000,\"windows\":[{\"key\":\"7d\",\"used\":100,\"resetsAt\":1796871600000}],\"scoped\":[{\"key\":\"7d-fable\",\"used\":100,\"resetsAt\":1796853600504}],\"resetExpiries\":[1798265879810],\"resets\":[{\"id\":\"r1\",\"left\":1,\"expiries\":[1798265879810]}]}"
+  let q_reset_zero = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":4220000,\"windows\":[{\"key\":\"7d\",\"used\":100,\"resetsAt\":0}],\"scoped\":[{\"key\":\"7d-fable\",\"used\":100,\"resetsAt\":1796853600504}],\"resetExpiries\":[1798265879810],\"resets\":[{\"id\":\"r1\",\"left\":1,\"expiries\":[1798265879810]}]}"
+  let q_reset_small = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":4230000,\"windows\":[{\"key\":\"7d\",\"used\":100,\"resetsAt\":1000}],\"scoped\":[{\"key\":\"7d-fable\",\"used\":100,\"resetsAt\":1796853600504}],\"resetExpiries\":[1798265879810],\"resets\":[{\"id\":\"r1\",\"left\":1,\"expiries\":[1798265879810]}]}"
+  let (ch8, _, _) = door.apply_quota_checked(db, "dedup-1", q_jitter_a, 3610000L, t1, g1, Some(prof), None, words)
+  debug_assert(ch8, "baseline with resetsAt reports changed=true")
+  let (ch9, _, _) = door.apply_quota_checked(db, "dedup-1", q_jitter_b, 3910000L, t1, g1, Some(prof), None, words)
+  debug_assert(!ch9, "sub-minute resetsAt/expiry jitter must report changed=false")
+  let (_, stored_jitter) = status_of(db, "dedup-1")
+  let stored_reset = match prop(stored_jitter.unwrap_or(base_codec::json_null()), "windows") {
+    Arr(ws) if ws.length() > 0 => match prop(ws[0], "resetsAt") { Num(n, _) => n.to_int64(); _ => 0L }
+    _ => 0L
+  }
+  debug_assert(stored_reset == 1796853600504L, "stored quota preserves exact raw resetsAt ms")
+  let (ch10, _, _) = door.apply_quota_checked(db, "dedup-1", q_real_shift, 4210000L, t1, g1, Some(prof), None, words)
+  debug_assert(ch10, "real +5h resetsAt shift must report changed=true")
+  let (ch11, _, _) = door.apply_quota_checked(db, "dedup-1", q_reset_zero, 4220000L, t1, g1, Some(prof), None, words)
+  debug_assert(ch11, "positive -> 0 resetsAt must report changed=true")
+  let (ch12, _, _) = door.apply_quota_checked(db, "dedup-1", q_reset_small, 4230000L, t1, g1, Some(prof), None, words)
+  debug_assert(ch12, "0 -> small positive resetsAt must report changed=true")
+
   db.close()
   lrm_rm_dir(dir)
 }

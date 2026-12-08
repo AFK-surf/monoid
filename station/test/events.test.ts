@@ -3220,3 +3220,74 @@ test("profilePatch falls back to set.profiles on visibility field change and pre
     await stream.close();
   }
 });
+
+test("overview comparable normalization suppresses sub-minute resetsAt/expiry jitter and emits real shifts", async () => {
+  const time = testClock();
+  const { events } = setup(time.clock);
+  const state: any = {
+    counts: { running: 0 },
+    profiles: [
+      {
+        id: "p1",
+        runtime: "claude",
+        quota: {
+          state: "ok",
+          checkedAt: 1_800_000_100_000,
+          windows: [{ label: "每周", usedPercent: 100, resetsAt: 1_796_853_599_590 }],
+          scoped: [{ label: "每周 · Fable", usedPercent: 100, resetsAt: 1_796_853_599_590 }],
+          resetExpiries: [1_798_265_880_297],
+          resets: [{ id: "r1", kind: "weekly", left: 1, expiries: [1_798_265_880_297], usable: true }],
+        },
+      },
+      {
+        id: "p2",
+        runtime: "claude",
+        quota: {
+          state: "ok",
+          windows: [{ label: "5 小时", usedPercent: 10, resetsAt: 1_796_745_599_771 }],
+        },
+      },
+    ],
+  };
+  events.follow({ overview: async () => structuredClone(state) });
+  const stream = reader((await events.open({ ...viewer("a@x"), device: "d-jitter" }, "zh", false, [], [], null, false, [], false, null, true, { profilePatch: true })).body as AsyncIterable<Buffer>);
+  try {
+    events.overviewChanged();
+    await settle();
+    assert.equal(stream.got.filter((e) => e.event === "overview").length, 1);
+
+    // 1. Sub-minute jitter on windows/scoped/resetExpiries/resets[].expiries (both with and without quota.checkedAt) -> suppressed.
+    state.profiles[0].quota.checkedAt = 1_800_000_400_000;
+    state.profiles[0].quota.windows[0].resetsAt = 1_796_853_600_504;
+    state.profiles[0].quota.scoped[0].resetsAt = 1_796_853_600_504;
+    state.profiles[0].quota.resetExpiries = [1_798_265_879_810];
+    state.profiles[0].quota.resets[0].expiries = [1_798_265_879_810];
+    state.profiles[1].quota.windows[0].resetsAt = 1_796_745_600_220;
+    events.overviewChanged();
+    await settle();
+    assert.equal(stream.got.filter((e) => e.event === "overview-patch").length, 0, "sub-minute resetsAt/expiry jitter must be suppressed");
+
+    // 2. Real +5h shift on p1 -> emits profilesPatch with exact raw ms preserved.
+    state.profiles[0].quota.windows[0].resetsAt = 1_796_871_600_123;
+    events.overviewChanged();
+    await settle();
+    const patches = stream.got.filter((e) => e.event === "overview-patch");
+    assert.equal(patches.length, 1, "real resetsAt shift must emit profilesPatch");
+    assert.equal(patches[0]!.data.profilesPatch.set.length, 1);
+    assert.equal(patches[0]!.data.profilesPatch.set[0].id, "p1");
+    assert.equal(patches[0]!.data.profilesPatch.set[0].quota.windows[0].resetsAt, 1_796_871_600_123);
+
+    // 3. Sentinel transition 0 vs null vs positive emits.
+    state.profiles[1].quota.windows[0].resetsAt = 0;
+    events.overviewChanged();
+    await settle();
+    assert.equal(stream.got.filter((e) => e.event === "overview-patch").length, 2, "positive -> 0 resetsAt must emit");
+
+    state.profiles[1].quota.windows[0].resetsAt = null;
+    events.overviewChanged();
+    await settle();
+    assert.equal(stream.got.filter((e) => e.event === "overview-patch").length, 3, "0 -> null resetsAt must emit");
+  } finally {
+    await stream.close();
+  }
+});

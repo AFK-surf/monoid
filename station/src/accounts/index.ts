@@ -154,13 +154,66 @@ function sameProfileCheck(before: ProfileCheck | undefined, next: ProfileCheck):
   return JSON.stringify({ ...before, checkedAt: 0 }) === JSON.stringify({ ...next, checkedAt: 0 });
 }
 
-/// Whether two profile quota readings carry identical content apart from their `checkedAt` stamp (and `before` was
-/// already stamped and kept), and do not flip `quota.checkedAt > check.checkedAt` plan precedence (`present.ts`).
+/// Bucket size for normalizing sub-minute server jitter in quota reset/expiry timestamps (`resetsAt`, `resetExpiries`,
+/// `resets[].expiries`) during dedup comparisons (e.g. Anthropic `/api/oauth/usage` jitters `resets_at` by +/-500 ms
+/// around exact whole minutes on every 5-minute poll). Raw wire/persisted payloads retain exact upstream ms.
+const QUOTA_RESET_BUCKET_MS = 60_000;
+
+function normalizeQuotaResetStamp(v: unknown): unknown {
+  if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return v;
+  return Math.max(1, Math.round(v / QUOTA_RESET_BUCKET_MS));
+}
+
+function normalizeQuotaWindows(v: unknown): unknown {
+  if (!Array.isArray(v)) return v;
+  return v.map((w) => {
+    if (w === null || typeof w !== "object" || Array.isArray(w) || !Object.hasOwn(w, "resetsAt")) return w;
+    const rec = w as Record<string, unknown>;
+    const norm = normalizeQuotaResetStamp(rec.resetsAt);
+    return norm === rec.resetsAt ? w : { ...rec, resetsAt: norm };
+  });
+}
+
+function normalizeQuotaResets(v: unknown): unknown {
+  if (!Array.isArray(v)) return v;
+  return v.map((r) => {
+    if (r === null || typeof r !== "object" || Array.isArray(r) || !Array.isArray((r as Record<string, unknown>).expiries)) return r;
+    const rec = r as Record<string, unknown>;
+    return { ...rec, expiries: (rec.expiries as unknown[]).map(normalizeQuotaResetStamp) };
+  });
+}
+
+function normalizeQuotaComparableFields(quota: Record<string, unknown>): Record<string, unknown> {
+  let copy: Record<string, unknown> | null = null;
+  if (Array.isArray(quota.windows)) {
+    copy ??= { ...quota };
+    copy.windows = normalizeQuotaWindows(quota.windows);
+  }
+  if (Array.isArray(quota.scoped)) {
+    copy ??= { ...quota };
+    copy.scoped = normalizeQuotaWindows(quota.scoped);
+  }
+  if (Array.isArray(quota.resetExpiries)) {
+    copy ??= { ...quota };
+    copy.resetExpiries = quota.resetExpiries.map(normalizeQuotaResetStamp);
+  }
+  if (Array.isArray(quota.resets)) {
+    copy ??= { ...quota };
+    copy.resets = normalizeQuotaResets(quota.resets);
+  }
+  return copy ?? quota;
+}
+
+/// Whether two profile quota readings carry identical content apart from their `checkedAt` stamp (and sub-minute
+/// `resetsAt`/expiry jitter) within the same hour, and do not flip `quota.checkedAt > check.checkedAt` plan precedence.
 function sameProfileQuota(before: ProfileQuota | undefined, next: ProfileQuota, checkAt?: number): boolean {
   if (before === undefined || before.checkedAt <= 0) return false;
   if (Math.floor(before.checkedAt / 3_600_000) !== Math.floor(next.checkedAt / 3_600_000)) return false;
   if (typeof checkAt === "number" && (before.checkedAt > checkAt) !== (next.checkedAt > checkAt)) return false;
-  return JSON.stringify({ ...before, checkedAt: 0 }) === JSON.stringify({ ...next, checkedAt: 0 });
+  return (
+    JSON.stringify({ ...normalizeQuotaComparableFields(before as Record<string, unknown>), checkedAt: 0 }) ===
+    JSON.stringify({ ...normalizeQuotaComparableFields(next as Record<string, unknown>), checkedAt: 0 })
+  );
 }
 
 /// How many `share.status` asks go to one host at once: a round over a large pool asked every borrowed account at once,

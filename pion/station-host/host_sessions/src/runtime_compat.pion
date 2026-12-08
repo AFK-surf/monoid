@@ -356,6 +356,85 @@ fn profile_visibility_sig(p : base_codec::Json) -> String {
   ]))
 }
 
+fn normalize_quota_reset_stamp(v : base_codec::Json) -> base_codec::Json {
+  match v {
+    Num(n, _) => {
+      if n > 0.0 && n == n && n < 9.0e15 {
+        let bucket = (n + 30000.0).to_int64() / 60000L
+        sql_db::int64_to_json(if bucket > 0L { bucket } else { 1L })
+      } else {
+        v
+      }
+    }
+    _ => v
+  }
+}
+
+fn normalize_quota_windows_comparable(v : base_codec::Json) -> base_codec::Json {
+  match v {
+    Arr(items) => {
+      let out : Array[base_codec::Json] = []
+      for item in items {
+        if is_obj(item) && base_codec::json_get(item, "resetsAt").is_some() {
+          out.push(with_key(item, "resetsAt", normalize_quota_reset_stamp(prop(item, "resetsAt"))))
+        } else {
+          out.push(item)
+        }
+      }
+      base_codec::json_arr(out)
+    }
+    _ => v
+  }
+}
+
+fn normalize_quota_expiries_comparable(v : base_codec::Json) -> base_codec::Json {
+  match v {
+    Arr(items) => {
+      let out : Array[base_codec::Json] = []
+      for item in items { out.push(normalize_quota_reset_stamp(item)) }
+      base_codec::json_arr(out)
+    }
+    _ => v
+  }
+}
+
+fn normalize_quota_resets_comparable(v : base_codec::Json) -> base_codec::Json {
+  match v {
+    Arr(items) => {
+      let out : Array[base_codec::Json] = []
+      for item in items {
+        if is_obj(item) && base_codec::json_get(item, "expiries").is_some() {
+          out.push(with_key(item, "expiries", normalize_quota_expiries_comparable(prop(item, "expiries"))))
+        } else {
+          out.push(item)
+        }
+      }
+      base_codec::json_arr(out)
+    }
+    _ => v
+  }
+}
+
+/// Normalize sub-minute server jitter in quota reset/expiry timestamps (e.g. Anthropic `resets_at` +/-500ms around whole
+/// minutes) for equality comparisons only; raw wire/persisted payloads retain exact upstream ms.
+fn normalize_quota_comparable_fields(q : base_codec::Json) -> base_codec::Json {
+  if !is_obj(q) { return q }
+  let mut out = q
+  if base_codec::json_get(q, "windows").is_some() {
+    out = with_key(out, "windows", normalize_quota_windows_comparable(prop(q, "windows")))
+  }
+  if base_codec::json_get(q, "scoped").is_some() {
+    out = with_key(out, "scoped", normalize_quota_windows_comparable(prop(q, "scoped")))
+  }
+  if base_codec::json_get(q, "resetExpiries").is_some() {
+    out = with_key(out, "resetExpiries", normalize_quota_expiries_comparable(prop(q, "resetExpiries")))
+  }
+  if base_codec::json_get(q, "resets").is_some() {
+    out = with_key(out, "resets", normalize_quota_resets_comparable(prop(q, "resets")))
+  }
+  out
+}
+
 fn normalize_profile_comparable(p : base_codec::Json) -> base_codec::Json {
   if !is_obj(p) { return p }
   let mut out = p
@@ -370,13 +449,18 @@ fn normalize_profile_comparable(p : base_codec::Json) -> base_codec::Json {
   }
   let quota_v = prop(p, "quota")
   let mut quota_at : Option[Double] = None
-  if is_obj(quota_v) && base_codec::json_get(quota_v, "checkedAt").is_some() {
-    match prop(quota_v, "checkedAt") {
-      Num(n, _) => {
-        quota_at = Some(n)
-        out = with_key(out, "quota", with_key(quota_v, "checkedAt", sql_db::int64_to_json(n.to_int64() / 3600000L)))
+  if is_obj(quota_v) {
+    let norm_q = normalize_quota_comparable_fields(quota_v)
+    if base_codec::json_get(norm_q, "checkedAt").is_some() {
+      match prop(norm_q, "checkedAt") {
+        Num(n, _) => {
+          quota_at = Some(n)
+          out = with_key(out, "quota", with_key(norm_q, "checkedAt", sql_db::int64_to_json(n.to_int64() / 3600000L)))
+        }
+        _ => out = with_key(out, "quota", without_key(norm_q, "checkedAt"))
       }
-      _ => out = with_key(out, "quota", without_key(quota_v, "checkedAt"))
+    } else {
+      out = with_key(out, "quota", norm_q)
     }
   }
   match (check_at, quota_at) {

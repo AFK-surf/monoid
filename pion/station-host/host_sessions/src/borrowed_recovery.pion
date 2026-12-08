@@ -286,9 +286,19 @@ fn ProfileDoor::apply_host_said_core(
     }
     None => raw_check
   }
+  let (prev_check, prev_quota) = status_of(db, id)
   let quota = protect_borrowed_quota(db, id, raw_quota, !explicit)
   match keep_check_and_quota_at(db, id, check, quota, now_ms) {
-    Ok(changed) => {
+    Ok(db_changed) => {
+      let check_changed = match check {
+        Some(c) => !same_check_ignoring_at(prev_check, c)
+        None => false
+      }
+      let quota_changed = match quota {
+        Some(q) => explicit || !same_profile_quota(prev_quota, q, prev_check)
+        None => false
+      }
+      let changed = db_changed && (check_changed || quota_changed)
       let ans = if as_check {
         match check {
           Some(c) => c
