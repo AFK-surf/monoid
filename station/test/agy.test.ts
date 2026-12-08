@@ -915,7 +915,10 @@ test("agyFastReset passive wait after assistant text on a backgrounded call is b
   assert.deepEqual(ended(onSteer.events), [], "alive during passive wait before steer");
   const askedBeforeSteer = time.asked();
   assert.equal(await sSteer.steer("deaf-silent"), true);
-  await time.begun(askedBeforeSteer + 1);
+  // Wait for BOTH steer()'s immediate #armStall (injectPrompt) and fake/agy.mjs's superseded prompt reply
+  // (which calls #armStall a second time via ignored()), so a late reply during settle(20) cannot reset the 4m
+  // watchdog after time.adjust(AGY_STALL_MS - 1).
+  await time.begun(askedBeforeSteer + 2);
   await time.adjust(AGY_STALL_MS - 1);
   await settle(20);
   assert.deepEqual(ended(onSteer.events), [], "not stalled 1 ms before AGY_STALL_MS after steer");
