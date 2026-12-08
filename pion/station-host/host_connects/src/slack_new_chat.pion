@@ -434,6 +434,7 @@ fn slack_handle_view_submission(
     ack: None,
     files_json: "",
     quoted: "",
+    from_bot: false,
   }
   let _ = inbound.send(move ev_item)
 }
@@ -491,6 +492,7 @@ fn slack_handle_interactive(
       ack: None,
       files_json: "",
       quoted: "",
+      from_bot: false,
     }
     let _ = inbound.send(move ev_item)
   }

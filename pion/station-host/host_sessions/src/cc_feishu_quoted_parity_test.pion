@@ -125,6 +125,7 @@ test "parity(feishu-quoted): handle_connect_inbound_in_db quoted blockquote, def
     explicit_runtime: "",
     explicit_model: "",
     quoted: "",
+    from_bot: false,
   }
   debug_assert(
     handle_connect_inbound_in_db(
@@ -168,6 +169,7 @@ test "parity(feishu-quoted): handle_connect_inbound_in_db quoted blockquote, def
     explicit_runtime: "",
     explicit_model: "",
     quoted: "",
+    from_bot: false,
   }
   debug_assert(
     handle_connect_inbound_in_db(
@@ -209,6 +211,7 @@ test "parity(feishu-quoted): handle_connect_inbound_in_db quoted blockquote, def
     explicit_runtime: "",
     explicit_model: "",
     quoted: "",
+    from_bot: false,
   }
   debug_assert(
     handle_connect_inbound_in_db(db, dir, None, 3000L, ev3, quoted="om_q", quoted_text="看看这个") is Ok(true),

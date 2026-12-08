@@ -425,7 +425,7 @@ fn handle_connect_inbound_in_db(
         }
         (existing_n, extra_files)
       }
-      None => { fresh.push(tid); let (n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=deliver_targets)?; (n, final_files_json) }
+      None => { fresh.push(tid); let (n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=deliver_targets, from_bot=ev.from_bot)?; (n, final_files_json) }
     }
     if deferred_items.length() > 0 {
       let binding_id = station_connects::weixin_thread_binding_id(ev.channel, ev.thread_ts).unwrap_or("legacy")

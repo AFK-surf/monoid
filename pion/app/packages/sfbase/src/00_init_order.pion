@@ -3844,6 +3844,9 @@ pub let go_to_passages : collections::OrderedMap[String, String] = collections::
 // origin: jump.mbt:81:5:52:71
 pub let go_to_words : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
 
+// External message key (`ChatSentElsewhere.key`) to land on after `go_tos` brings its anchor `after` seq into view.
+pub let go_to_elsewhere : collections::OrderedMap[String, String] = collections::ordered_map_new()
+
 // origin: jump.mbt:100:5:55:74
 pub let places_back : collections::OrderedMap[String, (Double, Double)] = collections::ordered_map_new()
 

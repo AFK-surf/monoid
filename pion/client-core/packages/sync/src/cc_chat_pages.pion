@@ -548,9 +548,17 @@ fn ClientCore::evaluate_chat_outline_topic(self : ClientCore, id : Int64, topic 
     return Some(protocol::CoreEvent::Waiting(id))
   }
   let people = self.outline_people_cached(st, th, of)
+  let ext_entries = match summary {
+    Some((s, _)) => self.outline_elsewhere(st, s, people)
+    None => []
+  }
+  let ext_tuples : Array[(String, Int, Double, String)] = []
+  for e in ext_entries {
+    ext_tuples.push((e.key, e.after, e.said.at, e.said.user.unwrap_or("")))
+  }
   let now_ms = self.choose_now()
   let (viewer, slack_users) = self.page_viewer(st)
-  let v = present::chat_outline_value_meta(people, viewer, slack_users, held, of, whole, now_ms, self.utc_offset_min, self.lang)
+  let v = present::chat_outline_value_meta(people, viewer, slack_users, held, of, whole, now_ms, self.utc_offset_min, self.lang, elsewhere=ext_tuples)
   self.arm_chat_outline_midnight_wake(now_ms)
   Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatOutlineView", v), None))
 }

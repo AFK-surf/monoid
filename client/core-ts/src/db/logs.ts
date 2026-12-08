@@ -583,16 +583,17 @@ export class LogsStore {
   }
 
   /// People's messages in a chat up to entry `upTo`, returning only `(seq, at, author)` from covering index
-  /// `entry_person` (zero `entry` table reads, zero `JSON.parse`, zero edit lookups).
+  /// `entry_person` (zero `entry` table reads, zero `JSON.parse`, zero edit lookups), excluding external bots (`fromBot`).
   peopleOutline(station: string, thread: number, upTo: number): PersonMeta[] {
     if (upTo <= 0) return [];
     const rows = this.#env.sql.all(
-      "SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author') FROM entry INDEXED BY entry_person WHERE station = ? AND thread = ? AND n BETWEEN 1 AND ? AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n",
+      "SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot') FROM entry INDEXED BY entry_person WHERE station = ? AND thread = ? AND n BETWEEN 1 AND ? AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n",
       [station, thread, upTo],
     );
     work.logNumbers += rows.length;
     const out: PersonMeta[] = [];
     for (const r of rows) {
+      if (r[3] === 1) continue;
       const seq = r[0] as number;
       const rawAt = r[1];
       const at = typeof rawAt === "number" && Number.isInteger(rawAt) && rawAt >= 0 && rawAt <= Number.MAX_SAFE_INTEGER ? rawAt : null;
@@ -637,7 +638,7 @@ export class LogsStore {
     const personSeqs: number[] = [];
     for (const n of unique) {
       const item = candidates.get(n);
-      if (item !== undefined && get(item, "kind") === "message" && get(item, "authorKind") === "person") {
+      if (item !== undefined && get(item, "kind") === "message" && get(item, "authorKind") === "person" && get(item, "fromBot") !== true && get(item, "fromBot") !== 1) {
         held.set(n, item);
         personSeqs.push(n);
       }

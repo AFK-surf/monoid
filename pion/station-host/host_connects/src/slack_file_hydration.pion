@@ -210,6 +210,7 @@ fn slack_handle_events_api(
     let ev_model = base_codec::json_get(ev, "model").unwrap_or(base_codec::json_null())
     let exp_rt = j_str(ev_model, "runtime")
     let exp_m = j_str(ev_model, "model")
+    let from_bot = subtype == "bot_message" || ev_bot != "" || ev_user == "USLACKBOT" || (match base_codec::json_get(ev, "bot_profile") { Some(base_codec::Json::Obj(_)) => true; _ => false })
     let ev_item = ConnectInboundEvent::{
       kind: "slack",
       connect_id: cfg.id,
@@ -229,6 +230,7 @@ fn slack_handle_events_api(
       ack: None,
       files_json,
       quoted: "",
+      from_bot,
     }
     delivered_ok = inbound.send(move ev_item)
   } else if etype == "message" && subtype == "message_changed" {
@@ -259,6 +261,7 @@ fn slack_handle_events_api(
         ack: None,
         files_json: "",
         quoted: "",
+        from_bot: false,
       }
       delivered_ok = inbound.send(move edit)
     }

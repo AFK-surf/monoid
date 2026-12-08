@@ -511,3 +511,31 @@ test("sessionInstructions Comma memory overlay matches Pion station_drivers byte
     assert.equal(createHash("sha256").update(buf).digest("hex"), expectedSha, `${label}: sha256`);
   }
 });
+
+test("formatInbound and formatHistory emit bot attribute for external fromBot messages", () => {
+  const extBotMsg = {
+    agentIdentity: null,
+    thread: 1,
+    n: 2,
+    ts: "1700000002.000000",
+    authorKind: "person" as const,
+    author: "U_EXT_BOT",
+    text: "hello from external bot",
+    attachments: [],
+    quotes: [],
+    declared: null,
+    client: null,
+    createdAt: 1700000002000,
+    editedAt: null,
+    fromBot: true,
+  };
+  const inbound = ts.formatInbound(
+    [{ message: extBotMsg, surface: "slack:T1", connect: "c1", channel: "C1", threadTs: "1700000001.000000" }],
+    new Set(),
+    new Map([["U_EXT_BOT", "OtherBot"]]),
+    new Map(),
+  );
+  assert.ok(inbound.includes('from="OtherBot (U_EXT_BOT)" bot'), inbound);
+  const hist = ts.formatHistory([extBotMsg], "slack:T1", "C1/1700000001.000000", "self", new Map([["U_EXT_BOT", "OtherBot"]]));
+  assert.ok(hist.includes('from="OtherBot (U_EXT_BOT)" bot'), hist);
+});

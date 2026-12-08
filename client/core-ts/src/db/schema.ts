@@ -133,11 +133,11 @@ const UPSERT = `ON CONFLICT (station, thread, seq) DO UPDATE SET
   n = max(said.n, excluded.n),
   at = coalesce(excluded.at, said.at)`;
 
-/// Covering partial index over people's messages in `entry` so `chatOutline` reads `(n, at, author)` without table lookups.
+/// Covering partial index over people's messages in `entry` so `chatOutline` reads `(n, at, author, fromBot)` without table lookups.
 const ENTRY_PERSON_INDEX =
-  "CREATE INDEX IF NOT EXISTS entry_person ON entry (station, thread, n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.kind'), json_extract(json, '$.authorKind')) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'";
+  "CREATE INDEX IF NOT EXISTS entry_person ON entry (station, thread, n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot'), json_extract(json, '$.kind'), json_extract(json, '$.authorKind')) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'";
 const ENTRY_PERSON_SQL =
-  "CREATE INDEX entry_person ON entry (station, thread, n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.kind'), json_extract(json, '$.authorKind')) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'";
+  "CREATE INDEX entry_person ON entry (station, thread, n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot'), json_extract(json, '$.kind'), json_extract(json, '$.authorKind')) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'";
 
 /// What was said in the threads, for finding messages by their words (`said`): each message's latest text (an edit's
 /// replaces it), kept by triggers on `entry`, so whatever writes entries keeps it, a core that knows nothing of it too.
@@ -1114,9 +1114,16 @@ export function ensureSlackSaid(sql: Sql, snapshot?: SchemaSnapshot): boolean {
   };
   const had = snapshot ? snapshot.tables.has("slack_said") : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_said'").length > 0;
   const cols = had ? new Set(sql.all("PRAGMA table_info(slack_said)").map((c) => String(c[1]))) : null;
-  if (cols !== null && cols.has("refused") && cols.has("agent_identity")) {
+  if (cols !== null && cols.has("refused") && cols.has("agent_identity") && cols.has("bot")) {
     ensureAtIndex();
     return false;
+  }
+  // Upgrading an existing table that lacks `bot`: add the column and return true so cached transcripts are re-derived
+  // with `bot` flags and newly supported surfaces (`group`, `comma`).
+  if (cols !== null && cols.has("refused") && cols.has("agent_identity") && !cols.has("bot")) {
+    sql.exec("ALTER TABLE slack_said ADD COLUMN bot INTEGER NOT NULL DEFAULT 0");
+    ensureAtIndex();
+    return true;
   }
   // Upgrading an existing table that only lacks `agent_identity`: backfill outgoing rows in one atomic SQL statement
   // via primary-key lookup on `transcript(station, session, i)` instead of scanning and JSON-parsing the entire
@@ -1126,6 +1133,7 @@ export function ensureSlackSaid(sql: Sql, snapshot?: SchemaSnapshot): boolean {
     sql.exec("BEGIN IMMEDIATE");
     try {
       sql.exec("ALTER TABLE slack_said ADD COLUMN agent_identity TEXT");
+      if (!cols.has("bot")) sql.exec("ALTER TABLE slack_said ADD COLUMN bot INTEGER NOT NULL DEFAULT 0");
       sql.exec(`UPDATE slack_said
         SET agent_identity = (
           SELECT CASE WHEN json_valid(t.json)
@@ -1152,14 +1160,17 @@ export function ensureSlackSaid(sql: Sql, snapshot?: SchemaSnapshot): boolean {
   sql.exec(`CREATE TABLE IF NOT EXISTS slack_said (
     station TEXT NOT NULL, session TEXT NOT NULL, i INTEGER NOT NULL, k INTEGER NOT NULL, out INTEGER NOT NULL, call TEXT,
     user TEXT, who TEXT, at INTEGER NOT NULL, dest TEXT NOT NULL, text TEXT NOT NULL, failed INTEGER NOT NULL DEFAULT 0,
-    refused INTEGER NOT NULL DEFAULT 0, agent_identity TEXT, PRIMARY KEY (station, session, i, k)
+    refused INTEGER NOT NULL DEFAULT 0, agent_identity TEXT, bot INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (station, session, i, k)
   )`);
   // `refused`: the tool itself refused the call (its result an error, not Slack's answer), so nothing left the station.
   // `agent_identity`: the model/effort/runtime of the running agent process when it sent an external post.
+  // `bot`: 1 when the inbound external message was tagged `bot` (another platform agent/bot, not a human user).
   const addedRefused = cols !== null && !cols.has("refused");
   if (addedRefused) sql.exec("ALTER TABLE slack_said ADD COLUMN refused INTEGER NOT NULL DEFAULT 0");
   const addedIdentity = cols !== null && !cols.has("agent_identity");
   if (addedIdentity) sql.exec("ALTER TABLE slack_said ADD COLUMN agent_identity TEXT");
+  const addedBot = cols !== null && !cols.has("bot");
+  if (addedBot) sql.exec("ALTER TABLE slack_said ADD COLUMN bot INTEGER NOT NULL DEFAULT 0");
   ensureAtIndex();
   return !had || addedRefused;
 }

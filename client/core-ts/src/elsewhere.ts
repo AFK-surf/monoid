@@ -77,8 +77,19 @@ export function outcome(entry: J): { failed: boolean; refused: boolean; ts: stri
 /// the tool refused it (`outcome`).
 export type Said = {
   i: number; k: number; out: boolean; call: string | null; user: string | null; who: string | null; at: number; to: string;
-  text: string; failed: boolean; refused: boolean; agentIdentity: J | null;
+  text: string; failed: boolean; refused: boolean; agentIdentity: J | null; bot: boolean;
 };
+
+/// Whether an inbound external chat message (`!out`) is from a bot/agent rather than a human user: either marked `bot`
+/// by the station (`<message ... bot>`), or (for historical transcripts recorded before station `fromBot` tagging)
+/// identified by a Slack bot ID (`B...`), `USLACKBOT`, a Comma `agent:` author, or a known bot user ID.
+export function isExternalBot(user: string | null, bot: boolean, knownBots?: ReadonlySet<string>): boolean {
+  if (bot) return true;
+  if (user === null || user === "") return false;
+  const id = user.startsWith("<@") && user.endsWith(">") && user.length > 3 ? user.slice(2, -1) : user;
+  if (id === "USLACKBOT" || id.startsWith("agent:") || /^B[A-Z0-9]{6,}$/.test(id)) return true;
+  return knownBots !== undefined && knownBots.has(id);
+}
 
 /// A file a person's Slack message came with, where the station keeps it (in the workspace of the session it was given
 /// to), as the station lists it to the agent.
@@ -161,7 +172,7 @@ export function readItem(i: number, e: J): { said: Said[] } | { result: { call: 
     const s = sending(typeof e.tool === "string" ? e.tool : "", typeof e.text === "string" ? e.text : "");
     if (s === null) return null;
     const agentIdentity = e.agentIdentity !== null && typeof e.agentIdentity === "object" && !Array.isArray(e.agentIdentity) ? e.agentIdentity : null;
-    return { said: [{ i, k: 0, out: true, call: typeof e.callId === "string" ? e.callId : null, user: null, who: null, at, to: s.to, text: markdownOf(s.text), failed: false, refused: false, agentIdentity }] };
+    return { said: [{ i, k: 0, out: true, call: typeof e.callId === "string" ? e.callId : null, user: null, who: null, at, to: s.to, text: markdownOf(s.text), failed: false, refused: false, agentIdentity, bot: false }] };
   }
   if (e?.kind === "tool_result") return { result: { call: typeof e.callId === "string" ? e.callId : null, ...outcome(e) } };
   if (e?.kind === "user" && typeof e.text === "string") {
@@ -170,7 +181,7 @@ export function readItem(i: number, e: J): { said: Said[] } | { result: { call: 
       // first message of a chat it opened (chat_create) was.
       const sent = m.agent ? sentHead(m.text) : null;
       if (!m.slack || m.text.trim() === "" || (sent !== null && !sent.opened)) return [];
-      // When it was said in Slack (its ts), else when the agent was given it.
+      // When it was said in Slack (a Unix epoch ts >= 2001, not a small sequence number like group/Comma), else when the agent was given it.
       const ts = Number(m.ts);
       const to = m.thread ?? "";
       // Preserve raw station file trailers (`Attached files:` / `Unfetched files...`) verbatim so Slack mrkdwn
@@ -178,7 +189,7 @@ export function readItem(i: number, e: J): { said: Said[] } | { result: { call: 
       const split = heardFiles(m.text);
       const trailer = split.files.length > 0 ? m.text.slice(split.text.length) : "";
       const rendered = split.files.length > 0 ? `${markdownOf(split.text)}${trailer}` : markdownOf(m.text);
-      return [{ i, k, out: false, call: null, user: m.user || null, who: m.name, at: Number.isFinite(ts) && ts > 0 ? Math.trunc(ts * 1000) : at, to, text: rendered, failed: false, refused: false, agentIdentity: null }];
+      return [{ i, k, out: false, call: null, user: m.user || null, who: m.name, at: Number.isFinite(ts) && (ts >= 1_000_000_000 || (ts > 0 && at < 1_000_000_000_000)) ? Math.trunc(ts * 1000) : at, to, text: rendered, failed: false, refused: false, agentIdentity: null, bot: m.agent }];
     });
     return said.length > 0 ? { said } : null;
   }

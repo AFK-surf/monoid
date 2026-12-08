@@ -65,6 +65,7 @@ fn re_said(h : Harness) -> ReSaid {
       row.push(base_codec::json_int(0))
       row.push(base_codec::json_int(0))
       row.push(if p.length() > 11 { p[11] } else { base_codec::Json::Null })
+      row.push(if p.length() > 12 { p[12] } else { base_codec::json_int(0) })
       d.rows.set(k, row)
       return Some([base_codec::Json::Null])
     }
@@ -99,7 +100,7 @@ fn re_said(h : Harness) -> ReSaid {
       }
       return Some(gone)
     }
-    if stmt.starts_with("SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity FROM slack_said WHERE station = ? AND session = ?") {
+    if stmt.starts_with("SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity") && stmt.contains("FROM slack_said WHERE station = ? AND session = ?") {
       let mut pi = 2
       let min_at : Option[Double] = if stmt.contains(" AND at >= ?") {
         let v = match p[pi] { base_codec::Json::Num(n, _) => Some(n); _ => None }
@@ -442,7 +443,7 @@ test "runtime: slack_said_range_of caches exact and narrowed windows and invalid
   let h = Harness::new()
   let said_queries = [0]
   h.extra_sql.push(fn(stmt : String, _p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
-    if stmt.starts_with("SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity FROM slack_said") {
+    if stmt.starts_with("SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity") {
       said_queries[0] += 1
     }
     None
@@ -521,7 +522,7 @@ test "runtime: a failed slack_said read is not kept as an empty one" {
       base_codec::json_obj([("kind", base_codec::json_str("user")), ("text", base_codec::json_str("<message from=\"Bob (U2)\" via=\"slack\" ts=\"20.0\" thread=\"C0EXT/2.0\">ext1</message>")), ("at", base_codec::json_str(re_iso(2)))]),
     ])),
   ]))
-  h.fail_sql.push("SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity FROM slack_said")
+  h.fail_sql.push("SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity")
   let r1 = sess.core.slack_said_range_of(station, "k-fail", Some("C0OWN/1.0"), None, None)
   h.fail_sql.clear()
   let r2 = sess.core.slack_said_range_of(station, "k-fail", Some("C0OWN/1.0"), None, None)

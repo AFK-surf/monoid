@@ -149,6 +149,7 @@ test "R3 P1-4: connects in different workspaces isolate threads and history for 
     explicit_runtime: "", explicit_model: "", ack: None,
     files_json: "",
     quoted: "",
+    from_bot: false,
   }
   let ev_b = host_connects::ConnectInboundEvent::{
     kind: "slack",
@@ -167,6 +168,7 @@ test "R3 P1-4: connects in different workspaces isolate threads and history for 
     explicit_runtime: "", explicit_model: "", ack: None,
     files_json: "",
     quoted: "",
+    from_bot: false,
   }
   debug_assert(handle_connect_inbound_in_db(db, data_dir, Some("ws_a"), 1700001000000L, ev_a) == Ok(true), "ws A mention accepted")
   debug_assert(handle_connect_inbound_in_db(db, data_dir, Some("ws_a"), 1700001000100L, ev_b) == Ok(true), "ws B mention accepted")
@@ -212,6 +214,7 @@ test "R3 P1-4: connects in different workspaces isolate threads and history for 
     explicit_runtime: "", explicit_model: "", ack: None,
     files_json: "",
     quoted: "",
+    from_bot: false,
   }
   debug_assert(handle_connect_inbound_in_db(db, data_dir, Some("ws_a"), 1700001000200L, ev_b_followup) == Ok(true), "ws B follow-up accepted")
   let ent_b2 = entries(db, tid_b.to_string()).body

@@ -103,13 +103,14 @@ fn said_upsert() -> String {
 
 /// Covering partial index over people's messages in `entry` so `chatOutline` reads `(n, at, author)` without table lookups.
 pub fn sql_entry_person_index() -> String {
-  "CREATE INDEX IF NOT EXISTS entry_person ON entry (station, thread, n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.kind'), json_extract(json, '$.authorKind')) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'"
+  "CREATE INDEX IF NOT EXISTS entry_person ON entry (station, thread, n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot'), json_extract(json, '$.kind'), json_extract(json, '$.authorKind')) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'"
 }
 
-/// Whether an existing `entry_person` index DDL already covers `at` and `author`.
+/// Whether an existing `entry_person` index DDL already covers `at`, `author`, and `fromBot`.
 pub fn sql_entry_person_current(ddl : String) -> Bool {
   ddl.contains("json_extract(json, '$.at')") &&
   ddl.contains("json_extract(json, '$.author')") &&
+  ddl.contains("json_extract(json, '$.fromBot')") &&
   ddl.contains("json_extract(json, '$.authorKind')) WHERE")
 }
 

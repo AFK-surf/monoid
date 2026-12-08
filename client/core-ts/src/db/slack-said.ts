@@ -20,6 +20,7 @@ type SaidCacheEntry = {
 export class SlackSaidStore {
   readonly #env: DbEnv;
   #slackSaidMade: boolean | undefined;
+  #slackSaidHasBot: boolean | undefined;
   /// Whether `slack_who` is there (made as the database opens).
   #slackWhoMade = false;
   #fillingSaid = false;
@@ -38,6 +39,7 @@ export class SlackSaidStore {
     try {
       const said = ensureSlackSaid(sql, snapshot);
       this.#slackSaidMade = true;
+      this.#slackSaidHasBot = true;
       let who = false;
       try {
         who = ensureSlackWho(sql, snapshot);
@@ -85,6 +87,11 @@ export class SlackSaidStore {
     return this.#slackSaidMade;
   }
 
+  #hasBotColumn(): boolean {
+    this.#slackSaidHasBot ??= this.#env.sql.all("PRAGMA table_info(slack_said)").some((c) => String(c[1]) === "bot");
+    return this.#slackSaidHasBot;
+  }
+
   /// Whether slack_said's rows written are kept in slack_who as they are (not while slack_said is filled whole: it is
   /// filled whole after).
   get #keepWho(): boolean {
@@ -107,8 +114,8 @@ export class SlackSaidStore {
             if (was !== undefined && (s.out || was[0] !== s.user || was[1] !== s.who || was[2] !== s.at)) again.add(slackId(String(was[0])));
           }
           this.#env.sql.run(
-            "INSERT OR REPLACE INTO slack_said (station, session, i, k, out, call, user, who, at, dest, text, failed, agent_identity) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
-            [station, session, n, s.k, s.out ? 1 : 0, s.call, s.user, s.who, s.at, s.to, s.text, s.agentIdentity !== null && s.agentIdentity !== undefined ? JSON.stringify(s.agentIdentity) : null],
+            "INSERT OR REPLACE INTO slack_said (station, session, i, k, out, call, user, who, at, dest, text, failed, agent_identity, bot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
+            [station, session, n, s.k, s.out ? 1 : 0, s.call, s.user, s.who, s.at, s.to, s.text, s.agentIdentity !== null && s.agentIdentity !== undefined ? JSON.stringify(s.agentIdentity) : null, s.bot ? 1 : 0],
           );
           if (this.#keepWho && !s.out && s.user && s.who) this.#heardWho(station, slackId(s.user), s.who, s.at);
           changed = true;
@@ -283,7 +290,10 @@ export class SlackSaidStore {
         return res;
       }
     }
-    let query = "SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity FROM slack_said WHERE station = ? AND session = ?";
+    const hasBot = this.#hasBotColumn();
+    let query = hasBot
+      ? "SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity, bot FROM slack_said WHERE station = ? AND session = ?"
+      : "SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity FROM slack_said WHERE station = ? AND session = ?";
     const params: SqlValue[] = [station, session];
     let filtered = false;
     if (minAt !== null) {
@@ -308,7 +318,7 @@ export class SlackSaidStore {
       return {
         i: r[0] as number, k: r[1] as number, out: r[2] === 1, call: (r[3] as string | null) ?? null, user: (r[4] as string | null) ?? null,
         who: (r[5] as string | null) ?? null, at: r[6] as number, to: r[7] as string, text: r[8] as string, failed: r[9] === 1,
-        refused: r[10] === 1, agentIdentity,
+        refused: r[10] === 1, agentIdentity, bot: hasBot && r[12] === 1,
       };
     });
     if (filtered && rows.length > 1) rows.sort((a, b) => (a.i - b.i) || (a.k - b.k));

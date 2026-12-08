@@ -66,6 +66,7 @@ test "parity(slack-stop): live local and cross-station forwarded stops honor Dat
     ack: None,
     files_json: "",
     quoted: "",
+    from_bot: false,
   }
   debug_assert(apply_slack_stop_in_db(db, owner, early_ev, "ws-1", stop_fn), "early local stop ACKed")
   debug_assert(stopped_count == 0 && !host_runtime::cancelled(stop_tok), "early local_at stop does not interrupt later turn-2")

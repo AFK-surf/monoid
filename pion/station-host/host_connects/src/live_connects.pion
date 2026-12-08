@@ -23,6 +23,7 @@ pub struct ConnectInboundEvent {
   pub ack : Option[Channel[Bool]]
   pub files_json : String
   pub quoted : String
+  pub from_bot : Bool
 }
 
 fn ws_read_once(handle : Int64, cancel_fd : Int, timeout_ms : Int) -> (Int, Bytes) {
@@ -612,7 +613,7 @@ pub fn connect_worker_fingerprint(data : String, cfg : LiveConnectConfig) -> Str
 
 // What tells the sessions actor a pause it asked for is done (`Pause`).
 fn drained_event(kind : String, token : String) -> ConnectInboundEvent {
-  ConnectInboundEvent::{kind:kind,connect_id:token,workspace:"",surface:"",channel:"",thread_ts:"",message_ts:"",author:"",text:"",attachments:None,is_mention:false,bind_runtime:"",bind_profile:"",explicit_runtime: "", explicit_model: "", ack:None,files_json:"", quoted: "" }
+  ConnectInboundEvent::{kind:kind,connect_id:token,workspace:"",surface:"",channel:"",thread_ts:"",message_ts:"",author:"",text:"",attachments:None,is_mention:false,bind_runtime:"",bind_profile:"",explicit_runtime: "", explicit_model: "", ack:None,files_json:"", quoted: "", from_bot: false }
 }
 
 // The connects the registry lists now, by id.
@@ -768,5 +769,6 @@ fn feishu_build_inbound_event(
     ack: None,
     files_json: feishu_inbound_files_json(msg, parsed.message_id),
     quoted: parsed.parent_id.unwrap_or(""),
+    from_bot: false,
   }
 }

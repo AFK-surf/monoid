@@ -248,6 +248,7 @@ fn remote_inbound(local : String, workspace : String, surface : String, kind : S
         thread_ts: optional(field(m, "threadTs")).unwrap_or(field(m, "ts")), message_ts: field(m, "ts"), author: field(m, "user"),
         text: field(m, "text"), is_mention: addressed, bind_runtime, bind_profile, explicit_runtime: explicit_rt, explicit_model: explicit_m, attachments: None, ack: None, files_json,
         quoted: field(m, "quoted"),
+        from_bot: false,
       }))
     }
     "changed" => Ok(Some(host_connects::ConnectInboundEvent::{
@@ -255,6 +256,7 @@ fn remote_inbound(local : String, workspace : String, surface : String, kind : S
       thread_ts: field(event, "threadTs"), message_ts: field(event, "ts"), author: "", text: field(event, "text"),
       is_mention: false, bind_runtime, bind_profile, explicit_runtime: "", explicit_model: "", attachments: None, ack: None, files_json: "",
       quoted: "",
+      from_bot: false,
     }))
     // (the connect's own notice, for its station's echo of a proposal: nothing for a chat here)
     "ownNotice" => Ok(None)
