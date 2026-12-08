@@ -796,7 +796,7 @@ test("run_archive_upkeep_if_due sweeps superseded runtime_sessions segments via 
 });
 
 test("handover-wave7: usage-synced.json checkpoint/paged sync/forwarding and 30 vs 300 bounded A->B->A", async (t) => {
-  await run(await sandbox(t), "w7-handover-usage", await sandbox(t));
-  await run(await sandbox(t), "w7-handover-bounded", await sandbox(t));
+  await exec(binary, ["w7-handover-usage", await sandbox(t)], { env: { ...process.env, TMPDIR: await sandbox(t) }, timeout: 60000 });
+  await exec(binary, ["w7-handover-bounded", await sandbox(t)], { env: { ...process.env, TMPDIR: await sandbox(t) }, timeout: 60000 });
 });
 });
