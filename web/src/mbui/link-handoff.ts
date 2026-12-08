@@ -1,11 +1,18 @@
 // Desktop deep-link handoff on initial web page load (`web/src/mbui/core.ts` `tellLink`).
-// A link opened from another app (such as Slack or Feishu) hands off to the matching desktop URL scheme
-// (`stillfail://`, `stillfail-beta://`, `monoid://`, `monoid-beta://`). A link opened from the app via
+// A link opened from another app (such as Slack or Feishu) can also open in the desktop app, by its URL scheme
+// (`stillfail://`, `stillfail-beta://`, `monoid://`, `monoid-beta://`). A browser cannot tell whether that app is
+// installed, and going to a scheme nothing takes shows the person an error (Safari's "address is invalid"), so the
+// page never goes there unasked: it opens the link itself and offers the desktop app in the app (`offerUrl`, a saying
+// with one button). Once the person takes the offer this browser remembers it (`LINK_OPENS_KEY`) and later links are
+// handed over at once (`desktopUrl`), said with a button that makes it forget again. A link opened from the app via
 // "Open Link in Browser" carries `web=1`: the page strips `web=1` from the address bar, remembers this route in
-// `sessionStorage` across reloads and `/login` round-trips, and stays in the browser without launching the desktop app.
+// `sessionStorage` across reloads and `/login` round-trips, and stays in the browser with no offer.
 
 export const STAY_IN_WEB_PARAM = "web";
 export const STAY_IN_WEB_KEY = "stillfail.stayInWeb";
+/** Where this browser keeps that its person opens links in the desktop app (`localStorage`: "app", else nothing). */
+export const LINK_OPENS_KEY = "stillfail.linkOpens";
+export const LINK_OPENS_APP = "app";
 
 export interface LinkHandoffInput {
   readonly href: string;
@@ -18,13 +25,20 @@ export interface LinkHandoffInput {
   readonly webdriver: boolean;
   readonly userAgent: string;
   readonly storedStay?: string | null | undefined;
+  /** What this browser keeps of where links open (`LINK_OPENS_KEY`). */
+  readonly linkOpens?: string | null | undefined;
+  /** The page was loaded again, come back to, or is at an entry the app made (page-history.ts): no link just opened. */
+  readonly revisit?: boolean | undefined;
 }
 
 export interface LinkHandoffResult {
   readonly appLink: string | null;
   readonly replaceUrl: string | null;
   readonly saveStay: string | null;
+  /** Handed to the desktop app now: the person chose so before. */
   readonly desktopUrl: string | null;
+  /** Offered in the app, the page going nowhere by itself. */
+  readonly offerUrl: string | null;
 }
 
 /// The desktop app's URL scheme for this page's host (mac-app.sh, win.sh): `stillfail-beta` on `app.youdid.wtf`,
@@ -41,7 +55,7 @@ export function isAppLinkPath(pathname: string): boolean {
 export function planLinkHandoff(input: LinkHandoffInput): LinkHandoffResult {
   const p = input.pathname;
   if (p === "/" || p === "/mbui.html" || p === "/mbui" || p === "/share") {
-    return { appLink: null, replaceUrl: null, saveStay: null, desktopUrl: null };
+    return { appLink: null, replaceUrl: null, saveStay: null, desktopUrl: null, offerUrl: null };
   }
   const params = new URLSearchParams(input.search);
   const hadStayParam = params.get(STAY_IN_WEB_PARAM) === "1";
@@ -65,14 +79,14 @@ export function planLinkHandoff(input: LinkHandoffInput): LinkHandoffResult {
   const rememberedStay = input.storedStay === routeKey;
   const stayInWeb = hadStayParam || rememberedStay;
   const saveStay = hadStayParam ? routeKey : null;
-  const shouldLaunchDesktop =
+  const desktopCanOpen =
     input.initial &&
+    input.revisit !== true &&
     !stayInWeb &&
     !input.webdriver &&
     !/Android|iPhone|iPad/i.test(input.userAgent) &&
     isAppLinkPath(p);
-  const desktopUrl = shouldLaunchDesktop
-    ? `${appScheme(input.hostname, input.beta)}://${p.slice(1)}${cleanSearch}${input.hash}`
-    : null;
-  return { appLink, replaceUrl, saveStay, desktopUrl };
+  const url = desktopCanOpen ? `${appScheme(input.hostname, input.beta)}://${p.slice(1)}${cleanSearch}${input.hash}` : null;
+  const handsOver = input.linkOpens === LINK_OPENS_APP;
+  return { appLink, replaceUrl, saveStay, desktopUrl: handsOver ? url : null, offerUrl: handsOver ? null : url };
 }
