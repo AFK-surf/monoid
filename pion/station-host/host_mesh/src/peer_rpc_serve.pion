@@ -208,7 +208,11 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     return true
   }
   match q.stage {
-    Connect => { if q.listed.is_none() { q.deadline=now+ANSWER_MS }; self.exchange(q,Open,mesh_door::direct_conn_open_bi(q.connection)) }
+    Connect => {
+      self.probe_peer_rtt(q.connection, q.peer)
+      if q.listed.is_none() { q.deadline=now+ANSWER_MS }
+      self.exchange(q,Open,mesh_door::direct_conn_open_bi(q.connection))
+    }
     Open => { q.stream=handle; self.exchange(q,Write,mesh_door::direct_istream_write(handle,q.head)) }
     Write => match (q.source,q.body) {
       (Some(_),_) => self.start_body_duplex(q,now)

@@ -40,11 +40,12 @@ pub fn s3_pace(
   pace : station_replica::Pace,
   mbps : Double,
   rtts : () -> Array[station_replica::RttSample],
+  now_ms : Option[() -> Double] = None,
 ) -> station_replica::S3Pace {
   station_replica::S3Pace::{
     pace: pace,
     rate: fn() -> Double { station_replica::bytes_per_second(mbps) },
-    now_ms: fn() -> Double { (clock_monotonic_us() / 1000L).to_double() },
+    now_ms: now_ms.unwrap_or(fn() -> Double { (clock_monotonic_us() / 1000L).to_double() }),
     rtts: rtts,
     sleep: fn(ms : Double) -> Bool {
       match w {
