@@ -1298,17 +1298,44 @@ pub fn MeshStationTransport::transport(self : MeshStationTransport, may : () -> 
           effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
           effect::Exit::Succeeded(link) => {
             if !may() { k(effect::Exit::Interrupted); return }
-            let tr = StationTransport::from_link(link, trace=trace, may=may)
-            let payload = if path == "/adb" && method_name == "POST" {
-              match (base_codec::json_parse(bytes_to_str(body)), self.device_id()) {
-                (base_codec::JsonParseResult::Ok(j), Some(phone)) => match base_codec::json_get(j, "adb") {
-                  Some(ask) => base_codec::json_stringify(base_codec::json_obj([("adb", j_set_field(ask, "phone", base_codec::json_str(phone)))])).to_bytes()
-                  None => body
+            let send_on = fn(active : mesh::Link) -> Unit {
+              if !may() { k(effect::Exit::Interrupted); return }
+              let tr = StationTransport::from_link(active, trace=trace, may=may)
+              let payload = if path == "/adb" && method_name == "POST" {
+                match (base_codec::json_parse(bytes_to_str(body)), self.device_id()) {
+                  (base_codec::JsonParseResult::Ok(j), Some(phone)) => match base_codec::json_get(j, "adb") {
+                    Some(ask) => base_codec::json_stringify(base_codec::json_obj([("adb", j_set_field(ask, "phone", base_codec::json_str(phone)))])).to_bytes()
+                    None => body
+                  }
+                  _ => body
                 }
-                _ => body
+              } else { body }
+              (tr.request_k)(method_name, path, wire_only_stripped(headers), payload, k)
+            }
+            match (self.mesh_inst, header_said(headers, BULK_HEADER)) {
+              (Some(m), Some(_)) => {
+                let lane = match header_said(headers, BULK_LANE_HEADER) {
+                  Some(value) => match base_codec::parse_int64_str(value) {
+                    Some(n) if n >= 0L && n <= 2147483647L => Some(n.to_int())
+                    _ => None
+                  }
+                  None => None
+                }
+                let chosen = m.bulk_link_at(link, lane)
+                if chosen.uid == link.uid {
+                  send_on(link)
+                } else {
+                  chosen.admitted_k(fn(admitted : effect::Exit[base_codec::Json]) -> Unit {
+                    match admitted {
+                      effect::Exit::Succeeded(_) => send_on(chosen)
+                      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+                      effect::Exit::Failed(e) => if link.usable() { send_on(link) } else { k(effect::Exit::Failed(e)) }
+                    }
+                  })
+                }
               }
-            } else { body }
-            (tr.request_k)(method_name, path, wire_only_stripped(headers), payload, k)
+              _ => send_on(link)
+            }
           }
         }
       }, traceparent=header_said(headers, "traceparent").unwrap_or(""), trace_fence=trace, said=hub_fallback_said(headers))
