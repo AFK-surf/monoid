@@ -1258,8 +1258,10 @@ export class Core {
       doing = inner.doing.start(name, asked, inner.host.nowMs());
     }
     // Each call is a trace: what it asks of stations and still.fail cloud are its spans. One that asks nothing and
-    // answers at once is not sent (trace.ts QUIET_MS).
-    const span = inner.tracer.root(name, Kind.Internal);
+    // answers at once is not sent (trace.ts QUIET_MS). `client.*` calls are local/telemetry lifecycle calls (mirroring
+    // pion client_trace.pion) that emit their own spans when needed and must not emit slow-RPC spans colliding with
+    // telemetry names such as `client.error` or `client.wake`.
+    const span = name.startsWith("client.") ? inner.tracer.unsampled(name, Kind.Internal) : inner.tracer.root(name, Kind.Internal);
     span.quiet();
     const station = callStation(call);
     if (station !== null) span.set("stillfail.station", stationId(station));
