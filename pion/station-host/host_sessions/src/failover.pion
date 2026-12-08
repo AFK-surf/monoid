@@ -903,7 +903,7 @@ fn handle_turn_ended_failover_with(
           }
           match res {
             Ok(_) => true
-            Err(_) => false
+            Err(open_err) => handle_open_failure_failover(w_opt, group_opt, engine, db, owner, row, key, run.turn, run.prompt, open_err, run.pending, run.thread_id, run.trigger_ts, now_ms, on_start=on_start, prior_tried=run.tried)
           }
         }
         Exhausted => false

@@ -39,7 +39,7 @@ pub enum ShareMsg {
   MoveHost(String,String,String,Channel[Result[(String,String),String]],String)
   Changed
   // A copy's check and allowance asked of its host (`share.status`, share_status.pion): its answer's JSON text.
-  Status(String,Channel[Result[String,String]])
+  Status(String,Bool,Channel[Result[String,String]])
   // A profile of this station's own whose copies are to ask again what its host knows of its account.
   StatusUpdated(String)
   // Where the sessions actor takes the copies placed anew (each copy's id), woken as `Sessions` says.
@@ -258,7 +258,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       Ok(Some(Unlend(share,to,made,widened,done))) => { let _ = done.send(self.unlend(w,share,to,made,widened)) }
       Ok(Some(MoveHost(profile,to,ws,reply,restore_id))) => self.move_host(w,profile,to,ws,reply,restore_id)
       Ok(Some(Changed)) => { h.roster_pending.store(0); self.pass(w) }
-      Ok(Some(Status(profile,reply))) => self.status_asked(w,profile,reply)
+      Ok(Some(Status(profile,recheck,reply))) => self.status_asked(w,profile,reply,recheck=recheck)
       Ok(Some(StatusUpdated(profile))) => self.status_updated(w,profile)
       Ok(Some(Statuses(queue))) => self.statuses = Some(queue)
       Ok(Some(CopilotLease(profile,rejected,reply))) => self.borrow_copilot_lease(w,profile,rejected,reply)

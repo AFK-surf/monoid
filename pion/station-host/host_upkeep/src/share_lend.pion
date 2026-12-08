@@ -164,8 +164,12 @@ fn Sharing::lends_due(self : Sharing, w : Option[World], now : Int64) -> Unit {
 
 // ── the borrower's side ──
 
+pub let NOT_LENT_ZH : String = "登录此订阅的 station 未能借出它，可能已离线"
+pub let NOT_LENT_EN : String = "The station this subscription is signed in on couldn't lend it; it may be offline"
+pub let HOST_LOGIN_EXPIRED_PREFIX : String = "the host's login has expired: "
+
 fn Sharing::not_lent(self : Sharing, w : Option[World]) -> String {
-  said_lang(w,self.data,"登录此订阅的 station 未能借出它，可能已离线","The station this subscription is signed in on couldn't lend it; it may be offline")
+  said_lang(w,self.data,NOT_LENT_ZH,NOT_LENT_EN)
 }
 
 // A borrowed subscription's copy of profile `id`: (its host, its share id), as config.json says now.
@@ -259,7 +263,7 @@ fn Sharing::lent_here(self : Sharing, w : Option[World], id : String, host : Str
         }
         Refused => {
           sh_log(w,"share: the host did not lend it: " + id + ": " + e)
-          to.tell(Err(if e.contains("the host's login has expired: ") { e } else { self.not_lent(w) }))
+          to.tell(Err(if e.contains(HOST_LOGIN_EXPIRED_PREFIX) { e } else { self.not_lent(w) }))
         }
       }
     }
