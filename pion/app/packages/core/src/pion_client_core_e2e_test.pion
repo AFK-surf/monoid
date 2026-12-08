@@ -1,10 +1,14 @@
-// Real cross-layer end-to-end wire gate: wires the real `pion/app/packages/core::Client`
-// directly to a real handshaked `pion/client-core/packages/sync::ClientCore` (zero wire mocks on
-// either side). Every main flow that passes through `Client`'s strict `conn`/`authGen`/`vaultGen`
-// gate (`station.file` thumbnails cached & uncached, viewer previews + bulk header, `station.poster`,
+// Real cross-layer sync wire gate: wires the real `pion/app/packages/core::Client` directly to a
+// real handshaked `pion/client-core/packages/sync::ClientCore::handle_wire` (zero wire mocks on
+// either side). Covers `Client`'s strict `conn`/`authGen`/`vaultGen` gate across `station.file`
+// (uncached & cached `file_kept`, viewer preview + `stillfail-bulk: 1` header), `station.poster`,
 // `station.file.part` streams + cancel, `drive.read` streams, `terminal.view` / `farview.view` /
-// `screen.view` + bound-view protected writes, `authGen` boundary fail-closed rejection, `prefs`,
-// `draft.put`, and subscriptions) is verified end-to-end here on every PR in `pion-ui-check`.
+// `screen.view` + bound-view protected writes, `vault.open` (`is_protected_read_call` `vaultGen`
+// gate + mid-call lock fail-closed), `authGen` boundary fail-closed rejection, `prefs`, `draft.put`,
+// subscriptions (`keep`/`have` `same: true`, authGen boundary), and `Client::restarted()` conn
+// rollover. The compiled `core_runtime` entrypoint (`slot_routing` -> `admit_call` -> `emit_reply`,
+// including multi-account slots and real SQLite `file_kept`) is covered alongside this in
+// `pion/client-core/test/live-contract-cloud-station.test.mjs` and `live-contract-multi-account.mjs`.
 
 import "base_codec"
 import "codec"
@@ -812,15 +816,79 @@ test "E2E pion/app <-> pion/client-core: subscriptions (prefs delta, stations ke
     }
   }
   e2e_must(saw_post_val, "post-bump projects must emit full Value with authGen=2 (not stale same:true): " + p.raw_in[p.raw_in.length() - 1])
-  // 4. `vault.state` & `vault.lock` through handshaked `Client` + `vaultGen` boundary
+  // 4. Protected vault read (`vault.open`, in `Client`'s `is_protected_read_call`) verifies strict `vaultGen` gate
+  // on `Ok` AND mid-call `vaultGen` bump fail-closed (`auth_stale`), plus `vaults` subscription & `vault.lock`.
+  let vault_params = collections::ordered_map_from_array([("workspace", codec::Json::String(E2E_WS))])
+  let vaults_sub = p.client.subscribe("vaults", params=vault_params)
+  let _ = p.rt.run_ready()
+  e2e_must(vaults_sub.value is Some(_), "vaults initial value received")
+  // Answer station `/vault/plain` read triggered by `vaults` subscription so plain item `p1` is listed.
+  for i in 0..<p.st.reqs.length() {
+    if p.st.reqs[i].path == "/vault/plain" {
+      (p.st.reqs[i].k)(effect::Exit::Succeeded(sync::HttpReply::{
+        status: 200,
+        headers: [("content-type", "application/json")],
+        body: "{\"items\":[{\"id\":\"p1\",\"version\":0,\"kind\":\"token\",\"name\":\"Old\",\"at\":1}]}".to_bytes(),
+      }))
+    } else if p.st.reqs[i].path.starts_with("/vault") {
+      (p.st.reqs[i].k)(effect::Exit::Succeeded(sync::HttpReply::{
+        status: 200,
+        headers: [("content-type", "application/json")],
+        body: "{}".to_bytes(),
+      }))
+    }
+  }
+  let _ = p.rt.run_ready()
+  let reqs_before_open = p.st.reqs.length()
+  let vo_done : Array[Result[codec::Json, codec::Json]] = []
+  let _ = p.client.call(
+    "vault.open",
+    params=e2e_obj([("workspace", codec::Json::String(E2E_WS)), ("item", codec::Json::String("p1"))]),
+    on_done=fn(r) { vo_done.push(r) },
+  )
+  let _ = p.rt.run_ready()
+  e2e_must(p.st.reqs.length() > reqs_before_open, "vault.open requested station /vault/plain/item")
+  (p.st.reqs[p.st.reqs.length() - 1].k)(effect::Exit::Succeeded(sync::HttpReply::{
+    status: 200,
+    headers: [("content-type", "application/json")],
+    body: "{\"item\":{\"id\":\"p1\",\"version\":0,\"kind\":\"token\",\"name\":\"Old\",\"fields\":{\"value\":\"demo-secret\"},\"notes\":\"\",\"at\":1}}".to_bytes(),
+  }))
+  let _ = p.rt.run_ready()
+  e2e_must(vo_done.length() == 1, "vault.open answered")
+  match vo_done[0] {
+    Ok(v) => e2e_must(v.stringify().contains("demo-secret"), "vault.open Ok passed Client strict vaultGen gate: " + v.stringify())
+    Err(e) => e2e_must(false, "vault.open rejected by Client: " + e.stringify())
+  }
+  // Mid-call vaultGen bump (via `vault.lock`): an in-flight `vault.open` MUST fail closed as `auth_stale`!
+  let reqs_before_stale_vo = p.st.reqs.length()
+  let vo_stale : Array[Result[codec::Json, codec::Json]] = []
+  let _ = p.client.call(
+    "vault.open",
+    params=e2e_obj([("workspace", codec::Json::String(E2E_WS)), ("item", codec::Json::String("p1"))]),
+    on_done=fn(r) { vo_stale.push(r) },
+  )
+  let _ = p.rt.run_ready()
+  e2e_must(p.st.reqs.length() > reqs_before_stale_vo, "second vault.open in flight")
+  let stale_req_idx = p.st.reqs.length() - 1
+  let vl_done : Array[Result[codec::Json, codec::Json]] = []
+  let _ = p.client.call("vault.lock", params=e2e_obj([("workspace", codec::Json::String(E2E_WS))]), on_done=fn(r) { vl_done.push(r) })
+  let _ = p.rt.run_ready()
+  e2e_must(vl_done.length() == 1 && (match vl_done[0] { Ok(_) => true; Err(_) => false }), "vault.lock accepted by Client")
+  (p.st.reqs[stale_req_idx].k)(effect::Exit::Succeeded(sync::HttpReply::{
+    status: 200,
+    headers: [("content-type", "application/json")],
+    body: "{\"item\":{\"id\":\"p1\",\"version\":0,\"kind\":\"token\",\"name\":\"Old\",\"fields\":{\"value\":\"demo-secret\"},\"notes\":\"\",\"at\":1}}".to_bytes(),
+  }))
+  let _ = p.rt.run_ready()
+  e2e_must(vo_stale.length() == 1, "stale vault.open answered")
+  match vo_stale[0] {
+    Err(e) => e2e_must(e2e_err_code(e) == "auth_stale", "post-lock vault.open must fail closed as auth_stale: " + e.stringify())
+    Ok(_) => e2e_must(false, "post-lock vault.open must NEVER return plaintext Ok")
+  }
   let vs_done : Array[Result[codec::Json, codec::Json]] = []
   let _ = p.client.call("vault.state", params=e2e_obj([("workspace", codec::Json::String(E2E_WS))]), on_done=fn(r) { vs_done.push(r) })
   let _ = p.rt.run_ready()
   e2e_must(vs_done.length() == 1 && (match vs_done[0] { Ok(_) => true; Err(_) => false }), "vault.state accepted by Client: " + p.raw_in[p.raw_in.length() - 1])
-  let vl_done : Array[Result[codec::Json, codec::Json]] = []
-  let _ = p.client.call("vault.lock", params=e2e_obj([("workspace", codec::Json::String(E2E_WS))]), on_done=fn(r) { vl_done.push(r) })
-  let _ = p.rt.run_ready()
-  e2e_must(vl_done.length() == 1 && (match vl_done[0] { Ok(_) => true; Err(_) => false }), "vault.lock accepted by Client: " + p.raw_in[p.raw_in.length() - 1])
 }
 
 test "E2E pion/app <-> pion/client-core: Core restart (new conn) rejects old-conn late frames and re-establishes subs & calls cleanly" {

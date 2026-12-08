@@ -101,6 +101,27 @@ export function registerMultiAccountTests({ Loopback, Core, signedIn, signedInTo
         await core.waitFor((m) => m.id === id && ("value" in m || "error" in m), `topic ${id}`);
         assert.ok(!core.messages.some((m) => m.id === id && "error" in m), `topic ${id} answered`);
       }
+      // Non-primary account slot (`u-company`, `WS_COMPANY`) calls through `core_runtime` (`route_call` ->
+      // `admit_call` -> `slot_routing` -> `emit_reply`): replies must carry handshake `conn` and `WS_COMPANY`'s `authGen`.
+      state.step = "company slot calls";
+      const latestAuth = [...core.messages].reverse().find((m) => m.id === 0 && m.auth)?.auth;
+      assert.ok(latestAuth && typeof latestAuth.conn === "number" && latestAuth.conn > 0, "multi-account auth handshake present");
+      const companyAuthGen = latestAuth.scopes?.[WS_COMPANY] ?? latestAuth.global;
+      assert.equal(company.conn, latestAuth.conn, `company station.connect ok must carry conn: ${JSON.stringify(company)}`);
+      assert.equal(company.authGen, companyAuthGen, `company station.connect ok must carry WS_COMPANY authGen: ${JSON.stringify(company)}`);
+      const companyDraftKey = `new:${WS_COMPANY}`;
+      const companyPut = await core.call(27, "draft.put", { key: companyDraftKey, text: "company slot draft" });
+      assert.ok(!companyPut.error, JSON.stringify(companyPut));
+      assert.equal(companyPut.conn, latestAuth.conn, `company draft.put ok must carry conn: ${JSON.stringify(companyPut)}`);
+      assert.equal(companyPut.authGen, companyAuthGen, `company draft.put ok must carry WS_COMPANY authGen: ${JSON.stringify(companyPut)}`);
+      const companyGet = await core.call(28, "draft.get", { key: companyDraftKey });
+      assert.equal(companyGet.ok?.text, "company slot draft", JSON.stringify(companyGet));
+      assert.equal(companyGet.conn, latestAuth.conn, `company draft.get ok must carry conn: ${JSON.stringify(companyGet)}`);
+      assert.equal(companyGet.authGen, companyAuthGen, `company draft.get ok must carry WS_COMPANY authGen: ${JSON.stringify(companyGet)}`);
+      const companyVault = await core.call(29, "vault.state", { workspace: WS_COMPANY });
+      assert.ok(companyVault.ok !== undefined, JSON.stringify(companyVault));
+      assert.equal(companyVault.conn, latestAuth.conn, `company vault.state ok must carry conn: ${JSON.stringify(companyVault)}`);
+      assert.equal(companyVault.authGen, companyAuthGen, `company vault.state ok must carry WS_COMPANY authGen: ${JSON.stringify(companyVault)}`);
       assert.ok(!core.messages.some((m) => typeof m.id === "number" && m.id < 0), "nothing said of the slots' own shadows");
       await core.stop();
       // each account's station read and kept by its own slot, in its own database

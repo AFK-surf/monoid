@@ -250,6 +250,8 @@ pub fn ClientCore::call_auth_target(self : ClientCore, name : String, params : b
     return call_target(true, match ca_str(params, "workspace") { Some(w) => Some(w); None => ca_station_ws(params) })
     "draft.put" =>
     return call_target(true, match ca_draft_station(params) { Some(st) => Some(ca_of_address(st)); None => None })
+    "draft.get" =>
+    return call_target(false, match ca_draft_station(params) { Some(st) => Some(ca_of_address(st)); None => None })
     "station.join" | "feedback.dismiss" => return call_target(true, Some(ca_str(params, "workspace").unwrap_or("")))
     "shareIn.open" => return call_target(true, Some(ca_str(params, "scope").unwrap_or("")))
     "screen.view" | "terminal.view" | "farview.view" => return call_target(false, ca_station_ws(params))

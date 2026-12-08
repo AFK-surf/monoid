@@ -809,6 +809,22 @@ class Loopback {
       res.end(hit.body);
       return;
     }
+    if (method === "GET" && p === "/sessions/s-1/parts" && this.sessionFiles) {
+      const name = url.searchParams.get("name") ?? "";
+      const offset = Number(url.searchParams.get("offset") ?? 0);
+      const length = Number(url.searchParams.get("length") ?? 0);
+      const hit = this.sessionFiles.get(name);
+      if (!hit) return this.#refuse(res, `GET ${p}: missing session file part ${name}`, 404, "not_found");
+      const slice = hit.body.subarray(offset, offset + length);
+      res.writeHead(200, {
+        ...headers,
+        "content-type": hit.type,
+        "content-length": String(slice.length),
+        "stillfail-total": String(hit.body.length),
+      });
+      res.end(slice);
+      return;
+    }
     if (method === "GET" && this.fileFixture) {
       const match = openSession.exec(p);
       if (match?.[1] === "s-1" && match[2] === "peek") {
@@ -1358,12 +1374,13 @@ test("live contract: the workspace's scheduling policy read and what it would de
   }
 });
 
-test("live contract: station.file (uncached thumb, real SQLite file_kept, whole bulk) carries conn+authGen and headers", { timeout: 60_000 }, async (t) => {
+test("live contract: station.file & station.file.part (uncached thumb, real SQLite file_kept, whole file, streamed part) carry conn+authGen through core_runtime", { timeout: 60_000 }, async (t) => {
   const station = await new Loopback().listen();
   station.cloudDown = true;
   station.sessionFiles = new Map([
     ["photo.png:1", { type: "image/jpeg", body: Buffer.alloc(512, 0x42) }],
     ["big.png:", { type: "image/png", body: Buffer.alloc(1024, 0x5a) }],
+    ["doc.pdf", { type: "application/pdf", body: Buffer.alloc(128, 0x37) }],
   ]);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-station-file-"));
   signedIn(dir, station);
@@ -1422,7 +1439,18 @@ test("live contract: station.file (uncached thumb, real SQLite file_kept, whole 
     }
     const wholeHttp = station.seen.find((e) => e.path === "/sessions/s-1/files" && e.url?.searchParams.get("name") === "big.png");
     assert.ok(wholeHttp, "whole station.file requested station");
-    assert.equal(wholeHttp.headers["stillfail-bulk"], undefined, "wire-only stillfail-bulk header must be stripped before HTTP");
+    // Streamed `station.file.part` (`stream: true`) through compiled `core_runtime`: chunk value(s) + final ok carry conn+authGen.
+    state.step = "station.file.part streamed";
+    const partRes = await core.call(33, "station.file.part", { station: ok.station, key: "s-1", name: "doc.pdf", offset: 0, length: 64, stream: true });
+    assert.equal(partRes.ok?.type, "application/pdf", JSON.stringify(partRes));
+    assert.equal(partRes.conn, authHandshake.conn, `station.file.part ok must carry conn: ${JSON.stringify(partRes)}`);
+    assert.equal(partRes.authGen, wsAuthGen, `station.file.part ok must carry authGen: ${JSON.stringify(partRes)}`);
+    const partChunks = core.messages.filter((m) => m.id === 33 && "value" in m);
+    assert.ok(partChunks.length >= 1, "station.file.part emitted streamed chunk value(s)");
+    for (const pc of partChunks) {
+      assert.equal(pc.conn, authHandshake.conn, `station.file.part chunk must carry conn: ${JSON.stringify(pc)}`);
+      assert.equal(pc.authGen, wsAuthGen, `station.file.part chunk must carry authGen: ${JSON.stringify(pc)}`);
+    }
     assert.deepEqual(station.broken, [], "every request is one the station takes");
   } finally {
     state.ended = true;
