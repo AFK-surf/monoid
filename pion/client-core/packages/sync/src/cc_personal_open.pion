@@ -264,7 +264,7 @@ fn ClientCore::personal_open_k(self : ClientCore, fence : PersonalFence, reason 
         Err(e) => k(Err(e))
       }
     })
-  })
+  }, corroborate=true)
 }
 
 /// The seed for an act of the person's on their own devices (`seedFor`): with no lock of theirs and one this act begins

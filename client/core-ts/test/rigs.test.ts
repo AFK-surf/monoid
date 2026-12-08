@@ -64,7 +64,7 @@ const ST2 = "22".repeat(32);
 
 /// A device of `pat`'s with their own lock on it, the workspace as the cloud lists it, and two stations that answer.
 /// `own`: the stations of pat's own lock, where they have any (none: the cloud's, as a core from before).
-function world(own?: ConstructorParameters<typeof PersonalLock>[0]["stations"]) {
+function world(own?: ConstructorParameters<typeof PersonalLock>[0]["stations"], cloudState?: { down: boolean }) {
   const host = new FakeHost();
   host.appKeys = true;
   const sealed = new Map<string, Uint8Array>();
@@ -79,9 +79,10 @@ function world(own?: ConstructorParameters<typeof PersonalLock>[0]["stations"]) 
   const kept = { entries: [] as Entry[] };
   const personal = new PersonalLock({
     host, runner, device: () => Effect.succeed("dd".repeat(32)), label: () => "phone", changed: () => {},
-    cloud: (_sub, method, _path, body) => Effect.sync(() => {
+    cloud: (_sub, method, _path, body) => Effect.suspend(() => {
+      if (cloudState?.down) return Effect.fail(new CoreError("network", "cloud down", 503));
       if (method === "POST") kept.entries = (body as { entries: Entry[] }).entries;
-      return { entries: kept.entries };
+      return Effect.succeed({ entries: kept.entries });
     }),
     ...(own !== undefined ? { stations: own } : {}),
   });
@@ -528,21 +529,28 @@ test("rigs.join signs a well-formed JoinBody and forwards it through a station o
   }
 });
 
-test("a rig added where none of pat's lock is known: begun only where the read of their stations heard none", async () => {
-  // (two stations of theirs, one keeping their lock offline, the other keeping none)
+test("a rig added where none of pat's lock is known: fails closed with unanswered station names when Cloud is down, succeeds via Cloud CAS when Cloud confirms empty (FB-126)", async () => {
+  // (two stations of theirs, one offline, the other keeping none)
   const up = { other: false };
+  const cloudState = { down: true };
   const w = world({
     read: () => Effect.succeed([]),
     answered: () => up.other,
+    unanswered: () => (up.other ? [] : ["OtherWS (offline-box)"]),
     bring: () => Effect.succeed(1),
-  } as never);
+  } as never, cloudState);
   try {
     const r = await w.runner.run(Effect.result(w.rigs.run(call("rig.add", { workspace: WS, name: "build-box" }))));
-    assert.ok(Result.isFailure(r) && r.failure.code === "personal_unknown" && r.failure.message === t("core-misc.personal.unknown"), JSON.stringify(r));
-    assert.equal(w.personal.root(SUB), null, "no lock begun");
+    assert.ok(
+      Result.isFailure(r)
+        && r.failure.code === "personal_unknown"
+        && r.failure.message === t("core-misc.personal.unknownStations", { stations: "OtherWS (offline-box)" }),
+      JSON.stringify(r),
+    );
+    assert.equal(w.personal.root(SUB), null, "no lock begun while Cloud is down");
     assert.equal(w.asks.n, 0, "nobody asked");
-    // Every station answering, none keeping one: begun as the rig is added.
-    up.other = true;
+    // Cloud reachable and confirms `entries: []` even while the other station remains offline (FB-126): succeeds.
+    cloudState.down = false;
     await w.run(w.rigs.run(call("rig.add", { workspace: WS, name: "build-box" })));
     assert.equal(w.personal.standing(SUB), "member");
   } finally {
