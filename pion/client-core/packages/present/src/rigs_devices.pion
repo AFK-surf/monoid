@@ -183,13 +183,64 @@ fn rd_request_row(q : base_codec::Json, address : String) -> base_codec::Json {
   ])
 }
 
-/// What the station that heard rig `id` last says of it (`latest`): the first with the greatest `at`, of `said`.
+/// What the station that observed rig `id` last says of it (`latest`): greatest `at`, preferring boolean `reached` on tie.
 fn rd_latest(said : Array[RigsSaid], id : base_codec::Json) -> Option[base_codec::Json] {
   let mut best : Option[base_codec::Json] = None
   for i in 0..<said.length() {
     let rs = said[i].rigs
     for j in 0..<rs.length() {
       if !rd_same(rd_get(rs[j], "id"), Some(id)) {
+        continue
+      }
+      match best {
+        None => best = Some(rs[j])
+        Some(b) => {
+          let xa = rd_at(rs[j])
+          let ba = rd_at(b)
+          if xa > ba {
+            best = Some(rs[j])
+          } else if xa == ba {
+            let b_bool = match rd_get(b, "reached") {
+              Some(base_codec::Json::Bool(_)) => true
+              _ => false
+            }
+            let x_bool = match rd_get(rs[j], "reached") {
+              Some(base_codec::Json::Bool(_)) => true
+              _ => false
+            }
+            if !b_bool && x_bool {
+              best = Some(rs[j])
+            }
+          }
+        }
+      }
+    }
+  }
+  best
+}
+
+/// Most recent described snapshot for rig `id` (`open` boolean, or `devices` array when `allow_devices` is true).
+fn rd_latest_described(said : Array[RigsSaid], id : base_codec::Json, allow_devices : Bool) -> Option[base_codec::Json] {
+  let mut best : Option[base_codec::Json] = None
+  for i in 0..<said.length() {
+    let rs = said[i].rigs
+    for j in 0..<rs.length() {
+      if !rd_same(rd_get(rs[j], "id"), Some(id)) {
+        continue
+      }
+      let has_open = match rd_get(rs[j], "open") {
+        Some(base_codec::Json::Bool(_)) => true
+        _ => false
+      }
+      let has_devices = if allow_devices {
+        match rd_get(rs[j], "devices") {
+          Some(base_codec::Json::Arr(_)) => true
+          _ => false
+        }
+      } else {
+        false
+      }
+      if !has_open && !has_devices {
         continue
       }
       match best {
@@ -216,8 +267,9 @@ fn rd_rig_rows(viewer : RigsViewer, view : base_codec::Json, said_all : Array[Ri
   for i in 0..<listed.length() {
     let l = listed[i]
     let id = rd_str(rd_get(l, "id"))
-    // The station that heard the rig last says how it is; each says the requests of its own chats.
+    // The most recent observation decides reachability; the most recent described snapshot keeps open/known/grants.
     let latest = rd_latest(said, base_codec::json_str(id))
+    let described = rd_latest_described(said, base_codec::json_str(id), false)
     let mut vouched = !viewer.locked
     let requests : Array[base_codec::Json] = []
     for s in 0..<said.length() {
@@ -249,7 +301,7 @@ fn rd_rig_rows(viewer : RigsViewer, view : base_codec::Json, said_all : Array[Ri
         Some(v) => base_codec::json_bool(rd_true(Some(v)))
       }
     }
-    let (open, known) = match latest {
+    let (open, known) = match described {
       None => (false, false)
       Some(r) => match rd_get(r, "open") {
         Some(base_codec::Json::Bool(b)) => (b, true)
@@ -258,7 +310,7 @@ fn rd_rig_rows(viewer : RigsViewer, view : base_codec::Json, said_all : Array[Ri
     }
     // (a grant of one of its devices is the `devices` topic's: devices.ts)
     let grants : Array[base_codec::Json] = []
-    match latest {
+    match described {
       Some(r) => {
         let gs = rd_arr(rd_get(r, "grants"))
         for k in 0..<gs.length() {
@@ -316,7 +368,10 @@ fn rd_rig_devices(viewer : RigsViewer, view : base_codec::Json, said : Array[Rig
       Some(v) => v
       None => base_codec::json_null()
     }
-    let latest = rd_latest(said, rig_id)
+    let latest = match rd_latest_described(said, rig_id, true) {
+      Some(d) => Some(d)
+      None => rd_latest(said, rig_id)
+    }
     let ds = match latest {
       Some(r) => rd_arr(rd_get(r, "devices"))
       None => []

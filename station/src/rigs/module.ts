@@ -89,6 +89,8 @@ const ASK_MS = 5000;
 export const MEET_CONCURRENCY = 8;
 /// Coalesce burst `tell(ws)` SSE pushes emitted by initial `meet` discovery into one full-list snapshot per window.
 export const MEET_TELL_DEBOUNCE_MS = 50;
+/// Minimum interval between on-demand `GET /rigs` re-probes for the same `(workspace, rig)` pair (event-driven, zero timers).
+export const RIG_REFRESH_COOLDOWN_MS = 10_000;
 /// The most a statement with its person's lock takes (bytes of JSON).
 const SIGNED_MAX = 512 * 1024;
 
@@ -180,7 +182,11 @@ export class RigMeetLoop {
   readonly #onNoProof: (ws: string) => void;
   readonly #onForget: (ws: string, rig: string) => void;
   readonly #askMs: number;
+  readonly #refreshCooldownMs: number;
+  readonly #now: () => number;
   readonly #asked = new Set<string>();
+  readonly #inFlight = new Set<string>();
+  readonly #probedAt = new Map<string, number>();
   readonly #queue: { ws: string; rig: Rig; k: string }[] = [];
   #meeting = 0;
 
@@ -194,6 +200,8 @@ export class RigMeetLoop {
     onNoProof: (ws: string) => void;
     onForget: (ws: string, rig: string) => void;
     askMs?: number;
+    refreshCooldownMs?: number;
+    now?: () => number;
   }) {
     this.#cloud = opts.cloud;
     this.#adds = opts.adds;
@@ -204,6 +212,8 @@ export class RigMeetLoop {
     this.#onNoProof = opts.onNoProof;
     this.#onForget = opts.onForget;
     this.#askMs = opts.askMs ?? ASK_MS;
+    this.#refreshCooldownMs = opts.refreshCooldownMs ?? RIG_REFRESH_COOLDOWN_MS;
+    this.#now = opts.now ?? (() => wall.now());
   }
 
   static key(ws: string, rig: string): string {
@@ -211,11 +221,15 @@ export class RigMeetLoop {
   }
 
   markAsked(ws: string, rig: string): void {
-    this.#asked.add(RigMeetLoop.key(ws, rig));
+    const k = RigMeetLoop.key(ws, rig);
+    this.#asked.add(k);
+    this.#probedAt.set(k, this.#now());
   }
 
   forget(ws: string, rig: string): void {
-    this.#asked.delete(RigMeetLoop.key(ws, rig));
+    const k = RigMeetLoop.key(ws, rig);
+    this.#asked.delete(k);
+    this.#probedAt.delete(k);
   }
 
   /// Called when an unvouched control-plane-listed rig tries to contact this station (`servePeer` or `rig.hello`):
@@ -226,12 +240,34 @@ export class RigMeetLoop {
     this.look();
   }
 
+  /// Event-driven re-probe triggered by `GET /rigs` when a client opens a view showing rigs (or reconnects while showing
+  /// it): re-checks reachability for rigs not probed within `refreshCooldownMs` without any background polling timer.
+  refresh(ws: string): void {
+    if (!this.#cloud.peersCurrent) return;
+    if (!this.#cloud.fullMemberships().some((m) => m.workspace === ws)) return;
+    const now = this.#now();
+    for (const rig of this.#cloud.rigsNamed(ws)) {
+      const k = RigMeetLoop.key(ws, rig.id);
+      if (this.#inFlight.has(k)) continue;
+      const last = this.#probedAt.get(k);
+      if (last !== undefined && now - last < this.#refreshCooldownMs) continue;
+      if (this.#queue.some((q) => q.k === k)) continue;
+      this.#asked.add(k);
+      this.#queue.push({ ws, rig, k });
+    }
+    this.#pump();
+  }
+
   #pump(): void {
     while (this.#meeting < MEET_CONCURRENCY && this.#queue.length > 0) {
       const next = this.#queue.shift()!;
-      if (!this.#asked.has(next.k)) continue;
+      if (!this.#asked.has(next.k) || this.#inFlight.has(next.k)) continue;
       this.#meeting++;
+      this.#inFlight.add(next.k);
+      this.#probedAt.set(next.k, this.#now());
       void this.#meet(next.ws, next.rig).finally(() => {
+        this.#probedAt.set(next.k, this.#now());
+        this.#inFlight.delete(next.k);
         this.#meeting--;
         this.#pump();
       });
@@ -253,6 +289,7 @@ export class RigMeetLoop {
     for (const k of this.#asked) {
       if (now.has(k)) continue;
       this.#asked.delete(k);
+      this.#probedAt.delete(k);
       const [ws, rig] = k.split("\0") as [string, string];
       this.#onForget(ws, rig);
     }
@@ -446,6 +483,13 @@ export const RigsLive = Layer.effectDiscard(
       else tell(ws);
     };
 
+    const markUnreached = (ws: string, rigId: string) => {
+      const k = key(ws, rigId);
+      const was = heard.get(k);
+      heard.set(k, { workspace: ws, rig: was?.rig ?? null, at: wall.now(), reached: false });
+      tellSoon(ws);
+    };
+
     const meetLoop = new RigMeetLoop({
       cloud,
       adds,
@@ -463,10 +507,8 @@ export const RigsLive = Layer.effectDiscard(
         }
       },
       onUnreached: (ws, rig, error) => {
-        const was = heard.get(key(ws, rig.id));
-        heard.set(key(ws, rig.id), { workspace: ws, rig: was?.rig ?? null, at: was?.at ?? 0, reached: false });
+        markUnreached(ws, rig.id);
         log.info("rigs", "a rig was not reached; it tells when it is back", { rig: rig.id.slice(0, 12), error: (error as Error).message });
-        tellSoon(ws);
       },
       onNoProof: (ws) => tellSoon(ws),
       onForget: (ws, rig) => {
@@ -647,7 +689,13 @@ export const RigsLive = Layer.effectDiscard(
       }
     };
     const routes: Route[] = [
-      { method: "GET", pattern: /^\/rigs$/, handle: async (r) => answered({ workspace: r.viewer.workspace, rigs: listed(r.viewer.workspace) }) },
+      {
+        method: "GET", pattern: /^\/rigs$/,
+        handle: async (r) => {
+          meetLoop.refresh(r.viewer.workspace);
+          return answered({ workspace: r.viewer.workspace, rigs: listed(r.viewer.workspace) });
+        },
+      },
       {
         // What the rig was told to run, the last of it (kept on the rig, read through this station).
         method: "GET", pattern: /^\/rigs\/([0-9a-f]{64})\/log$/,
@@ -659,6 +707,7 @@ export const RigsLive = Layer.effectDiscard(
           try {
             got = await wall.within(ASK_MS, ask(rig.id, { method: "rig.log", workspace: ws, limit: Number.isSafeInteger(limit) ? limit : 50 }), "the rig did not answer");
           } catch (e) {
+            if (!(e instanceof PeerRefused)) markUnreached(ws, rig.id);
             return error(504, (e as Error).message);
           }
           return answered({ commands: (Array.isArray(got?.commands) ? got.commands : []).map((c: Json) => ({ ...c, stationName: nameOf(cloud, String(c?.station ?? "")) })) });
@@ -763,6 +812,7 @@ export const RigsLive = Layer.effectDiscard(
             await wall.within(ASK_MS, ask(rig.id, { method: "rig.full", workspace: ws, signed: op.signed, chain: op.chain ?? null }), "it did not answer");
           } catch (e) {
             if (e instanceof PeerRefused) throw new Refused(e.message);
+            markUnreached(ws, rig.id);
             return error(504, (e as Error).message);
           }
           return answered({ ok: true });
@@ -783,6 +833,7 @@ export const RigsLive = Layer.effectDiscard(
             return answered(got ?? { ok: true });
           } catch (e) {
             if (e instanceof PeerRefused) throw new Refused(e.message);
+            markUnreached(ws, rig.id);
             return error(504, (e as Error).message);
           }
         }),

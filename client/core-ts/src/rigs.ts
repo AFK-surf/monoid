@@ -194,9 +194,20 @@ export class Rigs {
     const standing = sub === null ? "none" : env.personal().standing(sub);
     const rigs = arr(get(view, "rigs")).map((listed) => {
       const id = str(listed?.id);
-      // The station that heard the rig last says how it is; each says the requests of its own chats.
+      // The most recent observation (reached or unreached) decides reachability; the most recent described snapshot
+      // keeps open/known/grants even when a fresher station that never saw the rig online reports `reached: false`.
       const told = said.flatMap(([station, s]) => s.rigs.filter((r) => r?.id === id).map((r) => ({ station, r })));
-      const latest = told.reduce<J | null>((best, x) => (best === null || (x.r.at ?? 0) > (best.at ?? 0) ? x.r : best), null);
+      const latest = told.reduce<J | null>((best, x) => {
+        if (best === null) return x.r;
+        const xa = Number(x.r.at ?? 0);
+        const ba = Number(best.at ?? 0);
+        if (xa !== ba) return xa > ba ? x.r : best;
+        return typeof best.reached !== "boolean" && typeof x.r.reached === "boolean" ? x.r : best;
+      }, null);
+      const described = told.reduce<J | null>((best, x) => {
+        if (typeof x.r.open !== "boolean") return best;
+        return best === null || Number(x.r.at ?? 0) > Number(best.at ?? 0) ? x.r : best;
+      }, null);
       const mine = sub !== null && listed.owner === sub;
       return {
         id,
@@ -209,10 +220,10 @@ export class Rigs {
         // Taken into the workspace: always outside security mode; there, once a station this device reaches says so.
         vouched: !locked || told.some((x) => x.r.vouched === true),
         reached: latest === null ? null : latest.reached === null || latest.reached === undefined ? null : latest.reached === true,
-        open: latest !== null && latest.open === true,
-        known: latest !== null && typeof latest.open === "boolean",
+        open: described !== null && described.open === true,
+        known: described !== null,
         // (a grant of, or a request for, one of its devices is the `devices` topic's: devices.ts)
-        grants: arr(latest?.grants).filter((g) => g?.device === undefined).map((g) => grantRow(g, stationNames)),
+        grants: arr(described?.grants).filter((g) => g?.device === undefined).map((g) => grantRow(g, stationNames)),
         requests: told.flatMap((x) => arr(x.r.requests).filter((q) => q?.device === undefined).map((q) => ({
           id: str(q?.id), station: x.station, session: str(q?.session), chat: str(q?.chat), title: str(q?.title), by: str(q?.by), reason: str(q?.reason),
           timeoutKind: str(q?.timeout?.kind), timeoutSeconds: Number(q?.timeout?.seconds ?? 0), at: Number(q?.at ?? 0), status: str(q?.status),
@@ -234,8 +245,12 @@ export class Rigs {
     const view = this.value(workspace);
     const stationNames = new Map<string, string>(arr(get(this.#env.view(workspace), "stations")).map((s) => [str(s?.id), str(s?.name)]));
     return arr(view.rigs).flatMap((rig: J) => {
-      const latest = [...this.#said].filter(([, s]) => s.workspace === workspace).flatMap(([, s]) => s.rigs.filter((r) => r?.id === rig.id))
-        .reduce<J | null>((best, r) => (best === null || (r.at ?? 0) > (best.at ?? 0) ? r : best), null);
+      const all = [...this.#said].filter(([, s]) => s.workspace === workspace).flatMap(([, s]) => s.rigs.filter((r) => r?.id === rig.id));
+      const described = all.reduce<J | null>((best, r) => {
+        if (typeof r?.open !== "boolean" && !Array.isArray(r?.devices)) return best;
+        return best === null || Number(r?.at ?? 0) > Number(best.at ?? 0) ? r : best;
+      }, null);
+      const latest = described ?? all.reduce<J | null>((best, r) => (best === null || Number(r?.at ?? 0) > Number(best.at ?? 0) ? r : best), null);
       return arr(latest?.devices).map((d) => ({
         id: str(d?.id), name: str(d?.name), kind: str(d?.kind), target: str(d?.target), ...(typeof d?.baud === "number" ? { baud: d.baud } : {}),
         via: "rig", station: rig.id, stationName: rig.name, owner: rig.owner, ownerEmail: rig.ownerEmail, ownerName: rig.ownerName, mine: rig.mine,

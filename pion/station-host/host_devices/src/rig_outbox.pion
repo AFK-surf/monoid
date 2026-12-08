@@ -10,6 +10,7 @@ let RIG_OUTBOX_DDL : String =
 "CREATE INDEX IF NOT EXISTS rig_outbox_by_rig ON rig_outbox (ws, rig, n);"
 
 let CARRY_FOR_MS : Int64 = 3600000L
+let RIG_REFRESH_COOLDOWN_MS : Int64 = 10000L
 
 struct RigCarryEntry {
   ws : String
@@ -588,15 +589,15 @@ fn record_rig_heard(outbox : RigOutboxState, ws : String, rig_id : String, reach
   match outbox.heard.get(k) {
     Some(e) => {
       e.reached = reached
-      if reached {
-        e.at_ms = now_ms
-        if describe_json != "" { e.describe_json = describe_json }
+      e.at_ms = now_ms
+      if reached && describe_json != "" {
+        e.describe_json = describe_json
       }
     }
     None => {
       outbox.heard.set(k, RigHeardEntry::{
         reached: reached,
-        at_ms: if reached { now_ms } else { 0L },
+        at_ms: now_ms,
         describe_json: describe_json,
       })
     }
@@ -755,8 +756,13 @@ fn handle_rig_workspace_snapshot_with(
   for rid in rig_ids {
     if rid == "" { continue }
     let k = rig_pair_key(ws, rid)
-    // On-demand `rig.describe` when not yet heard (and flush any queued outbox items or undelivered grants).
-    if !outbox.heard.contains(k) {
+    // On-demand `rig.describe` when not yet heard or when the last probe is older than
+    // `RIG_REFRESH_COOLDOWN_MS` (and flush any queued outbox items or undelivered grants).
+    let needs_probe = match outbox.heard.get(k) {
+      None => true
+      Some(h) => now_ms - h.at_ms >= RIG_REFRESH_COOLDOWN_MS
+    }
+    if needs_probe {
       let rpc_fields : Array[(String, base_codec::Json)] = [
         ("method", base_codec::json_str("rig.describe")),
         ("workspace", base_codec::json_str(ws)),
@@ -766,6 +772,8 @@ fn handle_rig_workspace_snapshot_with(
           if rig_snapshot_order_accept(outbox, ws, rid, desc_j) {
             record_rig_heard(outbox, ws, rid, true, base_codec::json_stringify(desc_j), now_ms)
             reconcile_rig_snapshot(store, rig_reqs, ws, rid, desc_j)
+          } else {
+            record_rig_heard(outbox, ws, rid, true, "", now_ms)
           }
           let _ = rig_outbox_flush_one_with(store, rig_reqs, outbox, ws, rid, now_ms, rpc_fn)
         }

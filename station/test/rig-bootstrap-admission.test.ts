@@ -1095,3 +1095,73 @@ test("bodiesSyncWith re-offers incomplete earlier chunk when a second chunk bind
   assert.equal(accepted.size, bodiesMap.size, "all bodies across both chunks converged in a single bodiesSyncWith call");
   assert.equal(offerCalls, 3, "pass 0 sends chunk 0 + chunk 1; pass 1 re-offers incomplete chunk 0");
 });
+
+test("RigMeetLoop.refresh re-probes rigs after cooldown so a rig that goes offline flips to unreached without polling timers", async () => {
+  const rigKey = "aa".repeat(32);
+  const selfKey = "bb".repeat(32);
+  const rigMeta = { id: rigKey, name: "tmp", owner: "alice", owner_email: "alice@example.com", owner_name: "Alice" };
+  const dir = mkdtempSync(join(tmpdir(), "rig-refresh-"));
+  try {
+    writeState(dir, {
+      origin: "https://app.still.fail", station: selfKey, workspace: WS, workspace_name: "Team", name: "peer-a",
+      relay_url: "", relay_urls: [], grant_keys: { keys: [] }, peers: [{ id: selfKey, name: "peer-a" }], revocations: [], rigs: [rigMeta],
+    });
+    const cloud = new Cloud(dir, false);
+    cloud.peersCurrent = true;
+    const db = new DatabaseSync(":memory:");
+    const adds = new RigAdds({ db, cloud, chain: () => null, now: () => NOW });
+
+    let clockMs = 1_000_000;
+    let online = true;
+    let probes = 0;
+    const events: string[] = [];
+    const loop = new RigMeetLoop({
+      cloud,
+      adds,
+      now: () => clockMs,
+      refreshCooldownMs: 10_000,
+      ask: async (_rig, req) => {
+        probes++;
+        assert.equal(req.method, "rig.describe");
+        if (!online) throw new Error("rig unreachable");
+        return { boot: "b1", rev: 1, rig: { owner: "alice", open: true, settings: 1, grants: [], devices: [] } };
+      },
+      onDescribed: () => { events.push(`reached@${clockMs}`); },
+      onDescribeRefused: () => {},
+      onUnreached: () => { events.push(`unreached@${clockMs}`); },
+      onNoProof: () => {},
+      onForget: () => {},
+    });
+
+    // Initial discovery reaches the rig.
+    loop.look();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(probes, 1);
+    assert.deepEqual(events, ["reached@1000000"]);
+
+    // Within cooldown, refresh does not re-probe.
+    online = false;
+    clockMs += 5_000;
+    loop.refresh(WS);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(probes, 1);
+    assert.deepEqual(events, ["reached@1000000"]);
+
+    // Past cooldown, refresh re-probes and reports the offline rig as unreached.
+    clockMs += 5_000;
+    loop.refresh(WS);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(probes, 2);
+    assert.deepEqual(events, ["reached@1000000", "unreached@1010000"]);
+
+    // Once the rig comes back and cooldown elapses, refresh observes it reachable again.
+    online = true;
+    clockMs += 10_000;
+    loop.refresh(WS);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(probes, 3);
+    assert.deepEqual(events, ["reached@1000000", "unreached@1010000", "reached@1020000"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

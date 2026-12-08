@@ -540,3 +540,42 @@ test("a rig added where none of pat's lock is known: begun only where the read o
     w.runner.shutdown();
   }
 });
+
+test("rigs merge: a fresher unreached observation overrides a stale reached report while preserving last-known description and devices", async () => {
+  const w = world();
+  try {
+    w.rigs.heard(`${WS}/${ST1}`, "rigs", {
+      workspace: WS,
+      rigs: [{
+        id: RIG, at: 1000, reached: true, open: true,
+        grants: [{ request: "g1", station: ST1, session: "s1", chat: "c1", title: "Build", by: "pat", timeout: { kind: "hour", seconds: 3600 }, exp: 2000, until: 2000 }],
+        devices: [{ id: "d1", name: "UART", kind: "serial", target: "/dev/ttyUSB0", baud: 115200, open: false, settings: 1 }],
+        requests: [],
+      }],
+    });
+    w.rigs.heard(`${WS}/${ST2}`, "rigs", {
+      workspace: WS,
+      rigs: [{ id: RIG, at: 2000, reached: false, requests: [] }],
+    });
+    const row = w.rigs.value(WS).rigs.find((r: any) => r.id === RIG);
+    assert.equal(row.reached, false, "newer unreached report overrides stale reached:true");
+    assert.equal(row.known, true, "last-known open flag preserved from older described snapshot");
+    assert.equal(row.open, true);
+    assert.equal(row.grants.length, 1, "last-known grants preserved from older described snapshot");
+    const devs = w.rigs.devices(WS);
+    assert.equal(devs.length, 1, "last-known devices preserved");
+    assert.equal(devs[0].online, false, "device online follows merged rig reached=false");
+
+    // Once a station reaches the rig again with a newer timestamp, reached flips back to true.
+    w.rigs.heard(`${WS}/${ST1}`, "rigs", {
+      workspace: WS,
+      rigs: [{ id: RIG, at: 3000, reached: true, open: false, grants: [], devices: [], requests: [] }],
+    });
+    const back = w.rigs.value(WS).rigs.find((r: any) => r.id === RIG);
+    assert.equal(back.reached, true);
+    assert.equal(back.open, false);
+    assert.equal(back.grants.length, 0);
+  } finally {
+    w.runner.shutdown();
+  }
+});

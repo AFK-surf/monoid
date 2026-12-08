@@ -213,5 +213,35 @@ test "parity(rig-carry): transient waiting/startup refusals retain outbox rows a
   debug_assert(told.length() == 5 && told[4].contains("was granted"), "agent told 'was granted' on station_list flush")
   debug_assert(outbox.carry.length() == 0, "carry cleared after station_list flush")
 
+  // 6. On-demand snapshot re-probes after RIG_REFRESH_COOLDOWN_MS and updates `at_ms` on unreachable while keeping `describe_json`.
+  let probe_t0 = now_ref[0] + 100000L
+  record_rig_heard(outbox, "ws-carry", "rig-4", true, "{\"boot\":\"b4\",\"rev\":1,\"rig\":{\"owner\":\"alice\",\"open\":true,\"grants\":[]}}", probe_t0)
+  let describe_calls : Array[Int] = [0]
+  let fail_rpc = fn(_ws : String, _rid : String, fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+    for p in fields {
+      if p.0 == "method" {
+        match p.1 {
+          Str("rig.describe") => describe_calls[0] = describe_calls[0] + 1
+          _ => ()
+        }
+      }
+    }
+    Err("not reached")
+  }
+  let r_within : Channel[Result[String, String]] = Channel::new(1)
+  handle_rig_workspace_snapshot_with(store, rig_reqs, outbox, "ws-carry", "rig-4", probe_t0 + 5000L, r_within, fail_rpc)
+  debug_assert(describe_calls[0] == 0, "within cooldown must not re-probe")
+  let r_after : Channel[Result[String, String]] = Channel::new(1)
+  handle_rig_workspace_snapshot_with(store, rig_reqs, outbox, "ws-carry", "rig-4", probe_t0 + 10000L, r_after, fail_rpc)
+  debug_assert(describe_calls[0] == 1, "after cooldown must re-probe rig.describe")
+  match outbox.heard.get(rig_pair_key("ws-carry", "rig-4")) {
+    Some(h) => {
+      debug_assert(!h.reached, "failed re-probe must mark rig unreachable")
+      debug_assert(h.at_ms == probe_t0 + 10000L, "unreachable observation must record fresh at_ms")
+      debug_assert(h.describe_json.contains("\"open\":true"), "last-known describe_json must be preserved")
+    }
+    None => panic("missing heard entry for rig-4")
+  }
+
   store.close()
 }
