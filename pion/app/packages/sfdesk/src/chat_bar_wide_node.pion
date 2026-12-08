@@ -923,7 +923,15 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
       // alone, sfbase's lone_page, each window's own)
       let here_wid = ui::current_window_id()
       let in_window = if here_wid > 0 { sfbase::window_here_page(here_wid) is Some(.Chat(_)) } else { sfbase::lone_page.v is Some(.Chat(_)) }
-      if !in_window && sfbase::chat_window_opens(r) {
+      if !in_window && sfbase::web_tab_opens() {
+        // (a browser's: a tab of its own, as its row's menu and the rail's have it, never a window of the page's)
+        if sfbase::chat_path(r.station, r.session) != "" {
+          sf::icon_button_node(k, "external", fn() { sf::t("web-pages.chatWindow.openTab") }, fn() {
+            sfbase::web_tab_open_chat(r.station, r.session)
+          }, tips=tips)
+          |> ignore
+        }
+      } else if !in_window && sfbase::chat_window_opens(r) {
         // (kept while its window shows it, pressed bringing that window to the front: the pill never steps its width)
         sf::icon_button_node(k, "external", fn() { sf::t("web-pages.chatWindow.open") }, fn() {
           sfbase::chat_window_open(src, r) |> ignore

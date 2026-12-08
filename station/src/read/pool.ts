@@ -128,14 +128,14 @@ const stopping = () => new HttpError(502, "station stopping", { errorCode: code(
 /// including new kinds not yet classified, leave room for these, and these go before them: a slow transcript or resource
 /// snapshot can block just as a slow aggregate can. A machine sample (api/host.ts), one job, the jobs up without
 /// their chats, live sidebar delta pushes (`sharedOf`), push notification lookups (`turnNotices`, `saidNotices`),
-/// bounded chat-list search (`searchChatList`), and a session's messages waiting for it (`pendingDeliveries`, on the
+/// bounded chat-list pages and search (`recentChatList`, `searchChatList`), and a session's messages waiting for it (`pendingDeliveries`, on the
 /// way of a message to its agent) are interactive too; jobs with their chats (an older device's, the sidebar made for
 /// it) and workload/usage aggregates (`usage`, `usageWorkload`) are bulk reads. So is the mesh's scope directory
 /// (`internalMeshControl`, small and on the way of every other station's exchange): behind a 24 s statistics read it
 /// held ten stations' `meshScopes.exchange` 22–24 s (2026-11-28). On the `places` line (`room: true`), `sessionPlace`
 /// (file preview) and `machineSession` (single-session preview/resume) are interactive so full-disk `machineSessions`
 /// and `memory` walks always leave one slot for them.
-const INTERACTIVE = new Set(["thread", "chats", "sharedChats", "sharedOf", "chatMarks", "session", "summary", "latestMessages", "openedChatSaid", "chatHistoryMessages", "historyPendingCard", "stateQuestion", "statePendingCard", "deliveryCardState", "pendingDeliveries", "turnNotices", "saidNotices", "searchChatList", "job", "internalMeshControl", "sessionPlace", "machineSession"]);
+const INTERACTIVE = new Set(["thread", "chats", "sharedChats", "sharedOf", "chatMarks", "session", "summary", "latestMessages", "openedChatSaid", "chatHistoryMessages", "historyPendingCard", "stateQuestion", "statePendingCard", "deliveryCardState", "pendingDeliveries", "turnNotices", "saidNotices", "recentChatList", "searchChatList", "job", "internalMeshControl", "sessionPlace", "machineSession"]);
 
 /// One thread's current or older page is interactive. An `after` or explicit range can ask for an unbounded amount on
 /// older clients, so it remains in the background until that request is paged end to end.
