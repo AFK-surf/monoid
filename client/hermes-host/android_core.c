@@ -73,7 +73,8 @@ static struct {
   _Atomic mb_core_message_fn on_message;
   _Atomic int dead;  // set on fatal while running; stops mb_core_start from adopting a dead coreAhead engine
   void *ctx;
-  int alone;  // started for a push or ahead of the app (StillfailApp), no app's yet
+  int alone;  // background holder count for the current core generation
+  uint64_t gen;  // monotonic instance id incremented on each core start
   char origin[512];  // the still.fail cloud it was started with, and its channel
   int beta;
 } A;
@@ -532,6 +533,7 @@ static void core_start(const char *data_dir, const char *cloud_origin, int beta,
     sf_engine_tap(A.engine, shell_say, shell_media, NULL);
     adb_bind(env, JNI_TRUE);
     (*env)->CallVoidMethod(env, A.listener, A.started, (jlong)(intptr_t)A.engine);
+    A.gen++;
     cleared(env);
     CORE_LOG("core: started in Hermes (%d bytes of bytecode), its files in %s, cloud %s%s", (int)size, data_dir,
              cloud_origin, beta ? " (beta)" : "");
@@ -604,29 +606,76 @@ void MB_CORE_API(mb_core_stop)(void) {
   pthread_mutex_unlock(&A_lock);
 }
 
-// A push's core (dev.mbui.Push, on FCM's thread): the one running, else one started here with no app's client yet (its
-// files where the app keeps them, still.fail cloud at `cloud`). True when one runs.
-#ifdef STILLFAIL_CORE_DUAL
-jboolean hermes_android_start_alone(JNIEnv *env, jstring cloud, jboolean beta) {
-#else
-JNIEXPORT jboolean JNICALL MB_CORE_JNI(startAlone)(JNIEnv *env, jclass c, jstring cloud, jboolean beta) {
-#endif
+// Acquire a background lease on the Hermes core:
+//   0  -> no live core (start failed)
+//  -1  -> foreground app already owns the live core (release is a no-op)
+//  >0  -> monotonic core generation token whose background holder count was incremented
+static jlong hermes_acquire_alone_impl(JNIEnv *env, jstring cloud, jboolean beta) {
   pthread_mutex_lock(&A_lock);
+  if (A.engine && atomic_load_explicit(&A.dead, memory_order_acquire)) {
+    core_stop();
+    A.alone = 0;
+  }
+  jlong token = 0;
   if (!A.engine) {
     const char *dir = MB_CORE_API(mb_core_data_dir)();
     const char *origin = (*env)->GetStringUTFChars(env, cloud, NULL);
     if (dir && origin) {
       core_start(dir, origin, beta ? 1 : 0, NULL, NULL);
-      if (A.engine != NULL) A.alone = 1;
+      if (A.engine != NULL && !atomic_load_explicit(&A.dead, memory_order_acquire)) {
+        A.alone = 1;
+        token = (jlong)A.gen;
+      }
     }
     if (origin) (*env)->ReleaseStringUTFChars(env, cloud, origin);
-  } else if (!atomic_load_explicit(&A.on_message, memory_order_acquire)) {
-    A.alone++;
+  } else if (!atomic_load_explicit(&A.dead, memory_order_acquire)) {
+    if (!atomic_load_explicit(&A.on_message, memory_order_acquire)) {
+      A.alone++;
+      token = (jlong)A.gen;
+    } else {
+      token = -1;
+    }
   }
-  jboolean running = A.engine != NULL;
   pthread_mutex_unlock(&A_lock);
-  return running;
+  return token;
 }
+
+static void hermes_release_alone_impl(jlong token) {
+  if (token <= 0) return;
+  pthread_mutex_lock(&A_lock);
+  if (A.engine && A.alone > 0 && !atomic_load_explicit(&A.on_message, memory_order_acquire) &&
+      A.gen == (uint64_t)token) {
+    A.alone--;
+    if (A.alone == 0) core_stop();
+  } else if (!A.engine || atomic_load_explicit(&A.on_message, memory_order_acquire)) {
+    A.alone = 0;
+  }
+  pthread_mutex_unlock(&A_lock);
+}
+
+#ifdef STILLFAIL_CORE_DUAL
+jlong hermes_android_acquire_alone(JNIEnv *env, jstring cloud, jboolean beta) {
+  return hermes_acquire_alone_impl(env, cloud, beta);
+}
+void hermes_android_release_alone(jlong token) { hermes_release_alone_impl(token); }
+jboolean hermes_android_start_alone(JNIEnv *env, jstring cloud, jboolean beta) {
+  return hermes_acquire_alone_impl(env, cloud, beta) != 0 ? JNI_TRUE : JNI_FALSE;
+}
+#else
+JNIEXPORT jlong JNICALL MB_CORE_JNI(acquireAlone)(JNIEnv *env, jclass c, jstring cloud, jboolean beta) {
+  (void)c;
+  return hermes_acquire_alone_impl(env, cloud, beta);
+}
+JNIEXPORT void JNICALL MB_CORE_JNI(releaseAlone)(JNIEnv *env, jclass c, jlong token) {
+  (void)env;
+  (void)c;
+  hermes_release_alone_impl(token);
+}
+JNIEXPORT jboolean JNICALL MB_CORE_JNI(startAlone)(JNIEnv *env, jclass c, jstring cloud, jboolean beta) {
+  (void)c;
+  return hermes_acquire_alone_impl(env, cloud, beta) != 0 ? JNI_TRUE : JNI_FALSE;
+}
+#endif
 
 // The push handled: release one background holder; stop the core only when the last holder leaves and no app adopted it.
 #ifdef STILLFAIL_CORE_DUAL

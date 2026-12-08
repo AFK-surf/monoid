@@ -654,6 +654,12 @@ void hermes_android_stop_alone(void) {
   g_h_stop_alone++;
   g_h_up = 0;
 }
+jlong hermes_android_acquire_alone(JNIEnv *env, jstring cloud, jboolean beta) {
+  return hermes_android_start_alone(env, cloud, beta) ? 1 : 0;
+}
+void hermes_android_release_alone(jlong token) {
+  if (token > 0) hermes_android_stop_alone();
+}
 jboolean hermes_android_running(void) {
   g_h_running_calls++;
   return g_h_up ? JNI_TRUE : JNI_FALSE;
@@ -1582,11 +1588,49 @@ int main(void) {
     assert(g_core_starts == 1 && g_h_start_alone == 0);
     core_says("{\"id\":1000000002,\"value\":{\"on\":true,\"known\":true}}", NULL, 0);
     assert(dual_kept(dd).pending == 0);
-    /* Foreground adoption still re-arms pending + hang watchdog until boot_ready + 10 s. */
-    stillfail_host_android_core_start(dd, "https://app.youdid.wtf", 1, app_on_message, &g_app_tag);
+    /* Entering foreground `invar_main` re-records `pending=1` on disk before core adoption so a crash before
+     * `stillfail_host_android_core_start` still falls back to Hermes on the next launch. */
+    char *d9_argv[] = {"stillfail", NULL};
+    assert(invar_main(1, d9_argv) == 42);
     assert(dual_kept(dd).pending == 1);
-    stillfail_host_android_core_stop();
+    /* Late background AdbCore reply after invar_main must NOT clear foreground pending. */
+    core_says("{\"id\":1000000003,\"value\":{\"on\":true}}", NULL, 0);
+    assert(dual_kept(dd).pending == 1);
     fk_delete_local_ref(&g_fake_env, cloud_d9b);
+    /* Simulate process death before foreground core adoption: next process falls back to Hermes. */
+    dual_process(dd, 1);
+    g_data_dir_val = dd;
+    jstring cloud_d9c = fk_string("https://app.youdid.wtf");
+    assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, cloud_d9c, JNI_TRUE) == JNI_TRUE);
+    assert(g_core_starts == 0 && g_h_start_alone == 1);
+    Java_dev_mbui_CoreHost_stopAlone(&g_fake_env, NULL);
+    fk_delete_local_ref(&g_fake_env, cloud_d9c);
+
+    /* D10. Generation-bound `acquireAlone`/`releaseAlone`: FCM borrowing a foreground engine (token=-1) or an old
+     *      background engine (token=gen1) never kills a later replacement background engine (gen2) after `fatal`. */
+    snprintf(dd, sizeof dd, "%s/dual-lease-gen", base);
+    dual_process(dd, 1);
+    dual_opt_in_pion(dd, 0);
+    g_data_dir_val = dd;
+    jstring cloud_d10 = fk_string("https://app.youdid.wtf");
+    /* Case A: FCM borrows foreground engine (-1), foreground dies (fatal), ADB starts replacement, FCM releases -1. */
+    stillfail_host_android_core_start(dd, "https://app.youdid.wtf", 1, app_on_message, &g_app_tag);
+    jlong fg_lease = Java_dev_mbui_CoreHost_acquireAlone(&g_fake_env, NULL, cloud_d10, JNI_TRUE);
+    assert(fg_lease == -1);
+    core_says("{\"fatal\":\"core stopped\"}", NULL, 0);
+    jlong adb_lease = Java_dev_mbui_CoreHost_acquireAlone(&g_fake_env, NULL, cloud_d10, JNI_TRUE);
+    assert(adb_lease > 0 && g_host_core_alone == 1);
+    Java_dev_mbui_CoreHost_releaseAlone(&g_fake_env, NULL, fg_lease);
+    assert(Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_TRUE && g_host_core_alone == 1);
+    /* Case B: replacement dies (fatal), new engine starts with newer gen, old adb_lease release is a no-op. */
+    core_says("{\"fatal\":\"core stopped\"}", NULL, 0);
+    jlong adb_lease2 = Java_dev_mbui_CoreHost_acquireAlone(&g_fake_env, NULL, cloud_d10, JNI_TRUE);
+    assert(adb_lease2 > adb_lease && g_host_core_alone == 1);
+    Java_dev_mbui_CoreHost_releaseAlone(&g_fake_env, NULL, adb_lease);
+    assert(Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_TRUE && g_host_core_alone == 1);
+    Java_dev_mbui_CoreHost_releaseAlone(&g_fake_env, NULL, adb_lease2);
+    assert(Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_FALSE && g_host_core_alone == 0);
+    fk_delete_local_ref(&g_fake_env, cloud_d10);
   }
 #endif
 

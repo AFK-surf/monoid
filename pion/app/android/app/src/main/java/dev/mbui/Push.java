@@ -178,14 +178,15 @@ final class Push {
             // (for the app as it next looks; registered here too, as the app's frames stop while it is behind: with
             // notifications off the core takes none)
             Notices.token(token);
-            if (!CoreHost.startAlone(cloud(this), beta(this))) return;
+            long lease = CoreHost.acquireAlone(cloud(this), beta(this));
+            if (lease == 0) return;
             try {
                 JSONObject p = new JSONObject().put("kind", "fcm").put("token", token);
                 ask("push.register", p, REGISTER_MS);
             } catch (Exception e) {
                 Host.log("push: " + e);
             } finally {
-                CoreHost.stopAlone();
+                CoreHost.releaseAlone(lease);
             }
         }
 
@@ -194,7 +195,8 @@ final class Push {
             Map<String, String> data = message.getData();
             String tag = data.get("tag"), url = data.get("url");
             if (!"notice".equals(data.get("type")) || tag == null || url == null) return;
-            boolean core = CoreHost.startAlone(cloud(this), beta(this));
+            long lease = CoreHost.acquireAlone(cloud(this), beta(this));
+            boolean core = lease != 0;
             try {
                 String title = data.get("title");
                 JSONObject said = shown(core, data.get("workspace"), data.get("kind"), title);
@@ -209,7 +211,7 @@ final class Push {
                         url + "\n" + (seq == null ? "" : seq));
                 if (core) bring(data.get("workspace"), data.get("station"), data.get("session"), seq);
             } finally {
-                if (core) CoreHost.stopAlone();
+                if (core) CoreHost.releaseAlone(lease);
             }
         }
 

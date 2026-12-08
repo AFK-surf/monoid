@@ -269,7 +269,8 @@ const appFetched = fetchedAhead(appScript);
 // (named by this build: a page of a newer build never runs an older app's script from the browser's cache)
 await load(`/mbui/host.js?b=${BUILT_AT}`);
 // mbui.html's mark while the app comes, taken away with the app's first frame (boot.ts)
-bootGoesWithFirstFrame(host() as never);
+let firstFrameDrawn = false;
+bootGoesWithFirstFrame(host() as never, () => { firstFrameDrawn = true; });
 // where a web service's page is shown (cloud/src/preview.ts, the host's site view)
 (host() as { siteFrame?: string } | undefined)!.siteFrame = `${PREVIEW_ORIGIN}/_stillfail/frame`;
 // what /share was given, for the app to take (share.ts), said before the app runs
@@ -356,10 +357,11 @@ void subscribePush();
 void navigator.permissions?.query({ name: "notifications" }).then((status) => {
   status.addEventListener("change", () => void subscribePush());
 }, () => undefined);
-// The service worker's asks of a notice (public/sw.js), answered once the app runs (a page that has not answered is
-// not taken for the app's): whether this page shows them itself (any answer: its app runs), and a notice tapped opened
-// here.
+// The service worker's asks of a notice (public/sw.js), answered once the app has presented its first frame (a page
+// that has not answered is not taken for the app's): whether this page shows them itself (any answer: its app runs),
+// and a notice tapped opened here.
 navigator.serviceWorker?.addEventListener("message", (event: MessageEvent) => {
+  if (!firstFrameDrawn) return;
   const data = event.data as { stillfailNavigate?: unknown; stillfailShowing?: unknown } | null;
   if (data?.stillfailShowing) {
     event.ports[0]?.postMessage({ showing: document.visibilityState === "visible" });

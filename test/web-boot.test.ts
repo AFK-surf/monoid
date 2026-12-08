@@ -92,9 +92,77 @@ test("pion/app/web/app.js standalone mode catches boot failure without unhandled
   }
 });
 
-test("web/src/mbui/core.ts awaits appBoot before registering Service Worker stillfailShowing listener", () => {
+test("web/src/mbui/core.ts gates Service Worker stillfailShowing on firstFrameDrawn after appBoot", () => {
   const bootAwaitIdx = CORE_TS.indexOf("await appBoot;");
   const swListenIdx = CORE_TS.indexOf("if (data?.stillfailShowing)");
+  const frameGuardIdx = CORE_TS.indexOf("if (!firstFrameDrawn) return;");
   assert.ok(bootAwaitIdx > 0, "core.ts must await appBoot");
-  assert.ok(swListenIdx > bootAwaitIdx, "SW stillfailShowing listener must be registered only after await appBoot");
+  assert.ok(frameGuardIdx > bootAwaitIdx && frameGuardIdx < swListenIdx, "SW listener must stay silent until firstFrameDrawn");
+});
+
+test("web/src/mbui/boot.ts upgrades slow-load notice and restores mark opacity on terminal bootFailed()", async () => {
+  const { bootWaits, bootFailed, bootMarkOut, bootGoesWithFirstFrame } = await import("../web/src/mbui/boot.ts");
+  const classes = new Set<string>();
+  const mark = { style: {} as Record<string, string>, classList: { contains: (k: string) => classes.has(k), add: (k: string) => { classes.add(k); } } };
+  let deadline: (() => void) | null = null;
+  const kids: { className?: string; textContent?: string; type?: string; onclick?: () => void }[] = [];
+  const bootEl = {
+    querySelector: (k: string) => (k === ".mark" ? mark : kids.find((e) => "." + e.className === k) ?? null),
+    classList: { add() {} },
+    append: (...x: typeof kids) => { kids.push(...x); },
+  };
+  const prevDoc = (globalThis as Record<string, unknown>).document;
+  const prevWin = (globalThis as Record<string, unknown>).window;
+  const prevCS = (globalThis as Record<string, unknown>).getComputedStyle;
+  const prevLoc = (globalThis as Record<string, unknown>).location;
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const prevRaf = (globalThis as Record<string, unknown>).requestAnimationFrame;
+  try {
+    (globalThis as Record<string, unknown>).document = {
+      getElementById: () => bootEl,
+      createElement: () => ({}),
+      documentElement: { hasAttribute: () => true },
+    };
+    (globalThis as Record<string, unknown>).window = { setTimeout: (f: () => void) => { deadline = f; return 1; } };
+    (globalThis as Record<string, unknown>).getComputedStyle = () => ({ opacity: "1" });
+    (globalThis as Record<string, unknown>).location = { hostname: "app.still.fail" };
+    Object.defineProperty(globalThis, "navigator", { value: { language: "en" }, configurable: true });
+    (globalThis as Record<string, unknown>).requestAnimationFrame = () => 1;
+
+    bootWaits();
+    assert.ok(deadline !== null);
+    deadline!();
+    assert.match(kids[0]!.textContent ?? "", /longer than usual/i);
+    await bootMarkOut();
+    assert.equal(mark.style.opacity, "0");
+    bootFailed();
+    assert.equal(mark.style.opacity, "1", "terminal bootFailed must restore faded mark");
+    assert.match(kids[0]!.textContent ?? "", /did not finish loading/i, "terminal bootFailed must upgrade slow-load copy");
+    assert.equal(kids.filter((x) => x.className === "again").length, 1, "existing reload button must be reused");
+
+    // bootGoesWithFirstFrame invokes onPresented only on first successful present().
+    let presented = 0;
+    let shouldThrow = true;
+    const fakeHost = { present() { if (shouldThrow) throw new Error("gpu lost"); return 7; } };
+    bootGoesWithFirstFrame(fakeHost, () => { presented++; });
+    assert.throws(() => fakeHost.present(), /gpu lost/);
+    assert.equal(presented, 0, "throwing present() must not trigger onPresented");
+    shouldThrow = false;
+    assert.equal(fakeHost.present(), 7);
+    assert.equal(presented, 1, "first successful present() must invoke onPresented synchronously");
+    assert.equal(fakeHost.present(), 7);
+    assert.equal(presented, 1, "subsequent present() must not re-invoke onPresented");
+  } finally {
+    if (prevDoc === undefined) delete (globalThis as Record<string, unknown>).document;
+    else (globalThis as Record<string, unknown>).document = prevDoc;
+    if (prevWin === undefined) delete (globalThis as Record<string, unknown>).window;
+    else (globalThis as Record<string, unknown>).window = prevWin;
+    if (prevCS === undefined) delete (globalThis as Record<string, unknown>).getComputedStyle;
+    else (globalThis as Record<string, unknown>).getComputedStyle = prevCS;
+    if (prevLoc === undefined) delete (globalThis as Record<string, unknown>).location;
+    else (globalThis as Record<string, unknown>).location = prevLoc;
+    if (prevNavDesc) Object.defineProperty(globalThis, "navigator", prevNavDesc);
+    if (prevRaf === undefined) delete (globalThis as Record<string, unknown>).requestAnimationFrame;
+    else (globalThis as Record<string, unknown>).requestAnimationFrame = prevRaf;
+  }
 });

@@ -73,6 +73,16 @@ final class CoreHost {
     /** The push handled: the core startAlone started stopped, unless the app has taken it. */
     static native void stopAlone();
 
+    /**
+     * Acquire a generation-bound background lease on the core: 0 on start failure, -1 if the foreground app already
+     * owns the live core (no background ref incremented), or a positive core generation token to pass to
+     * {@link #releaseAlone(long)}.
+     */
+    static native long acquireAlone(String cloud, boolean beta);
+
+    /** Release a lease acquired by {@link #acquireAlone(String, boolean)}; no-op for non-positive or stale tokens. */
+    static native void releaseAlone(long token);
+
     /** Whether a core runs in this process. */
     static native boolean running();
 

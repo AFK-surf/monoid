@@ -471,6 +471,8 @@ extern int hermes_mb_core_screen_input(double call, const uint8_t *json, size_t 
 extern void hermes_mb_core_route_media(host_core_media_fn take);
 extern jboolean hermes_android_start_alone(JNIEnv *env, jstring cloud, jboolean beta);
 extern void hermes_android_stop_alone(void);
+extern jlong hermes_android_acquire_alone(JNIEnv *env, jstring cloud, jboolean beta);
+extern void hermes_android_release_alone(jlong token);
 extern jboolean hermes_android_running(void);
 extern void hermes_android_adb_send(JNIEnv *env, jstring json);
 
@@ -501,7 +503,10 @@ int invar_main(int argc, char **argv) {
   atomic_store_explicit(&g_host_invar_main_entered, 1, memory_order_release);
 #ifdef STILLFAIL_CORE_DUAL
   /* (over Hermes, Pion stays single-threaded, as STILLFAIL_CORE=ts keeps it: only the UI's thread runs Pion) */
-  if (host_android_engine(host_android_beta_env()) == CORE_ENGINE_PION) host_android_pion_core_ready();
+  if (host_android_engine(host_android_beta_env()) == CORE_ENGINE_PION) {
+    core_mode_rt_foreground_enter();
+    host_android_pion_core_ready();
+  }
 #else
   host_android_pion_core_ready();
 #endif
@@ -513,7 +518,8 @@ int invar_main(int argc, char **argv) {
 
 static pthread_mutex_t g_host_core_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_host_core_running = 0;
-static int g_host_core_alone = 0; /* started for a push or ahead of the app (startAlone), no app's yet */
+static int g_host_core_alone = 0; /* background holder count for the current core generation */
+static uint64_t g_host_core_gen = 0; /* monotonic instance id incremented on each core start */
 static int g_host_core_beta = 0;
 static char *g_host_core_origin = NULL;
 static _Atomic(host_core_message_fn) g_host_core_app = NULL; /* the app's, once it took the core */
@@ -684,6 +690,7 @@ static void host_android_core_start_locked(const char *dir, const char *origin, 
   free(g_host_core_origin);
   g_host_core_origin = kept;
   g_host_core_beta = beta;
+  g_host_core_gen++;
   g_host_core_running = 1;
   host_android_adb_bound(JNI_TRUE);
 }
@@ -762,12 +769,13 @@ void stillfail_host_android_core_stop(void) {
   pthread_mutex_unlock(&g_host_core_lock);
 }
 
-/* A push's core (dev.mbui.Push, on FCM's thread; StillfailApp.startAhead): the one running, else one started here
- * with no app's client yet (its files where the app keeps them, still.fail cloud at `cloud`). True when one runs. */
-JNIEXPORT jboolean JNICALL Java_dev_mbui_CoreHost_startAlone(JNIEnv *env, jclass cls, jstring cloud, jboolean beta) {
-  (void)cls;
+/* Acquire a background lease on the core:
+ *   0  -> no live core (start failed)
+ *  -1  -> foreground app already owns the live core (do not release/decrement any later background core)
+ *  >0  -> monotonic core generation token whose background holder count was incremented */
+static jlong host_android_acquire_alone_impl(JNIEnv *env, jstring cloud, jboolean beta) {
 #ifdef STILLFAIL_CORE_DUAL
-  if (host_android_engine(beta ? 1 : 0) != CORE_ENGINE_PION) return hermes_android_start_alone(env, cloud, beta);
+  if (host_android_engine(beta ? 1 : 0) != CORE_ENGINE_PION) return hermes_android_acquire_alone(env, cloud, beta);
 #endif
   host_android_pion_core_ready();
   stillfail_host_android_init();
@@ -775,6 +783,7 @@ JNIEXPORT jboolean JNICALL Java_dev_mbui_CoreHost_startAlone(JNIEnv *env, jclass
   pthread_mutex_lock(&g_host_core_lock);
   /* (one that died, whoever started it, stopped and its thread joined before another is started) */
   if (g_host_core_running && !host_android_core_live_locked()) host_android_core_stop_locked();
+  jlong token = 0;
   if (!g_host_core_running) {
     const char *dir = stillfail_host_android_data_dir();
     char *origin = host_android_utf8(env, cloud);
@@ -782,18 +791,58 @@ JNIEXPORT jboolean JNICALL Java_dev_mbui_CoreHost_startAlone(JNIEnv *env, jclass
       host_android_core_start_locked(dir, origin, beta ? 1 : 0);
       if (host_android_core_live_locked()) {
         g_host_core_alone = 1;
+        token = (jlong)g_host_core_gen;
 #ifdef STILLFAIL_CORE_DUAL
         core_mode_rt_pion_started(0);
 #endif
       }
     }
     free(origin);
-  } else if (host_android_core_live_locked() && !atomic_load_explicit(&g_host_core_app, memory_order_acquire)) {
-    g_host_core_alone++;
+  } else if (host_android_core_live_locked()) {
+    if (!atomic_load_explicit(&g_host_core_app, memory_order_acquire)) {
+      g_host_core_alone++;
+      token = (jlong)g_host_core_gen;
+    } else {
+      token = -1;
+    }
   }
-  jboolean running = host_android_core_live_locked() ? JNI_TRUE : JNI_FALSE;
   pthread_mutex_unlock(&g_host_core_lock);
-  return running;
+  return token;
+}
+
+static void host_android_release_alone_impl(jlong token) {
+  if (token <= 0) return;
+#ifdef STILLFAIL_CORE_DUAL
+  if (host_android_hermes()) {
+    hermes_android_release_alone(token);
+    return;
+  }
+#endif
+  pthread_mutex_lock(&g_host_core_lock);
+  if (g_host_core_running && g_host_core_alone > 0 && !atomic_load_explicit(&g_host_core_app, memory_order_acquire) &&
+      g_host_core_gen == (uint64_t)token) {
+    g_host_core_alone--;
+    if (g_host_core_alone == 0) host_android_core_stop_locked();
+  }
+  pthread_mutex_unlock(&g_host_core_lock);
+}
+
+JNIEXPORT jlong JNICALL Java_dev_mbui_CoreHost_acquireAlone(JNIEnv *env, jclass cls, jstring cloud, jboolean beta) {
+  (void)cls;
+  return host_android_acquire_alone_impl(env, cloud, beta);
+}
+
+JNIEXPORT void JNICALL Java_dev_mbui_CoreHost_releaseAlone(JNIEnv *env, jclass cls, jlong token) {
+  (void)env;
+  (void)cls;
+  host_android_release_alone_impl(token);
+}
+
+/* A push's core (dev.mbui.Push, on FCM's thread; StillfailApp.startAhead): the one running, else one started here
+ * with no app's client yet (its files where the app keeps them, still.fail cloud at `cloud`). True when one runs. */
+JNIEXPORT jboolean JNICALL Java_dev_mbui_CoreHost_startAlone(JNIEnv *env, jclass cls, jstring cloud, jboolean beta) {
+  (void)cls;
+  return host_android_acquire_alone_impl(env, cloud, beta) != 0 ? JNI_TRUE : JNI_FALSE;
 }
 
 /* The push handled: release one background holder; stop the core only when the last holder leaves and no app adopted it. */
@@ -1041,6 +1090,7 @@ static void stillfail_host_android_test_reset(JNIEnv *env) {
   pthread_mutex_lock(&g_host_core_lock);
   g_host_core_running = 0;
   g_host_core_alone = 0;
+  g_host_core_gen = 0;
   atomic_store_explicit(&g_host_invar_main_entered, 0, memory_order_release);
   g_host_core_beta = 0;
   free(g_host_core_origin);

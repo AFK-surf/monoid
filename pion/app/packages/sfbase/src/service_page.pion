@@ -614,8 +614,15 @@ pub fn split_cookies(header : String) -> Array[String] {
 pub fn service_redirect(path : String, location : String) -> Result[String, String] {
   let loc = location
   let (base_path, _) = split_query(path)
-  if loc.starts_with("http://") || loc.starts_with("https://") {
-    let rest = utf16::exact_view(loc, start=if loc.starts_with("https://") { 8 } else { 7 })
+  let scheme_len = if loc.length() >= 8 && ascii_lower(utf16::exact_view(loc, end=8)) == "https://" {
+    8
+  } else if loc.length() >= 7 && ascii_lower(utf16::exact_view(loc, end=7)) == "http://" {
+    7
+  } else {
+    0
+  }
+  if scheme_len > 0 {
+    let rest = utf16::exact_view(loc, start=scheme_len)
     let mut split_at = -1
     let mut split_is_slash = false
     match utf16::find(rest, "/") {
@@ -646,10 +653,10 @@ pub fn service_redirect(path : String, location : String) -> Result[String, Stri
     } else {
       (rest, "/")
     }
-    let bare = match utf16::find(host, ":") {
+    let bare = ascii_lower(match utf16::find(host, ":") {
       Some(i) => utf16::exact_view(host, end=i)
       None => host
-    }
+    })
     if bare != "localhost" && bare != "127.0.0.1" && bare != "preview.stillfail.invalid" && bare != "svc" {
       return Err(svc("android-chat.web.offsite", args=[("location", location)]))
     }

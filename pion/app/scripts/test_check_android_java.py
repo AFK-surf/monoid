@@ -73,6 +73,8 @@ def make_mini_app_and_invar(root: Path, lock_content: str) -> tuple[Path, Path]:
         "  }\n"
         "  static native boolean startAlone(String cloud, boolean beta);\n"
         "  static native void stopAlone();\n"
+        "  static native long acquireAlone(String cloud, boolean beta);\n"
+        "  static native void releaseAlone(long token);\n"
         "  static native boolean running();\n"
         "}\n",
         encoding="utf-8",

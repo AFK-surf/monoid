@@ -324,6 +324,7 @@ static struct {
   int ready;
   int64_t ready_at;
   int done;  /* healthy, or fallen back: nothing more watched */
+  int foreground_entered;  /* invar_main entered: blocks background pending clear and re-pends if cleared */
   core_mode_front_fn front;
   core_mode_clock_fn clock;
   int manual;  /* (tests: no thread, `core_mode_rt_tick` by hand) */
@@ -535,11 +536,24 @@ void core_mode_rt_pion_started(int foreground) {
 
 void core_mode_rt_background_ready(void) {
   pthread_mutex_lock(&R.lock);
-  if (core_mode_rt_tracked() && !R.armed && !R.done && R.pending_on) {
+  if (core_mode_rt_tracked() && !R.foreground_entered && !R.armed && !R.done && R.pending_on) {
     core_mode_state s;
     if (core_mode_rt_load(&s) == 0) {
       core_mode_unpend(&s);
       if (core_mode_store(R.dir, &s) == 0) R.pending_on = 0;
+    }
+  }
+  pthread_mutex_unlock(&R.lock);
+}
+
+void core_mode_rt_foreground_enter(void) {
+  pthread_mutex_lock(&R.lock);
+  R.foreground_entered = 1;
+  if (core_mode_rt_tracked() && !R.done && !R.pending_on) {
+    core_mode_state s;
+    if (core_mode_rt_load(&s) == 0) {
+      core_mode_pend(&s, R.build);
+      R.pending_on = core_mode_store(R.dir, &s) == 0;
     }
   }
   pthread_mutex_unlock(&R.lock);
@@ -679,6 +693,7 @@ void core_mode_rt_reset(void) {
   R.front_ms = 0;
   R.healthy = 0;
   R.done = 0;
+  R.foreground_entered = 0;
   R.front = NULL;
   pthread_mutex_unlock(&R.lock);
 }

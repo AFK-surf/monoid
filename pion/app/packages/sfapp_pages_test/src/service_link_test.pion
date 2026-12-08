@@ -379,6 +379,7 @@ test "redirects resolved as a browser does: dot segments out, a fragment never a
   if !(sfbase::service_redirect("/a", "/x/./y/../z") == Ok("/x/z")) { panic("assert_eq failed at service_link_test.mbt:379") }
   if !(sfbase::service_redirect("/", "http://localhost:5173?x=1") == Ok("/?x=1")) { panic("assert_eq failed at service_link_test.mbt:380") }
   if !(sfbase::service_redirect("/", "http://localhost?next=/home") == Ok("/?next=/home")) { panic("localhost?next=/home must resolve locally") }
+  if !(sfbase::service_redirect("/", "HTTP://LOCALHOST?next=/Home") == Ok("/?next=/Home")) { panic("uppercase scheme/host must normalize while preserving query case") }
   if !(sfbase::service_redirect("/", "http://localhost:3000?next=/home") == Ok("/?next=/home")) { panic("localhost:3000?next=/home must resolve locally") }
   if !(sfbase::service_redirect("/", "http://localhost#tab/1") == Ok("/")) { panic("localhost#tab/1 must strip fragment and resolve locally") }
   if !(sfbase::service_redirect("/", "http://evil.com?next=http://localhost/") is Err(_)) { panic("evil.com?next=http://localhost/ must stay rejected as offsite") }

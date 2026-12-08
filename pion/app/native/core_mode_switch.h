@@ -105,6 +105,8 @@ int core_mode_rt_needs_place(void);
 void core_mode_rt_pion_started(int foreground);
 /* Background-only Pion core answered a live request: clear disk `pending` while keeping `fatal`/foreground checks armed. */
 void core_mode_rt_background_ready(void);
+/* Foreground UI (`invar_main`) entered: synchronize with background clears and re-record disk `pending=1` before UI runs. */
+void core_mode_rt_foreground_enter(void);
 void core_mode_rt_boot_ready(void);
 void core_mode_rt_fatal(void);
 /* The Pion core stopped cleanly. */
