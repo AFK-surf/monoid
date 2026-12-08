@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_passwords"
 import "host_upkeep"
+import "station_ops"
 import "station_sys"
 import "host_http"
 import "net"
@@ -17,6 +18,31 @@ fn supervise(w : World, data : String, dir : String, ver : String, mcp : Int, ap
   res
 }
 
+/// Writes `health.json` with transient rename-lock retry, logs write errors without aborting
+/// `supervise_with`, and publishes the periodic `"health"` event when `events` is `Some`.
+fn supervise_write_health_with(
+  dir : String,
+  update : String,
+  pid : Int,
+  seq : Int,
+  events : Option[host_runtime::Mailbox[host_http::Publication]],
+  token : host_runtime::CancelToken,
+  write_fn : (String, String, Int, Int) -> Result[Unit, String],
+  on_err : (String) -> Unit,
+) -> Result[Unit, String] {
+  match write_fn(dir + "/health.json", update, pid, seq) {
+    Ok(_) => ()
+    Err(e) => on_err("health write failed: " + e)
+  }
+  match events {
+    Some(ev) => if !ev.send(host_http::Publication::{ name: "health", data: update }) {
+      return if host_runtime::cancelled(token) { Ok(()) } else { Err("events actor exited") }
+    }
+    None => ()
+  }
+  Ok(())
+}
+
 fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, r : host_runtime::Reactor[Control], token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], plane : Option[host_mesh::PlaneInbox] = None, carried_wait_ms : Int64 = 5000L) -> Result[Unit, String] {
   if !r.add(w,watch,Directory,net::EV_READ) || !r.add(w, signals, Signal, net::EV_READ) || (control.fd >= 0 && !r.add(w, control.fd, ChannelReady, net::EV_READ)) { return Err("cannot watch launcher") }
   let pid = getpid().to_string()
@@ -26,10 +52,11 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
   fs_write_atomic_bytes(dir + "/ports.json", ("{\"admin\":" + a + "}").to_bytes())?
   control.ports_id = file_id(dir + "/ports.json")
   fs_write_atomic_bytes(dir + "/hub.json", ("{\"pid\":" + pid + "}").to_bytes())?
-  match host_upkeep::write_private_retrying(w, dir + "/health.json", health(w, pid, ver, plane=plane), getpid(), 0) {
-    Ok(_) => ()
-    Err(e) => io_eprintln(w, "health write failed: " + e)
+  let write_health = fn(p : String, body : String, p_id : Int, seq : Int) -> Result[Unit, String] {
+    host_upkeep::write_private_retrying(w, p, body, p_id, seq)
   }
+  let log_health_err = fn(msg : String) -> Unit { io_eprintln(w, msg) }
+  let _ = supervise_write_health_with(dir, health(w, pid, ver, plane=plane), getpid(), 0, None, token, write_health, log_health_err)
   fs_write_atomic_bytes(dir + "/mcp.json", ("{\"port\":" + m + "}").to_bytes())?
   control.mcp_id = file_id(dir + "/mcp.json")
   host_clear_watch(watch)
@@ -54,14 +81,10 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
     let left = next_heartbeat - now_us
     if left <= 0L {
       let update = health(w, pid, ver, plane=plane)
-      match host_upkeep::write_private_retrying(w, dir + "/health.json", update, getpid(), health_seq) {
-        Ok(_) => ()
-        Err(e) => io_eprintln(w, "health write failed: " + e)
-      }
+      supervise_write_health_with(dir, update, getpid(), health_seq, Some(events), token, write_health, log_health_err)?
       health_seq += 1
       host_clear_watch(watch)
       answer_requests(w,data,dir)
-      if !events.send(host_http::Publication::{name: "health", data: update}) { return if host_runtime::cancelled(token) { Ok(()) } else { Err("events actor exited") } }
       match control.heartbeat_line() {
         Some(ping) => if tcp_write(w,control.fd,ping) != ping.length() {
           control.finish_pending_vault()
