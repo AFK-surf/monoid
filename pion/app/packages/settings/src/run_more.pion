@@ -660,7 +660,7 @@ pub fn open_add_people(core : Core, here : Here, view : Option[codec::Json], fro
     reading: signals::signal(0, same=fn(a, b) { a == b }),
     picked: signals::signal([]),
     linking: signals::signal(false, same=fn(a, b) { a == b }),
-    link: signals::signal("", same=fn(a, b) { a == b }),
+    link: signals::signal(("", "", ""), same=fn(a, b) { a == b }),
   }
   // the library's panel opened `from` what was pressed, most of the window tall, made once as nodes of the window's
   // tree (@sf.panel_nodes): the form, then what came of it in its place
@@ -672,7 +672,7 @@ pub fn open_add_people(core : Core, here : Here, view : Option[codec::Json], fro
 /// already (members and those added who have not signed in yet, by email), the roles to give, what is typed, the role
 /// chosen, why adding failed, what came of it ("" before), the Slack people read (None before), what reading them
 /// said went wrong, how many stations are still being read, those picked of them, whether a link to whoever opens it
-/// first is being made, and the last one made ("" none).
+/// first is being made, and the last one made: its role, its invitation's id and its address ("" none).
 struct AddPeople {
   key : String
   view : Option[codec::Json]
@@ -687,7 +687,7 @@ struct AddPeople {
   reading : signals::Signal[Int]
   picked : signals::Signal[Array[String]]
   linking : signals::Signal[Bool]
-  link : signals::Signal[String]
+  link : signals::Signal[(String, String, String)]
 }
 
 ///|
@@ -807,15 +807,12 @@ fn add_people_body(v : view::View, core : Core, here : Here, st : AddPeople) -> 
     sf::sheet_column_node(b, fn(col) {
       col.each(at_once=true, fn() { st.roles }, fn(r) { r }, fn(slot, rv) {
         let r = rv.untracked()
-        sf::choice_row_node(slot, fn() { role_label(r) }, fn() { st.role.get() == r }, press=fn() {
-          st.role.set(r)
-          // (a link made for another role is not this one's: taken away, so none is sent for the wrong role)
-          st.link.set("")
-        }, note=fn() { role_hint(r) }, loc="src/sfapp/settings/run_more.pion@stillfail")
+        sf::choice_row_node(slot, fn() { role_label(r) }, fn() { st.role.get() == r }, press=fn() { st.role.set(r) }, note=fn() { role_hint(r) }, loc="src/sfapp/settings/run_more.pion@stillfail")
       }, loc="src/sfapp/settings/run_more.pion@stillfail")
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
     // a link to whoever opens it first, of the role chosen, for a group chat: what it is (or why the role chosen has
-    // none), then copied as it is made; the last one made under it, to copy by hand where the system took none
+    // none), then copied as it is made; the last one made under it while its role is the one chosen, to copy by hand
+    // where the system took none (one of another role kept, not shown: taken back only as another is made)
     b.box(fn(n) {
       sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_block()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
       sf::words_node(n, fn() { tr("android-settings.add.link") }, fn() { add_people_label }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
@@ -828,9 +825,9 @@ fn add_people_body(v : view::View, core : Core, here : Here, st : AddPeople) -> 
       |> ignore
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
     |> ignore
-    b.show(fn() { st.link.get() != "" }, fn(n) {
+    b.show(fn() { st.link.get().2 != "" && st.link.get().0 == st.role.get() }, fn(n) {
       sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_block()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
-      sf::words_node(n, fn() { st.link.get() }, fn() { add_note_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+      sf::words_node(n, fn() { st.link.get().2 }, fn() { add_note_words }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
     b.show(fn() { st.error.get() != "" }, fn(n) {
       sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_people_block()) }, loc="src/sfapp/settings/run_more.pion@stillfail")
@@ -1025,24 +1022,59 @@ fn add_people_link_said(st : AddPeople) -> String {
 }
 
 ///|
-/// A link to whoever opens it first made (`workspace.invite` without an email) of the role it may have, put on the
-/// system's clipboard and shown under its button; why not, said where adding's failures are.
+/// A link to whoever opens it first, of the role it may have, put on the system's clipboard and shown under its button:
+/// the one made already for that role again (each holds one of the workspace's seats until it is used or ends:
+/// another would take a second), else one made now (`workspace.invite` without an email), the one made for another
+/// role taken back first (`workspace.revokeInvitation`; one used meanwhile is gone already) so it holds no seat; why
+/// not, said where adding's failures are.
 fn add_people_link(core : Core, here : Here, st : AddPeople) -> Unit {
   let role = signals::untracked(fn() { add_people_link_role(st) })
   guard role != "" && !st.linking.untracked() else { return }
+  let (held_role, held_id, held_url) = st.link.untracked()
+  if held_role == role && held_url != "" {
+    add_people_link_copy(core, held_url)
+    return
+  }
   st.error.set("")
   st.linking.set(true)
+  if held_id == "" {
+    add_people_link_make(core, here, st, role)
+    return
+  }
+  (core.call)("workspace.revokeInvitation", obj([("workspace", str(here.workspace)), ("invitation", str(held_id)), ("account", str(here.sub))]), fn(r) {
+    match r {
+      Err(e) if text(Some(e), "code") != "invitation_not_found" => {
+        st.linking.set(false)
+        st.error.set(error_text(e))
+      }
+      _ => {
+        st.link.set(("", "", ""))
+        add_people_link_make(core, here, st, role)
+      }
+    }
+  })
+}
+
+///|
+/// add_people_link's link of `role` made, kept with its role and id, and copied.
+fn add_people_link_make(core : Core, here : Here, st : AddPeople, role : String) -> Unit {
   (core.call)("workspace.invite", obj([("workspace", str(here.workspace)), ("role", str(role)), ("account", str(here.sub))]), fn(r) {
     st.linking.set(false)
     match r {
       Ok(v) => {
         let url = text(Some(v), "url")
-        st.link.set(url)
-        ui::clipboard_set_then(url, fn(ok : Bool) { (core.say)(if ok { tr("android-settings.add.linkCopied") } else { sf::t("common.copyFailed") }) })
+        st.link.set((role, text(Some(v), "id"), url))
+        add_people_link_copy(core, url)
       }
       Err(e) => st.error.set(error_text(e))
     }
   })
+}
+
+///|
+/// `url` put on the system's clipboard, said so (or that the system took none).
+fn add_people_link_copy(core : Core, url : String) -> Unit {
+  ui::clipboard_set_then(url, fn(ok : Bool) { (core.say)(if ok { tr("android-settings.add.linkCopied") } else { sf::t("common.copyFailed") }) })
 }
 
 ///|

@@ -85,8 +85,10 @@ pub fn me_node(v : view::View, core : settings::Core, here : () -> settings::Her
   let memberships = fn() { sfbase::workspaces_of((core.topic)("workspaces", collections::ordered_map_new()).get().value).0 }
   // the account in view's referrals (`account.referral`: its link, what they came to), asked as the page shows it, as
   // it comes on top again (`stint`: a friend may have counted meanwhile, what was shown kept until the answer) and as
-  // another account comes into view (its bones until its answer): (whose, 0 being read, 1 answered, 2 refused, the
-  // answer); refused (a cloud from before, which has none), the block is not shown
+  // another account comes into view (its bones until its answer): (whose, 0 being read, 1 answered, 2 none, the
+  // answer). None (a cloud or a core from before, which has no such call; an answer without its link; a first ask
+  // that failed) is no block shown, nothing said in red; an ask again that failed for a while (the network, the
+  // cloud's trouble) keeps the answer shown
   let referral : signals::Signal[(String, Int, Option[codec::Json])] = signals::signal(("", 0, Option::None))
   v.reacts(fn() { (here().sub, stint()) }, fn(asked) {
     let sub = asked.0
@@ -96,8 +98,8 @@ pub fn me_node(v : view::View, core : settings::Core, here : () -> settings::Her
     (core.call)("account.referral", settings::obj([("account", settings::str(sub))]), fn(r) {
       guard referral.untracked().0 == sub else { return }
       match r {
-        // (an answer without its link is none this page can show: refused alike)
         Ok(got) if settings::text(Some(got), "url") != "" => referral.set((sub, 1, Some(got)))
+        Err(e) if referral.untracked().1 == 1 && !referral_unknown(e) => ()
         _ => referral.set((sub, 2, Option::None))
       }
     })
@@ -280,10 +282,13 @@ fn referral_node(parent : view::View, core : settings::Core, got : () -> Option[
 /// referral_node's card of what `got` says.
 fn referral_rows_node(parent : view::View, core : settings::Core, got : () -> Option[codec::Json]) -> Unit {
   let n = fn(key : String) { settings::number(got(), key).to_int() }
-  // (each referral that counted is a step of both sides: those it brought, and its own claim once that counted, as
-  // the cloud counts them, referrals.ts referralSteps)
+  // (the steps the cloud counted, referrals.ts referralSteps: each referral that counted a step of both sides, none
+  // while the admin turned the account's standard plan off; a cloud from before says none, counted here as it does)
   let steps = fn() {
-    let made = n("activated") + (if settings::flag(got(), "claimed_activated") { 1 } else { 0 })
+    let made = match settings::field(got(), "steps") {
+      Some(codec::Json::Number(v, _)) => v.to_int()
+      _ => n("activated") + (if settings::flag(got(), "claimed_activated") { 1 } else { 0 })
+    }
     if made < referral_steps { made } else { referral_steps }
   }
   let plan = fn() { settings::text(got(), "plan") }
@@ -311,7 +316,14 @@ fn referral_rows_node(parent : view::View, core : settings::Core, got : () -> Op
       )
     }, note=fn() {
       let limits = referral_limits(settings::field(got(), "limits"))
-      sf::t(if plan() == "free" { "web-pages.settings.account.referral.limits" } else { "web-pages.settings.account.referral.capped" }, args=limits)
+      sf::t(
+        match plan() {
+          "free" => "web-pages.settings.account.referral.limits"
+          "admin" => "web-pages.settings.account.referral.adminLimits"
+          _ => "web-pages.settings.account.referral.capped"
+        },
+        args=limits,
+      )
     }, goes=false, chevron=false, loc="src/sfpages/account.pion@stillfail")
     sf::link_row_node(g, fn() { sf::t("web-pages.settings.account.referral.link") }, fn() { }, note=url, goes=false, control=fn(e) {
       sf::row_end_button_node(e, fn() { sf::t("common.copy") }, fn() {
@@ -325,6 +337,14 @@ fn referral_rows_node(parent : view::View, core : settings::Core, got : () -> Op
 ///|
 /// How many counted referrals make the free plan the standard one (cloud directory/referrals.ts REFERRALS_TO_STANDARD).
 // moved to 00_init_order.pion: referral_steps
+
+///|
+/// Whether `e` says the call is none the cloud or the core knows (one from before referrals): not a trouble of the
+/// moment.
+fn referral_unknown(e : codec::Json) -> Bool {
+  let code = settings::text(Some(e), "code")
+  code == "not_found" || code == "unknown_call"
+}
 
 ///|
 /// A plan's limits (`limits`: its `workspaces`, `members`, `stations`, `rigs`) as the words' arguments.
