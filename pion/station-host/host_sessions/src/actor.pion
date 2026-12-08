@@ -100,7 +100,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let group_bridge = host_connects::GroupBridge::new()
     let group_shell = host_connects::GroupShellTransport::new()
     let group_router = GroupShellRouter::new()
-    let owner = TurnOwner::{signin_values:Map::new(),memory:memory,moves:moves,mcp:match mcp { Some(m) => Some(McpServers::new(m, plugins=plugins)); None => None },rooms:rooms,inbox_changed:false,assets:assets,site_instructions:site_instructions,failed_input:Map::new(),notices:remoting.notices,quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(),stopping:Map::new(),progress_reminded:Map::new(),active_progress:Map::new(),interrupted:Map::new(),read_back:Map::new(),long_chat_pending:Map::new(),hooks:hooks,waiting:Map::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:host_mesh::OnceBook::new(data=data),names:Map::new(),opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) }),remote_live:None,cmft:CmftState::new(),tiers:TierWaits::new(),told:Some(fn(rows : Array[base_codec::Json]) -> Unit { remoting.events.changed(rows) }),connect_bots:Map::new(),projects_told:Map::new(),failover:FailoverState::new(),chat_made:Some(fn(key : String, at : Int64) -> Unit { engine.hooks.made(key,at) })}
+    let owner = TurnOwner::{signin_values:Map::new(),memory:memory,moves:moves,mcp:match mcp { Some(m) => Some(McpServers::new(m, plugins=plugins)); None => None },rooms:rooms,inbox_changed:false,assets:assets,site_instructions:site_instructions,failed_input:Map::new(),notices:remoting.notices,quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(),stopping:Map::new(),progress_reminded:Map::new(),active_progress:Map::new(),interrupted:Map::new(),read_back:Map::new(),long_chat_pending:Map::new(),hooks:hooks,waiting:Map::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:match moves { Some(m) => m.once; None => host_mesh::OnceBook::new(data=data) },names:Map::new(),opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) }),remote_live:None,cmft:CmftState::new(),tiers:TierWaits::new(),told:Some(fn(rows : Array[base_codec::Json]) -> Unit { remoting.events.changed(rows) }),connect_bots:Map::new(),projects_told:Map::new(),failover:FailoverState::new(),chat_made:Some(fn(key : String, at : Int64) -> Unit { engine.hooks.made(key,at) })}
     // (the plugins' schedule signals, read by the account pick on this actor from memory alone)
     owner.failover.sched_signals = match plugins { Some(p) => Some(p.signals); None => None }
     refresh_connect_bots(owner, data, connects)
@@ -658,14 +658,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 if held { cancel_waiting(owner,key) }
                 let _ = ch.send(held)
               }
+              Some(HoldAllOrWait(keys,ch)) => handle_hold_all_or_wait(db,jobs,owner,keys.split("\n"),ch)
+              Some(PruneTurnWaiter(key,wid)) => prune_turn_waiter(owner,key,wid)
               Some(HoldStopped(key,ch)) => handle_hold_stopped(db,jobs,owner,key,ch)
-              Some(Moved(keys)) => {
-                for key in keys.split("\n") { if key != "" { cancel_waiting(owner,key); detach_warm_for_retry(owner,key) } }
-                // (a chat come here: its system cards whose request stayed where it was closed before it wakes)
-                settle_moved_cards(db, remoting.system_cards(passwords, vault), keys, owner.wall_ms(w))
-                publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins)
-                match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
-              }
+              Some(Moved(keys)) => handle_moved_keys(w,s,engine,db,data,connects,owner,admin,events,remoting,passwords,vault,profile_logins,machine_logins,keys)
               Some(RostersChanged) => if serving { remoting.login_cards_gone() }
               Some(SharesChanged(raw)) => {
                 let rows = match base_codec::json_parse(raw) { Ok(Arr(xs)) => xs; _ => [] }
@@ -1276,6 +1272,7 @@ fn actor_handle_ended_with(
   }
   match w_opt { Some(w) => run.input.release(w); None => () }
   let _ = owner.active.remove(key)
+  wake_turn_waiters(owner, key)
   let _ = owner.active_progress.remove(key)
   circuit_turn_ended(w_opt, db, owner, key, run.profile, error, fail_kind, owner.stopping.get(key) == Some(turn), now_ms)
   // (a turn the person stopped ends as stopped: nothing kept to retry, nudged or waited on: session_actions.pion)

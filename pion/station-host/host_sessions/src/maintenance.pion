@@ -34,6 +34,8 @@ struct RoomUses {
   closing : Mutex[Map[String,Bool]]
   close_waiters : Mutex[Map[String,Array[CloseWaiter]]]
   recovery_deferred : Mutex[Map[String,(String,Int64)]]
+  turn_waiters : Mutex[Map[String,Array[(Int64,Channel[Bool])]]]
+  turn_waiter_seq : AtomicInt
   pack_control : Option[host_upkeep::ColdPackControl]
   usage_waits : Mutex[Map[String,Int64]]
 }
@@ -46,6 +48,8 @@ fn RoomUses::new(pack_control : Option[host_upkeep::ColdPackControl] = None) -> 
     closing: Mutex::new(Map::new()),
     close_waiters: Mutex::new(Map::new()),
     recovery_deferred: Mutex::new(Map::new()),
+    turn_waiters: Mutex::new(Map::new()),
+    turn_waiter_seq: AtomicInt::new(0),
     pack_control,
     usage_waits: Mutex::new(Map::new()),
   }
