@@ -537,7 +537,9 @@ fn refuse_wait_job(job : Job) -> Unit {
     MoveAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     XshareAsked(_, _, ask) => ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     RigAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
-    RigTell(_) => ()
+    RigTell(j) => {
+      if j.box.try_send(Request::RigsTold(own_str(j.ws), None)) { wake() }
+    }
     DriveAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     SessionFileAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     ArchiveReadAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")

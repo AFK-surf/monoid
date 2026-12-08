@@ -526,7 +526,10 @@ export const RigsLive = Layer.effectDiscard(
       cloud,
       adds,
       ask,
-      onDescribed: (ws, rigId, answer) => take(ws, rigId, answer, true),
+      onDescribed: (ws, rigId, answer) => {
+        if (!cloud.rigsNamed(ws).some((r) => r.id === rigId)) return;
+        take(ws, rigId, answer, true);
+      },
       onDescribeRefused: (ws, rig, error) => {
         // If the rig answered NOT_GIVEN (still pinning its workspace lock or waiting for moved-lock state) and this
         // station already holds its owner-signed add, persist a recovery `rig.added` into `rig_outbox` and hand it to

@@ -24,13 +24,9 @@ fn spawn_rig_probe_dispatch(
 ) -> (String, String, Int64, Channel[RigHostOp]) -> Unit {
   fn(ws_copy : String, rig_copy : String, started_at_ms : Int64, bridge : Channel[RigHostOp]) -> Unit {
     spawn(s, fn() -> Unit {
-      let probe_reply : Channel[Result[String, String]] = Channel::new(1)
-      let res = if !bridge.send(RigHostOp::ProbeRigDescribe(ws_copy, rig_copy, RIG_PROBE_ASK_MS, probe_reply)) {
-        Err("rig host bridge stopped")
-      } else {
-        probe_reply.recv().unwrap_or(Err("rig host bridge stopped"))
+      if !bridge.send(RigHostOp::ProbeRigDescribe(ws_copy, rig_copy, started_at_ms, RIG_PROBE_ASK_MS)) {
+        let _ = actor_mailbox.send(DeviceCommand::RigProbeAsyncDone(ws_copy, rig_copy, started_at_ms, Err("rig host bridge stopped")))
       }
-      let _ = actor_mailbox.send(DeviceCommand::RigProbeAsyncDone(ws_copy, rig_copy, started_at_ms, res))
     })
   }
 }

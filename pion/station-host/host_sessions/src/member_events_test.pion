@@ -225,3 +225,26 @@ test "tell_device_changes coalesces rigs-changed per workspace into on_rigs_chan
   debug_assert(logged.length() == 1 && logged[0].text.contains("event: adb-grant"), "only adb-grant written to SSE log, not raw rigs-changed")
   db.close()
 }
+
+test "RigTellCoalescer serializes one RigTellJob per workspace, replays once on dirty done, and clears on rejected submit" {
+  let c = RigTellCoalescer::new()
+  let submitted : Array[String] = []
+  let allow : Array[Bool] = [true]
+  let submit = fn(ws : String) -> Bool {
+    if !allow[0] { return false }
+    submitted.push(ws)
+    true
+  }
+  c.trigger("ws1", submit)
+  c.trigger("ws1", submit)
+  c.trigger("ws1", submit)
+  c.trigger("ws2", submit)
+  debug_assert(submitted.length() == 2 && submitted[0] == "ws1" && submitted[1] == "ws2", "at most one in-flight job per workspace")
+  c.done("ws1", submit)
+  debug_assert(submitted.length() == 3 && submitted[2] == "ws1", "dirty workspace runs exactly one follow-up job after completion")
+  c.done("ws1", submit)
+  debug_assert(submitted.length() == 3, "clean completion schedules no extra job")
+  allow[0] = false
+  c.trigger("ws1", submit)
+  debug_assert(!c.in_flight.contains("ws1"), "rejected submit clears in_flight so workspace never wedges")
+}

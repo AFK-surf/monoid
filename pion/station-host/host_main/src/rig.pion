@@ -213,7 +213,9 @@ fn spawn_rig_host_bridge(
 ) -> Channel[host_devices::RigHostOp] {
   let ch : Channel[host_devices::RigHostOp] = Channel::new(16)
   devices.set_rig_host_bridge(ch)
+  let bridge_devs = devices.clone()
   spawn(s, fn() -> Unit {
+    let devs = move bridge_devs
     while true {
       match ch.recv() {
         None => break
@@ -227,16 +229,21 @@ fn spawn_rig_host_bridge(
           let _ = reply.send(plane.verify_rig_add(ws, signed_json))
         }
         Some(host_devices::RigHostOp::ForwardRigGrant(ws, rig_id, req_json, reply)) => {
-          let req_j = match base_codec::json_parse(req_json) { Ok(v) => v; Err(_) => base_codec::json_null() }
-          let res = match plane.ask_rig(Some(ws), rig_id, req_j) {
-            Ok(ans) => Ok(ans.result)
-            Err(e) => Err(e)
-          }
-          let _ = reply.send(res)
-        }
-        Some(host_devices::RigHostOp::ProbeRigDescribe(ws, rig_id, timeout_ms, reply)) => {
           let p = plane
           spawn(s, fn() -> Unit {
+            let req_j = match base_codec::json_parse(req_json) { Ok(v) => v; Err(_) => base_codec::json_null() }
+            let res = match p.ask_rig(Some(ws), rig_id, req_j) {
+              Ok(ans) => Ok(ans.result)
+              Err(e) => Err(e)
+            }
+            let _ = reply.send(res)
+          })
+        }
+        Some(host_devices::RigHostOp::ProbeRigDescribe(ws, rig_id, started_at_ms, timeout_ms)) => {
+          let p = plane
+          let probe_devs = devs.clone()
+          spawn(s, fn() -> Unit {
+            let d = move probe_devs
             let req_j = base_codec::json_obj([
               ("method", base_codec::json_str("rig.describe")),
               ("workspace", base_codec::json_str(ws)),
@@ -245,7 +252,7 @@ fn spawn_rig_host_bridge(
               Ok(ans) => Ok(ans.result)
               Err(e) => Err(e)
             }
-            let _ = reply.send(res)
+            d.on_rig_probe_done(ws, rig_id, started_at_ms, res)
           })
         }
         Some(host_devices::RigHostOp::JoinWorkspace(token, person, lock, expected_ws, reply)) => {

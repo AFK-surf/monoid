@@ -247,6 +247,35 @@ pub fn build_member_rigs_list(plane : Option[host_mesh::PlaneInbox], devices : h
   }
 }
 
+struct RigTellCoalescer {
+  in_flight : Map[String, Bool]
+  again : Map[String, Bool]
+}
+
+fn RigTellCoalescer::new() -> RigTellCoalescer {
+  RigTellCoalescer::{ in_flight: Map::new(), again: Map::new() }
+}
+
+fn RigTellCoalescer::trigger(self : RigTellCoalescer, ws : String, submit : (String) -> Bool) -> Unit {
+  if ws == "" { return }
+  if self.in_flight.contains(ws) {
+    self.again.set(ws, true)
+    return
+  }
+  self.in_flight.set(ws, true)
+  if !submit(ws) {
+    let _ = self.in_flight.remove(ws)
+  }
+}
+
+fn RigTellCoalescer::done(self : RigTellCoalescer, ws : String, submit : (String) -> Bool) -> Unit {
+  let _ = self.in_flight.remove(ws)
+  if self.again.contains(ws) {
+    let _ = self.again.remove(ws)
+    self.trigger(ws, submit)
+  }
+}
+
 struct RigTellJob {
   plane : Option[host_mesh::PlaneInbox]
   ws : String
@@ -254,18 +283,15 @@ struct RigTellJob {
 }
 
 fn RigTellJob::run(self : RigTellJob, devices : Option[host_devices::DevicesService]) -> Unit {
-  let svc = match devices {
-    Some(d) => d
-    None => return
-  }
-  match build_member_rigs_list(self.plane, svc, self.ws, refresh=false) {
-    Ok(body) => {
-      let to_json = base_codec::json_stringify(base_codec::json_obj([("workspace", base_codec::json_str(self.ws))]))
-      if self.box.try_send(Request::Told("rigs", own_str(body), to_json, "rigs\u{0}" + self.ws)) {
-        wake()
-      }
+  let body_opt = match devices {
+    Some(svc) => match build_member_rigs_list(self.plane, svc, self.ws, refresh=false) {
+      Ok(body) => Some(own_str(body))
+      Err(_) => None
     }
-    Err(_) => ()
+    None => None
+  }
+  if self.box.try_send(Request::RigsTold(own_str(self.ws), body_opt)) {
+    wake()
   }
 }
 
