@@ -93,7 +93,7 @@ export type Call =
   /// A chat's outline: the rest of the chat read onto the device; what it lists for words looked for.
   | { kind: "chatBring"; station: string; thread: number }
   | { kind: "chatOutlineFind"; station: string; thread: number; query: string; bring: boolean }
-  | { kind: "chatOutlineRows"; station: string; thread: number; seqs: number[] }
+  | { kind: "chatOutlineRows"; station: string; thread: number; seqs: number[]; keys?: string[] }
   /// What the viewer said in a chat, for its composer's history (views.ts `saidMine`): before `before`, up to `ceiling`.
   | { kind: "chatSaidMine"; station: string; thread: number; before: number | null; ceiling: number | null }
   | { kind: "historyOlder"; station: string; key: string }
@@ -930,11 +930,14 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
       const p = read(params, [
         ["station", S, "req"],
         ["thread", "u64", "req"],
-        ["seqs", "u64s", "req"],
+        ["seqs", "u64s", "opt"],
+        ["keys", "strings", "opt"],
       ]);
-      const seqs = p.seqs as number[];
-      if (seqs.length > OUTLINE_ROWS) throw CoreError.invalid(t("core-misc.params.invalid", { error: `invalid length ${seqs.length}, expected at most ${OUTLINE_ROWS} seqs` }));
-      return { kind: "chatOutlineRows", station: p.station as string, thread: p.thread as number, seqs };
+      if (p.seqs === null && p.keys === null) throw CoreError.invalid(t("core-misc.params.invalid", { error: "missing field `seqs` or `keys`" }));
+      const seqs = (p.seqs as number[] | null) ?? [];
+      const keys = (p.keys as string[] | null) ?? [];
+      if (seqs.length + keys.length > OUTLINE_ROWS) throw CoreError.invalid(t("core-misc.params.invalid", { error: `invalid length ${seqs.length + keys.length}, expected at most ${OUTLINE_ROWS} seqs` }));
+      return { kind: "chatOutlineRows", station: p.station as string, thread: p.thread as number, seqs, ...(keys.length > 0 ? { keys } : {}) };
     }
     case "chat.said.mine": {
       const p = read(params, [

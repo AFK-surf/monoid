@@ -11,7 +11,7 @@ import "sql"
 pub let SLACK_HEARD : String = "out = 0 AND user IS NOT NULL AND who IS NOT NULL AND who != ''"
 
 /// `ensureSlackSaid`'s table, as written.
-pub let SLACK_SAID_DDL : String = "CREATE TABLE IF NOT EXISTS slack_said (\n    station TEXT NOT NULL, session TEXT NOT NULL, i INTEGER NOT NULL, k INTEGER NOT NULL, out INTEGER NOT NULL, call TEXT,\n    user TEXT, who TEXT, at INTEGER NOT NULL, dest TEXT NOT NULL, text TEXT NOT NULL, failed INTEGER NOT NULL DEFAULT 0,\n    refused INTEGER NOT NULL DEFAULT 0, agent_identity TEXT, PRIMARY KEY (station, session, i, k)\n  )"
+pub let SLACK_SAID_DDL : String = "CREATE TABLE IF NOT EXISTS slack_said (\n    station TEXT NOT NULL, session TEXT NOT NULL, i INTEGER NOT NULL, k INTEGER NOT NULL, out INTEGER NOT NULL, call TEXT,\n    user TEXT, who TEXT, at INTEGER NOT NULL, dest TEXT NOT NULL, text TEXT NOT NULL, failed INTEGER NOT NULL DEFAULT 0,\n    refused INTEGER NOT NULL DEFAULT 0, agent_identity TEXT, bot INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (station, session, i, k)\n  )"
 
 /// Index for window- and thread-filtered `slack_said` reads (`slack_said_range`), identical to TS `schema.ts`.
 pub let SLACK_SAID_AT_DDL : String = "CREATE INDEX IF NOT EXISTS slack_said_at ON slack_said (station, session, at, dest)"
@@ -33,6 +33,7 @@ pub struct SlackSaid {
   pub failed : Bool
   pub refused : Bool
   pub agent_identity : Option[base_codec::Json]
+  pub bot : Bool
 }
 
 /// What a transcript item says of Slack (`readItem`): nothing, what was said, or a call's result (its call's id, failed,
@@ -111,28 +112,31 @@ fn ss_has_index(db : sql::Sql, name : String) -> Bool {
   }
 }
 
-fn ss_slack_said_cols(db : sql::Sql) -> (Bool, Bool) {
+fn ss_slack_said_cols(db : sql::Sql) -> (Bool, Bool, Bool) {
   match db.all("PRAGMA table_info(slack_said)") {
     sql::SqlResult::Ok(rows) => {
       let mut has_refused = false
       let mut has_identity = false
+      let mut has_bot = false
       for r in rows {
         let name = sql::col_text(r, 1)
         if name == "refused" {
           has_refused = true
         } else if name == "agent_identity" {
           has_identity = true
+        } else if name == "bot" {
+          has_bot = true
         }
       }
-      (has_refused, has_identity)
+      (has_refused, has_identity, has_bot)
     }
-    sql::SqlResult::Err(_) => (false, false)
+    sql::SqlResult::Err(_) => (false, false, false)
   }
 }
 
 fn ss_slack_said_current(db : sql::Sql) -> Bool {
-  let (has_refused, has_identity) = ss_slack_said_cols(db)
-  has_refused && has_identity
+  let (has_refused, has_identity, has_bot) = ss_slack_said_cols(db)
+  has_refused && has_identity && has_bot
 }
 
 /// `hasSlackSaid`: whether `slack_said` is there.
@@ -157,10 +161,19 @@ fn ss_ensure_at_index(db : sql::Sql) -> Unit {
 /// and returns `false` so cold open never scans the whole `transcript` table or rebuilds `slack_who`.
 pub fn ensure_slack_said(db : sql::Sql) -> sql::SqlResult[Bool] {
   let had = has_slack_said(db)
-  let (has_refused, has_identity) = if had { ss_slack_said_cols(db) } else { (false, false) }
-  if had && has_refused && has_identity {
+  let (has_refused, has_identity, has_bot) = if had { ss_slack_said_cols(db) } else { (false, false, false) }
+  if had && has_refused && has_identity && has_bot {
     ss_ensure_at_index(db)
     return sql::SqlResult::Ok(false)
+  }
+  if had && has_refused && has_identity && !has_bot {
+    return match db.exec("ALTER TABLE slack_said ADD COLUMN bot INTEGER NOT NULL DEFAULT 0") {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => {
+        ss_ensure_at_index(db)
+        sql::SqlResult::Ok(true)
+      }
+    }
   }
   if had && has_refused && !has_identity {
     let b = sql::Burst::new(db)
@@ -168,6 +181,12 @@ pub fn ensure_slack_said(db : sql::Sql) -> sql::SqlResult[Bool] {
       match b.exec("ALTER TABLE slack_said ADD COLUMN agent_identity TEXT") {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
+      }
+      if !has_bot {
+        match b.exec("ALTER TABLE slack_said ADD COLUMN bot INTEGER NOT NULL DEFAULT 0") {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
       }
       b.exec(
         "UPDATE slack_said SET agent_identity = (SELECT CASE WHEN json_valid(t.json) THEN CASE WHEN json_type(t.json, '$.agentIdentity') = 'object' THEN json_extract(t.json, '$.agentIdentity') END END FROM transcript AS t WHERE t.station = slack_said.station AND t.session = slack_said.session AND t.i = slack_said.i) WHERE rowid > 0 AND out = 1 AND agent_identity IS NULL"
@@ -194,6 +213,13 @@ pub fn ensure_slack_said(db : sql::Sql) -> sql::SqlResult[Bool] {
   let added_identity = had && !has_identity
   if added_identity {
     match db.exec("ALTER TABLE slack_said ADD COLUMN agent_identity TEXT") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  let added_bot = had && !has_bot
+  if added_bot {
+    match db.exec("ALTER TABLE slack_said ADD COLUMN bot INTEGER NOT NULL DEFAULT 0") {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
@@ -328,7 +354,7 @@ pub fn read_slack_said(b : sql::Burst, st : String, session : String, items : Ar
             Some(v) => ss_str(base_codec::json_stringify(v))
             None => base_codec::Json::Null
           }
-          match b.run("INSERT OR REPLACE INTO slack_said (station, session, i, k, out, call, user, who, at, dest, text, failed, agent_identity) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)", params=[
+          match b.run("INSERT OR REPLACE INTO slack_said (station, session, i, k, out, call, user, who, at, dest, text, failed, agent_identity, bot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)", params=[
             ss_str(st),
             ss_str(session),
             base_codec::json_int(n),
@@ -341,6 +367,7 @@ pub fn read_slack_said(b : sql::Burst, st : String, session : String, items : Ar
             ss_str(s.to),
             ss_str(s.text),
             ident_col,
+            ss_bool(s.bot),
           ]) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(_) => ()
@@ -614,12 +641,12 @@ pub fn slack_said_range(
   max_at : Option[Double],
 ) -> sql::SqlResult[Array[SlackSaid]] {
   let out : Array[SlackSaid] = []
-  let mut query = "SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity FROM slack_said WHERE station = ? AND session = ?"
+  let mut suffix = " FROM slack_said WHERE station = ? AND session = ?"
   let params : Array[base_codec::Json] = [ss_str(st), ss_str(session)]
   let mut filtered = false
   match min_at {
     Some(lo) => {
-      query = query + " AND at >= ?"
+      suffix = suffix + " AND at >= ?"
       params.push(ss_at(lo))
       filtered = true
     }
@@ -627,7 +654,7 @@ pub fn slack_said_range(
   }
   match max_at {
     Some(hi) => {
-      query = query + " AND at < ?"
+      suffix = suffix + " AND at < ?"
       params.push(ss_at(hi))
       filtered = true
     }
@@ -635,18 +662,26 @@ pub fn slack_said_range(
   }
   match own {
     Some(o) => {
-      query = query + " AND dest != ?"
+      suffix = suffix + " AND dest != ?"
       params.push(ss_str(o))
       filtered = true
     }
     None => ()
   }
   if !filtered {
-    query = query + " ORDER BY i, k"
+    suffix = suffix + " ORDER BY i, k"
   }
-  let rows = match db.all(query, params=params) {
-    sql::SqlResult::Ok(rows) => rows
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  let (rows, has_bot) = match db.all("SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity, bot" + suffix, params=params) {
+    sql::SqlResult::Ok(rows) => (rows, true)
+    sql::SqlResult::Err(e) =>
+    if e.message.contains("no such column") {
+      match db.all("SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity" + suffix, params=params) {
+        sql::SqlResult::Ok(rows) => (rows, false)
+        sql::SqlResult::Err(e2) => return sql::SqlResult::Err(e2)
+      }
+    } else {
+      return sql::SqlResult::Err(e)
+    }
   }
   for r in rows {
     let agent_identity = match sql::col_opt_text(r, 11) {
@@ -670,6 +705,7 @@ pub fn slack_said_range(
       failed: ss_is_one(r, 9),
       refused: ss_is_one(r, 10),
       agent_identity,
+      bot: if has_bot { ss_is_one(r, 12) } else { false },
     })
   }
   if filtered && out.length() > 1 {

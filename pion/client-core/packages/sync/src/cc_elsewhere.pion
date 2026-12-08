@@ -13,11 +13,162 @@ import "store"
 import "views"
 
 fn el_to_store(s : present::Said) -> store::SlackSaid {
-  store::SlackSaid::{ i: s.i, k: s.k, out: s.out, call: s.call, user: s.user, who: s.who, at: s.at, to: s.to, text: s.text, failed: s.failed, refused: s.refused, agent_identity: s.agent_identity }
+  store::SlackSaid::{ i: s.i, k: s.k, out: s.out, call: s.call, user: s.user, who: s.who, at: s.at, to: s.to, text: s.text, failed: s.failed, refused: s.refused, agent_identity: s.agent_identity, bot: s.bot }
 }
 
 fn el_to_present(s : store::SlackSaid) -> present::Said {
-  present::Said::{ i: s.i, k: s.k, out: s.out, call: s.call, user: s.user, who: s.who, at: s.at, to: s.to, text: s.text, failed: s.failed, refused: s.refused, agent_identity: s.agent_identity }
+  present::Said::{ i: s.i, k: s.k, out: s.out, call: s.call, user: s.user, who: s.who, at: s.at, to: s.to, text: s.text, failed: s.failed, refused: s.refused, agent_identity: s.agent_identity, bot: s.bot }
+}
+
+/// One external non-bot inbound message anchored to a chat outline (`views.ts` `#outlineElsewhere`).
+pub struct OutlineElsewhereEntry {
+  pub key : String
+  pub agent_key : String
+  pub said : present::Said
+  pub after : Int
+}
+
+/// External non-bot messages heard by a chat's agents in other threads (`views.ts` `#outlineElsewhere`),
+/// deduplicated across agents and anchored to the latest native person message `seq` at or before each message's time.
+fn ClientCore::outline_elsewhere(
+  self : ClientCore,
+  st : String,
+  summary : base_codec::Json,
+  people : Array[present::PersonMeta],
+) -> Array[OutlineElsewhereEntry] {
+  let own_ch = present::cj_text(summary, "channel").unwrap_or("")
+  let own_ts = present::cj_text(summary, "threadTs").unwrap_or("")
+  let own = own_ch + "/" + own_ts
+  let member_keys = present::thread_members(summary)
+  if member_keys.length() == 0 {
+    return []
+  }
+  let heard_keys : Array[String] = []
+  for k in member_keys {
+    let detail = store::session_detail(self.db, st, k)
+    if self.heard_elsewhere(st, k, detail) {
+      heard_keys.push(k)
+    }
+  }
+  if heard_keys.length() == 0 {
+    return []
+  }
+  let overview = self.choose_overview_or_null(st)
+  let bot_ids : Map[String, Bool] = Map::new()
+  for c in present::cj_arr(overview, "connects") {
+    match present::bot_of(c) {
+      Some((bid, _)) => bot_ids.set(bid, true)
+      None => ()
+    }
+  }
+  let seen : Map[String, Bool] = Map::new()
+  let raw : Array[(String, String, present::Said)] = []
+  for agent_key in heard_keys {
+    for s in self.slack_said_of(st, agent_key) {
+      if s.out || s.to == own {
+        continue
+      }
+      if s.who.is_none() {
+        match present::sent_head(s.text) {
+          Some(h) => if !h.3 { continue }
+          None => ()
+        }
+      }
+      if present::is_external_bot(s.user, s.bot, bot_ids) {
+        continue
+      }
+      let dedupe = s.user.unwrap_or("") + "\u{01}" + s.to + "\u{01}" + s.at.to_string() + "\u{01}" + s.text
+      if seen.get(dedupe) == Some(true) {
+        continue
+      }
+      seen.set(dedupe, true)
+      let key = agent_key + "/" + s.i.to_string() + "/" + s.k.to_string()
+      raw.push((key, agent_key, s))
+    }
+  }
+  if raw.length() == 0 {
+    return []
+  }
+  // Insertion sort by `at` ascending (stable, matches JS Array.prototype.sort).
+  for i in 1..<raw.length() {
+    let cur = raw[i]
+    let mut j = i
+    while j > 0 && raw[j - 1].2.at > cur.2.at {
+      raw[j] = raw[j - 1]
+      j = j - 1
+    }
+    raw[j] = cur
+  }
+  let mut pi = 0
+  let mut last_seq = 0
+  let out : Array[OutlineElsewhereEntry] = []
+  for r in raw {
+    while pi < people.length() {
+      let pm = people[pi]
+      match pm.at {
+        Some(at) if at > r.2.at => break
+        _ => ()
+      }
+      last_seq = pm.seq
+      pi = pi + 1
+    }
+    out.push(OutlineElsewhereEntry::{ key: r.0, agent_key: r.1, said: r.2, after: last_seq })
+  }
+  out
+}
+
+fn ClientCore::session_threads(self : ClientCore, st : String, key : String) -> Array[base_codec::Json] {
+  match store::session_detail(self.db, st, key) {
+    Some(d) => present::hw_arr(d, "threads")
+    None => []
+  }
+}
+
+fn ClientCore::session_raw(self : ClientCore, st : String, key : String) -> base_codec::Json {
+  match store::session_detail(self.db, st, key) {
+    Some(d) => present::hw_at(d, "session")
+    None => base_codec::Json::Null
+  }
+}
+
+/// Resolves the `place` JSON for an external `Said` message (`#sentElsewhere` / `outlineRows` / `outlineFound`).
+fn ClientCore::elsewhere_place(
+  self : ClientCore,
+  st : String,
+  agent_key : String,
+  to : String,
+  overview : base_codec::Json,
+) -> Option[base_codec::Json] {
+  if to == "" {
+    return None
+  }
+  let threads = self.session_threads(st, agent_key)
+  let workspaces = present::slack_workspaces(overview)
+  let p = present::hist_place(threads, to, workspaces, None, self.lang)
+  match p {
+    base_codec::Json::Null => {
+      let slash = to.index_of("/")
+      let channel = if slash >= 0 { to.slice(0, slash) } else { to }
+      let mut surface = "slack"
+      let mut ch_name = ""
+      for th in threads {
+        if present::cj_text(th, "channel") == Some(channel) {
+          match present::cj_text(th, "channelName") {
+            Some(n) => {
+              ch_name = n
+              surface = present::cj_text(th, "surface").unwrap_or("slack")
+              break
+            }
+            None => ()
+          }
+        }
+      }
+      let pname = present::place_name(surface, channel, ch_name, self.lang).unwrap_or("#" + channel)
+      let pkind = present::place_kind(surface, channel)
+      Some(base_codec::json_obj([("name", base_codec::json_str(pname)), ("surface", base_codec::json_str(pkind))]))
+    }
+    _ => Some(p)
+  }
 }
 
 /// `readItem` as the store keeps it: what a transcript item says of Slack.

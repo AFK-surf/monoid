@@ -377,6 +377,8 @@ fn add_client_columns_and_merged(db : sql_db::Db) -> Result[Unit, sql_db::SqlErr
     ("proposal", "TEXT"),
     // A station notice's code (`station_ops::notice_code`, wire `noticeCode`); NULL for every other entry.
     ("notice", "TEXT"),
+    // 1 when an external platform message was sent by a bot/app rather than a human user; NULL otherwise.
+    ("from_bot", "INTEGER"),
   ]
   for i in 0..<cols.length() {
     let (col, kind) = cols[i]
@@ -435,7 +437,8 @@ fn add_client_columns_and_merged(db : sql_db::Db) -> Result[Unit, sql_db::SqlErr
     let c1 = match has_column(db, "merged", "client") { Ok(v) => v, Err(e) => return Err(e) }
     let c2 = match has_column(db, "merged", "agent_identity") { Ok(v) => v, Err(e) => return Err(e) }
     let c3 = match has_column(db, "merged", "letter") { Ok(v) => v, Err(e) => return Err(e) }
-    !c1 || !c2 || !c3
+    let c4 = match has_column(db, "merged", "from_bot") { Ok(v) => v, Err(e) => return Err(e) }
+    !c1 || !c2 || !c3 || !c4
   }
   if need_rebuild {
     match with_write_tx(db, "st_schema_mig", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {

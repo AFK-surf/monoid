@@ -61,6 +61,7 @@ pub fn plugin_inbound_event(msg : host_plugins::ConnectMessage) -> host_connects
     thread_ts: msg.channel, message_ts: msg.ts, author: msg.author, text: msg.text, attachments: None, is_mention: true,
     // (Claude Code alone runs an external user's chat with no shell or file tool: station_drivers `no_local_tools`)
     bind_runtime: "claude", bind_profile: "", explicit_runtime: "claude", explicit_model: "", ack: None, files_json: "", quoted: "",
+    from_bot: false,
   }
 }
 

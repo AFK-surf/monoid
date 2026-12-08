@@ -389,6 +389,7 @@ pub struct InboundMessage {
   pub addressed : Bool
   pub files : Array[InboundFile]
   pub quoted : Option[String]
+  pub from_bot : Bool
 }
 
 pub enum ChatEvent {

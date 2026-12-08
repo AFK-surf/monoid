@@ -497,6 +497,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
   // (given up: nothing left to go to, said where the chat had messages and none is it)
   let give_up = fn(said : Bool) {
     sfbase::go_tos.remove(chat)
+    sfbase::go_to_elsewhere.remove(chat)
     sfbase::go_to_passages.remove(chat)
     sfbase::go_to_words.remove(chat)
     sfbase::go_back_offsets.remove(chat)
@@ -514,6 +515,47 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     guard collections::ordered_map_get_mapkey(sfbase::go_tos, chat) is Some(target) else { return }
     let rs = signals::untracked(fn() { rows.read() })
     let cv = signals::untracked(view)
+    // If jumping to an external (`elsewhere`) row whose `"s:<key>"` is already in the window, land directly on it.
+    let ext_want = collections::ordered_map_get_mapkey(sfbase::go_to_elsewhere, chat)
+    match ext_want {
+      Some(ext_key) if ext_key != "" => {
+        let sk = "s:" + ext_key
+        if collections::arr_search(rs.keys, sk) is Some(_) {
+          sfbase::go_tos.remove(chat)
+          sfbase::go_to_elsewhere.remove(chat)
+          sfbase::go_to_passages.remove(chat)
+          sfbase::go_to_around.remove(chat)
+          let words = collections::ordered_map_get_mapkey(sfbase::go_to_words, chat).unwrap_or([])
+          sfbase::go_to_words.remove(chat)
+          jump.around = -1.0
+          jump.beyond = -1.0
+          let c = signals::untracked(cover)
+          let gap = match rs.get(sk) {
+            Option::Some(row) => chat_body_gap_room(row.gap, signals::untracked(width))
+            _ => 0.0
+          }
+          let off = sfbase::kept_place_of(signals::untracked(top) - c - gap, c)
+          let in_sight = match jump.sight.untracked() {
+            Some((first, last, _)) =>
+            match (collections::arr_search(rs.keys, first), collections::arr_search(rs.keys, sk), collections::arr_search(rs.keys, last)) {
+              (Some(a), Some(i), Some(b)) => a <= i && i <= b
+              _ => false
+            }
+            Option::None => false
+          }
+          if words.length() > 0 {
+            jump.found.set((sk, words))
+          } else {
+            let at = v.cause_at()
+            jump.flashed.set((sk, at, ""))
+            sfbase::flash_rest_nodes.v = at + sfbase::flash_ms
+          }
+          place.bring(sk, offset=sfbase::kept_place_under(off, c), glide=in_sight)
+          return
+        }
+      }
+      _ => ()
+    }
     // (the first and the last message the window holds, none where it holds none (a message's seq may be below 0: one
     // sent from here); the row of the one gone to, else of a notice folding it)
     let mut first : Option[Double] = Option::None
@@ -545,6 +587,24 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     }
     match at {
       Some((k, m)) => {
+        // When jumping to an external `elsewhere` row whose `"s:<key>"` isn't in this window yet (e.g. many agent
+        // replies separate the anchor person message from the external message), step forward one window via
+        // `chat.around` before falling back to the anchor row.
+        match (ext_want, last) {
+          (Some(ext_key), Some(hi)) if ext_key != "" && cv.newer && jump.around != hi + 1.0 => {
+            jump.around = hi + 1.0
+            let th = match cv.thread { Some(t) => t; None => 0.0 }
+            if th > 0.0 {
+              (src.call)(
+                "chat.around",
+                codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(th, Option::None)), ("seq", codec::Json::Number(hi + 1.0, Option::None))])),
+                fn(_) { },
+              )
+              return
+            }
+          }
+          _ => ()
+        }
         // (the passage a quote that led here quoted, where the message's words have it: lit alone as it flashes,
         // chat_passage_lit; else the row lit whole, Chat.tsx Quotes' jump)
         let passage = match collections::ordered_map_get_mapkey(sfbase::go_to_passages, chat) {
@@ -552,6 +612,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
           _ => ""
         }
         sfbase::go_tos.remove(chat)
+        sfbase::go_to_elsewhere.remove(chat)
         sfbase::go_to_passages.remove(chat)
         sfbase::go_to_around.remove(chat)
         let back = collections::ordered_map_get_mapkey(sfbase::go_back_offsets, chat)
@@ -936,17 +997,35 @@ fn chat_outline_item(o : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
 fn chat_rail_said(src : sfbase::Source, outline : signals::Computed[sfbase::TopicState], view : () -> sfbase::ChatView, width : () -> Double) -> Option[(Array[Int], Array[Double], Array[String])] {
   guard (src.asks_outline)() && rail_fits(width()) && view().thread is Some(_) else { return Option::None }
   let value = outline.get().value
-  let said = outline_seqs(value)
-  guard said.length() >= rail_least else { return Option::None }
   let days = settings::items(value, "days")
-  Some((collections::arr_map(days, fn(d) { settings::items(Some(d), "seqs").length() }), said, collections::arr_map(days, fn(d) {
-    let day = settings::text(Some(d), "day")
-    if day != "" {
-      day
-    } else {
-      settings::text(Some(d), "date")
+  let counts : Array[Int] = []
+  let said : Array[Double] = []
+  let labels : Array[String] = []
+  for d in days {
+    let seqs = settings::items(Some(d), "seqs")
+    let exts = settings::items(Some(d), "elsewhere")
+    counts.push(seqs.length() + exts.length())
+    for s in seqs {
+      match s {
+        codec::Json::Number(n, _) => said.push(n)
+        _ => ()
+      }
     }
-  })),)
+    for ex in exts {
+      let after = settings::number(Some(ex), "after")
+      if after > 0.0 {
+        said.push(after)
+      }
+    }
+    let day = settings::text(Some(d), "day")
+    labels.push(if day != "" { day } else { settings::text(Some(d), "date") })
+  }
+  let mut total = 0
+  for c in counts {
+    total += c
+  }
+  guard total >= rail_least else { return Option::None }
+  Some((counts, said, labels))
 }
 
 ///|

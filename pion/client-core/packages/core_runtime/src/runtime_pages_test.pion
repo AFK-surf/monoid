@@ -78,7 +78,7 @@ fn rp_held(h : Harness, entries : Array[(Int, String)], letters : Array[(Int, St
     if stmt == "SELECT count(*), coalesce(max(n), 0) FROM letter WHERE station = ? AND thread = ?" {
       return Some(span(letters))
     }
-    if stmt.starts_with("SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author') FROM entry INDEXED BY entry_person") {
+    if stmt.starts_with("SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot') FROM entry INDEXED BY entry_person") {
       let up_to = sql::col_int(p, 2)
       let out : Array[base_codec::Json] = []
       for x in entries {
@@ -86,7 +86,7 @@ fn rp_held(h : Harness, entries : Array[(Int, String)], letters : Array[(Int, St
           match base_codec::json_parse(x.1) {
             base_codec::JsonParseResult::Ok(v) =>
               if present::cj_text(v, "kind") == Some("message") && present::cj_text(v, "authorKind") == Some("person") {
-                out.push(base_codec::json_arr([base_codec::json_int(x.0), present::cj_at(v, "at"), present::cj_at(v, "author")]))
+                out.push(base_codec::json_arr([base_codec::json_int(x.0), present::cj_at(v, "at"), present::cj_at(v, "author"), present::cj_at(v, "fromBot")]))
               }
             _ => ()
           }

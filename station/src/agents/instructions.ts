@@ -524,12 +524,13 @@ export function formatInbound(messages: PendingMessage[], newThreads: Set<number
     const self = selves.get(p.connect);
     const you = self !== undefined ? ` you="${escapeAttr(self)}"` : "";
     const agent = m.authorKind === "agent";
+    const botAttr = agent || m.fromBot === true ? " bot" : "";
     const name = names.get(m.author);
     const from = agent ? (name ?? "another agent") : name !== undefined ? `${name} (${m.author})` : m.author;
     const post = posts.get(p);
     const sentBefore = post !== undefined ? ` before="${escapeAttr(post)}"` : "";
     const unfetched = deferred.get(`${m.thread}:${m.n}`) ?? [];
-    lines.push(`<message via="${via(p.surface)}" connect="${escapeAttr(p.connect)}"${you} thread="${address}"${timeAttr(m, p.surface)} from="${escapeAttr(from)}"${agent ? " bot" : ""}${clientAttr(m)} ts="${m.ts}"${sentBefore}>\n${messageForAgent(m, unfetched, address)}\n</message>`);
+    lines.push(`<message via="${via(p.surface)}" connect="${escapeAttr(p.connect)}"${you} thread="${address}"${timeAttr(m, p.surface)} from="${escapeAttr(from)}"${botAttr}${clientAttr(m)} ts="${m.ts}"${sentBefore}>\n${messageForAgent(m, unfetched, address)}\n</message>`);
     const change = cards.get(p);
     if (change !== undefined) {
       const whose = change.ended.author === selfKey ? "Your card" : "A card";
@@ -588,7 +589,7 @@ export function formatHistory(messages: MessageRow[], surface: string, address: 
   return messages
     .map((m) => {
       const from = m.authorKind === "agent" && m.author === selfKey ? "you" : m.authorKind === STATION_AUTHOR ? "station" : names.has(m.author) ? `${names.get(m.author)} (${m.author})` : m.author;
-      const bot = m.authorKind !== "person" && from !== "you" ? " bot" : "";
+      const bot = (m.authorKind !== "person" || m.fromBot === true) && from !== "you" ? " bot" : "";
       const found = cards.get(m.n);
       let card = "";
       if (found !== undefined) {

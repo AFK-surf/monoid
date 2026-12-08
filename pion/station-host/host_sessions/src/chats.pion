@@ -365,7 +365,7 @@ fn thread_lines_in_tx(db : sql_db::Db, th : base_codec::Json, before : String, r
     }
     None => ("", reference)
   }
-  let rows = db.all("SELECT n,ts,author,author_kind,text,card,options,at,client FROM (SELECT n,ts,author,author_kind,text,card,options,at,client FROM entries WHERE thread=?1 AND kind='message' AND (?2 IS NULL OR n<?2) ORDER BY n DESC LIMIT ?3) ORDER BY n",[th,from,count])?
+  let rows = db.all("SELECT n,ts,author,author_kind,text,card,options,at,client,COALESCE(from_bot,0) AS from_bot FROM (SELECT n,ts,author,author_kind,text,card,options,at,client,from_bot FROM entries WHERE thread=?1 AND kind='message' AND (?2 IS NULL OR n<?2) ORDER BY n DESC LIMIT ?3) ORDER BY n",[th,from,count])?
   let mut has_card = false
   for r in rows {
     if text_column(r, "card") != "" || text_column(r, "options") != "" { has_card = true; break }
@@ -404,7 +404,8 @@ fn thread_lines_in_tx(db : sql_db::Db, th : base_codec::Json, before : String, r
     } else {
       author
     }
-    let bot_attr = if (is_station || is_agent) && from_name != "you" { " bot" } else { "" }
+    let from_bot = int_column(r, "from_bot") > 0L
+    let bot_attr = if (is_station || is_agent || from_bot) && from_name != "you" { " bot" } else { "" }
     let client = text_column(r, "client")
     let client_attr = if client != "" { " client=\"" + station_drivers::escape_attr(client) + "\"" } else { "" }
     lines.write_string(

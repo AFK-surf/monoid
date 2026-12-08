@@ -84,11 +84,13 @@ export function teamIn(all: Map<string, Team>, connect: string): Team | undefine
 }
 
 /// A person as a names book has them: their name, email and profile picture's address ("" when not known).
-export type Person = { name: string; email: string; picture: string };
+export type Person = { name: string; email: string; picture: string; bot?: boolean };
 export function personIn(book: Record<string, Json>, team: Team | undefined, user: string): Person | null {
   const person = book[personKey(team?.id ?? "?", user)]?.person;
   const said = (v: Json) => (typeof v === "string" ? v : "");
-  return person && typeof person.name === "string" ? { name: person.name, email: said(person.email), picture: said(person.picture) } : null;
+  return person && typeof person.name === "string"
+    ? { name: person.name, email: said(person.email), picture: said(person.picture), ...(person.bot === true ? { bot: true } : {}) }
+    : null;
 }
 
 type Kept = { remote: Map<string, Team>; books: Record<keyof typeof NAMES_FILE, Record<string, Json>> };

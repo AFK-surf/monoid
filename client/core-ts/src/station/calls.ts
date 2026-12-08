@@ -296,7 +296,7 @@ export function install(): void {
   };
   handlers.chatOutlineRows = (inner, call) => {
     const c = call as Extract<Call, { kind: "chatOutlineRows" }>;
-    return Effect.andThen(parse(c.station), Effect.sync(() => inner.views.outlineRows(c.station, c.thread, c.seqs)));
+    return Effect.andThen(parse(c.station), Effect.sync(() => inner.views.outlineRows(c.station, c.thread, c.seqs, c.keys)));
   };
   handlers.chatSaidMine = (inner, call) => {
     const c = call as Extract<Call, { kind: "chatSaidMine" }>;
