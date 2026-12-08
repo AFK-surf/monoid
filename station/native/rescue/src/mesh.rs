@@ -136,6 +136,46 @@ pub struct MeshConfig {
     pub disable_relays: bool,
     /// The station's relay token handed on to this daemon (`identity::read_relay_token`), on its custom relays.
     pub relay_token: Option<String>,
+    /// Optional DSCP (1..=63) from `STILLFAIL_MESH_DSCP` to mark all iroh UDP and relay TCP packets.
+    pub dscp: Option<u32>,
+}
+
+/// Parses `STILLFAIL_MESH_DSCP` (1 to 63); returns `Ok(None)` when unset and fails closed on invalid values
+/// so `stillfail-rescue` never silently sends unmarked mesh traffic when marking was requested.
+pub fn parse_dscp_env(raw: Option<&str>) -> Result<Option<u32>, String> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    if raw.is_empty() || raw.len() > 3 || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("STILLFAIL_MESH_DSCP must be a DSCP, 1 to 63, not {raw:?}"));
+    }
+    let value: u32 = raw
+        .parse()
+        .map_err(|_| format!("STILLFAIL_MESH_DSCP must be a DSCP, 1 to 63, not {raw:?}"))?;
+    if !(1..=63).contains(&value) {
+        return Err(format!(
+            "the DSCP to mark the mesh's packets with must be 1 to 63, not {value}"
+        ));
+    }
+    Ok(Some(value))
+}
+
+fn apply_dscp(dscp: Option<u32>) -> Result<(), String> {
+    let Some(dscp) = dscp else {
+        return Ok(());
+    };
+    let dscp = u8::try_from(dscp)
+        .ok()
+        .filter(|d| (1..=63).contains(d))
+        .ok_or_else(|| format!("the DSCP to mark the mesh's packets with must be 1 to 63, not {dscp}"))?;
+    if !cfg!(any(target_os = "linux", target_os = "android", target_os = "macos")) {
+        return Err(format!(
+            "the mesh's packets cannot be marked with a DSCP ({dscp}) on this system"
+        ));
+    }
+    noq_udp::set_dscp(dscp);
+    iroh::set_relay_dscp(dscp);
+    Ok(())
 }
 
 pub fn linux_malloc_trim() {
@@ -318,6 +358,7 @@ pub async fn bind_endpoint(
     cfg: MeshConfig,
     trust: &TrustStore,
 ) -> Result<(Endpoint, RelayState), String> {
+    apply_dscp(cfg.dscp)?;
     let (relay_mode, relay_state) = build_relay_mode(trust, cfg.disable_relays, cfg.relay_token);
     let mut builder = Endpoint::builder(Minimal)
         .secret_key(cfg.secret_key)
@@ -723,6 +764,7 @@ mod tests {
                 bind_addr: Some("127.0.0.1:0".parse().unwrap()),
                 disable_relays: true,
                 relay_token: None,
+                dscp: None,
             },
             &trust,
         )
@@ -854,6 +896,7 @@ mod tests {
                 bind_addr: Some("127.0.0.1:0".parse().unwrap()),
                 disable_relays: false,
                 relay_token: None,
+                dscp: None,
             },
             &trust,
         )
@@ -1151,5 +1194,30 @@ mod tests {
         assert!(!wrote);
 
         let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn parse_dscp_env_accepts_valid_range_and_rejects_invalid() {
+        assert_eq!(parse_dscp_env(None), Ok(None));
+        assert_eq!(parse_dscp_env(Some("1")), Ok(Some(1)));
+        assert_eq!(parse_dscp_env(Some("43")), Ok(Some(43)));
+        assert_eq!(parse_dscp_env(Some("63")), Ok(Some(63)));
+        for bad in ["", "0", "64", "999", "43a", "-1", " 43", "0043"] {
+            assert!(parse_dscp_env(Some(bad)).is_err(), "expected error for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn apply_dscp_validates_range_and_platform() {
+        assert_eq!(apply_dscp(None), Ok(()));
+        assert!(apply_dscp(Some(0)).is_err());
+        assert!(apply_dscp(Some(64)).is_err());
+        if cfg!(any(target_os = "linux", target_os = "android", target_os = "macos")) {
+            assert_eq!(apply_dscp(Some(43)), Ok(()));
+            noq_udp::set_dscp(0);
+            iroh::set_relay_dscp(0);
+        } else {
+            assert!(apply_dscp(Some(43)).is_err());
+        }
     }
 }
