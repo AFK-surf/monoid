@@ -981,3 +981,40 @@ test "4H-25 R3 rig.vouch: where the workspace binds her to her own lock, signed 
   rg_must(signed[0] == 0, "nothing signed with the workspace's lock key")
   rg_must(rg_s(rg_at(rg_frame(core, 1), "ok")) == "{\"added\":1}", "its answer")
 }
+
+test "FB-124 workspace.renameStation: a rig's name asked of the cloud alone by its person or a manager, no station asked; a whole station's still its own" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_core(rt, "ro-rename", lw_seed(246), st)
+  core.auth_store.register_account(views::StoredAccount::{ sub: "u-alice", email: "alice@example.com", name: "Alice", picture: "", access: "a", refresh: "r", access_expires: 0L })
+  let cloud = ro_cloud(core)
+  let asked = st.seen.length()
+  let mut id = 1
+  // hers, and Bob's (who may is the cloud's to say)
+  for rig in [RG_RIG, RG_THEIRS] {
+    rg_must(lw_call(core, id, "workspace.renameStation", "{\"account\":\"u-alice\",\"workspace\":\"" + LW_WS + "\",\"station\":\"" + rig + "\",\"name\":\"Studio Rig\"}").is_none(), "later")
+    let _ = rt.run_ready()
+    rg_must(cloud.asked.length() == id, "asked of the cloud once: " + cloud.asked.join(" | "))
+    rg_must(cloud.asked[id - 1] == "u-alice PATCH /v1/workspaces/" + LW_WS + "/stations/" + rig + " {\"name\":\"Studio Rig\"}", "what was given alone: " + cloud.asked[id - 1])
+    rg_must(cloud.after[id - 1] && (cloud.may[id - 1])(), "the view it answers held at once")
+    let doing = rg_s(core.doing.value(fn(_ : Array[(String, String)]) -> Bool { false }))
+    rg_must(doing.contains("workspace.renameStation") && doing.contains("running"), "under way: " + doing)
+    if rig == RG_RIG {
+      cloud.answer(rt, id - 1, Ok(rg_json("{\"id\":\"" + LW_WS + "\"}")))
+      rg_must(rg_str(rg_at(rg_frame(core, id), "ok"), "id") == LW_WS, "the cloud's answer")
+    } else {
+      cloud.answer(rt, id - 1, Err(protocol::CoreError::{ code: "forbidden", message: "not yours" }))
+      rg_must(rg_err(rg_frame(core, id)) == ("forbidden", "not yours"), "the cloud's refusal as it is")
+    }
+    id += 1
+  }
+  rg_must(st.seen.length() == asked, "no station asked")
+  // one the workspace lists nowhere: not known, nothing asked
+  let nowhere = "{\"account\":\"u-alice\",\"workspace\":\"" + LW_WS + "\",\"station\":\"nowhere\",\"name\":\"x\"}"
+  rg_must(ro_now(core, 8, "workspace.renameStation", nowhere) == ("invalid", i18n::tr("zh", "core-misc.stationMark.unknown")), "not known")
+  // a whole station not reached: refused as before, the cloud not asked
+  core.note_station_link(LW_WS + "/" + LW_ST, ConnectionState::Disconnected("away"))
+  let whole = "{\"account\":\"u-alice\",\"workspace\":\"" + LW_WS + "\",\"station\":\"" + LW_ST + "\",\"name\":\"x\"}"
+  rg_must(ro_now(core, 9, "workspace.renameStation", whole).0 == "station_offline", "its own to change")
+  rg_must(cloud.asked.length() == 2, "the cloud not asked for either")
+}
