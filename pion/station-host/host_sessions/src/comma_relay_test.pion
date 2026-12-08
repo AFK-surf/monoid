@@ -55,6 +55,11 @@ test "comma-relay: unreachable target preserves local task.leave, formats task.s
   let left_rec = host_connects::CommaTaskRecord::{ ..saved, left: true }
   debug_assert(comma_task_back_authorize("task.post", Some("ws1"), "ws1", Some(left_rec), "st_target") == Err("no such Task runs on that station"), "left task refused")
 
+  // 3b) Target-side relayed.serve (`comma_task_authorize_op`) refusal matrix (comma-relay.test.ts:231-232).
+  debug_assert(comma_task_authorize_op("task.status", "ws1", [saved_target]) is Ok(_), "allowed op in same workspace admitted")
+  debug_assert(comma_task_authorize_op("task.read", "ws1", [saved_target]) == Err("no such request"), "target refuses task.read")
+  debug_assert(comma_task_authorize_op("task.status", "ws_other", [saved_target]) == Err("that connect's Tasks are of another workspace here"), "target refuses cross-workspace task.status")
+
   // 4) Posted file range read helper roundtrip (what task.posted_file serves over relay).
   let fpath = dir + "/attach.txt"
   debug_assert(station_sys::write_file_atomic(fpath, "hello-relayed-file".to_bytes()), "write attachment")

@@ -177,6 +177,7 @@ type_of() {
     *.tar.gz) echo application/gzip ;;
     *.sha256) echo "text/plain; charset=utf-8" ;;
     *.zip) echo application/zip ;;
+    *.dmg) echo application/x-apple-diskimage ;;
     *.apk) echo application/vnd.android.package-archive ;;
     *.zst) echo application/zstd ;;
     *.xz) echo application/x-xz ;;

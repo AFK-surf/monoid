@@ -27,6 +27,7 @@ import { registerRestartTests } from "./live-contract-restart.mjs";
 import { registerBatchTest } from "./live-contract-batch.mjs";
 import { registerArchiveTest } from "./live-contract-archive.mjs";
 import { registerMultiAccountTests } from "./live-contract-multi-account.mjs";
+import { registerHubTests } from "./live-contract-hub.mjs";
 import { runtimeCompatible } from "../../../station/src/api/runtime-compat.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -144,6 +145,7 @@ const SAID = [
   ["station/src/api/routes/events.ts", eventRoutesTs, [
     'const running = param(r, "running") === "1";',
     'const overviewPatch = param(r, "overviewPatch") === "1";',
+    'const profilePatch = overviewPatch && param(r, "profilePatch") === "1";',
     'langOf(param(r, "lang") ?? r.lang)',
   ]],
   ["client/core-ts/src/station/requests.ts", stationRequestsTs, [
@@ -152,7 +154,7 @@ const SAID = [
     'h.push(["stillfail-profile-services", "1"]);',
   ]],
   ["client/core-ts/src/station/link.ts", stationLinkTs, [
-    'const query: string[] = ["running=1", "views=1", "rows=1", "shared=1", "overviewPatch=1"];',
+    'const query: string[] = ["running=1", "views=1", "rows=1", "shared=1", "overviewPatch=1", "profilePatch=1"];',
   ]],
   ["station/src/mesh/serve.ts", markRoutes, ['route === "/station-marks" || route === "/station-mark"', 'method === "GET" ? [200, { marks:', 'if (method !== "PUT")', 'marks.change({ name: said.name, emoji: said.emoji, icon: said.icon }']],
 
@@ -265,7 +267,19 @@ before(() => {
   };
   const strict = ["-Wall", "-Wextra", "-Werror"];
   cc("pion/client-core/packages/core_runtime/native/core_runtime_stdio.c", [...strict, ...host]);
-  cc("pion/client-core/packages/core_runtime/native/core_runtime_bridge.c", [...strict, ...host]);
+  cc("pion/client-core/packages/core_runtime/native/core_runtime_bridge.c", [...strict, "-DPION_CORE_E2E_HOOKS", ...host]);
+  const hooksC = path.join(buildDir, "live_contract_hooks.c");
+  fs.writeFileSync(hooksC, [
+    "#include <stdint.h>",
+    "#include <stdlib.h>",
+    "int32_t pion_core_e2e_device_mode(void) { return 0; }",
+    "int32_t pion_core_e2e_handover_auto(void) { return 1; }",
+    "int32_t pion_core_e2e_trace_requests(void) { return 0; }",
+    "int32_t pion_core_e2e_use_mesh(void) { const char *v = getenv(\"STILLFAIL_E2E_USE_MESH\"); return (v && v[0] == '1') ? 1 : 0; }",
+    "void pion_core_e2e_emit_trace_line(const char *line, int64_t len) { (void)line; (void)len; }",
+    "",
+  ].join("\n"));
+  cc(hooksC, strict);
   cc("pion/client-core/packages/core_abi/native/core_pion.c", [...strict, ...host, `-I${pionRtDir}`]);
   cc("pion/base/packages/shell/native/shell_pion.c", strict);
   let secureLibs = [];
@@ -285,11 +299,11 @@ after(() => {
 });
 
 class Core {
-  constructor(dataDir, origin) {
+  constructor(dataDir, origin, extraEnv = {}) {
     const libDirs = [path.join(repoRoot, "client/target/debug"), shellLibDir].join(":");
     this.proc = spawn(driverBin, [dataDir, origin], {
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, DYLD_LIBRARY_PATH: libDirs, LD_LIBRARY_PATH: libDirs, MBUI_KEYS_IN_FILES: "1" },
+      env: { ...process.env, DYLD_LIBRARY_PATH: libDirs, LD_LIBRARY_PATH: libDirs, MBUI_KEYS_IN_FILES: "1", ...extraEnv },
     });
     this.buf = "";
     this.messages = [];
@@ -2141,3 +2155,4 @@ registerRestartTests({ Loopback, Core, signedIn, onAbort, settle, untilFile, WS,
 registerBatchTest({ Loopback, Core, signedIn, onAbort, readAccountDb, STATION_ID, WS, BUILD });
 registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION_ID, WS, BUILD });
 registerMultiAccountTests({ Loopback, Core, signedIn, signedInToo, keepStorage, viewOf, onAbort, readAccountDb, settle, WS, WS_COMPANY, STATION_ID, BUILD });
+registerHubTests({ Core, viewOf, WS, BUILD });

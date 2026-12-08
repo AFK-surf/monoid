@@ -1492,20 +1492,43 @@ export class Data {
     return this.of(station)?.stationDoc(station, "overview");
   }
 
-  /// Applies a top-level `overview-patch` (`set` / `del`) onto the stored raw overview without baking temporary
-  /// optimistic overlays (`#modelEdits` / `#loginSteps`) into SQLite. Returns false when no base overview is held yet.
-  patchOverview(station: string, set: Record<string, unknown> | null, del: readonly string[] | null): boolean {
+  /// Applies a top-level `overview-patch` (`set` / `del` / `profilesPatch`) onto the stored raw overview without baking
+  /// temporary optimistic overlays (`#modelEdits` / `#loginSteps`) into SQLite. Returns false when no base overview is
+  /// held yet or when `profilesPatch` cannot be applied cleanly against the held profiles list (fail-open refetch).
+  patchOverview(
+    station: string,
+    set: Record<string, unknown> | null,
+    del: readonly string[] | null,
+    profilesPatch: { set: readonly unknown[] } | null = null,
+  ): boolean {
     const topic: Topic = { topic: "overview", station };
     const prev = this.#rawOverview(topic);
     if (!isObject(prev)) return false;
+    let patchedProfiles: unknown[] | undefined;
+    if (profilesPatch !== null && profilesPatch.set.length > 0) {
+      if (del !== null && del.includes("profiles")) return false;
+      const baseProfiles = set !== null && Object.prototype.hasOwnProperty.call(set, "profiles") ? set.profiles : prev.profiles;
+      if (!Array.isArray(baseProfiles)) return false;
+      const nextProfiles = baseProfiles.slice();
+      for (const item of profilesPatch.set) {
+        if (!isObject(item) || typeof item.id !== "string" || item.id === "") return false;
+        const idx = nextProfiles.findIndex((p) => isObject(p) && p.id === item.id);
+        if (idx < 0) return false;
+        nextProfiles[idx] = item;
+      }
+      patchedProfiles = nextProfiles;
+    }
     // (a station tells its machine's, disk's, processes' and copies' raw values with every patch, `OVERVIEW_REFRESH_KEYS`:
     // where they and the rest are as held, nothing is written, rather than the whole overview made into text, written,
     // its parts made again by SQLite's triggers and parsed back on the core's thread)
-    if ((set === null || Object.entries(set).every(([k, v]) => Object.prototype.hasOwnProperty.call(prev, k) && equal(prev[k], v)))
-      && (del === null || del.every((k) => !Object.prototype.hasOwnProperty.call(prev, k)))) return true;
+    const setSame = set === null || Object.entries(set).every(([k, v]) => Object.prototype.hasOwnProperty.call(prev, k) && equal(prev[k], v));
+    const delSame = del === null || del.every((k) => !Object.prototype.hasOwnProperty.call(prev, k));
+    const profilesPatchSame = patchedProfiles === undefined || (Object.prototype.hasOwnProperty.call(prev, "profiles") && equal(prev.profiles, patchedProfiles));
+    if (setSame && delSame && profilesPatchSame) return true;
     const next: Record<string, unknown> = { ...prev };
     if (set !== null) for (const [k, v] of Object.entries(set)) next[k] = v;
     if (del !== null) for (const k of del) delete next[k];
+    if (patchedProfiles !== undefined) next.profiles = patchedProfiles;
     this.set(topic, next);
     return true;
   }

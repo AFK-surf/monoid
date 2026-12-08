@@ -257,6 +257,7 @@ const SHOWN_BY: Record<OwedRead, readonly string[]> = {
 const HELD_AT: Record<OwedRead, string> = { screens: "screens", terminals: "terminals", machineLogins: logins.HELD };
 
 function overviewPatchTouches(data: unknown, key: string): boolean {
+  if (key === "profiles" && isObject(get(data, "profilesPatch"))) return true;
   const set = get(data, "set");
   if (isObject(set) && Object.prototype.hasOwnProperty.call(set, key)) return true;
   const del = get(data, "del");
@@ -3476,8 +3477,11 @@ export class StationsSync {
         const set = isObject(get(data, "set")) ? (get(data, "set") as Record<string, unknown>) : null;
         const rawDel = get(data, "del");
         const del = Array.isArray(rawDel) ? rawDel.filter((k): k is string => typeof k === "string") : null;
+        const rawPP = get(data, "profilesPatch");
+        const malformedPP = rawPP !== undefined && rawPP !== null && (!isObject(rawPP) || !Array.isArray(rawPP.set));
+        const profilesPatch = isObject(rawPP) && Array.isArray(rawPP.set) ? { set: rawPP.set as unknown[] } : null;
         const prev = core.data.syncTag(address, "overview");
-        if (core.data.patchOverview(address, set, del)) {
+        if (!malformedPP && core.data.patchOverview(address, set, del, profilesPatch)) {
           // If patchOverview modified the doc it already cleared sync_tag; bump overviewDirtyGen whenever sync_tag went away.
           if (prev !== null && core.data.syncTag(address, "overview") === null) {
             const ovLink = this.#links.get(address);

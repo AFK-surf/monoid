@@ -153,6 +153,20 @@ fn Remoting::comma_task(self : Remoting, w : World, s : Scope, engine : SessionE
   })
 }
 
+fn comma_task_authorize_op(
+  op : String,
+  ws : String,
+  taking : Array[host_connects::CommaTaskRecord],
+) -> Result[Unit, String] {
+  for r in taking {
+    if r.workspace != ws { return Err("that connect's Tasks are of another workspace here") }
+  }
+  if op != "task.invite" && op != "task.put" && op != "task.status" && op != "task.leave" && op != "task.posted_file" {
+    return Err("no such request")
+  }
+  Ok(())
+}
+
 fn comma_task_here(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, data : String, owner : TurnOwner, peer : String, ws : String, request : base_codec::Json) -> Result[base_codec::Json, String] {
   let connect = field(request, "connect")
   let op = field(request, "op")
@@ -163,7 +177,7 @@ fn comma_task_here(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db
   let path = data + "/comma-tasks.json"
   let task = field(params, "task").trim()
   let st = host_connects::CommaTasksStore::load_strict(w, path)?
-  for r in st.taking(local) { if r.workspace != ws { return Err("that connect's Tasks are of another workspace here") } }
+  comma_task_authorize_op(op, ws, st.taking(local))?
   let rec = st.get(local, task)
   let gone = base_codec::json_obj([("state", base_codec::json_str("gone")), ("pending", base_codec::json_int(0)), ("for_ms", base_codec::json_null()), ("last_failure", base_codec::json_null())])
   if op == "task.invite" {
