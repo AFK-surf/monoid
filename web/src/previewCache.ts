@@ -24,7 +24,8 @@ export class PreviewCache {
   clear() { this.entries.clear(); this.size = 0; this.pending.clear(); }
 
   prepare(asked: Asked) {
-    if (!["GET", "HEAD"].includes(asked.method)) this.clear();
+    const read = asked.method === "GET" || asked.method === "HEAD";
+    if (!read) this.clear();
     const headers = new Headers(asked.headers);
     const policy = directives(headers.get("cache-control"));
     // Do not combine range/explicit conditional requests, authenticated requests, or the caller's own cache policy.
@@ -43,8 +44,8 @@ export class PreviewCache {
       if (saved.has("etag")) conditional.set("if-none-match", saved.get("etag")!);
       else if (saved.has("last-modified")) conditional.set("if-modified-since", saved.get("last-modified")!);
     }
-    // Cache hits use the stored bytes. Only the newest network request for a key may change them.
-    const ticket = eligible && !fresh ? Symbol() : undefined;
+    // A network read can discard an entry even when the response cannot be stored.
+    const ticket = read && !fresh ? Symbol() : undefined;
     if (ticket !== undefined) this.pending.set(key, ticket);
     const current = () => ticket !== undefined && this.pending.get(key) === ticket;
     return {
@@ -58,7 +59,7 @@ export class PreviewCache {
         return { status: 200, headers: [...merged], body: previous.body.slice() };
       },
       save: (answer: Answer) => {
-        if (!current()) return;
+        if (!eligible || !current()) return;
         this.pending.delete(key);
         this.remove(key);
         const h = new Headers(answer.headers);

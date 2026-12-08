@@ -97,6 +97,33 @@ test("an older response cannot discard the asset fetched after a mutation", () =
   assert.deepEqual(cache.prepare(asked()).fresh?.body, newer.body);
 });
 
+const uncachedReads = [{ method: "HEAD" }, { cache: "no-store" }] satisfies Partial<Asked>[];
+
+test("a HEAD or no-store read invalidates the saved asset and leaves the next GET to fetch it", () => {
+  for (const options of uncachedReads) {
+    const cache = new PreviewCache();
+    cache.prepare(asked()).save(answer());
+    const request = cache.prepare(asked(options));
+    request.discard();
+    request.save(answer());
+    request.finish();
+    assert.equal(cache.prepare(asked()).fresh, undefined, JSON.stringify(options));
+  }
+});
+
+test("a late HEAD or no-store read cannot discard a newer reload's asset", () => {
+  for (const options of uncachedReads) {
+    const cache = new PreviewCache();
+    cache.prepare(asked()).save(answer());
+    const older = cache.prepare(asked(options));
+    const newer = answer({ body: new TextEncoder().encode("export default 2") });
+    cache.prepare(asked({ cache: "reload" })).save(newer);
+    older.discard();
+    older.finish();
+    assert.deepEqual(cache.prepare(asked()).fresh?.body, newer.body, JSON.stringify(options));
+  }
+});
+
 test("entry and byte budgets evict resources", () => {
   const cache = new PreviewCache();
   for (let i = 0; i < 257; i++) cache.prepare(asked({ path: `/${i}.js` })).save(answer());
