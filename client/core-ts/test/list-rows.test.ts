@@ -31,7 +31,7 @@ const WINDOW = 30;
 
 /// The rows of every station of the workspace made as a list makes them (#listRow) in each language, and their
 /// digest (conform.ts textKey): another whenever a row is made otherwise, when KEPT.listRow.making is to be raised with it.
-const MADE: Record<number, string> = { 1: "1594267.1cilsvl.1jt1vru", 2: "1601311.26vf3x.ccu5lq", 3: "1601171.1d74hgx.1mv6m0q", 4: "1603579.1c7r411.csx3oa", 5: "1608903.18md7hs.y82e3j", 6: "1608847.1hnaefe.1vfmtjn" };
+const MADE: Record<number, string> = { 1: "1594267.1cilsvl.1jt1vru", 2: "1601311.26vf3x.ccu5lq", 3: "1601171.1d74hgx.1mv6m0q", 4: "1603579.1c7r411.csx3oa", 5: "1608903.18md7hs.y82e3j", 6: "1608847.1hnaefe.1vfmtjn", 7: "1608847.1hnaefe.1vfmtjn" };
 
 /// Records whose marks the rules of a row's mark (decisions.ts attention) decide, made beside the real-size workspace's
 /// in the digest: unread of a chat someone else started that the viewer takes no part in, an agent asking with no card

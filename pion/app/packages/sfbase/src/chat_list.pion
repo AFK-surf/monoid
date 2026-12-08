@@ -33,6 +33,8 @@ pub enum Entry {
   CacheCold(String, String, String, Bool)
   MoveFailed(String, String, String, Double)
   Archived
+  /// Its station is not reached (and is not updating): said at the foot of its list, with the way on from there.
+  Away
   Feedback
   Foot
 }
@@ -53,6 +55,7 @@ pub fn Entry::id(self : Entry) -> String {
     .CacheCold(_, _, _, _) => "cache_cold"
     .MoveFailed(_, _, _, _) => "move_failed"
     Entry::Archived => "archived"
+    Entry::Away => "away"
     .Feedback => "feedback"
     .Foot => "foot"
   }
@@ -516,6 +519,9 @@ fn chat_entry_tail(out : Array[Entry], v : ChatView) -> Unit {
   }
   if !v.newer && v.archived {
     out.push(Entry::Archived)
+  }
+  if !v.newer && chat_away(v) {
+    out.push(Entry::Away)
   }
   out.push(.Foot)
 }
@@ -1510,4 +1516,11 @@ pub fn tell_place(src : Source, r : ChatRef, v : ChatView, rd : Reading, exact? 
 /// end not one: the core's `askClear`): the room under its rows the taller.
 pub fn ask_clears(v : ChatView) -> Bool {
   !(v.archived || v.thread is Option::None) && !v.asks.is_empty() && v.ask_clear
+}
+
+///|
+/// Whether chat view `v`'s station is away for good as far as this device knows: not reached and not updating, the
+/// chat one of a thread and not archived (an archived one says its own line). What its list's foot says so for.
+pub fn chat_away(v : ChatView) -> Bool {
+  v.offline && !v.updating && !v.archived && v.moving is Option::None && v.thread is Some(_)
 }

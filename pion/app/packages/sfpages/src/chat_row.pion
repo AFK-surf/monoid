@@ -373,7 +373,7 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
   }
   match (item.thread, item.muted) {
     (Some(thread), Some(muted)) =>
-    items.push(Some(sf::menu_item_of(sf::t(if muted { "web-main.chat.unmute" } else { "web-main.chat.mute" }), icon="bell", fn() {
+    items.push(Some(sf::menu_item_of(sf::t(if muted { "web-main.chat.unmute" } else { "web-main.chat.mute" }), icon=if muted { "bell" } else { "bell-off" }, fn() {
       sfbase::act(src, sf::t(if muted { "web-main.chat.unmute" } else { "web-main.chat.mute" }), "", "chat.mute", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(thread, Option::None)), ("muted", (if (!muted) { codec::Json::True } else { codec::Json::False }))])), done=sf::t(if muted { "web-main.chat.unmutedNotice" } else { "web-main.chat.mutedNotice" }), at_once=true)
     })))
     _ => ()

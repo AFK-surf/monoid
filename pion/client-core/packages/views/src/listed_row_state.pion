@@ -588,7 +588,7 @@ pub fn row_station_on(row : base_codec::Json, brief : StationBrief) -> base_code
 }
 
 /// `views.ts` `WHOLE_ONLY`: what a chat's own row says that its list's row does not (`wholeFor`).
-let WHOLE_ONLY : Array[String] = ["watch", "swipeAsk", "decision", "askSeq", "mayShare", "mayPublish", "mayMove", "slackUrl", "slackApp", "feishuUrl", "commaUrl", "commaApp"]
+let WHOLE_ONLY : Array[String] = ["watch", "swipeAsk", "decision", "askSeq", "muted", "mayShare", "mayPublish", "mayMove", "slackUrl", "slackApp", "feishuUrl", "commaUrl", "commaApp"]
 
 /// `views.ts` `wholeFor`: a list's row with what its chat's whole row says besides (its `swipeAsk` only where the row
 /// is swiped away).

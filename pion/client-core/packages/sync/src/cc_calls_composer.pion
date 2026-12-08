@@ -540,6 +540,19 @@ fn ClientCore::call_composer_comment(self : ClientCore, req : protocol::CoreRequ
   self.router.handle(req)
 }
 
+/// `composer.attach`.
+fn ClientCore::call_composer_attach(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let key = match proto_str(params, "key") {
+    Some(k) => k
+    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing key" }))
+  }
+  let files = match base_codec::json_get(params, "files") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => []
+  }
+  Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("version", base_codec::json_int(self.composers.attach(key, files)))]), None))
+}
+
 /// `composer.unquote`.
 fn ClientCore::call_composer_unquote(self : ClientCore, req : protocol::CoreRequest, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let key = match proto_str(params, "key") {

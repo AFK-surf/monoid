@@ -298,6 +298,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "composer.error" => self.call_composer_error(req, id, params)
     "composer.remove" => self.call_composer_remove(req, id, params)
     "composer.retry" => self.call_composer_retry(id, params)
+    "composer.attach" => self.call_composer_attach(id, params)
     "composer.restore" => self.call_composer_restore(req, id, params)
     "composer.carry" => self.call_composer_carry(req, id, params)
     "composer.starting" => self.call_composer_starting(req, id, params)

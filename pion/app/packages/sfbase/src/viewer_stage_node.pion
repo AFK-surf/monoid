@@ -726,7 +726,7 @@ fn text_stage_node(parent : view::View, stage : view::View, src : Source, vw : V
 /// the left and scroll across as one; `cut()`: what it says over them of a file shown only in part, or of reading on
 /// that failed. Words picked in the lines can be quoted or noted into the chat's draft with exact 1-based line numbers
 /// (viewer_lines_marks.mbt), listed beside the code on wide stages or at its foot on narrow ones (doc_notes_node.mbt).
-fn lines_stage_node(parent : view::View, stage : view::View, src : Source, vw : Viewer, kind : PKind, width : () -> Double, count : () -> Int, line : (Int) -> String, colored : (Int) -> Option[Array[text::Run]], cut : () -> Option[String], told : signals::Signal[Int], whole : (() -> String, () -> Bool, Option[ui::ReadOn]), near? : (Double, () -> Bool, () -> Unit)) -> Unit {
+fn lines_stage_node(parent : view::View, stage : view::View, src : Source, vw : Viewer, kind : PKind, width : () -> Double, count : () -> Int, line : (Int) -> String, colored : (Int) -> Option[Array[text::Run]], cut : () -> Option[String], told : signals::Signal[Int], whole : (() -> String, () -> Bool, Option[ui::ReadOn]), near? : (Double, () -> Bool, () -> Unit), cut_again? : (() -> Bool, () -> Unit)) -> Unit {
   let code = kind != .KText && kind != .KCsv
   let small = fn() { width() <= sf::viewer_small_w && !code }
   let side_pad = fn() { if small() { plain_small_side } else { desk_text_side } }
@@ -882,7 +882,7 @@ fn lines_stage_node(parent : view::View, stage : view::View, src : Source, vw : 
       |> ignore
     }, loc="src/sfbase/viewer_stage_node.pion@stillfail")
     |> ignore
-    h.show(fn() { cut() is Some(_) }, fn(c) { cut_line_node(c, fn() { cut().unwrap_or("") }) }, loc="src/sfbase/viewer_stage_node.pion@stillfail")
+    h.show(fn() { cut() is Some(_) }, fn(c) { cut_line_node(c, fn() { cut().unwrap_or("") }, again?=cut_again) }, loc="src/sfbase/viewer_stage_node.pion@stillfail")
   }, foot=fn(f) { f.height(.By(fn() { Some(if small() { plain_small_foot } else { desk_text_foot }) }), loc="src/sfbase/viewer_stage_node.pion@stillfail") |> ignore })
   |> ignore
   lines_pick_bar_node(stage, vw, side)
@@ -907,10 +907,17 @@ fn lines_stage_node(parent : view::View, stage : view::View, src : Source, vw : 
 
 ///|
 /// A file shown only in part in `parent` (cut_line's): the warning's words (`words`) on its tint, 20 in and 8 round.
-fn cut_line_node(parent : view::View, words : () -> String) -> Unit {
+fn cut_line_node(parent : view::View, words : () -> String, again? : (() -> Bool, () -> Unit)) -> Unit {
   parent.box(fn(b) {
     b.padding(.Is((20.0, 8.0, 20.0, 8.0)), loc="src/sfbase/viewer_stage_node.pion@stillfail").ground(.Is(sf::alpha(cut_warn, 0.14)), loc="src/sfbase/viewer_stage_node.pion@stillfail") |> ignore
+    if again is Some(_) {
+      b.row(.Is(true), loc="src/sfbase/viewer_stage_node.pion@stillfail").lines_up(.Is(Some(.Start)), loc="src/sfbase/viewer_stage_node.pion@stillfail").gap(.Is(12.0), loc="src/sfbase/viewer_stage_node.pion@stillfail") |> ignore
+    }
     b.box(fn(w) {
+      // (beside 重试, what is left of the row; alone, as wide as it was)
+      if again is Some(_) {
+        w.grow(.Is(1.0), loc="src/sfbase/viewer_stage_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfbase/viewer_stage_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfbase/viewer_stage_node.pion@stillfail") |> ignore
+      }
       w
       .words(.By(words), loc="src/sfbase/viewer_stage_node.pion@stillfail")
       .words_look(.By(fn() {
@@ -921,6 +928,17 @@ fn cut_line_node(parent : view::View, words : () -> String) -> Unit {
       |> ignore
     }, loc="src/sfbase/viewer_stage_node.pion@stillfail")
     |> ignore
+    // (what failed while reading on tried again from here: `again`, while it says so; after the words, on their
+    // first line)
+    match again {
+      Some((can, run)) =>
+      b.show(can, at_once=true, fn(a) {
+        a.shrink(.Is(0.0), loc="src/sfbase/viewer_stage_node.pion@stillfail") |> ignore
+        sf::link_node(a, fn() { sf::t("common.retry") }, run, style=fn() { sf::meta }, ink=fn() { cut_warn }, loc="src/sfbase/viewer_stage_node.pion@stillfail") |> ignore
+      }, loc="src/sfbase/viewer_stage_node.pion@stillfail")
+      |> ignore
+      Option::None => ()
+    }
   }, loc="src/sfbase/viewer_stage_node.pion@stillfail")
   |> ignore
 }
@@ -956,7 +974,7 @@ fn flow_stage_node(parent : view::View, stage : view::View, src : Source, vw : V
   (fn() { f.whole_text() }, fn() { f.whole() && f.whole_pickable() && (f.lines.length() > 0 || f.tail != "") }, Some(ui::ReadOn::{ come: fn() { f.parts.get() }, can: fn() { f.whole_pickable() }, read: fn() { vw.read_on(src) } })), near=(flow_near, fn() {
     f.parts.get() |> ignore
     !f.reading && !f.whole() && f.failed.get() is Option::None
-  }, fn() { vw.read_on(src) }))
+  }, fn() { vw.read_on(src) }), cut_again=(fn() { f.failed.get() is Some(_) }, fn() { vw.read_again(src) }))
   // (⌘A reading on to its end to pick all of it: said so at the stage's foot, where it is read, till it is; its reading
   // failing meanwhile, that said there instead, where the person looks, till the next press or ⌘A)
   let failed_here = fn() {
@@ -979,7 +997,7 @@ fn flow_stage_node(parent : view::View, stage : view::View, src : Source, vw : V
             Some(e) => sf::t("web-main.preview.loadFailed", args=[("error", e)])
             Option::None => sf::t("web-main.preview.loadingLabel")
           }
-        })
+        }, again=(fn() { failed_here() is Some(_) }, fn() { vw.read_again(src) }))
       }, loc="src/sfbase/viewer_stage_node.pion@stillfail")
       |> ignore
     }, loc="src/sfbase/viewer_stage_node.pion@stillfail")

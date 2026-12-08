@@ -506,15 +506,28 @@ fn wide_bar_title(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, v
     t.says(.By(fn() { Some(view::said(.Text, label=title())) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
   }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
   |> ignore
-  row.show(fn() { renaming() != "" || failed() is Some(_) }, along_row=true, fn(d) {
-    sfpages::doing_mark_node(d, fn() { renaming() != "" }, failed, size=wide_doing_mark)
-    sf::tip_node(tips, d, fn() {
-      match failed() {
-        Some(why) => why
-        Option::None => sf::t("web-pages.settings.stations.renaming")
+  // (what goes on with its name, beside it; none of that, and silenced by the viewer: marked so there, quietly, as its
+  // row is)
+  let muted = fn() { collections::opt_map(view(), fn(v) { v.muted }).unwrap_or(false) }
+  let doing_now = fn() { renaming() != "" || failed() is Some(_) }
+  row.show(fn() { doing_now() || muted() }, along_row=true, fn(d) {
+    d.pick(doing_now, at_once=true, fn(m, doing) {
+      if doing {
+        sfpages::doing_mark_node(m, fn() { renaming() != "" }, failed, size=wide_doing_mark)
+        sf::tip_node(tips, m, fn() {
+          match failed() {
+            Some(why) => why
+            Option::None => sf::t("web-pages.settings.stations.renaming")
+          }
+        }, within=true)
+        |> ignore
+      } else {
+        let said = fn() { sf::t("web-main.chat.mutedMark") }
+        m.says(.By(fn() { Some(view::said(.Image, label=said())) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+        sf::icon_node(m, "bell-off", wide_doing_mark, .By(fn() { sf::theme().p.subtle }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+        sf::tip_node(tips, m, said, within=true) |> ignore
       }
-    }, within=true)
-    |> ignore
+    }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
   }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
 }
 
