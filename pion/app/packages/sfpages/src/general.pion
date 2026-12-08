@@ -2,6 +2,7 @@ import "collections"
 import "settings"
 import "sf"
 import "sfbase"
+import "ui"
 import "view"
 
 // 通用 (Route::General), one page in every frame: general per-device behavior settings (such as where external web links
@@ -64,7 +65,9 @@ pub fn general_node(
                 match asked {
                   Some(t) if sfbase::web_tap_holds(t) => {
                     sfbase::web_browser_data_clear(t.owner)
-                    sfbase::toast_later(sf::t("web-pages.general.webData.cleared"))
+                    // (Android's: its pages closed and its old profile let go of at once, deleted from the device as
+                    // soon as the system's WebView can, while in use or where it cannot yet the next time it can)
+                    sfbase::toast_later(sf::t(if ui::platform() == 2 { "web-pages.general.webData.clearedAndroid" } else { "web-pages.general.webData.cleared" }))
                   }
                   _ => ()
                 }

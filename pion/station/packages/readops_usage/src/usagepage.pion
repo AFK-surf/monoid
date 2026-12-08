@@ -1658,3 +1658,151 @@ pub fn outflow_usage(
     ]),
   )
 }
+
+/// Streaming pre-serialized `outflowUsage` (`outflow.read` v1 `usage`): streams SQLite rows directly into
+/// `StringBuilder` via `db.each_row`, eliminating intermediate `Array[Array[Json]]`, `Array[Group]`, and
+/// per-row `Json::Obj` allocations. Output is byte-for-byte identical to `sql_db::stringify_json(outflow_usage(...))`.
+pub fn outflow_usage_json(
+  db : sql_db::Db,
+  state : readops_core::ReaderState,
+  data : String,
+  ask : base_codec::Json,
+) -> Result[String, readops_core::ReadError] {
+  let args = readops_core::json_val_or_null(ask, "args")
+  let from = whole(readops_core::json_val(args, "from"))
+  let asked_to = whole(readops_core::json_val(args, "to"))
+  let to = if asked_to < from + SPAN_MAX_MS { asked_to } else { from + SPAN_MAX_MS }
+  let asked_tz = whole(readops_core::json_val(args, "tz"))
+  let tz = if asked_tz < -1440.0 {
+    -1440.0
+  } else if asked_tz > 1440.0 {
+    1440.0
+  } else {
+    asked_tz
+  }
+  let of = outflow_of(readops_core::json_val(args, "ws"))
+  let from_i64 = builders_core::double_to_i64_saturating(from)
+  let to_i64 = builders_core::double_to_i64_saturating(to)
+  let tz_i64 = builders_core::double_to_i64_saturating(tz)
+  let viewer = readops_local::viewer_of(
+    Some(
+      base_codec::json_obj([
+        ("workspace", of.0),
+        ("home", base_codec::json_bool(of.1)),
+      ]),
+    ),
+  )
+  let query_opt = readops_local::usage_15m_query(from_i64, to_i64, tz_i64, viewer)
+  let since = match usage_since(db) {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
+  let sb = StringBuilder::new()
+  sb.write_string("{\"from\":")
+  sql_db::write_json_num(sb, from)
+  sb.write_string(",\"to\":")
+  sql_db::write_json_num(sb, to)
+  sb.write_string(",\"tz\":")
+  sql_db::write_json_num(sb, tz)
+  sb.write_string(",\"since\":")
+  sql_db::write_json_val(sb, since)
+  sb.write_string(",\"rows\":[")
+  let price_cache : Map[String, Option[readops_local::Price]] = Map::new()
+  let people_keys : Array[String] = []
+  let people_seen : Map[String, Bool] = Map::new()
+  match query_opt {
+    Some((sql, q_args)) => {
+      let mut first_row = true
+      match db.each_row(sql, q_args, fn(cur : sql_db::RowCursor) -> Unit {
+        if !first_row {
+          sb.write_byte(44 as Byte)
+        }
+        first_row = false
+        sb.write_string("{\"day\":")
+        match cur.opt_str(0) {
+          Some(d) => sql_db::write_json_str(sb, d)
+          None => sb.write_string("\"\"")
+        }
+        sb.write_string(",\"thread\":")
+        cur.write_json(sb, 2)
+        sb.write_string(",\"session\":")
+        cur.write_json(sb, 1)
+        sb.write_string(",\"person\":")
+        match cur.opt_str(3) {
+          Some(p) => {
+            sql_db::write_json_str(sb, p)
+            if !people_seen.contains(p) {
+              people_seen.set(p, true)
+              people_keys.push(p)
+            }
+          }
+          None => cur.write_json(sb, 3)
+        }
+        sb.write_string(",\"account\":")
+        cur.write_json(sb, 4)
+        sb.write_string(",\"runtime\":")
+        cur.write_json(sb, 5)
+        sb.write_string(",\"model\":")
+        let model_opt = cur.opt_str(6)
+        match model_opt {
+          Some(m) => sql_db::write_json_str(sb, m)
+          None => cur.write_json(sb, 6)
+        }
+        let fast = cur.is_truthy(7)
+        sb.write_string(if fast { ",\"fast\":true,\"calls\":" } else { ",\"fast\":false,\"calls\":" })
+        let calls = cur.double(8)
+        let input = cur.double(9)
+        let cache_read = cur.double(10)
+        let cache_write = cur.double(11)
+        let cache_write_long = cur.double(12)
+        let output = cur.double(13)
+        sql_db::write_json_num(sb, calls)
+        sb.write_string(",\"input\":")
+        sql_db::write_json_num(sb, input)
+        sb.write_string(",\"cacheRead\":")
+        sql_db::write_json_num(sb, cache_read)
+        sb.write_string(",\"cacheWrite\":")
+        sql_db::write_json_num(sb, cache_write + cache_write_long)
+        sb.write_string(",\"output\":")
+        sql_db::write_json_num(sb, output)
+        sb.write_string(",\"cost\":")
+        match readops_local::cost_cached_raw(
+          state,
+          price_cache,
+          model_opt,
+          fast,
+          input,
+          cache_read,
+          cache_write,
+          cache_write_long,
+          output,
+        ) {
+          Some(c) => sql_db::write_json_num(sb, c)
+          None => sb.write_string("null")
+        }
+        sb.write_byte(125 as Byte)
+      }) {
+        Ok(_) => ()
+        Err(e) => return Err(readops_core::ReadError::Sql(e))
+      }
+    }
+    None => ()
+  }
+  sb.write_string("],\"people\":{")
+  let cache = TeamsCache::new()
+  for i in 0..<people_keys.length() {
+    if i > 0 {
+      sb.write_byte(44 as Byte)
+    }
+    let k = people_keys[i]
+    let resolved = match outflow_person(state.client, data, state.sep, cache, k) {
+      Ok(v) => v
+      Err(e) => return Err(e)
+    }
+    sql_db::write_json_str(sb, k)
+    sb.write_byte(58 as Byte)
+    sql_db::write_json_val(sb, resolved)
+  }
+  sb.write_string("}}")
+  Ok(sb.to_string())
+}
