@@ -587,6 +587,32 @@ test "chat.xshare: a station with no chat by the key says so, never that it is f
   xs_must(!said.contains(i18n::tr("zh", "core-misc.xshare.oldStation")) && said.contains("no chat goes by s-1"), "its own words: " + said)
 }
 
+test "chat.xshare: a 409 is taken by the key of its code, whatever its words, and by its English words only with no code" {
+  let other = "{\"error\":\"another chat of this agent is shared: stop sharing that one first\"}"
+  let coded_other = "{\"error\":\"words of the station\",\"errorCode\":{\"key\":\"station.refused.xshare.otherShared\"}}"
+  let coded_not_itself = "{\"error\":\"words of the station\",\"errorCode\":{\"key\":\"station.refused.xshare.notItself\"}}"
+  let shared_words = i18n::tr("zh", "core-misc.xshare.otherShared")
+  let itself_words = i18n::tr("zh", "core-misc.xshare.notItself")
+  // (a code of another key is the station's own words in the reader's language: kept, neither of the core's two)
+  let coded_update = "{\"error\":\"words of the station\",\"errorCode\":{\"key\":\"station.refused.xshare.updateApp\"}}"
+  let update_words = i18n::tr("zh", "station.refused.xshare.updateApp")
+  let cases = [(other, shared_words, itself_words), (coded_other, shared_words, itself_words), (coded_not_itself, itself_words, shared_words), (coded_update, update_words, shared_words), (coded_update, update_words, itself_words)]
+  let mut id = 1
+  for c in cases {
+    let rt = effect::Runtime::new()
+    let st = XsStation::new()
+    let core = xs_core(rt, st)
+    xs_put_thread(core, OPS_WS + "/st1", 7, "{\"id\":7,\"home\":\"s-1\"}")
+    let _ = xs_call(core, id, "chat.xshare", "{\"station\":\"" + OPS_WS + "/st1\",\"session\":\"s-1\",\"thread\":7,\"to\":[\"" + XS_B + "\"]}")
+    let _ = rt.run_ready()
+    st.answer("PUT", "/sessions/s-1/xshare", 409, c.0)
+    let _ = rt.run_ready()
+    let said = base_codec::json_stringify(xs_answer_of(core, id).unwrap_or(base_codec::json_null()))
+    xs_must(said.contains(c.1) && !said.contains(c.2), c.1 + ": " + said)
+    id = id + 1
+  }
+}
+
 test "chat.xshare: a workspace its station shares it with but not told yet is told as the same sharing is asked again" {
   let rt = effect::Runtime::new()
   let st = XsStation::new()

@@ -34,6 +34,8 @@ struct VtStation {
   // (one from before the plain library: `GET /vault/plain` answers 404)
   mut plain_gone : Bool
   mut unknown_member : String
+  // (its refusal carries the code, with words no matcher of English knows)
+  mut unknown_coded : Bool
   held : Array[() -> Unit]
   mut hold : Bool
   mut hold_request : Option[String]
@@ -79,6 +81,7 @@ fn VtStation::new() -> VtStation {
     no_vaults: false,
     plain_gone: false,
     unknown_member: "",
+    unknown_coded: false,
     held: [],
     hold: false,
     hold_request: None,
@@ -257,6 +260,13 @@ fn VtStation::answer(self : VtStation, m : String, p : String, body : base_codec
     ("POST", "/vault/vaults/latest") => vt_reply(200, base_codec::json_obj([("vaults", base_codec::json_arr([]))]))
     ("PUT", "/vault/vaults") => {
       if self.unknown_member.length() > 0 && vault_members(body).contains(self.unknown_member) {
+        if self.unknown_coded {
+          return vt_reply(400, base_codec::json_obj([
+            ("error", base_codec::json_str("words of the station")),
+            ("errorCode", base_codec::json_obj([("key", base_codec::json_str("station.refused.vault.memberNotInLock"))])),
+            ("code", base_codec::json_str("vault_invalid")),
+          ]))
+        }
         return vt_reply(400, base_codec::json_obj([
           ("code", base_codec::json_str("vault_invalid")),
           ("error", base_codec::json_str("member " + self.unknown_member + " is not in the lock")),

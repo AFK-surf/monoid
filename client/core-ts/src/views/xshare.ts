@@ -23,6 +23,17 @@ const arr = (v: unknown): J[] => arrU(v) ?? [];
 const get = (v: unknown, k: string): J => getU(v, k);
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 
+/// A station's refusal that another chat of this agent is shared: taken by its code, else by its English.
+/// A 409 answer to a sharing, said in this core's words: the chat's own (not shared by its key: `notItself`) or another
+/// chat's (`otherShared`). A code of any other key (`updateApp`) is the station's own words, already in the reader's
+/// language: kept as it is. Without a code, the station's English picks the words as before.
+export const xshareConflict = (e: CoreError): CoreError =>
+  e.coded !== undefined && e.coded.key !== "station.refused.xshare.otherShared" && e.coded.key !== "station.refused.xshare.notItself"
+    ? e
+    : new CoreError("http_409", t(otherShared(e) ? "core-misc.xshare.otherShared" : "core-misc.xshare.notItself"), 409);
+
+export const otherShared = (e: CoreError): boolean => (e.coded !== undefined ? e.coded.key === "station.refused.xshare.otherShared" : e.message.includes("another chat of this agent"));
+
 /// One of the workspaces the signed-in accounts are in, as their `/v1/me` says: its name and mark, the account's role
 /// there.
 export type Place = { id: string; name: string; role: string | null; emoji: string | null; icon: string | null };
@@ -215,7 +226,7 @@ function share(inner: Inner, a: Asking, ctx: J): Effect.Effect<unknown, CoreErro
         // (a station from before sharing; its own 404, no chat going by the key there, is said as it said it)
         const answer = yield* Effect.mapError(
           asked,
-          (e) => (e.status === 404 && noRoute(e) ? new CoreError("http_404", t("core-misc.xshare.oldStation"), 404) : e.status === 409 ? new CoreError("http_409", t(e.message.includes("another chat of this agent") ? "core-misc.xshare.otherShared" : "core-misc.xshare.notItself"), 409) : e),
+          (e) => (e.status === 404 && noRoute(e) ? new CoreError("http_404", t("core-misc.xshare.oldStation"), 404) : e.status === 409 ? xshareConflict(e) : e),
         );
         // What it says now, into its thread as held: the chat shows it without reading it again.
         // (an answer to a sharing asked again since says what was, not what is asked now: the later one's says it)

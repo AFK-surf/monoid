@@ -332,7 +332,10 @@ fn take_person_chain(
 
 fn lock_person_refused(status : Int, msg : String) -> (Int, String) {
   if msg == PERSON_FULL {
-    lock_said(status, [("error", form::Json::Str(msg)), ("code", form::Json::Str("person_full"))])
+    lock_said_coded(status, [("error", form::Json::Str(msg)), ("code", form::Json::Str("person_full"))], "station.refused.lock.personFull")
+  } else if status == 403 && msg == "the lock is brought by its owner" {
+    // (a moved lock pinned by one who is not its owner: pin_moved_lock_in_store's refusal)
+    lock_said_coded(status, [("error", form::Json::Str(msg))], "station.refused.lock.ownerBrings")
   } else {
     lock_said(status, [("error", form::Json::Str(msg))])
   }
@@ -758,7 +761,7 @@ fn Plane::lock_person_route(self : Plane, viewer : Viewer, method : String, body
     }
     None => ()
   }
-  lock_said(if on_chosen { 200 } else { 409 }, fields)
+  if on_chosen { lock_said(200, fields) } else { lock_said_coded(409, fields, "station.refused.lock.atOdds") }
 }
 
 fn Plane::lock_bodies_route(self : Plane, viewer : Viewer, method : String, body : String, secs : Int64) -> (Int, String) {

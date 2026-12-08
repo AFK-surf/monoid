@@ -388,7 +388,11 @@ test("a station is pinned by any of its owner's devices the lock names now, not 
   const other = stationData(w, w.stations[1]!.hex);
   assert.equal(lockRoute(other, "POST", [], Buffer.from(JSON.stringify({ entries: [w.first, added, station] })), from({ base: ed() }, "owner"))[0], 409);
   const bobs = { sub: "bob", email: "", name: "", role: "admin", workspace: WS, device: endpoint, lockDevice: { base: w.bob.base.hex, proof: w.bob.base.sign(endpointBytes(WS, endpoint)) } };
-  assert.equal(lockRoute(other, "POST", [], Buffer.from(JSON.stringify({ entries: [w.first, added, station] })), bobs)[0], 403);
+  const notOwner = lockRoute(other, "POST", [], Buffer.from(JSON.stringify({ entries: [w.first, added, station] })), bobs);
+  assert.deepEqual(notOwner, [403, { error: "only the workspace's owner turns its lock on", errorCode: { key: "station.refused.lock.ownerTurnsOn" } }]);
+  // (an owner by the cloud's word, an admin by the lock's: the lock is brought by its owner)
+  const notOwnerInLock = lockRoute(other, "POST", [], Buffer.from(JSON.stringify({ entries: [w.first, added, station] })), { ...bobs, role: "owner" });
+  assert.deepEqual(notOwnerInLock, [403, { error: "the lock is brought by its owner", errorCode: { key: "station.refused.lock.ownerBrings" } }]);
   assert.equal(other.locked(), null);
 });
 

@@ -798,7 +798,12 @@ fn ClientCore::xshare_share(self : ClientCore, a : XshareAskingOf, k : (Result[b
         return
       }
       XshareAnswer::Refused(409, e) => {
-        let key = if e.message.contains("another chat of this agent") { "core-misc.xshare.otherShared" } else { "core-misc.xshare.notItself" }
+        // (a code of another key, `updateApp`, is the station's own words in the reader's language: kept as they are)
+        if said_in(lang, self.cloud_origin, e, ["station.refused.xshare.updateApp"]) {
+          done(Err(e))
+          return
+        }
+        let key = if e.message.contains("another chat of this agent") || said_in(lang, self.cloud_origin, e, ["station.refused.xshare.otherShared"]) { "core-misc.xshare.otherShared" } else { "core-misc.xshare.notItself" }
         done(Err(protocol::CoreError::{ code: "http_409", message: i18n::tr(lang, key) }))
         return
       }

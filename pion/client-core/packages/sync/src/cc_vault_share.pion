@@ -384,7 +384,7 @@ fn ClientCore::vault_members_refusal(self : ClientCore, lock : vault::LockView, 
 
 /// A write's refusal as a member's change says it: a member the station has not heard of yet named so outside safe mode.
 fn ClientCore::vault_member_put_err(self : ClientCore, ws : String, e : protocol::CoreError) -> protocol::CoreError {
-  if !self.vault_safe(ws) && e.code == "vault_invalid" && e.message.contains("is not in the lock") {
+  if !self.vault_safe(ws) && e.code == "vault_invalid" && (e.message.contains("is not in the lock") || self.said_as(e, ["station.refused.vault.memberNotInLock"])) {
     vault_err("vault_invalid", i18n::tr(self.lang, "core-misc.vault.memberNotOnStation", []))
   } else {
     e

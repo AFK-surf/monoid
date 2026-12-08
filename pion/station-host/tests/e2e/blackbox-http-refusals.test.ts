@@ -186,6 +186,38 @@ test("blackbox HTTP: refusals carry their codes (B1 to B8)", { skip, timeout: 12
     await badJson(s.joined, "PUT", "/mcp-servers");
     await badJson(s.joined, "POST", "/workspaces/join");
 
+    // B10: workspace trust and sharing (Refusals PR 2): the vault, password, sign-in, share, Git and settings routes.
+    // (vault.needsLock, vault.decideNeedsLock and xshare.noChat are Node's alone here: this host answers a member with no
+    // pinned lock from the personal lock, and a key no chat goes by as `station.refused.chat.gone` before the share code
+    // runs; host_vault and host_sessions unit tests cover their bytes.)
+    same(await s.ask(s.member, "POST", "/passwords/grants", {}), row("password.needsLock"));
+    same(await s.ask(s.member, "POST", "/browser/sign-ins/nope/deny", {}), row("signin.gone"));
+    same(await s.ask(s.member, "PUT", "/git-identities", {}), row("git.nothing"));
+    same(await s.ask(s.member, "PUT", "/git-identities", { gitEmail: "nope" }), row("git.badEmail"));
+    same(await s.ask(s.member, "PUT", "/git-identities", { email: "ivy@example.com", gitName: "x" }), row("git.managersOnly"));
+    same(await s.ask(s.member, "PUT", "/workspace-settings", {}), row("workspace.managersOnly"));
+    // P-9: a refusal of the profile routes (PR 3) still has no code.
+    const profile = await s.ask(s.member, "PUT", "/profiles/nope", {});
+    seen.push(profile.text);
+    assert.deepEqual([profile.status, profile.json], [404, { error: "unknown profile nope" }]);
+
+    // B11: the member door's lock, ways and memory refusals (the Node answers are station/test/lock-forks.test.ts,
+    // person-forks.test.ts, ways.test.ts and memory-edit.test.ts); a lock's own members keep their order after the code.
+    const genesis = { v: 1, ws: "w1", seq: 0, prev: null, at: 1, kind: "genesis", sig: { key: "00", sig: "00", alg: "Ed25519" }, body: {} };
+    coded(await s.ask(s.member, "POST", "/lock", { entries: [genesis] }), 403, "only the workspace's owner turns its lock on", "station.refused.lock.ownerTurnsOn");
+    coded(await s.ask(s.member, "POST", "/lock", { person: [{}] }), 409, "no lock of their own bound here", "station.refused.lock.noOwnLockHere");
+    coded(await s.ask(s.member, "POST", "/ways", { way: "nope", on: true }), 400, "no such way: a registered relay, or ours, lan, tailnet, direct", "station.refused.relay.noSuchWay");
+    coded(
+      await s.ask(s.member, "POST", "/ways", { relays: [1, 2, 3, 4, 5].map((n) => `https://relay${n}.example.invalid`) }),
+      400, "a workspace has at most 4 relays of its own", "station.refused.relay.tooMany", { limit: 4 },
+    );
+    coded(await s.ask(s.member, "PUT", "/memory", { path: "MEMORY.md", text: "x".repeat(524_289) }), 413, "a file of the memory is at most 524288 bytes", "station.refused.memory.tooLarge", { most: 524288 });
+    coded(await s.ask(s.member, "PUT", "/memory", { path: "MEMORY.md", text: "x", baseHash: "a".repeat(64) }), 409, "the file changed since it was read", "station.refused.memory.changed");
+    // a profile's refusals stay words alone: PR 3's.
+    const noProfile = await s.ask(s.member, "POST", "/profiles/nope/share", {});
+    seen.push(noProfile.text);
+    assert.equal(noProfile.json?.errorCode, undefined, noProfile.text);
+
     // B8: no body of any answer says `"errorCode":null`.
     assert.ok(seen.length >= 25, `${seen.length} bodies seen`);
     for (const text of seen) assert.ok(!text.includes('"errorCode":null') && !text.includes('"errorCode": null'), text);

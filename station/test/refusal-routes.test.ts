@@ -10,7 +10,19 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
 import { Admin } from "../src/api/admin.ts";
+import type { Route } from "../src/api/admin.ts";
 import type { Request } from "../src/api/request.ts";
+import { routes as accountRoutes } from "../src/api/routes/accounts.ts";
+import { routes as passwordRoutes } from "../src/api/routes/passwords.ts";
+import { routes as signinRoutes } from "../src/api/routes/signins.ts";
+import { routes as vaultRequestRoutes } from "../src/api/routes/vault-requests.ts";
+import { routes as vaultRoutes } from "../src/api/routes/vault.ts";
+import { routes as workspaceSettingRoutes } from "../src/api/routes/workspace-settings.ts";
+import { routes as workspaceRoutes } from "../src/api/routes/workspaces.ts";
+import { routes as xshareRoutes } from "../src/api/routes/xshare.ts";
+import { Sharing } from "../src/share/index.ts";
+import { gitIdentityRoutes } from "../src/git-identity/module.ts";
+import { CodedRefusal, code } from "../src/ops/notice-code.ts";
 import { Jobs } from "../src/jobs/jobs.ts";
 import { validCode } from "../src/ops/notice-code.ts";
 import { Readers } from "../src/read/pool.ts";
@@ -205,8 +217,8 @@ test("no route, a read-only member, a body that is not JSON and one too large (S
   }
 });
 
-test("the fixture holds every scenario once, S1 to S17 and S2b, S18 to S21, each body with its code right after its error", () => {
-  assert.deepEqual(scenarios.map((s) => s.id), [...Array.from({ length: 17 }, (_, i) => `S${i + 1}`), "S2b", "S18", "S19", "S20", "S21"]);
+test("the fixture holds every scenario once, S1 to S17 and S2b, S18 to S34, each body with its code right after its error", () => {
+  assert.deepEqual(scenarios.map((s) => s.id), [...Array.from({ length: 17 }, (_, i) => `S${i + 1}`), "S2b", ...Array.from({ length: 17 }, (_, i) => `S${i + 18}`)]);
   for (const s of scenarios) {
     const body = JSON.parse(s.body) as Record<string, unknown>;
     assert.equal(JSON.stringify(body), s.body, `${s.name}: body is compact JSON`);
@@ -239,5 +251,119 @@ test("a git place that cannot be read is no vanished file: a missing git binary 
   } finally {
     readers.readBytes = real;
     await r.close();
+  }
+});
+
+/// A route of `routes` driven as the admin door does: the first whose method and path match, its status and body's bytes.
+async function drive(routes: Route[], method: string, path: string, body: unknown = {}, who: typeof member & { home?: boolean } = member) {
+  const route = routes.find((r) => r.method === method && r.pattern.test(path)) ?? assert.fail(`no route ${method} ${path}`);
+  const r: Request = { method, path, query: [], headers: {}, body: Buffer.from(JSON.stringify(body)), viewer: who, lang: "en" };
+  const a = await route.handle(r, route.pattern.exec(path)!.slice(1));
+  return { status: a.status, body: String(a.body) };
+}
+const owner = { ...member, role: "owner" };
+
+test("a vault, a decision and a password decision on a station with no lock pinned say it with a code, the legacy code after it (S22 to S24)", async () => {
+  const vaults = vaultRoutes({ vaults: {} as any, lock: () => null });
+  same(await drive(vaults, "GET", "/vault/vaults"), scenario("vault.needsLock"));
+  const decisions = vaultRequestRoutes({ secrets: {} as any, plain: {} as any, lock: () => null });
+  same(await drive(decisions, "POST", "/vault/grants"), scenario("vault.decideNeedsLock"));
+  same(await drive(passwordRoutes({ passwords: {} as any, lock: () => null }), "POST", "/passwords/grants"), scenario("password.needsLock"));
+});
+
+test("a decision, a changed lock and a sign-in that is being filled say their codes from the words the station gave (vault.lockChanged, itemExists, request.expired, signin.filling)", async () => {
+  const bytes = (key: string, error: string, legacy: string) => JSON.stringify({ error, errorCode: { key: `station.refused.${key}` }, code: legacy });
+  // (the lock pinned when the read began and gone when it ends: the requests prepared for nothing)
+  let reads = 0;
+  const changed = vaultRequestRoutes({ secrets: { preparePending: async () => {} } as any, plain: {} as any, lock: () => (reads++ === 0 ? ({} as any) : null) });
+  const lockChanged = await drive(changed, "GET", "/vault/requests");
+  assert.deepEqual([lockChanged.status, lockChanged.body], [409, bytes("vault.lockChanged", "the workspace's security mode changed while the requests were prepared; try again", "lock_changed")]);
+  const decisions = (savedPlain: () => unknown, grant: () => string | null) =>
+    vaultRequestRoutes({ secrets: { savedPlain, grant } as any, plain: {} as any, lock: () => ({}) as any });
+  const exists = await drive(decisions(() => "the item is there already", () => null), "POST", "/vault/plain/saves");
+  assert.deepEqual([exists.status, exists.body], [409, bytes("vault.itemExists", "the item is there already", "vault_refused")]);
+  const expired = await drive(decisions(() => "x", () => "the request is expired"), "POST", "/vault/grants");
+  assert.deepEqual([expired.status, expired.body], [409, bytes("request.expired", "the request is expired", "vault_refused")]);
+  const filling = await drive(signinRoutes({ deny: () => "the sign-in is being filled" } as any), "POST", "/browser/sign-ins/x/deny");
+  assert.deepEqual([filling.status, filling.body], [409, bytes("signin.filling", "the sign-in is being filled", "signin_refused")]);
+});
+
+test("a sign-in that is gone says its code between the error and the legacy code (S25)", async () => {
+  const signIns = { deny: () => "no such sign-in" } as any;
+  same(await drive(signinRoutes(signIns), "POST", "/browser/sign-ins/nope/deny"), scenario("signin.gone"));
+});
+
+test("a chat shared that no chat goes by says it with a code; an error that is not a refusal says text alone (S26, R2)", async () => {
+  const r = rig();
+  try {
+    const routes = xshareRoutes({ xshare: {} as any, store: r.store });
+    same(await drive(routes, "PUT", "/sessions/nokey/xshare"), scenario("xshare.noChat"));
+    // (a plain Error thrown under it is a 400 of its words, never given a code of its own)
+    const broken = { ...r.store, shareCandidates: () => { throw new Error("disk is full"); }, getSession: () => ({}) } as any;
+    const got = await drive(xshareRoutes({ xshare: {} as any, store: broken }), "PUT", "/sessions/k/xshare");
+    assert.deepEqual([got.status, got.body], [400, JSON.stringify({ error: "disk is full" })]);
+  } finally {
+    await r.close();
+  }
+});
+
+test("a git identity refusal says its code: nothing to set, a bad email, another member's (S29 to S31)", async () => {
+  const data = mkdtempSync(join(tmpdir(), "rr-git-"));
+  try {
+    const routes = gitIdentityRoutes(data, () => {}, () => "w");
+    const me = { ...member, email: "a@example.com" };
+    same(await drive(routes, "PUT", "/git-identities", {}, me), scenario("git.nothing"));
+    same(await drive(routes, "PUT", "/git-identities", { gitEmail: "nope" }, me), scenario("git.badEmail"));
+    same(await drive(routes, "PUT", "/git-identities", { email: "b@example.com", gitName: "x" }, me), scenario("git.managersOnly"));
+    // (the other words of the same route keep none: a line too long carries its own, a read-only member's has none)
+    const long = await drive(routes, "PUT", "/git-identities", { gitName: "n".repeat(300) }, me);
+    assert.deepEqual(JSON.parse(long.body).errorCode, { key: "station.refused.git.fieldLine", args: { field: "gitName", limit: 256 } });
+    const readOnly = await drive(routes, "PUT", "/git-identities", { gitName: "x" }, { ...me, role: "viewer" });
+    assert.equal((JSON.parse(readOnly.body) as { errorCode?: unknown }).errorCode, undefined);
+  } finally {
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("a workspace's settings and joining refused to a member say their codes (S32, S33)", async () => {
+  same(await drive(workspaceSettingRoutes({ kept: {} as any }), "PUT", "/workspace-settings"), scenario("workspace.managersOnly"));
+  same(await drive(workspaceRoutes({ cloud: {} as any, data: "" } as any), "POST", "/workspaces/join", { token: "t" }), scenario("workspace.joinManagersOnly"));
+});
+
+test("a skill's share says its code only where the error brought one; any other error keeps text alone, and a profile's refusal none (S34, R2, P-9)", async () => {
+  const sharing = (fail: Error) => ({ shareSkill: async () => { throw fail; } }) as any;
+  const routes = (fail: Error) => accountRoutes({ accounts: {} as any, sharing: sharing(fail), overview: () => ({}) });
+  const skill = "/skills/deploy/share";
+  same(await drive(routes(new CodedRefusal("no SKILL.md in that skill", { errorCode: code("station.refused.share.noSkillMd") })), "POST", skill, {}, owner), scenario("share.noSkillMd"));
+  const enoent = await drive(routes(Object.assign(new Error("ENOENT: no such file or directory, lstat 'x'"), { code: "ENOENT" })), "POST", skill, {}, owner);
+  assert.deepEqual([enoent.status, enoent.body], [409, JSON.stringify({ error: "ENOENT: no such file or directory, lstat 'x'" })]);
+  // (a profile's share and move are PR 3's: a `CodedRefusal` thrown under them is still text alone)
+  const profile = await drive(routes(new CodedRefusal("this profile is served", { errorCode: code("station.refused.share.noSkillMd") })), "POST", "/profiles/p/share", {}, owner);
+  assert.equal((JSON.parse(profile.body) as { errorCode?: unknown }).errorCode, undefined, profile.body);
+});
+
+test("a skill's share and a profile's share, the words the station itself throws: the skill's two carry their codes, the profile's none (share.skillBorrowed, share.noSkillMd, P-9)", async () => {
+  const data = mkdtempSync(join(tmpdir(), "rr-skill-"));
+  try {
+    mkdirSync(join(data, "bare"));
+    mkdirSync(join(data, "target"));
+    fsModule.symlinkSync(join(data, "target"), join(data, "borrowed"));
+    // (the real `Sharing.shareSkill`, on the few members it reads before it refuses)
+    const station = { sharedSkills: () => ({}), skillsDir: () => data, readSkill: async () => ({ hasSkillMd: false }) };
+    const sharing = {
+      shareSkill: (name: string, on: boolean, allow: string[] | null) => (Sharing.prototype as any).shareSkill.call(station, name, on, allow),
+      shareProfile: async () => { throw new Error("this profile is another station's"); },
+    } as any;
+    const routes = accountRoutes({ accounts: {} as any, sharing, overview: () => ({}) });
+    const body = (error: string, key?: string) => JSON.stringify(key === undefined ? { error } : { error, errorCode: { key: `station.refused.share.${key}` } });
+    const borrowed = await drive(routes, "POST", "/skills/borrowed/share", {}, owner);
+    assert.deepEqual([borrowed.status, borrowed.body], [409, body("this skill is another station's", "skillBorrowed")]);
+    const bare = await drive(routes, "POST", "/skills/bare/share", {}, owner);
+    assert.deepEqual([bare.status, bare.body], [409, body("no SKILL.md in that skill", "noSkillMd")]);
+    // (the same kind of words of a profile's share, PR 3's: text alone)
+    const profile = await drive(routes, "POST", "/profiles/p/share", {}, owner);
+    assert.deepEqual([profile.status, profile.body], [409, body("this profile is another station's")]);
+  } finally {
+    rmSync(data, { recursive: true, force: true });
   }
 });

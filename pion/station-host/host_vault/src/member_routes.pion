@@ -27,11 +27,12 @@ pub struct Member {
 }
 
 fn said(status : Int, code : String, error : String) -> (Int, String) {
-  (status, base_codec::json_stringify(base_codec::json_obj([("error", text(error)), ("code", text(code))])))
+  (status, vault_refusal_body(code, error))
 }
 
 fn routed(r : station_vault::VaultRouteResponse) -> (Int, String) {
-  (r.status, base_codec::json_stringify(station_rules_bridge::form_to_base(r.body)))
+  let body = station_rules_bridge::form_to_base(r.body)
+  (r.status, coded_route_body(body, base_codec::json_stringify(body)))
 }
 
 fn query_pairs(query : String) -> Array[(String, String)] {
