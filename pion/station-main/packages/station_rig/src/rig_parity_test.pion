@@ -531,3 +531,75 @@ test "parity(rig-transport): station->rig guard_request, grant/log/release, unga
     _ => panic("new-ws rig.join failed")
   }
 }
+
+test "parity(rig-bootstrap-admission): RigAdds drop_if_matches clears legacy pin-less row safely and RIG_ADD_NEEDS_PIN stays distinct from chain mismatch" {
+  let rc = default_rig_crypto()
+  let lc = rc.lock_crypto
+  let ws = "ws-boot-drop"
+  let rig_id = hex_repeat("cc", 32)
+  let alice_k = make_key(91)
+  let alice_k2 = make_key(92)
+  let gen_no_sig = form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("seq", form::Json::Num(0.0)), ("prev", form::Json::Null), ("at", form::Json::Num(1000.0)), ("kind", form::Json::Str("genesis")),
+    ("body", form::Json::Obj([
+      ("owner", form::Json::Str("alice")),
+      ("origins", form::Json::Arr([form::Json::Str("https://app.still.fail")])),
+      ("rp_id", form::Json::Str("app.still.fail")),
+      ("cloud_keys", form::Json::Obj([("keys", form::Json::Arr([]))])),
+      ("members", form::Json::Arr([
+        form::Json::Obj([("sub", form::Json::Str("alice")), ("email", form::Json::Str("alice@example.com")), ("role", form::Json::Str("owner"))]),
+      ])),
+      ("devices", form::Json::Arr([
+        form::Json::Obj([("id", form::Json::Str(make_key(191).pub_hex)), ("sub", form::Json::Str("alice")), ("kind", form::Json::Str("app")), ("label", form::Json::Str("a1")), ("sign_key", form::Json::Str(alice_k.id))]),
+        form::Json::Obj([("id", form::Json::Str(make_key(192).pub_hex)), ("sub", form::Json::Str("alice")), ("kind", form::Json::Str("app")), ("label", form::Json::Str("a2")), ("sign_key", form::Json::Str(alice_k2.id))]),
+      ])),
+      ("passkeys", form::Json::Arr([])), ("stations", form::Json::Arr([])), ("gateways", form::Json::Arr([])),
+    ])),
+  ])
+  let gen_signed = sign_lock_entry(gen_no_sig, alice_k, lc)
+  let lock0 = match lock::genesis(gen_signed, lc) { Ok(s) => s; Err(e) => panic(lock::error_msg(e)) }
+  let adds = RigAdds::new(RigAddsDeps::{
+    lock_for: fn(w : String) -> Option[(lock::LockState, Option[String])] { if w == ws { Some((lock0, Some("w1"))) } else { None } },
+    person_chain: fn(_g : String) -> Option[Array[form::Json]] { None },
+    now_secs: fn() -> Int64 { 2500L },
+    on_changed: fn() -> Unit { () },
+    crypto: rc,
+    get_persisted: None,
+    put_persisted: None,
+  })
+  let add1 = sign_rig_stmt(Kind::Add, make_add_body("alice", ws, rig_id, 2000L, Some(lock0.head)), alice_k)
+  let add2 = sign_rig_stmt(Kind::Add, make_add_body("alice", ws, rig_id, 2100L, Some(lock0.head)), alice_k2)
+  assert_true(adds.take(ws, rig_id, "alice", add1) is None, "take initial legacy add1")
+  assert_true(adds.holds(ws, rig_id, "alice"), "holds true before drop")
+  // Mismatched signed_json MUST NOT drop current row.
+  assert_true(!adds.drop_if_matches(ws, rig_id, add2), "mismatched add2 must not drop add1")
+  assert_true(adds.holds(ws, rig_id, "alice"), "still holds after mismatched drop")
+  // Same signed_json MUST NOT be dropped when persisted store reports a pin already exists (`Ok(false)`).
+  let pinned_flag : Array[Bool] = [true]
+  adds.delete_persisted_override = Some(fn(_w : String, _r : String) -> Result[Bool, String] { Ok(!pinned_flag[0]) })
+  assert_true(!adds.drop_if_matches(ws, rig_id, add1), "same signed_json with pin present must NOT be dropped")
+  assert_true(adds.holds(ws, rig_id, "alice"), "still holds when pin present")
+  // Once pin-less (`Ok(true)`), matching signed_json removes row and flips holds to false.
+  pinned_flag[0] = false
+  assert_true(adds.drop_if_matches(ws, rig_id, add1), "matching add1 dropped when pin-less")
+  assert_true(!adds.holds(ws, rig_id, "alice"), "holds flips false after drop")
+
+  // Unpinned rig receiving `added`: without pin -> RIG_ADD_NEEDS_PIN; with wrong chain -> chain mismatch error (NOT RIG_ADD_NEEDS_PIN).
+  let owner = make_person("pat", 93, lc)
+  let wrong_owner = make_person("bob", 94, lc)
+  let now_box : Array[Int64] = [2500L * 1000L]
+  let stored : Array[Option[String]] = [None]
+  let writes : Array[Int] = [0]
+  let grants = mk_handover_grants(rc, ws, rig_id, owner, now_box, stored, writes, false)
+  let add_pat_ws = sign_rig_stmt(Kind::Add, make_add_body("pat", ws, rig_id, 2000L, Some(lock0.head)), alice_k)
+  // Without pin and without chain -> RIG_ADD_NEEDS_PIN.
+  match grants.added(ws, add_pat_ws, None, None, require_person_trust=true) {
+    Err(r) => assert_true(r.message == RIG_ADD_NEEDS_PIN, "unpinned add without pin -> RIG_ADD_NEEDS_PIN: " + r.message)
+    Ok(_) => panic("expected RIG_ADD_NEEDS_PIN")
+  }
+  // With wrong chain -> chain mismatch error, NEVER RIG_ADD_NEEDS_PIN.
+  match grants.added(ws, add_pat_ws, None, Some(wrong_owner.chain), require_person_trust=true) {
+    Err(r) => assert_true(r.message != RIG_ADD_NEEDS_PIN && r.message.contains("not the one this rig's person pinned"), "wrong chain error must not be RIG_ADD_NEEDS_PIN: " + r.message)
+    Ok(_) => panic("expected chain mismatch error")
+  }
+}
