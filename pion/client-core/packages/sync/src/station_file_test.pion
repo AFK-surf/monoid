@@ -367,3 +367,130 @@ test "station.file R2: a read of the account let go of, landing late, never take
   sx_must(twos == "{\"id\":2,\"ok\":{\"type\":\"text/plain\"}}", "the next answered: " + twos)
   sx_must(core.station_files.asks.length() == 0 && st.seen.length() == 0, "nothing left, nothing asked")
 }
+
+fn sf_has_header(hs : Array[(String, String)], name : String, value : String) -> Bool {
+  for i in 0..<hs.length() {
+    if hs[i].0 == name && hs[i].1 == value {
+      return true
+    }
+  }
+  false
+}
+
+fn sf_json_int64(text : String, key : String) -> Option[Int64] {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match base_codec::json_get(j, key) {
+      Some(base_codec::Json::Num(n, repr)) =>
+      match base_codec::parse_int64_str(repr) {
+        Some(v) => Some(v)
+        None => Some(n.to_int64())
+      }
+      _ => None
+    }
+    _ => None
+  }
+}
+
+test "station.file: handshaked connection stamps conn and authGen on progress, async ok, and cached file_kept ok" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let core = dl_core(rt, st, KeptSim::new(rt))
+  let _ = core.emit_auth_handshake()
+  let _ = core.drain_pending_wire_events()
+  let conn = core.auth.conn_seq()
+  let ag = core.auth.workspace_auth_gen(OPS_WS)
+  let auth = "\"auth\":{\"conn\":" + conn.to_string() + ",\"workspace\":\"" + OPS_WS + "\",\"authGen\":" + ag.to_string() + "}"
+  // 1. Uncached thumbnail with progress=true (exact call shape used by pion/app chat_images).
+  let req1 = "{\"id\":10,\"call\":\"station.file\",\"params\":" + sf_params(",\"thumb\":true,\"progress\":true") + "," + auth + "}"
+  sx_must(core.handle_wire(req1).is_none(), "uncached thumb goes async")
+  let _ = rt.run_ready()
+  sx_must(st.seen.length() == 1 && !sf_has_header(st.seen_headers[0], BULK_HEADER, "1"), "thumb is not bulk")
+  let img = dl_bytes(13L, 256L)
+  st.reply(200, [("content-type", "image/jpeg"), ("content-length", "256")], img)
+  let _ = rt.run_ready()
+  let evs = sf_said(core, 10)
+  sx_must(evs.length() >= 2, "expected progress + ok: " + evs.length().to_string())
+  for i in 0..<evs.length() {
+    sx_must(sf_json_int64(evs[i].0, "conn") == Some(conn), "frame conn mismatch: " + evs[i].0)
+    sx_must(sf_json_int64(evs[i].0, "authGen") == Some(ag.to_int64()), "frame authGen mismatch: " + evs[i].0)
+  }
+  let (a1, b1) = sf_last(evs)
+  sx_must(a1.contains("\"ok\":{\"type\":\"image/jpeg\"}") && sf_has(b1, img), "uncached ok + bytes: " + a1)
+  sx_must(core.auth.peek_call_gen(10L).is_none(), "call_wire_gens cleaned after async ok")
+  // 2. Second thumbnail hits file_kept synchronously and still stamps conn + authGen beside bytes.
+  let req2 = "{\"id\":11,\"call\":\"station.file\",\"params\":" + sf_params(",\"thumb\":true,\"progress\":true") + "," + auth + "}"
+  match core.handle_wire(req2) {
+    Some((j2, b2)) => {
+      sx_must(sf_json_int64(j2, "conn") == Some(conn), "cached conn mismatch: " + j2)
+      sx_must(sf_json_int64(j2, "authGen") == Some(ag.to_int64()), "cached authGen mismatch: " + j2)
+      sx_must(j2.contains("\"held\":true") && sf_has(b2, img), "cached held + bytes: " + j2)
+    }
+    None => sx_must(false, "expected synchronous file_kept reply")
+  }
+  sx_must(st.seen.length() == 1, "cached thumb did not hit station")
+  sx_must(core.auth.peek_call_gen(11L).is_none(), "call_wire_gens cleaned after sync ok")
+  // 3. Mid-call workspace authGen bump preserves start-time authGen on late replies so app rejects stale frames.
+  let req3 = "{\"id\":12,\"call\":\"station.file\",\"params\":" + sf_params(",\"progress\":true") + "," + auth + "}"
+  sx_must(core.handle_wire(req3).is_none(), "whole file goes async")
+  let _ = rt.run_ready()
+  sx_must(st.seen.length() == 2 && sf_has_header(st.seen_headers[1], BULK_HEADER, "1"), "whole file is bulk")
+  let _ = core.auth.bump_workspace(OPS_WS)
+  st.reply(200, [("content-type", "image/png"), ("content-length", "64")], dl_bytes(0L, 64L))
+  let _ = rt.run_ready()
+  let evs3 = sf_said(core, 12)
+  sx_must(evs3.length() >= 1, "late reply emitted")
+  let (a3, _) = sf_last(evs3)
+  sx_must(sf_json_int64(a3, "conn") == Some(conn), "late reply conn: " + a3)
+  sx_must(sf_json_int64(a3, "authGen") == Some(ag.to_int64()), "late reply keeps start-time authGen: " + a3)
+  sx_must(core.auth.peek_call_gen(12L).is_none(), "call_wire_gens cleaned after late error")
+  // 4. Preview part request carries bulk header.
+  let ag2 = core.auth.workspace_auth_gen(OPS_WS)
+  let auth2 = "\"auth\":{\"conn\":" + conn.to_string() + ",\"workspace\":\"" + OPS_WS + "\",\"authGen\":" + ag2.to_string() + "}"
+  let req4 = "{\"id\":13,\"call\":\"station.file\",\"params\":" + sf_params(",\"keep\":true,\"size\":1000000,\"preview\":true") + "," + auth2 + "}"
+  let _ = core.handle_wire(req4)
+  let _ = rt.run_ready()
+  sx_must(st.seen.length() == 3 && sf_has_header(st.seen_headers[2], BULK_HEADER, "1"), "preview part is bulk")
+  st.reply(200, [("content-type", "image/webp"), ("stillfail-total", "4000"), ("stillfail-preview", "3")], dl_bytes(1L, 4000L))
+  let _ = rt.run_ready()
+  let (a4, _) = sf_last(sf_said(core, 13))
+  sx_must(sf_json_int64(a4, "authGen") == Some(ag2.to_int64()), "preview carries bumped authGen: " + a4)
+  // 5. client.syncAuth itself stays unadorned; verify_call_auth errors stay unadorned and do not leak.
+  match core.handle_wire("{\"id\":14,\"call\":\"client.syncAuth\",\"params\":{}}") {
+    Some((j, _)) => sx_must(j == "{\"id\":14,\"ok\":null}", "syncAuth unadorned: " + j)
+    None => sx_must(false, "syncAuth answered")
+  }
+  match core.handle_wire("{\"id\":15,\"call\":\"chat.send\",\"params\":{\"station\":\"" + DL_ST + "\",\"thread\":1,\"text\":\"hi\"}}") {
+    Some((j, _)) => sx_must(j.contains("\"auth_stale\"") && sf_json_int64(j, "conn").is_none(), "verify_call_auth err unadorned: " + j)
+    None => sx_must(false, "verify_call_auth err answered")
+  }
+  sx_must(core.auth.peek_call_gen(15L).is_none(), "no leak on verify_call_auth err")
+}
+
+test "station.file.part: handshaked stream stamps conn and authGen on progress value and cancel error" {
+  let rt = effect::Runtime::new()
+  let st = FileStation::new()
+  let sx = SxStation::new()
+  let core = dl_core(rt, st, KeptSim::new(rt))
+  core.attach_station_transport(DL_ST, st.transport(), workspace=OPS_WS, streams=Some(sx.streams()))
+  let _ = core.emit_auth_handshake()
+  let _ = core.drain_pending_wire_events()
+  let conn = core.auth.conn_seq()
+  let ag = core.auth.workspace_auth_gen(OPS_WS)
+  let auth = "\"auth\":{\"conn\":" + conn.to_string() + ",\"workspace\":\"" + OPS_WS + "\",\"authGen\":" + ag.to_string() + "}"
+  let req = "{\"id\":20,\"call\":\"station.file.part\",\"params\":{\"station\":\"" + DL_ST + "\",\"key\":\"chat:c-1\",\"name\":\"" + SF_NAME + "\",\"offset\":0,\"length\":100,\"stream\":true}," + auth + "}"
+  sx_must(core.handle_wire(req).is_none(), "stream part goes async")
+  let _ = rt.run_ready()
+  sx_must(sx.reads.length() == 1, "stream opened")
+  (sx.reads[0].on_head)(200, [("content-type", "application/octet-stream"), ("stillfail-total", "100")])
+  (sx.reads[0].on_piece)(dl_bytes(0L, 40L))
+  let _ = rt.run_ready()
+  let mid = sf_said(core, 20)
+  sx_must(mid.length() >= 1 && sf_json_int64(mid[0].0, "conn") == Some(conn) && sf_json_int64(mid[0].0, "authGen") == Some(ag.to_int64()), "stream progress stamped: " + (if mid.length() > 0 { mid[0].0 } else { "" }))
+  sx_must(core.auth.peek_call_gen(20L).is_some(), "call_wire_gens kept while stream active")
+  let _ = core.handle_wire("{\"id\":20,\"cancel\":true}")
+  let _ = rt.run_ready()
+  let fin = sf_said(core, 20)
+  sx_must(fin.length() == 1 && fin[0].0.contains("\"cancelled\"") && sf_json_int64(fin[0].0, "conn") == Some(conn) && sf_json_int64(fin[0].0, "authGen") == Some(ag.to_int64()), "cancel err stamped: " + (if fin.length() > 0 { fin[0].0 } else { "" }))
+  sx_must(core.auth.peek_call_gen(20L).is_none(), "call_wire_gens cleaned after cancel")
+}

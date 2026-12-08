@@ -357,3 +357,31 @@ test "preset: the person's own whole, mine; the one picked of someone else's; no
   let elsewhere = dp_sub(core, 4, "preset", ",\"scope\":\"other\",\"id\":\"p1\"")
   dp_must(dp_s(elsewhere).contains("\"waiting\":true"), "not held: " + dp_s(elsewhere))
 }
+
+test "fonts: handshaked fonts.fetch answer stamps conn and authGen" {
+  let h = AkHost::new()
+  let base = AK_ORIGIN + "/releases/fonts/lxgw-wenkai/1.530/"
+  h.answer = fn(u : String, _h : Array[(String, String)]) -> Option[Result[AskReply, String]] {
+    if u == base + "400.ttf.gz" {
+      Some(Ok(AskReply::{ status: 200, headers: [], body: "gz-400".to_bytes() }))
+    } else if u == base + "500.ttf.gz" {
+      Some(Ok(AskReply::{ status: 200, headers: [], body: "gz-500".to_bytes() }))
+    } else {
+      Some(ak_json(404, "{}"))
+    }
+  }
+  let core = ak_core(h)
+  let _ = core.emit_auth_handshake()
+  let _ = core.drain_pending_wire_events()
+  let conn = core.auth.conn_seq()
+  let ag = core.auth.global_gen()
+  dp_must(ak_wire(core, "{\"id\":21,\"call\":\"fonts.fetch\",\"params\":{\"id\":\"lxgw-wenkai\"}}").is_none(), "answered later")
+  match ak_said(core, 21) {
+    Some((f, _)) => {
+      let s = dp_s(f)
+      dp_must(s.contains("\"ok\":null") && s.contains("\"conn\":" + conn.to_string()) && s.contains("\"authGen\":" + ag.to_string()), "fonts.fetch stamped: " + s)
+    }
+    None => panic("fonts.fetch not answered")
+  }
+  dp_must(core.auth.peek_call_gen(21L).is_none(), "fonts.fetch cleaned call_wire_gens")
+}

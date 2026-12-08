@@ -61,3 +61,34 @@ test "runtime: a have said under another authGen or conn is not taken, under the
   let fresh = sub(45, rsg_kept(h, sess, 44), conn, ag)
   rsg_must(fresh.contains("\"same\":true"), "current gen: " + fresh)
 }
+
+test "runtime: handshaked calls stamp conn and authGen on both core and runtime replies while client.syncAuth stays unadorned" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  g_session[0] = Some(sess)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let _ = sess.core.emit_auth_handshake()
+  let _ = drain_and_emit(sess)
+  let conn = sess.core.auth.conn_seq()
+  let ag = sess.core.auth.workspace_auth_gen(IT_WS1)
+  let g_ag = sess.core.auth.global_gen()
+  // 1. Runtime-answered call (`client.wake` via `emit_reply`) gets conn + authGen.
+  send(h, sess, "{\"id\":50,\"call\":\"client.wake\",\"params\":{}}")
+  let wake_frames = rsg_frames(50)
+  rsg_must(wake_frames.length() == 1, "wake answered once: " + emitted_text())
+  rsg_must(wake_frames[0].contains("\"conn\":" + conn.to_string()) && wake_frames[0].contains("\"authGen\":" + g_ag.to_string()), "wake stamped: " + wake_frames[0])
+  rsg_must(sess.core.auth.peek_call_gen(50L).is_none(), "wake cleaned call_wire_gens")
+  // 2. Core-answered synchronous call (`prefs.get` via `dispatch_to_core`) with workspace auth gets conn + workspace authGen.
+  send(h, sess, "{\"id\":51,\"call\":\"prefs.get\",\"params\":{},\"auth\":{\"conn\":" + conn.to_string() + ",\"workspace\":\"" + IT_WS1 + "\",\"authGen\":" + ag.to_string() + "}}")
+  let pref_frames = rsg_frames(51)
+  rsg_must(pref_frames.length() == 1, "prefs.get answered once")
+  rsg_must(pref_frames[0].contains("\"conn\":" + conn.to_string()) && pref_frames[0].contains("\"authGen\":" + ag.to_string()), "prefs.get stamped: " + pref_frames[0])
+  rsg_must(sess.core.auth.peek_call_gen(51L).is_none(), "prefs.get cleaned call_wire_gens")
+  // 3. client.syncAuth itself stays unadorned.
+  send(h, sess, "{\"id\":52,\"call\":\"client.syncAuth\",\"params\":{}}")
+  let sync_frames = rsg_frames(52)
+  rsg_must(sync_frames.length() == 1 && sync_frames[0] == "{\"id\":52,\"ok\":null}", "syncAuth unadorned: " + (if sync_frames.length() > 0 { sync_frames[0] } else { "" }))
+  g_session[0] = None
+}

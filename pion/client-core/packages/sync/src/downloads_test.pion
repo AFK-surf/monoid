@@ -604,18 +604,20 @@ fn KeptSim::kept_bytes(self : KeptSim, id : String) -> Int64 {
 
 struct FileStation {
   seen : Array[String]
+  seen_headers : Array[Array[(String, String)]]
   held : Array[(effect::Exit[HttpReply]) -> Unit]
   mut next : Int
 }
 
 fn FileStation::new() -> FileStation {
-  FileStation::{ seen: [], held: [], next: 0 }
+  FileStation::{ seen: [], seen_headers: [], held: [], next: 0 }
 }
 
 fn FileStation::transport(self : FileStation) -> StationTransport {
   StationTransport::{
-    request_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    request_k: fn(m : String, p : String, h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
       self.seen.push(m + " " + p)
+      self.seen_headers.push(h)
       self.held.push(k)
     },
     stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {

@@ -92,9 +92,13 @@ fn emit_fatal(reason : String) -> Unit {
   emit_wire(frame.json, payload=frame.bytes)
 }
 
-/// Emit one answer to a call (`ok` / `error`), outside any subscription envelope.
+/// Emit one answer to a call (`ok` / `error`), outside any subscription envelope, stamped with the
+/// call's captured `WireOutGen` when the connection is handshaked.
 fn emit_reply(ev : protocol::CoreEvent) -> Unit {
-  let (out_j, out_b) = protocol::encode_core_event(ev)
+  let (out_j, out_b) = match g_session[0] {
+    Some(sess) => sess.core.encode_call_event(ev)
+    None => protocol::encode_core_event(ev)
+  }
   emit_wire(out_j, payload=out_b)
 }
 
@@ -224,13 +228,16 @@ fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol
   sess.core.note_call_auth(raw)
   // (what a call says it was asked under, checked as it comes, before anything of it is done: `cc_call_auth.pion`)
   match req {
-    protocol::CoreRequest::Call(id, call_name, params, _) =>
-    match sess.core.verify_call_auth(call_name, params) {
-      Some(e) => {
-        emit_reply(protocol::CoreEvent::Err(id, e))
-        return
+    protocol::CoreRequest::Call(id, call_name, params, _) => {
+      sess.core.clear_call_wire_gen(id)
+      match sess.core.verify_call_auth(call_name, params) {
+        Some(e) => {
+          emit_reply(protocol::CoreEvent::Err(id, e))
+          return
+        }
+        None => ()
       }
-      None => ()
+      sess.core.begin_call_wire_gen(id, call_name, params)
     }
     _ => ()
   }

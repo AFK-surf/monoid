@@ -203,7 +203,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
             ev,
             protocol::WireOutGen::{ conn: sess.core.auth.conn_seq(), auth_gen: None, vault_gen: None },
           )
-          _ => protocol::encode_core_event(ev)
+          _ => sess.core.encode_call_event(ev)
         }
       }
       emit_wire(out_j, payload=out_b)

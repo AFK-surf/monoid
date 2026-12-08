@@ -468,8 +468,6 @@ fn ClientCore::call_fonts(self : ClientCore, id : Int64, call_name : String, par
   }
   let call = FontCall::{ active: true, keep_bytes: if call_name == "fonts.keep" { bytes } else { None } }
   calls.set(id, call)
-  let sink = self.wire_sink
-  let pending = self.pending_wire_events
   let answer = fn(r : Result[(base_codec::Json, Option[Bytes]), protocol::CoreError]) -> Unit {
     if !call.active {
       return
@@ -480,11 +478,7 @@ fn ClientCore::call_fonts(self : ClientCore, id : Int64, call_name : String, par
       Ok((j, b)) => protocol::CoreEvent::Ok(id, j, b)
       Err(e) => protocol::CoreEvent::Err(id, e)
     }
-    let (text, bytes) = protocol::encode_core_event(event)
-    match sink {
-      Some(emit) => emit(text, bytes)
-      None => queue_wire_event(pending, text, bytes, false)
-    }
+    self.reply_later(event)
   }
   match call_name {
     "fonts.fetch" => self.fonts_fetch(value, fn(r : Result[Unit, protocol::CoreError]) {
