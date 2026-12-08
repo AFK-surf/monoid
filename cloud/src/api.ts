@@ -885,18 +885,10 @@ export async function adminApi(request: Request, env: Env, path: string): Promis
   }
   const revokeKey = /^\/v1\/admin\/keys\/([A-Za-z0-9_-]{1,64})\/revoke$/.exec(path);
   if (revokeKey && method === "POST") {
-    let revoked: { name: string; prefix: string } | undefined;
-    const response = await directory(async () => {
-      const done = await dir.revokeAdminKey(revokeKey[1]!);
-      // (revoked before: answered the same, noted once)
-      if (done.revoked) revoked = { name: done.name, prefix: done.prefix };
+    return directory(async () => {
+      await dir.revokeAdminKey(revokeKey[1]!, claims.email);
       return { ok: true };
     });
-    const revokedMeta = revoked as { name: string; prefix: string } | undefined;
-    if (response.ok && revokedMeta) {
-      await dir.recordAudit(claims.email, "key.revoke", revokedMeta.name, revokedMeta.prefix).catch(() => undefined);
-    }
-    return response;
   }
   return handleAdmin(request, env, path, { sub: claims.sub, email: claims.email, auditBy: claims.email });
 }
@@ -999,15 +991,13 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
     const detail = () => (made ? [made.prefix, made.id, made.expires_at === null ? "never" : `days=${Math.round((made.expires_at - made.created_at) / 86_400)}`, made.name].join(" · ") : null);
     return audited(env, by, "workspace.provision_key_create", `workspace:${provisionKeys[1]!}`, detail, () => directory(async () => (made = await dir.createProvisionKey(actor.sub, provisionKeys[1]!, input.name, input.days, true))));
   }
-  // Noted as `<prefix> · <id> · <name>`, once: revoking it again answers the same and notes nothing.
+  // Noted as `<prefix> · <id> · <name>`, once, in the same SQLite transaction as `UPDATE revoked_at`.
   const revokeProvisionKey = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/provision-keys\/([A-Za-z0-9_-]{1,64})\/revoke$/.exec(path);
   if (revokeProvisionKey && method === "POST") {
-    let done: { id: string; name: string; prefix: string; revoked: boolean } | undefined;
-    const detail = () => (done?.revoked ? [done.prefix, done.id, done.name].join(" · ") : null);
-    return audited(env, by, "workspace.provision_key_revoke", `workspace:${revokeProvisionKey[1]!}`, detail, () => directory(async () => {
-      done = await dir.revokeProvisionKey(actor.sub, revokeProvisionKey[1]!, revokeProvisionKey[2]!, true);
+    return directory(async () => {
+      const done = await dir.revokeProvisionKey(actor.sub, revokeProvisionKey[1]!, revokeProvisionKey[2]!, true, by);
       return { id: done.id, name: done.name, prefix: done.prefix, ok: true };
-    }));
+    });
   }
   // Deletes a workspace as its owner would: its stations are let go, its people told.
   const remove = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/delete$/.exec(path);

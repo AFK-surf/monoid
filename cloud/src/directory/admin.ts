@@ -133,11 +133,16 @@ export class DirectoryAdmin {
 
   // ── what the operators changed (the console's 操作记录) ─────────────────────
 
-  /** Notes a change an operator made (api.ts, index.ts): the newest AUDIT_KEPT kept. */
-  recordAudit(actor: string, action: string, target = "", detail = ""): void {
+  /** Inserts one audit row (and trims to AUDIT_KEPT) inside the caller's SQLite transaction; caller emits `adminChanged("audit")` after commit. */
+  recordAuditRow(actor: string, action: string, target = "", detail = ""): void {
     this.#db.run("INSERT INTO admin_audit (id, created_at, actor, action, target, detail) VALUES (?, ?, ?, ?, ?, ?)", ulid(), nowSeconds(), actor, action, target.slice(0, 200), detail.slice(0, 200));
     // (in the order they were noted: ids of one second are in no order of their own)
     this.#db.run(`DELETE FROM admin_audit WHERE rowid NOT IN (SELECT rowid FROM admin_audit ORDER BY created_at DESC, rowid DESC LIMIT ${AUDIT_KEPT})`);
+  }
+
+  /** Notes a change an operator made (api.ts, index.ts): the newest AUDIT_KEPT kept. */
+  recordAudit(actor: string, action: string, target = "", detail = ""): void {
+    this.recordAuditRow(actor, action, target, detail);
     this.adminChanged("audit");
   }
 
@@ -534,6 +539,8 @@ export class DirectoryAdmin {
   }
 
   async createAdminKey(sub: string, email: string, name: unknown, days?: unknown): Promise<AdminKeyView & { key: string }> {
+    const maker = this.#db.one("SELECT blocked FROM users WHERE sub = ?", sub);
+    if (!maker || maker.blocked !== null) fail(403, "forbidden");
     const clean = cleanName(name) ?? fail(400, "invalid_name");
     const now = nowSeconds();
     let expiresAt: number | null = null;
@@ -547,12 +554,16 @@ export class DirectoryAdmin {
     const key = `${ADMIN_KEY_PREFIX}${raw}`;
     const prefix = key.slice(0, 12);
     const keyHash = await digest(key);
-    // (others may have been made while the hash was)
-    if (this.#activeAdminKeys(nowSeconds()) >= ADMIN_KEYS_MAX) fail(409, "too_many_keys");
-    this.#db.run(
-      "INSERT INTO admin_keys (id, name, prefix, key_hash, created_by, created_by_email, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-      id, clean, prefix, keyHash, sub, email, now, expiresAt,
-    );
+    // (maker may have been blocked or deleted, or other keys made, while the hash was made)
+    this.#db.ctx.storage.transactionSync(() => {
+      const current = this.#db.one("SELECT blocked FROM users WHERE sub = ?", sub);
+      if (!current || current.blocked !== null) fail(403, "forbidden");
+      if (this.#activeAdminKeys(nowSeconds()) >= ADMIN_KEYS_MAX) fail(409, "too_many_keys");
+      this.#db.run(
+        "INSERT INTO admin_keys (id, name, prefix, key_hash, created_by, created_by_email, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        id, clean, prefix, keyHash, sub, email, now, expiresAt,
+      );
+    });
     this.#host.adminChanged("keys");
     return { id, name: clean, prefix, created_by: sub, created_by_email: email, created_at: now, expires_at: expiresAt, last_used_at: null, revoked_at: null, key };
   }
@@ -561,18 +572,27 @@ export class DirectoryAdmin {
     return this.#db.one("SELECT COUNT(*) AS n FROM admin_keys WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)", now)!.n as number;
   }
 
-  /** Revokes a key; `revoked` says whether this call did (false: it was already), so a repeat is not audited again. */
-  revokeAdminKey(id: unknown): { id: string; name: string; prefix: string; revoked: boolean } {
+  /** Revokes a key; `revoked` says whether this call did (false: it was already). With `auditBy`, writes the single audit row in the same SQLite transaction. */
+  revokeAdminKey(id: unknown, auditBy?: string): { id: string; name: string; prefix: string; revoked: boolean } {
     if (typeof id !== "string" || !id) fail(404, "key_not_found");
     const keyId = id as string;
-    const row = this.#db.one("SELECT id, name, prefix, revoked_at FROM admin_keys WHERE id = ?", keyId);
-    if (!row) fail(404, "key_not_found");
-    const revoked = row!.revoked_at === null;
-    if (revoked) {
-      this.#db.run("UPDATE admin_keys SET revoked_at = ? WHERE id = ?", nowSeconds(), keyId);
-      this.#host.adminChanged("keys");
+    const done = this.#db.ctx.storage.transactionSync(() => {
+      const row = this.#db.one("SELECT id, name, prefix, revoked_at FROM admin_keys WHERE id = ?", keyId);
+      if (!row) fail(404, "key_not_found");
+      let revoked = false;
+      if (row!.revoked_at === null) {
+        const updated = this.#db.rows("UPDATE admin_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL RETURNING id", nowSeconds(), keyId);
+        revoked = updated.length > 0;
+        if (revoked && auditBy) {
+          this.recordAuditRow(auditBy, "key.revoke", row!.name as string, row!.prefix as string);
+        }
+      }
+      return { id: row!.id as string, name: row!.name as string, prefix: row!.prefix as string, revoked };
+    });
+    if (done.revoked) {
+      this.#host.adminChanged("keys", ...(auditBy ? (["audit"] as const) : []));
     }
-    return { id: row!.id as string, name: row!.name as string, prefix: row!.prefix as string, revoked };
+    return done;
   }
 
   /**

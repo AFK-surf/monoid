@@ -375,6 +375,49 @@ export class Directory extends ProductionDirectory {
     const made = await Promise.allSettled(Array.from({ length: n }, (_, i) => this.createAdminKey(sub, email, `at once ${i}`)));
     return made.map((m) => (m.status === "fulfilled" ? "made" : (m.reason as Error).message));
   }
+  /** Starts `createAdminKey` (passes pre-await check, suspends at `await digest`), then blocks `sub` before it resumes. */
+  async raceCreateAdminKeyWithBlock(sub: string, email: string): Promise<string> {
+    const pending = this.createAdminKey(sub, email, "In-Flight");
+    this.setBlocked(sub, true);
+    try {
+      await pending;
+      return "made";
+    } catch (error) {
+      return (error as Error).message;
+    }
+  }
+  /** Starts `createAdminKey`, then deletes `sub`'s account before `await digest` resolves. */
+  async raceCreateAdminKeyWithDelete(sub: string, email: string): Promise<string> {
+    const pending = this.createAdminKey(sub, email, "In-Flight Delete");
+    const deleting = this.deleteAccount(sub);
+    let outcome = "made";
+    try {
+      await pending;
+    } catch (error) {
+      outcome = (error as Error).message;
+    }
+    await deleting;
+    return outcome;
+  }
+  /** Starts `createProvisionKey`, then blocks `sub` before `await digest` resolves. */
+  async raceCreateProvisionKeyWithBlock(sub: string, workspace: string): Promise<string> {
+    const pending = this.createProvisionKey(sub, workspace, "In-Flight Provision", undefined, true);
+    this.setBlocked(sub, true);
+    try {
+      await pending;
+      return "made";
+    } catch (error) {
+      return (error as Error).message;
+    }
+  }
+  /** Installs or removes a trigger that aborts any `INSERT INTO admin_audit`, to verify transactional rollback. */
+  failAuditInsert(on: boolean): void {
+    if (on) {
+      this.ctx.storage.sql.exec("CREATE TRIGGER IF NOT EXISTS test_fail_audit_insert BEFORE INSERT ON admin_audit BEGIN SELECT RAISE(ABORT, 'audit_failed'); END");
+    } else {
+      this.ctx.storage.sql.exec("DROP TRIGGER IF EXISTS test_fail_audit_insert");
+    }
+  }
   expireProvisionKey(id: string) {
     this.ctx.storage.sql.exec("UPDATE provision_keys SET expires_at = ? WHERE id = ?", nowSeconds() - 1, id);
   }

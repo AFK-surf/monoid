@@ -293,3 +293,88 @@ test("the console notes an admin API key revoked once, however often it is revok
     await h.close();
   }
 });
+
+test("in-flight key issuance racing with block or delete is rejected and cannot resurrect after unblock", async () => {
+  const h = await harness({ access: true });
+  try {
+    const aliceTokens = await h.login("alice");
+    const bobTokens = await h.login("bob");
+    const carolTokens = await h.login("carol");
+    const aliceConsole = viaAccess(h, aliceTokens, "alice@team.example");
+    const bob = h.as(bobTokens);
+    const ws = ((await (await bob("POST", "/v1/workspaces", { name: "RaceFleet" })).json()) as { id: string }).id;
+    const directory = await h.object("DIRECTORY", "primary");
+
+    // 1. Block commits while createAdminKey awaits digest -> rejected 403, nothing inserted, unblock does not resurrect.
+    assert.equal(await directory.raceCreateAdminKeyWithBlock(bobTokens.subject, "bob@example.test"), "forbidden");
+    assert.equal((await adminKeysOf(aliceConsole)).filter((k) => k.created_by === bobTokens.subject).length, 0);
+    assert.equal((await aliceConsole("POST", `/v1/admin/users/${bobTokens.subject}/block`, { on: false })).status, 200);
+    assert.equal((await adminKeysOf(aliceConsole)).filter((k) => k.created_by === bobTokens.subject).length, 0);
+
+    // 2. Block commits while createProvisionKey awaits digest -> rejected 403, nothing inserted, unblock does not resurrect.
+    assert.equal(await directory.raceCreateProvisionKeyWithBlock(bobTokens.subject, ws), "forbidden");
+    assert.equal((await aliceConsole("POST", `/v1/admin/users/${bobTokens.subject}/block`, { on: false })).status, 200);
+    const provKeys = ((await (await bob("GET", `/v1/workspaces/${ws}/provision-keys`)).json()) as { keys: KeyRow[] }).keys;
+    assert.equal(provKeys.length, 0);
+
+    // 3. Delete commits while createAdminKey awaits digest -> rejected 403, nothing inserted even if carol signs in again.
+    assert.equal(await directory.raceCreateAdminKeyWithDelete(carolTokens.subject, "carol@example.test"), "forbidden");
+    await h.login("carol");
+    assert.equal((await adminKeysOf(aliceConsole)).filter((k) => k.created_by === carolTokens.subject).length, 0);
+  } finally {
+    await h.close();
+  }
+});
+
+test("revoking an admin or provisioning key rolls back if audit fails so retry commits revocation and writes one audit row", async () => {
+  const h = await harness();
+  try {
+    const aliceTokens = await h.login("alice");
+    const alice = h.as(aliceTokens);
+    const aliceAdmin = h.as(aliceTokens, "admin");
+    const ws = ((await (await alice("POST", "/v1/workspaces", { name: "AtomicWs" })).json()) as { id: string }).id;
+    const opsKey = (await (await aliceAdmin("POST", "/v1/admin/keys", { name: "Ops" })).json()) as { id: string; key: string; prefix: string };
+    const victimKey = (await (await aliceAdmin("POST", "/v1/admin/keys", { name: "Victim" })).json()) as { id: string; key: string; prefix: string };
+    const provKey = (await (await withKey(h, opsKey.key, "POST", `/v1/admin/workspaces/${ws}/provision-keys`, { name: "Elastic" })).json()) as { id: string; key: string; prefix: string };
+    const directory = await h.object("DIRECTORY", "primary");
+
+    // Simulate audit write failure inside SQLite: both revocations must roll back `revoked_at`.
+    await directory.failAuditInsert(true);
+    try {
+      const failAdmin = await aliceAdmin("POST", `/v1/admin/keys/${victimKey.id}/revoke`);
+      assert.equal(failAdmin.status, 500);
+      assert.equal((await withKey(h, victimKey.key, "GET", "/v1/admin/me")).status, 200, "revoked_at rolled back");
+
+      const failProv = await withKey(h, opsKey.key, "POST", `/v1/admin/workspaces/${ws}/provision-keys/${provKey.id}/revoke`);
+      assert.equal(failProv.status, 500);
+      assert.equal((await withKey(h, provKey.key, "GET", "/v1/provision/verify")).status, 200, "provision key rolled back");
+    } finally {
+      await directory.failAuditInsert(false);
+    }
+
+    // Retry after clearing failure: both revoke cleanly and record exactly one audit row each (even on repeat).
+    for (let i = 0; i < 2; i++) {
+      const r1 = await aliceAdmin("POST", `/v1/admin/keys/${victimKey.id}/revoke`);
+      assert.equal(r1.status, 200);
+      assert.deepEqual(await r1.json(), { ok: true });
+
+      const r2 = await withKey(h, opsKey.key, "POST", `/v1/admin/workspaces/${ws}/provision-keys/${provKey.id}/revoke`);
+      assert.equal(r2.status, 200);
+      assert.deepEqual(await r2.json(), { id: provKey.id, name: "Elastic", prefix: provKey.prefix, ok: true });
+    }
+    assert.equal((await withKey(h, victimKey.key, "GET", "/v1/admin/me")).status, 401);
+    assert.equal((await withKey(h, provKey.key, "GET", "/v1/provision/verify")).status, 401);
+
+    const audit = await auditOf(aliceAdmin);
+    assert.deepEqual(
+      audit.filter((e) => e.action === "key.revoke").map((e) => [e.target, e.detail]),
+      [["Victim", victimKey.prefix]],
+    );
+    assert.deepEqual(
+      audit.filter((e) => e.action === "workspace.provision_key_revoke").map((e) => [e.target, e.detail]),
+      [["AtomicWs", `${provKey.prefix} · ${provKey.id} · Elastic`]],
+    );
+  } finally {
+    await h.close();
+  }
+});
