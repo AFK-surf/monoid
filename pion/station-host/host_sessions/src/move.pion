@@ -256,10 +256,7 @@ pub fn MoveHandle::start(w : World, s : Scope, data : String, plane : host_mesh:
         // (a station heard from that was not told this one's connect directory as it stands: told on the turns' thread)
         // (once a version: one that failed is asked again as the directory changes or a move is settled, never at each
         // request, which would have the two ask each other on and on)
-        if req.peer != "" && (h.get("dirLocal") is Arr(_)) && !h.told_whole(req.peer) && method != "connect.directory" && base_codec::json_stringify(h.get("tried:" + req.peer)) != h.dir_version().to_string() {
-          h.set("tried:" + req.peer,base_codec::json_int64(h.dir_version()))
-          h.note("heard:" + req.peer,req.workspace)
-        }
+        let _ = h.maybe_note_heard(req.peer,req.workspace,method)
         let lang = host_upkeep::config_lang(w,data)
         if method == "handover.still" || method == "handover.usage" {
           // (beside the hand-over a chat takes: handover_asked.pion)

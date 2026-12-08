@@ -106,11 +106,23 @@ export interface AdminHubConfig {
   updated_by: string;
 }
 
+/** Orthogonal least-privilege scopes for Admin API keys (`sfa_`). */
+export type AdminKeyScope =
+  | "read"
+  | "feedback"
+  | "users"
+  | "users:block"
+  | "workspaces:provision"
+  | "workspaces:admin"
+  | "infra"
+  | "*";
+
 /** An Admin API key listed in the console (never includes the secret or its hash). Times in seconds. */
 export interface AdminKeyView {
   id: string;
   name: string;
   prefix: string;
+  scopes: AdminKeyScope[];
   created_by: string;
   created_by_email: string;
   created_at: number;

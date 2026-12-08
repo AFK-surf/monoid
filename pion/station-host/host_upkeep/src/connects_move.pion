@@ -242,6 +242,70 @@ fn handed_off(w : World, data : String, here : String, m : ConnectMoving, tell :
   Ok(())
 }
 
+// A connect moved by hand with its pause/re-read/busy window matching Node workspace.ts `move`:
+// 1) mark busy (`connect_asking_begin`) so concurrent PUT/DELETE returns 409;
+// 2) pause the connect (`pause`);
+// 3) re-read the entry once stopped so edits made as it stopped go with it, while one deleted or turned off
+//    during pause is refused 409 without dialing the target;
+// 4) run `connect_move` with the post-pause fingerprint, always resuming and clearing busy on exit.
+pub fn connect_move_paused(
+  w : World,
+  data : String,
+  here : String,
+  home : String,
+  id : String,
+  to : String,
+  profiles : Map[String,String],
+  pause : () -> Result[Unit,String],
+  resume : () -> Unit,
+  ask : (base_codec::Json) -> Result[base_codec::Json,PeerFail],
+  tell : (String,base_codec::Json) -> Unit,
+  others : Array[String],
+) -> Result[Unit,(Int,String)] {
+  let before = match entry_of(w,data,id) { Ok(Some(e)) => e; Ok(None) => return Err((404,"unknown connect " + id)); Err(e) => return Err((500,e)) }
+  let was_enabled = !(base_codec::json_get(before,"enabled") is Some(Bool(false)))
+  if !connect_asking_begin(data,id) { return Err((409,"connect " + id + " is moving already")) }
+  match pause() {
+    Ok(_) => ()
+    Err(e) => {
+      resume()
+      connect_asking_end(data,id)
+      return Err((503,e))
+    }
+  }
+  let latest = match entry_of(w,data,id) {
+    Ok(Some(e)) => e
+    Ok(None) => {
+      resume()
+      connect_asking_end(data,id)
+      return Err((409,"connect " + id + " was changed as it was to move: move it again"))
+    }
+    Err(e) => {
+      resume()
+      connect_asking_end(data,id)
+      return Err((500,e))
+    }
+  }
+  // Only reject when turned off during pause (pre-disabled offline moves stay 200 per blackbox-http-connect-directory.test.ts:122,162).
+  let now_disabled = base_codec::json_get(latest,"enabled") is Some(Bool(false))
+  if was_enabled && now_disabled {
+    resume()
+    connect_asking_end(data,id)
+    return Err((409,"connect " + id + " was changed as it was to move: move it again"))
+  }
+  let print = entry_print(latest)
+  let moved = connect_move(w,data,here,home,id,to,profiles,Some(print),ask,tell,others)
+  resume()
+  connect_asking_end(data,id)
+  match moved {
+    Ok(_) => Ok(())
+    Err(e) => {
+      let status = if e.contains("changed since it was stopped") || e.contains("not settled yet") || e.contains("unknown connect") { 409 } else { 500 }
+      Err((status,e))
+    }
+  }
+}
+
 // How a station answers whether it holds a connect: it does, this very one (by its secret and workspace, `verified`); it
 // does not; it says it holds one of the id only (a station from before), never taken as this one.
 enum Held {

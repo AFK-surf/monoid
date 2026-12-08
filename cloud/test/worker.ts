@@ -418,6 +418,57 @@ export class Directory extends ProductionDirectory {
       this.ctx.storage.sql.exec("DROP TRIGGER IF EXISTS test_fail_audit_insert");
     }
   }
+  clearAdminKeyScopes(id: string) {
+    this.ctx.storage.sql.exec("UPDATE admin_keys SET scopes = NULL WHERE id = ?", id);
+  }
+  corruptAdminKeyScopes(id: string, value: string) {
+    this.ctx.storage.sql.exec("UPDATE admin_keys SET scopes = ? WHERE id = ?", value, id);
+  }
+  /** Inserts a pre-upgrade `scopes IS NULL` admin key for `sub` (creating a `users` row if absent) to test legacy key hardening. */
+  seedLegacyAdminKey(sub: string, email: string, name: string, keyHash: string, prefix: string): string {
+    const now = nowSeconds();
+    this.ctx.storage.sql.exec(
+      "INSERT OR IGNORE INTO users (sub, email, name, picture, created_at) VALUES (?, ?, ?, '', ?)",
+      sub, email, name, now,
+    );
+    const id = `ak_legacy_${sub}`;
+    this.ctx.storage.sql.exec(
+      "INSERT INTO admin_keys (id, name, prefix, key_hash, scopes, created_by, created_by_email, created_at, expires_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, NULL)",
+      id, name, prefix, keyHash, sub, email, now,
+    );
+    return id;
+  }
+  /** Inserts a legacy `admin_audit` row directly (e.g. a pre-upgrade unredacted `code.create` row). */
+  seedLegacyAuditRow(actor: string, action: string, target: string, detail: string): void {
+    this.ctx.storage.sql.exec(
+      "INSERT INTO admin_audit (id, created_at, actor, action, target, detail) VALUES (?, ?, ?, ?, ?, ?)",
+      `legacy_${Math.random().toString(36).slice(2)}`, nowSeconds(), actor, action, target, detail,
+    );
+  }
+  /** Inserts an additional `users` row (e.g. second login provider sharing an email) for multi-sub seat-cap tests. */
+  seedUserRow(sub: string, email: string, name: string): void {
+    this.ctx.storage.sql.exec(
+      "INSERT OR IGNORE INTO users (sub, email, name, picture, created_at) VALUES (?, ?, ?, '', ?)",
+      sub, email, name, nowSeconds(),
+    );
+  }
+  #verifyAdminKeyCalls = 0;
+  #verifyProvisionKeyCalls = 0;
+  override verifyAdminKey(keyHash: string) {
+    this.#verifyAdminKeyCalls++;
+    return super.verifyAdminKey(keyHash);
+  }
+  override verifyProvisionKey(keyHash: string) {
+    this.#verifyProvisionKeyCalls++;
+    return super.verifyProvisionKey(keyHash);
+  }
+  keyVerifyCounts() {
+    return { admin: this.#verifyAdminKeyCalls, provision: this.#verifyProvisionKeyCalls };
+  }
+  resetKeyVerifyCounts() {
+    this.#verifyAdminKeyCalls = 0;
+    this.#verifyProvisionKeyCalls = 0;
+  }
   expireProvisionKey(id: string) {
     this.ctx.storage.sql.exec("UPDATE provision_keys SET expires_at = ? WHERE id = ?", nowSeconds() - 1, id);
   }
@@ -1042,6 +1093,17 @@ export default {
       offline = !offline;
       return reply({ offline });
     }
+    if (path === "/__test/moving") {
+      const { moving } = (await readJson(request)) as { moving: boolean };
+      movingOverride = Boolean(moving);
+      return reply({ moving: movingOverride });
+    }
+    if (path === "/__test/logs") {
+      return reply({ logs: capturedLogs.splice(0) });
+    }
+    if (movingOverride !== null) {
+      env = { ...env, MOVING: movingOverride ? "1" : undefined };
+    }
     if (path === "/__test/lose-refresh-response") {
       loseRefreshResponse = true;
       return reply({ armed: true });
@@ -1080,7 +1142,20 @@ export default {
   scheduled: worker.scheduled,
 };
 let offline = false;
+let movingOverride: boolean | null = null;
 let loseRefreshResponse = false;
+
+const capturedLogs: { level: "log" | "warn"; text: string }[] = [];
+const origLog = console.log;
+const origWarn = console.warn;
+console.log = (...args: unknown[]) => {
+  if (capturedLogs.length < 500) capturedLogs.push({ level: "log", text: args.map(String).join(" ") });
+  origLog(...args);
+};
+console.warn = (...args: unknown[]) => {
+  if (capturedLogs.length < 500) capturedLogs.push({ level: "warn", text: args.map(String).join(" ") });
+  origWarn(...args);
+};
 
 let googleCut = false;
 let googleFetchesCut = 0;

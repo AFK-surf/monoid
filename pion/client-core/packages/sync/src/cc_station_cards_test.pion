@@ -463,3 +463,151 @@ test "hub: real HubClientPool sampler ticks rates only while shown, preserves sa
   scd_must(h.pool.watchers.get("hub-row:" + OPS_WS).is_none(), "pool watcher removed on unsubscribe")
   h.stop()
 }
+
+test "hub: subscribing to hub topic before attaching pool registers watcher and updates immediately on welcome" {
+  let h = FakeHub::new(workspace=OPS_WS)
+  let st = HeldStation::new()
+  let core = mlc_core(h.rt, st)
+  // Subscribe BEFORE pool is attached (the startup race in real clients).
+  let before_pool = scd_hub_sub(core, 20)
+  scd_must(before_pool.contains("\"value\":null"), "null before pool attaches: " + before_pool)
+  scd_must(core.hub_connects.hub_samplers.get(OPS_WS).is_some(), "sampler armed before pool attaches")
+  // Now attach pool: watcher must be registered even though hub_samplers already has OPS_WS.
+  core.set_hub_connector_pool(Some(h.pool), fn() {})
+  scd_must(h.pool.watchers.get("hub-row:" + OPS_WS).is_some(), "pool watcher registered retroactively")
+  let reconnecting = scd_hub_sub(core, 21)
+  scd_must(reconnecting.contains("\"online\":false") && reconnecting.contains("\"reconnecting\":true"),
+    "attaching pool updates hub topic immediately: " + reconnecting)
+  // Bring Hub online WITHOUT advancing NET_EVERY_MS (2000ms): watcher must push online=true immediately!
+  let _ = core.take_station_cards_touched()
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.handshake()
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:" + OPS_WS + "\",\"workspace\":\"" + OPS_WS + "\",\"stations\":[{\"station\":\"station\",\"status\":\"online\"}]}")
+  h.control("{\"type\":\"client.stations.ok\",\"id\":\"s:b\",\"workspace\":\"b\",\"stations\":[]}")
+  scd_must(core.take_station_cards_touched().contains("hub"), "presence_moved immediately touches hub topic without waiting 2s")
+  let online = scd_hub_sub(core, 22)
+  scd_must(online.contains("\"online\":true") && online.contains("\"routedStations\":1"),
+    "hub topic reflects online immediately: " + online)
+  for id in [20, 21, 22] {
+    let _ = core.handle_wire("{\"id\":" + id.to_string() + ",\"unsubscribe\":true}")
+  }
+  core.way_samplers_again()
+  h.stop()
+}
+
+test "stationNet: subscribing before way/net readers attach samples immediately once readers are installed" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = mlc_core(rt, st)
+  let station = OPS_WS + "/st1"
+  // Subscribe BEFORE way_reader and net_reader exist (startup attach-order race).
+  let before = scd_sub(core, 30, "stationNet", "")
+  scd_must(before.contains("\"waiting\":true"), "waiting before readers exist: " + before)
+  // Now install readers and reconcile (as mesh_attach.pion:414-424 does) WITHOUT advancing 2000ms.
+  let reading = scd_json("{\"path\":\"direct\",\"rttMs\":18.0,\"rxBytes\":2048,\"txBytes\":512,\"packets\":null,\"today\":[2048,512]}")
+  core.set_station_way_reader(station, fn() -> Option[(Option[String], Option[String])] { Some((Some("direct"), None)) })
+  core.set_station_net_reader(station, fn() -> Option[base_codec::Json] { Some(reading) })
+  core.host_wants_again_all()
+  let after = scd_sub(core, 31, "stationNet", "")
+  scd_must(after.contains("\"rtt\":{\"text\":\"18 ms\",\"level\":\"ok\"}") && after.contains("\"downTotal\":\"2.0 KB\""),
+    "sampled immediately on reader attach without waiting 2s: " + after)
+}
+
+test "stationNet: leaving network card clears baseline and sparkline history before reopening" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = mlc_core(rt, st)
+  let station = OPS_WS + "/st1"
+  let rx = [1000]
+  core.set_station_way_reader(station, fn() -> Option[(Option[String], Option[String])] { Some((Some("direct"), None)) })
+  core.set_station_net_reader(station, fn() -> Option[base_codec::Json] {
+    Some(scd_json("{\"path\":\"direct\",\"rttMs\":20.0,\"rxBytes\":" + rx[0].to_string() + ",\"txBytes\":0,\"packets\":null,\"today\":[" + rx[0].to_string() + ",0]}"))
+  })
+  let _ = scd_sub(core, 40, "stationNet", "")
+  rx[0] = 3000
+  rt.advance(2000)
+  let before_leave = scd_sub(core, 41, "stationNet", "")
+  scd_must(before_leave.contains("\"rttHistory\":[20]"), "recorded first history point: " + before_leave)
+  // Unsubscribe every way/net viewer and let 60s pass with traffic while away.
+  let _ = core.handle_wire("{\"id\":40,\"unsubscribe\":true}")
+  let _ = core.handle_wire("{\"id\":41,\"unsubscribe\":true}")
+  core.way_samplers_again()
+  scd_must(core.station_cards.net_last.get(station).is_none() && core.station_cards.net_samples.get(station).is_none(),
+    "baseline and sparkline cleared immediately on unsubscribe")
+  rx[0] = 9000
+  rt.advance(60000)
+  // Reopen network card: first sample establishes a clean baseline (em-dash rate, empty rttHistory) instead of averaging 60s.
+  let _ = scd_sub(core, 42, "stationNet", "")
+  let reopened = scd_sub(core, 43, "stationNet", "")
+  scd_must(reopened.contains("\"downTotal\":\"8.8 KB\"") && reopened.contains("\"down\":\"—\"") && reopened.contains("\"rttHistory\":[]"),
+    "reopening starts fresh without stale 60s rate or old history: " + reopened)
+  // After one 2s interval with zero new traffic, rate stays 0 B/s and sparkline has only the single fresh point.
+  rt.advance(2000)
+  let after_tick = scd_sub(core, 44, "stationNet", "")
+  scd_must(after_tick.contains("\"down\":\"0 B/s\"") && after_tick.contains("\"rttHistory\":[20]"),
+    "fresh 2s tick after reopen computes exact 0 B/s: " + after_tick)
+}
+
+test "jobLog: HTTP 500 clears log_read freshness so a second subscriber retries and recovers" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = mlc_core(rt, st)
+  let _ = scd_sub(core, 50, "jobLog", ",\"job\":\"j-retry\",\"lines\":10")
+  let _ = rt.run_ready()
+  scd_must(rdc_asked(st, "GET /jobs/j-retry/log?lines=10") == 1, "first GET sent")
+  rdc_answer(st, "GET /jobs/j-retry/log?lines=10", 0, 500, "{\"error\":\"boom\"}")
+  let _ = rt.run_ready()
+  // Opening a second subscriber must retry GET instead of staying permanently stuck on the 500.
+  let _ = scd_sub(core, 51, "jobLog", ",\"job\":\"j-retry\",\"lines\":10")
+  let _ = rt.run_ready()
+  scd_must(rdc_asked(st, "GET /jobs/j-retry/log?lines=10") == 2, "second subscriber triggered retry GET after 500")
+  rdc_answer(st, "GET /jobs/j-retry/log?lines=10", 1, 200, "{\"text\":\"recovered\\n\",\"outputAt\":12}")
+  let _ = rt.run_ready()
+  let ok = scd_sub(core, 52, "jobLog", ",\"job\":\"j-retry\",\"lines\":10")
+  scd_must(ok.contains("\"last\":\"recovered\"") && !ok.contains("\"error\""), "recovered after retry: " + ok)
+}
+
+test "longJobs: prefs.set jobsSeen and badgeKinds.services immediately push updated bell state" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = mlc_core(rt, st)
+  let station = OPS_WS + "/st1"
+  // Seed a long-running closable screen older than the service-alert threshold so `longJobs.lit` starts true.
+  rt.advance(10800000)
+  core.station_memory_said("screens", station, scd_json("{\"screens\":[{\"id\":\"simulator:A\",\"title\":\"iPhone A\",\"since\":1000,\"closable\":true}]}"))
+  let initial = match core.handle_wire("{\"id\":60,\"subscribe\":{\"topic\":\"longJobs\",\"scope\":\"" + OPS_WS + "\"}}") {
+    Some((t, _)) => t
+    None => ""
+  }
+  scd_must(initial.contains("\"lit\":true"), "longJobs bell starts lit: " + initial)
+  let _ = core.drain_pending_wire_events()
+  // Extract the exact id from `initial` and mark it seen via prefs.set -> must immediately push `lit: false`.
+  let init_j = scd_json(initial)
+  let ids_arr = present::cj_arr(present::cj_at(init_j, "value"), "ids")
+  scd_must(ids_arr.length() == 1, "expected 1 alert id in longJobs: " + initial)
+  let seen_id = match ids_arr[0] { base_codec::Json::Str(s) => s; _ => panic("expected string id") }
+  let _ = core.handle_wire("{\"id\":61,\"call\":\"prefs.set\",\"params\":{\"jobsSeen\":{\"" + OPS_WS + "\":[\"" + seen_id + "\"]}}}")
+  let mut pushed_unlit = false
+  for ev in core.drain_pending_wire_events() {
+    if ev.0.contains("\"id\":60") && (ev.0.contains("\"lit\":false") || (ev.0.contains("\"lit\"") && ev.0.contains("false"))) {
+      pushed_unlit = true
+    }
+  }
+  scd_must(pushed_unlit, "prefs.set jobsSeen immediately pushed longJobs with lit=false")
+  let after_seen = match core.handle_wire("{\"id\":64,\"subscribe\":{\"topic\":\"longJobs\",\"scope\":\"" + OPS_WS + "\"}}") { Some((t, _)) => t; None => "" }
+  scd_must(after_seen.contains("\"lit\":false"), "longJobs value after jobsSeen has lit=false: " + after_seen)
+  // Clear jobsSeen (re-lights bell), then turn off badgeKinds.services -> must immediately push lit=false too.
+  let _ = core.handle_wire("{\"id\":62,\"call\":\"prefs.set\",\"params\":{\"jobsSeen\":{\"" + OPS_WS + "\":[]}}}")
+  let _ = core.drain_pending_wire_events()
+  let _ = core.handle_wire("{\"id\":63,\"call\":\"prefs.set\",\"params\":{\"badgeKinds\":{\"services\":false}}}")
+  let mut pushed_disabled = false
+  for ev in core.drain_pending_wire_events() {
+    if ev.0.contains("\"id\":60") && (ev.0.contains("\"lit\":false") || (ev.0.contains("\"lit\"") && ev.0.contains("false"))) {
+      pushed_disabled = true
+    }
+  }
+  scd_must(pushed_disabled, "prefs.set badgeKinds.services=false immediately pushed longJobs with lit=false")
+  let after_off = match core.handle_wire("{\"id\":65,\"subscribe\":{\"topic\":\"longJobs\",\"scope\":\"" + OPS_WS + "\"}}") { Some((t, _)) => t; None => "" }
+  scd_must(after_off.contains("\"lit\":false"), "longJobs value after badgeKinds.services=false has lit=false: " + after_off)
+}

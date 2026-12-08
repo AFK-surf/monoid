@@ -101,8 +101,9 @@ export async function harness(
     oidc?: true;
     /** OIDC_ROLE_CLAIM: the provider's claim of someone's role (given by a code's `claims`). */
     oidcRoleClaim?: string;
-    /** Cloudflare Access in front of the console's host (ACCESS_TEAM_DOMAIN, ACCESS_AUD): `accessToken` makes its tokens. */
-    access?: true;
+    /** Cloudflare Access in front of the console's host (ACCESS_TEAM_DOMAIN, ACCESS_AUD): `accessToken` makes its tokens.
+     * Passing `{ team?: boolean; aud?: boolean }` simulates single-sided misconfiguration. */
+    access?: true | { team?: boolean; aud?: boolean };
     /** CHANGELOG_CACHE_SECONDS: in-memory cache TTL on ServiceStatus for changelog and release feeds (0 by default in tests). */
     changelogCacheSeconds?: number;
     /** Another cloud's releases its own bucket lacks some of (RELEASES_UPSTREAM, https://upstream.test/releases): its answer to each file asked there. */
@@ -213,7 +214,14 @@ export async function harness(
         ADMIN_TOKEN: adminToken,
         FEEDBACK_TOKEN: feedbackToken,
         ADMIN_EMAIL: options.adminEmail ?? "alice@example.test",
-        ...(options.access ? { ACCESS_TEAM_DOMAIN: ACCESS_TEAM, ACCESS_AUD: "test-access-aud" } : {}),
+        ...(options.access === true
+          ? { ACCESS_TEAM_DOMAIN: ACCESS_TEAM, ACCESS_AUD: "test-access-aud" }
+          : options.access
+            ? {
+                ...(options.access.team ? { ACCESS_TEAM_DOMAIN: ACCESS_TEAM } : {}),
+                ...(options.access.aud ? { ACCESS_AUD: "test-access-aud" } : {}),
+              }
+            : {}),
         ...(options.l4es?.origins !== undefined ? { L4ES_ALLOWED_ORIGINS: options.l4es.origins } : {}),
         ...(options.upstream ? { RELEASES_UPSTREAM: "https://upstream.test/releases" } : {}),
         ...(options.releaseKeys ? { STILLFAIL_RELEASE_KEYS: options.releaseKeys } : {}),
@@ -386,6 +394,14 @@ export async function harness(
     throw error;
   }
   const fetch = (path: string, init?: RequestInit) => mf.dispatchFetch(origin + path, init as any);
+  /** Dynamically toggles MOVING on the API Worker for move/export tests after live setup. */
+  const setMoving = async (moving: boolean) => {
+    const res = await fetch("/__test/moving", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ moving }) });
+    if (!res.ok) throw new Error(`setMoving: ${res.status}`);
+  };
+  /** Returns and clears structured console.log/console.warn lines captured inside the API Worker isolate. */
+  const takeLogs = async () =>
+    ((await (await fetch("/__test/logs")).json()) as { logs: { level: "log" | "warn"; text: string }[] }).logs;
   /** The next calls of the releases bucket fail, as many of each method as said, as R2's do for a moment; answers the calls since last set. */
   const failBucket = async (fails: { get?: number; put?: number; list?: number } = {}) => ((await (await fetch("/__test/bucket", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(fails) })).json()) as { calls: string[] }).calls;
   /** A request to the console's host. */
@@ -538,6 +554,8 @@ export async function harness(
     appleRevoked,
     mails,
     fetch,
+    setMoving,
+    takeLogs,
     failBucket,
     fetchAdmin,
     fetchPreview,

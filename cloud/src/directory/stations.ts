@@ -134,18 +134,21 @@ export class DirectoryStations {
       const row = typeof keyId === "string" && keyId ? this.#db.one("SELECT id, name, prefix, revoked_at FROM provision_keys WHERE id = ? AND workspace = ?", keyId, workspace) : undefined;
       if (!row) fail(404, "key_not_found");
       let revoked = false;
+      let written: { at: number; target: string; detail: string } | null = null;
       if (row!.revoked_at === null) {
         const updated = this.#db.rows("UPDATE provision_keys SET revoked_at = ? WHERE id = ? AND workspace = ? AND revoked_at IS NULL RETURNING id", nowSeconds(), row!.id, workspace);
         revoked = updated.length > 0;
         if (revoked && auditBy) {
           const workspaceName = (this.#db.one("SELECT name FROM workspaces WHERE id = ?", workspace)?.name as string | undefined) ?? workspace;
-          this.#host.recordAuditRow(auditBy, "workspace.provision_key_revoke", workspaceName, [row!.prefix as string, row!.id as string, row!.name as string].join(" · "));
+          written = this.#host.recordAuditRow(auditBy, "workspace.provision_key_revoke", workspaceName, [row!.prefix as string, row!.id as string, row!.name as string].join(" · "));
         }
       }
-      return { id: row!.id as string, name: row!.name as string, prefix: row!.prefix as string, revoked };
+      return { id: row!.id as string, name: row!.name as string, prefix: row!.prefix as string, revoked, written };
     });
-    if (done.revoked && auditBy) this.#host.adminChanged("audit");
-    return done;
+    if (done.revoked && auditBy && done.written) {
+      this.#host.emitAudit(auditBy, "workspace.provision_key_revoke", done.written.target, done.written.detail, done.written.at);
+    }
+    return { id: done.id, name: done.name, prefix: done.prefix, revoked: done.revoked };
   }
 
   /** The working key of this hash: neither revoked nor expired, its workspace there, its maker managing it still and not blocked. */
