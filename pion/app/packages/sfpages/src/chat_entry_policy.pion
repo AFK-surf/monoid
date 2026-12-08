@@ -260,6 +260,24 @@ fn chat_entry_policy(e : sfbase::Entry) -> ChatEntryPolicy {
       live_role: .LiveAlways,
       leaves_room: false,
     }
+    // (its station not reached: there while it is, whatever is sent meanwhile, which waits with it)
+    sfbase::Entry::Away =>
+    ChatEntryPolicy::{
+      stage: motion::StagePolicy::{
+        lane: .Trailer,
+        during_barrier: .DeferUntilBarriers,
+        rekey_on_prev_change: true,
+        hold_as_anchor: true,
+        live_removable: true,
+      },
+      in_list: true,
+      hide_on_online_send: false,
+      is_tail_slot: true,
+      comes: true,
+      follow_role: .Ignore,
+      live_role: .LiveAlways,
+      leaves_room: false,
+    }
     sfbase::Entry::Archived =>
     ChatEntryPolicy::{
       stage: motion::StagePolicy::{
@@ -330,6 +348,7 @@ fn chat_key_rekeys_on_prev_change(raw_k : String) -> Bool {
     "cache_cold" => chat_entry_policy(sfbase::Entry::CacheCold("", "", "", false)).stage.rekey_on_prev_change
     "move_failed" => chat_entry_policy(sfbase::Entry::MoveFailed("", "", "", 0.0)).stage.rekey_on_prev_change
     "archived" => chat_entry_policy(sfbase::Entry::Archived).stage.rekey_on_prev_change
+    "away" => chat_entry_policy(sfbase::Entry::Away).stage.rekey_on_prev_change
     "feedback" => chat_entry_policy(sfbase::Entry::Feedback).stage.rekey_on_prev_change
     _ => false
   }

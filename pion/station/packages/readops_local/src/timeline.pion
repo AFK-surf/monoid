@@ -550,6 +550,7 @@ pub fn timeline(
   }
   let limit = min_d(max_d(raw_limit, 1.0), 1000.0)
   let key_json = readops_core::json_val_or_null(args, "key")
+  readops_core::cloud_transcripts_pending(db, key_json)?
   let (runtime, paths) = match transcripts_of(db, state, data, key_json) {
     Ok(Some(res)) => res
     Ok(None) => {

@@ -556,6 +556,10 @@ fn build_listed_chat(
     push_opt_str(out, "stationIcon", station_brief.icon)
   }
   push_opt_bool(out, "hidden", hidden)
+  // (silenced by the viewer: said on its row only where it is, `views.ts` `#listRow`)
+  if j_bool(raw, "muted") {
+    out.push(("muted", base_codec::json_bool(true)))
+  }
   if stood.settled {
     out.push(("settled", base_codec::json_bool(true)))
   }
@@ -708,7 +712,7 @@ pub fn project_chats(
     match (changed_keys,list.body) {
       (Some(ks),Some(body)) if ks.length() == 0 => {
         for runtime in list.unknown_runtimes { out_unknown_runtimes.push(runtime) }
-        return sql::SqlResult::Ok(list_with_header(body,stations,list,lang,syncing,out_working))
+        return sql::SqlResult::Ok(list_with_header(body,stations,list,lang,syncing,out_working,members=marks.members.length()))
       }
       _ => ()
     }
@@ -1415,5 +1419,5 @@ pub fn project_chats(
     let expiry = row.last_active + 86400000L
     if expiry > now_ms && (list.expires == 0L || expiry < list.expires) { list.expires = expiry }
   }
-  sql::SqlResult::Ok(list_with_header(body,stations,list,lang,syncing,out_working))
+  sql::SqlResult::Ok(list_with_header(body,stations,list,lang,syncing,out_working,members=marks.members.length()))
 }

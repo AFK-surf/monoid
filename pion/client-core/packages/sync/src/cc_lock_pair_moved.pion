@@ -521,12 +521,13 @@ fn ClientCore::pair_approve_moved_k(
   done : Array[String],
   failed : Array[(String, protocol::CoreError)],
   k : () -> Unit,
+  via : Map[String, Bool] = Map::new(),
 ) -> Unit {
   let admits : Array[PairPlace] = []
   let webs : Array[PairPlace] = []
   for i in 0..<a.places.length() {
     let p = a.places[i]
-    if !p.moved {
+    if !p.moved && !via.contains(p.ws) {
       continue
     }
     match p.admit {
@@ -1075,4 +1076,21 @@ fn ClientCore::pair_refresh_for_hello(
   } else {
     step_stale()
   }
+}
+
+/// The places of `a` where a web page of this person's own is approved on their own lock though the chain moved
+/// nowhere (`pair.ts` `viaLog`): the chain binds them to the lock of theirs pinned here (`lock_bound_here`), so that
+/// lock's one `web` lets it into every workspace that binds them at once. Decided once an approval, by workspace.
+fn ClientCore::pair_via_log(self : ClientCore, a : PairAsking) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  if a.kind != "web" {
+    return out
+  }
+  for i in 0..<a.places.length() {
+    let p = a.places[i]
+    if !p.moved && p.admit.is_none() && !p.joins && p.sub == a.account && self.lock_bound_here(p.ws) {
+      out.set(p.ws, true)
+    }
+  }
+  out
 }

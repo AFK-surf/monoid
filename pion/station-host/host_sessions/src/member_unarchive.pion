@@ -114,8 +114,13 @@ fn begin_restore(w : World, s : Scope, owner : TurnOwner, key : String) -> Unit 
 // failed and the turn fails with why (once: the next input tries again).
 fn files_wait(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_codec::Json]) -> Option[String] {
   if !(sql_db::row_val(row,"archived_at") is Null) { return None }
-  let room = match host_upkeep::session_room(owner.data,text_column(row,"workspace")) { Some(r) => r; None => return None }
-  if !host_upkeep::room_cold(room) { return None }
+  // (its transcripts in its cloud archive wait as a cold room does: `restore_session` brings them back first, hub.ts
+  // `restoreArchive` with `cloudHere`)
+  let away = !(sql_db::row_val(row,"cloud_evicted_at") is Null)
+  if !away {
+    let room = match host_upkeep::session_room(owner.data,text_column(row,"workspace")) { Some(r) => r; None => return None }
+    if !host_upkeep::room_cold(room) { return None }
+  }
   let key = text_column(row,"key")
   let held = RESTORES.lock()
   let state = held.get(key)

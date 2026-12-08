@@ -3,6 +3,7 @@
 
 pub fn catalog_entries_3(key : String) -> Option[LangEntries] {
   match key {
+    "station.restart.managersOnly" => Some(LangEntries::{ zh: CatalogEntry::Plain("只有管理员可以重启 station"), zh_tw: CatalogEntry::Plain("只有管理員可以重新啟動 station"), en: CatalogEntry::Plain("Only owners and admins can restart the station"), ja: CatalogEntry::Plain("station を再起動できるのはオーナーと管理者のみです"), ko: CatalogEntry::Plain("소유자와 관리자만 station을 재시작할 수 있습니다") })
     "station.retire.askGone" => Some(LangEntries::{ zh: CatalogEntry::Plain("这张卡片的请求已经不在了：请让 agent 重新发起"), zh_tw: CatalogEntry::Plain("這張卡片的請求已經不在了：請讓 agent 重新發起"), en: CatalogEntry::Plain("This card's request is gone: ask the agent to ask again"), ja: CatalogEntry::Plain("このカードのリクエストはすでに存在しません。agent に再度依頼してください"), ko: CatalogEntry::Plain("이 카드의 요청이 더 이상 존재하지 않습니다. agent에게 다시 요청해 달라고 하세요") })
     "station.retire.card.declineDetail" => Some(LangEntries::{ zh: CatalogEntry::Plain("通知 agent，什么都不做"), zh_tw: CatalogEntry::Plain("通知 agent，什麼都不做"), en: CatalogEntry::Plain("Tell the agent; nothing is done"), ja: CatalogEntry::Plain("agent に通知し、何もしない"), ko: CatalogEntry::Plain("agent에게 알리고 아무 작업도 하지 않음") })
     "station.retire.card.handOver.confirm" => Some(LangEntries::{ zh: CatalogEntry::Plain("暂停聊天并交接"), zh_tw: CatalogEntry::Plain("暫停聊天並交接"), en: CatalogEntry::Plain("Pause the chats and hand over"), ja: CatalogEntry::Plain("チャットを一時停止して引き継ぐ"), ko: CatalogEntry::Plain("대화 일시 중지 및 인계") })

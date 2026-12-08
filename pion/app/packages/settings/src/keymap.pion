@@ -443,7 +443,7 @@ fn remote_bindings(m : Int) -> Array[view::Binding] {
 /// A page of the open web's keys, the app's own, never changed (sfpages' web_page_node, sfdesk's keys): ⌘L (Ctrl
 /// elsewhere) its address picked to be written over, ⌘R loaded again, wherever the focus is (the page drawn last); off
 /// a Mac Ctrl+W closes it (a Mac's ⌘W is the window's, which offers it first: window.close_panel); ⌘F its find bar;
-/// in a window of its own with tabs ⌘T, ⌘⇧[ and ⌘⇧].
+/// in a window of its own with tabs ⌘T, ⌘⇧[ and ⌘⇧] (⌃⇧Tab and ⌃Tab).
 fn web_bindings(m : Int, keys : Int) -> Array[view::Binding] {
   let b = fn(code : Int, action : String) -> view::Binding {
     view::Binding::{ keys: [view::Stroke::{ code: code, mods: m }], action: action, when: .Always }
@@ -458,9 +458,12 @@ fn web_bindings(m : Int, keys : Int) -> Array[view::Binding] {
   }
   out.push(at(ui::key_of_char('f'), m, "web.find", .In("Web")))
   out.push(at(ui::key_of_char('f'), m, "web.find", .Not(.In("Chat"))))
-  // (a window of its own's tabs: ⌘T a new one, ⌘⇧[ ⌘⇧] the one before or after)
+  // (a window of its own's tabs: ⌘T a new one, ⌘⇧[ ⌘⇧] or ⌃⇧Tab ⌃Tab the one before or after, as the Remote
+  // workbench's: remote_bindings)
   out.push(at(ui::key_of_char('t'), m, "web.tab_new", .In("WebWindow")))
   out.push(at(ui::key_of_char('['), m | ui::mod_shift_key, "web.tab_prev", .In("WebWindow")))
   out.push(at(ui::key_of_char(']'), m | ui::mod_shift_key, "web.tab_next", .In("WebWindow")))
+  out.push(at(ui::key_tab, ui::mod_ctrl | ui::mod_shift_key, "web.tab_prev", .In("WebWindow")))
+  out.push(at(ui::key_tab, ui::mod_ctrl, "web.tab_next", .In("WebWindow")))
   out
 }

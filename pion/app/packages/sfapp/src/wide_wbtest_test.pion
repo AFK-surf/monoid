@@ -2699,7 +2699,7 @@ test "wide: a working agent's card has its stop at the end of where it stands, u
   let label = collections::arr_filter(shown, fn(w) { w.0 == "Claude · Opus 5.5" })
   let stands = collections::arr_filter(shown, fn(w) { w.0 == "做完了" })
   // (the card's stop: right of the chat's column, where the activity's are)
-  let stop = collections::arr_filter(t.locate("icon:stop"), fn(p) { label.length() == 1 && p.0 > label[0].1 })
+  let stop = collections::arr_filter(t.locate("icon:stop"), fn(p) { label.length() == 1 && p.0 > label[0].1 && p.1 < 640.0 })
   if !(stop.length() == 1 && label.length() == 1 && stands.length() == 1) { panic("assertion failed at wide_wbtest.mbt:2707: \{{ let tup = (stop, label, stands); repr_tuple([repr_array(collections::arr_map(tup.0, fn(e) { repr_tuple([dmath::format_double_shortest(e.0), dmath::format_double_shortest(e.1)]) })), repr_array(collections::arr_map(tup.1, fn(el) { repr_tuple([utf16::debug_quote(el.0), dmath::format_double_shortest(el.1), dmath::format_double_shortest(el.2), dmath::format_double_shortest(el.3), dmath::format_double_shortest(el.4), dmath::format_double_shortest(el.5)]) })), repr_array(collections::arr_map(tup.2, fn(it) { repr_tuple([utf16::debug_quote(it.0), dmath::format_double_shortest(it.1), dmath::format_double_shortest(it.2), dmath::format_double_shortest(it.3), dmath::format_double_shortest(it.4), dmath::format_double_shortest(it.5)]) }))]) }}") }
   // its stop under its label (the label's line its own), on the line of where it stands, at its end; nothing in the
   // card's corners (nor anywhere) breaks the rule
@@ -2716,7 +2716,7 @@ test "wide: a working agent's card whose standing is long (what it waits for) ha
   let shown = collections::arr_filter(t.words(), fn(w) { w.5 > 0.5 && w.2 < 640.0 })
   let stands = collections::arr_filter(shown, fn(w) { w.0.starts_with("等待：") })
   let label = collections::arr_filter(shown, fn(w) { w.0 == "Claude · Opus 5.5" })
-  let stop = collections::arr_filter(t.locate("icon:stop"), fn(p) { label.length() == 1 && p.0 > label[0].1 })
+  let stop = collections::arr_filter(t.locate("icon:stop"), fn(p) { label.length() == 1 && p.0 > label[0].1 && p.1 < 640.0 })
   if !(stop.length() == 1 && stands.length() == 1 && label.length() == 1) { panic("assertion failed at wide_wbtest.mbt:2724: \{{ let tup = (stop, stands, label); repr_tuple([repr_array(collections::arr_map(tup.0, fn(e) { repr_tuple([dmath::format_double_shortest(e.0), dmath::format_double_shortest(e.1)]) })), repr_array(collections::arr_map(tup.1, fn(el) { repr_tuple([utf16::debug_quote(el.0), dmath::format_double_shortest(el.1), dmath::format_double_shortest(el.2), dmath::format_double_shortest(el.3), dmath::format_double_shortest(el.4), dmath::format_double_shortest(el.5)]) })), repr_array(collections::arr_map(tup.2, fn(it) { repr_tuple([utf16::debug_quote(it.0), dmath::format_double_shortest(it.1), dmath::format_double_shortest(it.2), dmath::format_double_shortest(it.3), dmath::format_double_shortest(it.4), dmath::format_double_shortest(it.5)]) }))]) }}") }
   // its words on two lines (not squeezed into three by what is beside them), the stop at the first one's end
   let (s, a) = (stands[0], stop[0]); let (x, y) = a

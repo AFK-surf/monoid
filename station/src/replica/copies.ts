@@ -368,6 +368,10 @@ export class Copies {
 
   /// The one rate every upload of a backup shares, to keepers and S3/R2 alike (pace.ts).
   readonly #pace: Pace;
+  /// That rate, for the cloud archive's uploads too (cloud-archive.ts).
+  get pace(): Pace {
+    return this.#pace;
+  }
   /// `ask`, the bytes a request sends at that rate.
   readonly #ask: Ask = (station, request) => {
     const bytes = bytesOf(request);

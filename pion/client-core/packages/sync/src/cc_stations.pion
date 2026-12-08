@@ -785,6 +785,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.composers.kept_station_of = fn(_ws : String) -> String { "" }
   self.composers.on_tell = fn(_keys : Array[String]) -> Unit { () }
   self.composers.sizes_of = fn(_id : String) -> Option[(Int, Int)] { None }
+  self.composers.retryable_of = fn(_id : String) -> Bool { false }
   self.clear_connection_recorder()
   self.stale_build_armed_for = 0L
   self.station_usage.clear()

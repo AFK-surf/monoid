@@ -107,16 +107,17 @@ pub fn fix_compose_view(f : Fixture, key : String) -> codec::Json {
   let w = fix_write(f, key)
   let files = collections::ordered_map_get_mapkey(fix_composers, key).unwrap_or([])
   let mut uploading = false
-  let mut sound = false
+  let mut sound = true
   for x in files {
     if settings::field(Some(x), "done") is Option::None && settings::text(Some(x), "error") == "" {
       uploading = true
     }
-    if settings::text(Some(x), "error") == "" {
-      sound = true
+    if settings::text(Some(x), "error") != "" {
+      sound = false
     }
   }
-  let ready = (utf16::trim(w.text, chars=" \n\t") != "" || sound || w.quotes.length() > 0) && !w.starting
+  // (not while a file of it failed: composer.ts `value`'s `ready`)
+  let ready = (utf16::trim(w.text, chars=" \n\t") != "" || files.length() > 0 || w.quotes.length() > 0) && !w.starting && sound
   // a quote's picture in it, not among the files
   let quotes = collections::arr_map(w.quotes, fn(q) {
     match (q, fix_quoting(files, q)) {
@@ -212,6 +213,20 @@ pub fn fix_compose_call(f : Fixture, name : String, params : codec::Json) -> Opt
     }
     "composer.error" => {
       w.error = settings::text(p, "error")
+      changed()
+    }
+    // (files of a message taken back, as the station keeps them: composer.ts `attach`)
+    "composer.attach" => {
+      let files = collections::ordered_map_get_mapkey(fix_composers, key).unwrap_or([])
+      let next : Array[codec::Json] = []
+      for x in files { next.push(x) }
+      for a in settings::items(p, "files") {
+        let path = settings::text(Some(a), "path")
+        if path != "" && !path.starts_with("upload:") && !collections::arr_iter(next).any(fn(x) { settings::text(settings::field(Some(x), "done"), "path") == path }) {
+          next.push(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("back-" + next.length().to_string())), ("name", codec::Json::String(settings::text(Some(a), "name"))), ("size", codec::Json::Number(settings::number(Some(a), "size"), Option::None)), ("done", a)])))
+        }
+      }
+      fix_composers.set(key, next)
       changed()
     }
     "composer.starting" => {

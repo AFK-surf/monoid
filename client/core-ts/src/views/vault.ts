@@ -985,6 +985,9 @@ function lockOf(inner: Inner, ws: string): Checked | CoreError {
   if (force.said === "off") return reopenedIn(inner, ws) ? new CoreError("vault_not_signer", t("core-misc.vault.notSigner")) : new CoreError("vault_needs_lock", t("core-misc.vault.needsLock"));
   // (moved: the state in force or, made of nothing the rules give, none that checks out; never the chain at the move)
   if (force.said !== "chain") return force.checked ?? new CoreError("vault_lock_invalid", "the workspace's lock does not check out: no state in force");
+  // (moved nowhere and binding members to their own logs: each bound member's devices as their log says them, as a
+  // station's vaults go by it, src/lock-moved.ts `linearOf`)
+  if (force.checked !== undefined) return force.checked;
   return chainChecked(inner, ws, entries, head);
 }
 

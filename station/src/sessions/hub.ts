@@ -20,6 +20,10 @@
 // file (`takeUp`), and from the runners a crashed station left (no snapshot), then `recover` resumes the turns marked
 // running that nothing took up.
 import { pluginAskWaits, SystemCards } from "./system-cards.ts";
+import type { CloudArchive } from "../replica/cloud-archive.ts";
+
+/// What the hub asks of the cloud archive (replica/cloud-archive.ts `CloudArchive`).
+export type HubCloudArchive = Pick<CloudArchive, "kick" | "bringBack" | "evicted" | "chats" | "transcripts" | "attachment">;
 import { CONTEXT_RUNTIMES } from "./context-cap.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
@@ -558,6 +562,9 @@ export class Hub {
   leftPackCursor: { key: string; id: string } | null = null;
   /// When this Hub instance started (by its clock), used for the short startup grace before periodic archive upkeep.
   readonly startedAt: number;
+  /// The immutable cloud archive of archived conversations (replica/cloud-archive.ts), set by the copies' part; null:
+  /// none, as in tests that make no copies.
+  cloudArchive: HubCloudArchive | null = null;
   /// Last time periodic archive backfill & idle rebuildable cleanup ran (`lifecycle.ts` `runArchiveUpkeepIfDue`),
   /// loaded lazily from `<data>/upkeep-state.json`.
   lastArchiveUpkeepAt: number | null = null;
@@ -1811,7 +1818,14 @@ export class Hub {
       const seen = existing === null ? null : this.store.messageNumberAt(existing.id, message.ts);
       if (existing !== null && seen !== null && this.store.wasDelivered(existing.id, seen, key)) return;
       // Mentioned: shown again as by hand, its whole conversation. Another bot's first mention here leaves it archived.
-      if (sessionRow !== null && sessionRow.archivedAt !== null) archive(this, key, false);
+      if (sessionRow !== null && sessionRow.archivedAt !== null) {
+        try {
+          await archive(this, key, false);
+        } catch (error) {
+          // (left archived: its message is recorded, and the next mention or showing brings it back)
+          log.warn("hub", "a mentioned conversation not brought back from its cloud archive", { session: key, error: (error as Error).message });
+        }
+      }
       if (existing !== null && existing.hiddenAt !== null) this.store.setThreadHidden(existing.id, false, MANUAL);
       restored = true;
     }
@@ -2812,6 +2826,23 @@ export class Hub {
     });
   }
 
+  /// Session `key`'s conversation wholly on the disk: what its cloud archive holds brought back (replica/cloud-archive.ts).
+  /// Throws when it cannot be (its archive not reached, or no cloud archive on this station to read it).
+  async cloudHere(key: string): Promise<void> {
+    const anchor = this.store.conversationOf(key);
+    const cloud = this.cloudArchive;
+    if (cloud === null) {
+      if (this.store.cloudConversation(anchor).evicted) throw new Error("this conversation is in its cloud archive, which this station does not read now");
+      return;
+    }
+    if (cloud.evicted(anchor)) await cloud.bringBack(anchor);
+  }
+
+  /// Whether a session's files are being restored now (`trackRestore`).
+  restoring(key: string): boolean {
+    return (this.restores.get(key)?.size ?? 0) > 0;
+  }
+
   async waitRestore(key: string): Promise<void> {
     for (;;) {
       const set = this.restores.get(key);
@@ -3631,9 +3662,12 @@ export class Hub {
       carrySubagents: (from, to, on, ids) => carrySubagents(this, from, to, on, ids),
       ranIn: (key, id, profile) => this.store.ranIn(key, id, profile),
       idle: (key) => this.idleNow(key),
-      archiveIsCold: async (key) => this.restores.has(key) || (await this.cold.isCold(key)),
+      archiveIsCold: async (key) => this.restores.has(key) || this.cloudArchive?.evicted(this.store.conversationOf(key)) === true || (await this.cold.isCold(key)),
       restoreArchive: async (key) => {
         await this.waitRestore(key);
+        // (what its cloud archive holds first, however it came to be shown again: a runtime never resumes without
+        // what it ran by; one that cannot be brought back keeps it from starting, its reason said)
+        await this.cloudHere(key);
         if (await this.cold.isCold(key)) await this.cold.restore(key);
       },
       cleanArchive: (key) => this.cold.pack(key),

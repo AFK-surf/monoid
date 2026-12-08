@@ -29,10 +29,10 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
 
 - Validation fails closed: unknown manifest keys, ambiguous URLs, unreadable addresses and malformed modules are
   refusals, never normalised into something else. Report every manifest problem, not only the first. The one
-  exception is an extension point this build does not know (a `contributes` key, a view's slot, a hook's event, each
-  spelled as a name): kept by name in `unknown_points` and nothing else of it read, so it asks for and is granted
-  nothing (`grants_within` passes a newer host's grants of it over; every host reads grants through `granted_keys`, so
-  no such grant passes for a key this build composes) and runs nowhere, while the surfaces beside it run;
+  exception is an extension point this build does not know (a `contributes` key, a view's slot, a hook's event, a
+  provider's kind, each spelled as a name): kept by name in `unknown_points` and nothing else of it read, so it asks
+  for and is granted nothing (`grants_within` passes a newer host's grants of it over; every host reads grants through
+  `granted_keys`, so no such grant passes for a key this build composes) and runs nowhere, while the surfaces beside it run;
   every host says each as `api_unsupported_point`, and `monoid-plugin verify` refuses only a package none of whose
   surfaces would run, warning of the rest, as a station runs it.
 - Each extension point has its own API version (`surface_api.pion`, the one table of what a host speaks): Ga

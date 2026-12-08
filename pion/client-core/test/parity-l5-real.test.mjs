@@ -1526,7 +1526,7 @@ test("shared SQLite: whole marks preserve the derived row and its kept projectio
     const request = { station, workspace: "ws", viewerEmail: "viewer@example.com", openAccount: true };
     const reads = { 17: 1 };
     await rpc.call("l5real.sseApply", { ...request, marks: sharedMarks(reads), snapshot: [sharedFixture("row", 17, 1000)] }, { sql });
-    const key = "pion/2/en/" + JSON.stringify({ multi: false, thread: 17, me: request.viewerEmail, online: true, name: "Station" });
+    const key = "pion/3/en/" + JSON.stringify({ multi: false, thread: 17, me: request.viewerEmail, online: true, name: "Station" });
     sql.run("INSERT INTO chat_row (station, id, key, whole, sent) VALUES (?, 'row', ?, '{}', '{}')", [station, key]);
     const readRow = () => sql.all("SELECT made, hidden, json_extract(json, '$.muted') FROM chat WHERE station = ? AND id = 'row'", [station]);
     assert.deepEqual(readRow(), [[3, 0, 0]]);

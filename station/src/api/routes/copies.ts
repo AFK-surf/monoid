@@ -9,7 +9,7 @@ import type { ConfigFile } from "../../ops/config.ts";
 import type { Copies, RestoreFrom } from "../../replica/copies.ts";
 import type { Retire } from "../../replica/retire.ts";
 import { type HandedOff, type HandoffAsk, HandoffRefused } from "../../replica/handoff.ts";
-import { applyBackupUpdate, normalizeS3Target, readBackupConfig } from "../../replica/backup-config.ts";
+import { applyBackupUpdate, normalizeS3Target, readBackupConfig, targetsMoved } from "../../replica/backup-config.ts";
 import { S3Client } from "../../replica/s3.ts";
 import { Refused } from "../../mesh/bus.ts";
 import { tr } from "../../ops/i18n.ts";
@@ -32,6 +32,7 @@ export const routes = ({
   changed,
   handoff,
   quiet,
+  cloudStranded,
 }: {
   copies: Copies;
   retire: Retire;
@@ -41,6 +42,8 @@ export const routes = ({
   handoff?: (a: HandoffAsk) => Promise<HandedOff>;
   /// Whether this station hands workspace `ws`'s chats to another now (replica/retire.ts): no chat is opened there then.
   quiet?: (ws: string) => boolean;
+  /// How many conversations let go to the cloud the targets named would leave with no archive (store `cloudStranded`).
+  cloudStranded?: (gone: readonly string[]) => number;
 }): Route[] => [
   // This station retired from the asker's workspace: its chats there go on on `to` (replica/retire.ts). The
   // workspace's owners and admins; GET /retire/preview says what it would move; DELETE calls it off (refused, in words, where it cannot be), POST /retire/again tries
@@ -134,12 +137,17 @@ export const routes = ({
       } catch (e) {
         return error(400, (e as Error).message);
       }
+      let stranded = 0;
       try {
         await config.updateSoon((raw) => {
+          // (a target that holds conversations let go to it stays as it is while nothing else holds them: they are read
+          // back from there alone; checked against the config as it is written)
+          stranded = cloudStranded?.(targetsMoved(readBackupConfig(raw), updated.backup)) ?? 0;
+          if (stranded > 0) throw new Error(`${stranded} archived conversation(s) are kept only in the cloud archive of a target this would remove or change: show them again first, or keep that target as it is`);
           raw.backup = updated.backup;
         });
       } catch (e) {
-        return error(400, (e as Error).message);
+        return error(stranded > 0 ? 409 : 400, (e as Error).message);
       }
       copies.configChanged();
       changed?.();

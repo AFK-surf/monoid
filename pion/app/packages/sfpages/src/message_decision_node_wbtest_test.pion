@@ -308,6 +308,30 @@ test "an option pressed answers with it (decision.answer), felt; on its way it t
 }
 
 ///|
+test "its station not reached: the options stay where they are, none pressed, when they can be answered said under them; reached again, pressed as before" {
+  sf::presenters_reset()
+  rows_reset()
+  let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let calls : Array[(String, codec::Json)] = []
+  let view = signals::signal(dec_view())
+  let t = dec_new(760.0, fn() { view.get() }, fn(v, here) { message_decision_node(v, dec_src(doing, calls), here, fn() { dec_msg("asked") }) })
+  t.run_for(ui::move_most_ms)
+  if t.get(.Button, label="一起换").disabled { panic("reached: its option not pressed") }
+  view.set(sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("发布")), ("messages", codec::Json::Array([])), ("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None))]))), ("offline", codec::Json::True)]))))
+  t.run_for(ui::move_most_ms)
+  // (still there, as it was: not taken out with what could be written in it)
+  if !(t.get(.Button, label="一起换").disabled) { panic("not reached: its option still pressed") }
+  if !(collections::arr_iter(t.words()).any(fn(w) { w.0.contains(sf::t("web-main.decisions.shutOffline")) })) { panic("not reached: when it can be answered is not said") }
+  t.click(.Button, label="一起换")
+  t.run_for(ui::move_most_ms)
+  if !(collections::arr_filter(calls, fn(c) { c.0 == "decision.answer" }).length() == 0) { panic("not reached: answered all the same") }
+  (match dec_audit(t, "not reached") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  view.set(dec_view())
+  t.run_for(ui::move_most_ms)
+  if t.get(.Button, label="一起换").disabled { panic("reached again: its option not pressed") }
+}
+
+///|
 test "忽略 under the options lets the ask go (decision.dismiss), felt: gone with its room from that moment; back where letting it go failed" {
   for fail_it in [false, true] {
     let at = "failing \{fail_it}"

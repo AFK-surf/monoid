@@ -50,8 +50,8 @@ test "wire contract: every operation's id, point and top-level request and answe
   // (op, class, point, request keys, keys a host may add, answer data keys)
   let frozen = [
     (0x00FF, "async", "", "state,results,nowMs", "config", ""),
-    (0x0101, "sched", "sched", "workload,tier,nowMs,request,count,targets,accounts,candidates", "", "keep"),
-    (0x0102, "sched", "sched", "workload,tier,nowMs,request,count,targets,accounts,candidates", "", "scores"),
+    (0x0101, "sched", "sched", "workload,tier,nowMs,request,count,targets,accounts,candidates,hostApi,capabilities", "", "keep"),
+    (0x0102, "sched", "sched", "workload,tier,nowMs,request,count,targets,accounts,candidates,hostApi,capabilities", "", "scores"),
     (0x0201, "ui", "views.sidebar_applet", "state,hostApi,capabilities,nowMs", "", ""),
     (0x0202, "ui", "views.sidebar_applet", "event,nowMs", "", ""),
     (0x0203, "ui", "views.sidebar_applet", "reply,nowMs", "", ""),

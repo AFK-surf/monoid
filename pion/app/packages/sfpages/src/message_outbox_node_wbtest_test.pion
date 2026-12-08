@@ -168,6 +168,28 @@ test "refused as it is: 编辑 puts its words back in the composer and drops it"
 }
 
 ///|
+test "not sent for a reason of the station's: why in its row in words, 编辑 beside 重试, taken back with its station not reached too; one that may be the station's already has no 编辑" {
+  let calls : Array[(String, codec::Json)] = []
+  let src = dec_src(signals::signal(Option::None), calls)
+  let view = signals::signal(dec_view())
+  let t = out_new(760.0, src, fn() { out_entry("failed", error="连不上 Willow") }, view=fn() { view.get() })
+  t.run_for(ui::move_most_ms)
+  // (why, read without a pointer: in the row's own words)
+  if !(collections::arr_iter(t.words()).any(fn(w) { w.0.contains("连不上 Willow") })) { panic("why it did not go is not said in its row") }
+  if t.get(.Button, label=sf::t("common.edit")).disabled { panic("编辑 not pressed for one that failed") }
+  (match dec_audit(t, "failed, why in its row") { Ok(v) => v, Err(e) => panic((e).to_string()) })
+  // its station not reached: 重试 waits for it, 编辑 does not
+  view.set(sfbase::chat_view_made(codec::Json::Object(collections::ordered_map_from_array([("title", codec::Json::String("发布")), ("messages", codec::Json::Array([])), ("thread", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None))]))), ("offline", codec::Json::True)]))))
+  t.run_for(ui::move_most_ms)
+  if !(t.get(.Button, label=sf::t("common.retry")).disabled) { panic("重试 pressed with its station not reached") }
+  if t.get(.Button, label=sf::t("common.edit")).disabled { panic("编辑 not pressed with its station not reached") }
+  t.click(.Button, label=sf::t("common.edit"))
+  t.run_for(ui::move_most_ms)
+  if !(collections::arr_filter(calls, fn(c) { c.0 == "chat.discard" }).length() == 1) { panic("taken back: not dropped once") }
+  if !(sfbase::writing(src, "ws1/st1:s1").text.get() == "这条还在路上，晚点再看结果") { panic("taken back: its words not in the composer") }
+}
+
+///|
 test "the station takes it: 正在发送 in its time's place; not sent after all, 未发送 in their place" {
   let o = signals::signal(out_entry("sending"))
   let t = out_new(760.0, dec_src(signals::signal(Option::None), []), fn() { o.get() })
@@ -180,6 +202,7 @@ test "the station takes it: 正在发送 in its time's place; not sent after all
   o.set(out_entry("failed", error="连不上 Willow"))
   t.run_for(ui::move_most_ms)
   if !(t.find("刚刚") is Option::None) { panic("assertion failed at message_outbox_node_wbtest.mbt:194: expected true") }
-  if !(t.find(sf::t("web-main.chat.unsent")) is Some(_)) { panic("assertion failed at message_outbox_node_wbtest.mbt:195: expected true") }
+  // (why, in its row's own words: read without a pointer)
+  if !(t.find(sf::t("web-main.chat.unsentWhy", args=[("error", "连不上 Willow")])) is Some(_)) { panic("assertion failed at message_outbox_node_wbtest.mbt:195: expected true") }
   (match dec_audit(t, "failed") { Ok(v) => v, Err(e) => panic((e).to_string()) })
 }

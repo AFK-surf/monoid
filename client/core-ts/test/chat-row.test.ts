@@ -91,7 +91,10 @@ test("a_chat_list_is_made_with_no_rows_menu_swipe_question_or_watch", async () =
   // (main: 8 menus, 8 swipes' questions, 1 watch: every row's, the list's)
   assert.deepEqual([made.rowMenus, made.swipeAsks, made.watches], [0, 0, 0]);
   // Nor what a row's whole row says besides: none of it goes out on the list.
-  for (const i of items(u.value)) for (const k of ["swipeAsk", "watch", "decision", "mayShare", "mayPublish", "mayMove", "slackUrl", "slackApp", "feishuUrl", "kept", "muted", "time", "xshare"]) assert.equal(i[k], undefined, `${i.id}.${k}`);
+  for (const i of items(u.value)) for (const k of ["swipeAsk", "watch", "decision", "mayShare", "mayPublish", "mayMove", "slackUrl", "slackApp", "feishuUrl", "kept", "time", "xshare"]) assert.equal(i[k], undefined, `${i.id}.${k}`);
+  // (silenced by the viewer: said on its row, and only there; one heard carries nothing for it)
+  for (const i of items(u.value)) assert.ok(i.muted === undefined || i.muted === true, `${i.id}.muted`);
+  assert.ok(items(u.value).some((i) => i.muted === true));
 });
 
 test("a_lists_rows_are_made_again_by_what_they_draw_alone", async () => {
@@ -191,7 +194,10 @@ test("a_chats_whole_row_is_what_the_lists_row_was_and_its_lean_row_that_cut_to_t
     assert.deepEqual(whole, OLD[i.id], `${i.id}: its whole row is the list's row as it was`);
     const cut = conform("ListedChat", whole);
     assert.ok("ok" in cut);
-    assert.deepEqual(i, cut.ok, `${i.id}: its list's row is its whole row cut to ListedChat`);
+    // (`muted` on a list's row only where the viewer silenced it: views.ts listedSent)
+    const lean = { ...(cut.ok as J) };
+    if (lean.muted !== true) delete lean.muted;
+    assert.deepEqual(i, lean, `${i.id}: its list's row is its whole row cut to ListedChat`);
   }
   // None such: null.
   const none = ui();

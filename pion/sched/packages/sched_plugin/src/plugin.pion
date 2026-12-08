@@ -36,6 +36,9 @@ pub struct CompiledSchedPlugin {
   fuel_per_call : Int64
   filter : Bool
   score : Bool
+  // what each of its calls is told it runs under (`plugin_proto::handshake_fields`), as the request's last fields:
+  // `,"hostApi":…,"capabilities":[…]`
+  said : String
 }
 
 pub fn CompiledSchedPlugin::id(self : CompiledSchedPlugin) -> String {
@@ -126,7 +129,12 @@ pub fn compile_sched_plugin(manifest_text : String, wasm : Bytes) -> Result[Comp
     Ok(md) => md
     Err(e) => return Err("module refused: " + e)
   }
-  let p = CompiledSchedPlugin::{ id: m.id, manifest: m, module, wasm_cfg, fuel_per_call: fuel, filter, score }
+  let said = proto::json_text(proto::obj(proto::handshake_fields(m, proto::OP_SCHED_FILTER, proto::api_supports_of("sched"), true)))
+  if said.length() > MAX_SAID_BYTES {
+    return Err("manifest refused: " + m.id + " would be told " + said.length().to_string() + " bytes of handshake, more than " + MAX_SAID_BYTES.to_string())
+  }
+  let said = "," + said.slice(1, said.length() - 1)
+  let p = CompiledSchedPlugin::{ id: m.id, manifest: m, module, wasm_cfg, fuel_per_call: fuel, filter, score, said }
   match p.instantiate() {
     Ok(_) => Ok(p)
     Err(e) => Err(e)

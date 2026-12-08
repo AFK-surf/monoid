@@ -888,10 +888,20 @@ fn stage_fingers(st : view::View, p : sfbase::ServicePage) -> Unit {
 
 ///|
 /// What is said where the page would be, in `parent` (service_note's, PreviewNote): 13, muted, centred.
-fn service_note_node(parent : view::View, words : () -> String) -> Unit {
+fn service_note_node(parent : view::View, words : () -> String, again? : () -> Unit) -> Unit {
   parent.box(fn(n) {
     sf::style_node(n, fn() { file_wait }, loc="src/sfpages/service_node.pion@stillfail")
     sf::words_node(n, words, fn() { note_words }, loc="src/sfpages/service_node.pion@stillfail") |> ignore
+    // (what could not be read asked again from here: 重试 under why)
+    match again {
+      Some(run) =>
+      n.box(fn(a) {
+        a.padding(.Is((0.0, ui::Space::S2.px(), 0.0, 0.0)), loc="src/sfpages/service_node.pion@stillfail") |> ignore
+        sf::button_node(a, fn() { sf::t("common.retry") }, run, tone=.Ghost, icon="refresh", loc="src/sfpages/service_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/service_node.pion@stillfail")
+      |> ignore
+      Option::None => ()
+    }
   }, loc="src/sfpages/service_node.pion@stillfail")
   |> ignore
 }
@@ -1053,7 +1063,7 @@ pub fn file_view_node(parent : view::View, src : sfbase::Source, station : Strin
         barred(b)
       }
       1 => {
-        service_note_node(b, fn() { sfbase::viz_tr("android-chat.preview.unreadable", args=[("name", name)]) })
+        service_note_node(b, fn() { sfbase::viz_tr("android-chat.preview.unreadable", args=[("name", name)]) }, again=fn() { sfbase::viz_load_again(src, station, key, path) })
         barred(b)
       }
       _ => {

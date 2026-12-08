@@ -668,6 +668,17 @@ pub fn state4_carried(
   lock::state4_carried(ws, m, chains, bodies, now, lock_crypto_with(verify_fn))
 }
 
+/// A chain that did not move read with its members' own logs (`lock::resolve_linear_persons`).
+pub fn resolve_linear_persons(
+  s : lock::LockState,
+  entries : Array[form::Json],
+  chains : Array[Array[form::Json]],
+  now : Double,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+) -> lock::Linear {
+  lock::resolve_linear_persons(s, entries, chains, now, lock_crypto_with(verify_fn))
+}
+
 pub fn state4_moved(
   ws : String,
   chain : Array[form::Json],

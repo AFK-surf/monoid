@@ -83,11 +83,25 @@ test "parity(mesh-lines): admitted member connection logs connect and end with d
   p.member_close(door, 0, "gone to the background")
   let mut saw_ended = false
   for line in p.said {
-    if line.contains("a device's connection ended") && line.contains("device=" + dev.slice(0, 12)) && line.contains("trace=" + trace) && line.contains("why=gone to the background") && line.contains("lasted=") && line.contains("ms") {
-      saw_ended = true
+    if line.contains("a device's connection ended") && line.contains("device=" + dev.slice(0, 12)) && line.contains("trace=" + trace) && line.contains("why=gone to the background") {
+      let idx = line.index_of("lasted=")
+      if idx >= 0 {
+        let rest = line.slice(idx + 7, line.length())
+        let sp = rest.index_of(" ")
+        let num_str = if sp >= 0 { rest.slice(0, sp) } else { rest }
+        match base_codec::json_parse(num_str) {
+          Ok(base_codec::Json::Num(n, _)) => if n >= 0.0 { saw_ended = true }
+          _ => panic("expected numeric lasted ms in said line: " + line)
+        }
+      }
     }
   }
-  debug_assert(saw_ended, "expected a device's connection ended line with device, trace, why, lasted in ms")
+  debug_assert(saw_ended, "expected a device's connection ended line with device, trace, why, numeric lasted in ms")
+  let mut saw_email = false
+  for line in p.said {
+    if line.contains("client connected") && line.contains("email=a@x") && !line.contains("ways=") { saw_email = true }
+  }
+  debug_assert(saw_email, "expected client connected with email=a@x and without bogus ways=")
 }
 
 test "parity(mesh-lines): refused member credential writes refusal reason, closes with credential_refused, and logs once" {
@@ -184,7 +198,7 @@ test "parity(mesh-lines): refused member credential writes refusal reason, close
     debug_assert(!line.contains("station stopping"), "refused device must not log station stopping")
     if line.contains("connection ended") { ended_lines.push(line) }
   }
-  debug_assert(ended_lines.length() == 1 && ended_lines[0].contains("credential_refused"), "expected exactly 1 connection ended line with credential_refused")
+  debug_assert(ended_lines.length() == 1 && ended_lines[0] == "connection ended error=credential_refused", "expected exact 'connection ended error=credential_refused', got " + ended_lines.join(", "))
 }
 
 test "parity(mesh-lines): front accept via (direct vs relay) propagates to member_line client connected log" {

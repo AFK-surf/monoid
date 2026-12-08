@@ -166,7 +166,7 @@ fn ListReads::count(self : ListReads, db : sql::Sql, q : store::ChatWindowQuery,
   sql::SqlResult::Ok(total)
 }
 
-fn list_with_header(body : base_codec::Json, stations : Array[StationBrief], list : ListReads, lang : String, syncing : Option[String], out_working : Array[String]) -> base_codec::Json {
+fn list_with_header(body : base_codec::Json, stations : Array[StationBrief], list : ListReads, lang : String, syncing : Option[String], out_working : Array[String], members : Int = 0) -> base_codec::Json {
   // Station states & glyph summary
   let station_states : Array[base_codec::Json] = []
   let mut online_n = 0
@@ -208,6 +208,10 @@ fn list_with_header(body : base_codec::Json, stations : Array[StationBrief], lis
   ])
 
   let view_fields = match body { base_codec::Json::Obj(fs) => fs.copy(); _ => [] }
+  // (how many people the scope has, where its workspace's members are known: `#chatsOf`'s `members`)
+  if members > 0 {
+    view_fields.push(("members", base_codec::json_int(members)))
+  }
   view_fields.push(("leading", base_codec::json_str("agents")))
   view_fields.push(("stations",base_codec::json_arr(station_states)))
   view_fields.push(("glyph",glyph))
