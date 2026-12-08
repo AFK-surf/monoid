@@ -1039,7 +1039,7 @@ export class Cloud {
     const needed = l.state.moved === undefined ? new Set<string>() : this.needs(ws);
     if (needed.size > 0) return [...needed];
     const id = this.idOf(ws);
-    const bound = new Set(l.state.persons.values());
+    const bound = new Set(l.state.persons?.values() ?? []);
     return personChainsOf(this).every().filter(([g, es]) => {
       if (bound.has(g)) return true;
       const t = wsTag(id, g);
@@ -1121,7 +1121,7 @@ export class Cloud {
   /// binds nobody (the chain's state is the state then).
   private linearOf(ws: string | null, l: KeptLock): Linear | null {
     const st = l.state;
-    if (st === null || st.disabled || st.moved !== undefined || st.persons.size === 0) return null;
+    if (st === null || st.disabled || st.moved !== undefined || !st.persons?.size) return null;
     const id = this.idOf(ws);
     const now = nowSecs();
     const ver = this.personsVer ?? 0;

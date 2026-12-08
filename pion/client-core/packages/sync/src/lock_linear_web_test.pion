@@ -165,3 +165,16 @@ test "linear web: a web page both the chain and her log name is in force as her 
     None => panic("the page listed")
   }
 }
+
+test "linear web: a new device waiting where the chain binds its person to a log dials the chain's app devices of theirs (`waitingIn`)" {
+  let (core, _) = llw_world("llw-waiting", llw_log([]), true)
+  core.device_kind = "web"
+  let mac = lw_pub_hex(lw_keys().a1_base)
+  let fresh = lw_pub_hex(lw_seed(91))
+  let (out, approvers) = core.pair_waiting_in(fresh)
+  llw_must(out.contains(LW_WS), "waiting there")
+  match approvers.get(LW_WS) {
+    Some(ids) => llw_must(ids.contains(mac), "her Mac on the chain dialled")
+    None => panic("no approvers")
+  }
+}

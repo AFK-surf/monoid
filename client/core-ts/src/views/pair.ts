@@ -1429,8 +1429,13 @@ export function waitingIn(inner: Inner, base: string): { workspaces: string[]; a
       checked = checkLock(h.entries, Math.floor(inner.host.nowMs() / 1000));
     } catch {}
     const first = checked === null || !checked.signed.has(sub);
+    // (whom it dials, never whom it trusts: the device dialled checks everything itself. Where the chain binds members to
+    // their own logs, this device, let in nowhere yet, holds none of those logs and the state in force names none of
+    // their devices (`linearOf`, fail closed): the chain's own app devices of theirs are dialled too)
+    const dialled = new Map<string, { id: string; sub: string; kind: string; sign_key?: string }>(f.devices);
+    for (const [id, d] of checked?.devices ?? fold(h.entries).devices) if (!dialled.has(id)) dialled.set(id, d);
     const here: string[] = [];
-    for (const d of f.devices.values()) {
+    for (const d of dialled.values()) {
       const role = f.members.get(d.sub)?.role;
       const own = checked === null || checked.devices.get(d.id)?.own === true;
       if (d.id !== base && own && typeof d.sign_key === "string" && d.kind === "app" && (d.sub === sub || (first && (role === "owner" || role === "admin")))) {

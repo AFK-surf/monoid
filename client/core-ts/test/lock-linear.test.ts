@@ -9,6 +9,7 @@ import { CoreError } from "../src/error.ts";
 import { type Entry, type Head, entryHash } from "../src/lock.ts";
 import { allFoldedDevices, inForce } from "../src/lock-moved.ts";
 import { held, lockView, read } from "../src/views/lock.ts";
+import { waitingIn } from "../src/views/pair.ts";
 import { call } from "./helpers.ts";
 import { ME, genesis, grant, rig } from "./lock-rig.ts";
 import { bases, signers } from "../../../station/test/lock-chains.ts";
@@ -145,4 +146,36 @@ test("lock.switchToMonoid on a chain that moved nowhere: refused, nothing signed
   const out = await w.ask("lock.switchToMonoid", { workspace: "ws" });
   assert.equal(out.error?.code, "lock_station_old");
   assert.equal(w.r.cloud.chains.get("ws")!.length, before);
+});
+
+// A new device of a member the chain binds to no log (e2e/locks-moved.ts: ivy's app J), let in nowhere yet and so
+// holding no member's own log, where the chain binds its owner to theirs: the state in force names none of the owner's
+// devices (`linearOf`, fail closed), but whom it dials (views/pair.ts `waitingIn`) are the chain's owner's app devices
+// still, each checking everything itself.
+test("a new device waiting in a chain that moved nowhere and binds its owner to a log it does not hold: the owner's app device dialled", async () => {
+  let signer: { sign(e: Omit<Entry, "sig">): Entry } | undefined;
+  const r = await rig((s) => ((signer = s), { ws: genesis("ws", s, true, [{ key: A, name: "a" }], grant().keys) }), undefined, A);
+  const inner = r.core.inner;
+  const g = r.cloud.chains.get("ws")![0]!;
+  const bind = signer!.sign({ v: 1, ws: "ws", seq: 1, prev: entryHash(g), at: 1010, kind: "person", body: { sub: "s1", person: "ef".repeat(32) } } as Omit<Entry, "sig">);
+  const st = station(g, ["person", "settings"]);
+  st.chain.push(bind);
+  const original = inner.stations.requests.call.bind(inner.stations.requests);
+  inner.stations.requests.call = ((addr: { toString(): string }, method: string, path: string, body: unknown, ...rest: unknown[]) => {
+    const [ws, id] = addr.toString().split("/");
+    if (ws === "ws" && id === A && path.startsWith("/lock")) return st.answer(method, path, body);
+    return (original as (...a: unknown[]) => unknown)(addr, method, path, body, ...rest);
+  }) as typeof inner.stations.requests.call;
+  let done = false;
+  inner.runner.fork(Effect.match(read(inner, "ws"), { onSuccess: () => { done = true; }, onFailure: () => { done = true; } }));
+  await r.host.time.passUntil(5000, () => done);
+  assert.equal(held(inner, "ws")?.entries.length, 2, "the binding held");
+  // (as ivy: a member the chain binds to no log, her new device on none of theirs, here a web page's view of it, whose
+  // person's log the owner's binding does not touch, `offOwnLock`)
+  (inner.workspaces as { owned(): Iterable<[string, string]> }).owned = () => [["ws", "s2"]];
+  (inner.host as { appKeys?: boolean }).appKeys = false;
+  const NEW = "9a".repeat(32);
+  const w = waitingIn(inner, NEW);
+  assert.deepEqual(w.workspaces, ["ws"]);
+  assert.deepEqual(w.approvers.get("ws"), [ME], "the owner's app device on the chain dialled");
 });
