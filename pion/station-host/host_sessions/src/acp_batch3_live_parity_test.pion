@@ -379,7 +379,7 @@ test "parity(agy): actor deliver_pending_with -> promptTakeover BEFORE+AFTER liv
   // 2. Warm `acp_retune`: switches to offered model, rejects absent model with `model_unsupported`.
   let (in_retune, _, _) = rdl_make_input(home, "k-agy", "t-2", "claude-opus-5-5", "", "", "", false, stop)
   match acp_retune(AcpRun::of(spec, in_retune), p1) {
-    Ok(Some(ask)) => debug_assert(ask.method == "session/set_model" && field(ask.params, "modelId") == "claude-opus-5-5", "acp_retune switches model")
+    Ok(asks) if asks.length() == 1 => debug_assert(asks[0].method == "session/set_model" && field(asks[0].params, "modelId") == "claude-opus-5-5", "acp_retune switches model")
     _ => panic("expected acp_retune set_model ask")
   }
   let (in_bad, _, _) = rdl_make_input(home, "k-agy", "t-3", "nonexistent-model", "", "", "", false, stop)

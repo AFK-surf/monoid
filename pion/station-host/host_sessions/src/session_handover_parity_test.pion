@@ -252,6 +252,7 @@ test "parity(sessions-handover): ACP warm snapshot round-trip preserves session,
     proxied: false,
     transport_unknown: false,
     fast_reset: None,
+    warm: AcpWarmMeta::empty(),
   }
   let open_res = match base_codec::json_parse("{\"models\":{\"currentModelId\":\"gemini-4-neon-medium\",\"availableModels\":[{\"modelId\":\"gemini-4-neon-low\"},{\"modelId\":\"gemini-4-neon-medium\"},{\"modelId\":\"gemini-4-neon-high\"}]}}") {
     Ok(j) => j
@@ -283,6 +284,7 @@ test "parity(sessions-handover): ACP warm snapshot round-trip preserves session,
     proxied: false,
     transport_unknown: false,
     fast_reset: None,
+    warm: AcpWarmMeta::empty(),
   }
   q.take(snap_json, "fallback-id", "http://127.0.0.1:42002/mcp", true)
   debug_assert(q.session == "agy-conv-42" && q.owner == "prompt:9" && q.tools == "http://127.0.0.1:41001/mcp", "adopted fields match snapshot")
@@ -307,18 +309,20 @@ test "parity(sessions-handover): ACP warm snapshot round-trip preserves session,
     options: base_codec::json_null(),
     model: "",
     context: [],
+    devin_run: "",
     calls: 0,
     last_call: "",
     windows: Map::new(),
   }
   match acp_retune(run_high, q) {
-    Ok(Some(ask)) => {
+    Ok(asks) if asks.length() == 1 => {
+      let ask = asks[0]
       debug_assert(ask.method == "session/set_model" && field(ask.params, "modelId") == "gemini-4-neon-high" && ask.optional, "retune asks session/set_model high")
       q.answered(ask)
     }
-    _ => panic("expected Some(set_model) for high effort")
+    _ => panic("expected [set_model] for high effort")
   }
-  debug_assert(match acp_retune(run_high, q) { Ok(None) => true; _ => false }, "retune after answered is no-op")
+  debug_assert(match acp_retune(run_high, q) { Ok(asks) if asks.length() == 0 => true; _ => false }, "retune after answered is no-op")
 
   // Unsupported model returns Err("model_unsupported")
   let run_bad = AcpRun::{ ..run_high, asked: "nonexistent-model" }
@@ -339,6 +343,7 @@ test "parity(sessions-handover): ACP warm snapshot round-trip preserves session,
     proxied: false,
     transport_unknown: false,
     fast_reset: None,
+    warm: AcpWarmMeta::empty(),
   }
   r.take(base_codec::json_null(), "resume-from-db", "http://127.0.0.1:43003/mcp", false)
   debug_assert(r.session == "resume-from-db" && r.tools == "(elsewhere)" && r.owner == "", "crash take fallback")

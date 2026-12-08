@@ -195,6 +195,7 @@ test "acp_stall_on_frame gates backgrounded-call re-arming behind agy_fast_reset
     proxied: true,
     transport_unknown: false,
     fast_reset: Some(true),
+    warm: AcpWarmMeta::empty(),
   }
   let snap_t = acp_test_json(p_ho.snapshot("r1"))
   debug_assert(prop(snap_t, "fastReset") is Bool(true), "snapshot persists fastReset: true")

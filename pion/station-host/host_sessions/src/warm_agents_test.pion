@@ -60,10 +60,14 @@ test "the runtimes kept warm, known by their runners' ids" {
   debug_assert(warm_kind_of_id(station_drivers::runner_id(station_drivers::RuntimeKind::Agy, "chat:a")) is Some(Agy), "agy")
   debug_assert(warm_kind_of_id(station_drivers::runner_id(station_drivers::RuntimeKind::Dsh, "chat:a")) is Some(Dsh), "dsh")
   debug_assert(warm_kind_of_id(station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "chat:a")) is Some(Claude), "claude")
+  debug_assert(warm_kind_of_id(station_drivers::runner_id(station_drivers::RuntimeKind::Devin, "chat:a")) is Some(Devin), "devin")
+  debug_assert(warm_kind_of_id(station_drivers::runner_id(station_drivers::RuntimeKind::Grok, "chat:a")) is Some(Grok), "grok")
   debug_assert(warm_kind_of_id(station_drivers::runner_id(station_drivers::RuntimeKind::Codex, "chat:a")).is_none(), "codex: its turn's own process")
   debug_assert(warm_kind_of_id("term-x").is_none(), "a person's terminal")
   debug_assert(warm_runner_id("dsh", "chat:a") == Some(station_drivers::runner_id(station_drivers::RuntimeKind::Dsh, "chat:a")), "dsh's runner")
-  debug_assert(warm_runner_id("devin", "chat:a").is_none() && warm_runner_id("", "chat:a").is_none(), "none for another runtime")
+  debug_assert(warm_runner_id("devin", "chat:a") == Some(station_drivers::runner_id(station_drivers::RuntimeKind::Devin, "chat:a")), "devin's runner")
+  debug_assert(warm_runner_id("grok", "chat:a") == Some(station_drivers::runner_id(station_drivers::RuntimeKind::Grok, "chat:a")), "grok's runner")
+  debug_assert(warm_runner_id("hermes", "chat:a").is_none() && warm_runner_id("", "chat:a").is_none(), "none for another runtime")
 }
 
 test "a DeepSeek Harness process with its session open is prompted at once; one taken up under way is read to its end" {
@@ -102,14 +106,14 @@ test "an Antigravity CLI process taken up goes on as its snapshot says: its sess
   debug_assert(p.session == "conv-1" && p.owner == "steer:2" && p.tools == "http://127.0.0.1:1/mcp", "as said")
   // (the level asked since is set in the running process before its prompt)
   match acp_retune(AcpRun::of(spec, input), p) {
-    Ok(Some(ask)) => debug_assert(ask.method == "session/set_model" && field(ask.params, "modelId") == "gemini-4-neon-high" && ask.optional, "set: " + base_codec::json_stringify(ask.params))
+    Ok(asks) if asks.length() == 1 => debug_assert(asks[0].method == "session/set_model" && field(asks[0].params, "modelId") == "gemini-4-neon-high" && asks[0].optional, "set: " + base_codec::json_stringify(asks[0].params))
     _ => panic("no model set")
   }
   p.answered(acp_set_model("conv-1", "gemini-4-neon-high"))
-  debug_assert(match acp_retune(AcpRun::of(spec, input), p) { Ok(None) => true; _ => false }, "the one it runs now")
+  debug_assert(match acp_retune(AcpRun::of(spec, input), p) { Ok(asks) if asks.length() == 0 => true; _ => false }, "the one it runs now")
   // (no level asked any more: back to the model it opened on, agy.ts `agyVariant(…, defaultModelId)`)
   match acp_retune(AcpRun::of(spec, RunnerInput::{ ..input, effort: "" }), p) {
-    Ok(Some(ask)) => debug_assert(field(ask.params, "modelId") == "gemini-4-neon-medium", "back: " + base_codec::json_stringify(ask.params))
+    Ok(asks) if asks.length() == 1 => debug_assert(field(asks[0].params, "modelId") == "gemini-4-neon-medium", "back: " + base_codec::json_stringify(asks[0].params))
     _ => panic("not set back")
   }
   // (a model omitted from the warm process's non-empty catalog fails with model_unsupported)

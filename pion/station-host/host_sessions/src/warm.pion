@@ -538,7 +538,7 @@ fn take_up_left_from(db : sql_db::Db, owner : TurnOwner, keep : Int64, now : Int
   let held : Map[String,String] = Map::new()
   let rows_res = match runner_takeup_sessions(db, parts) {
     Ok(Some(rows)) => Ok(rows)
-    Ok(None) => db.all("SELECT key,runtime,archived_at FROM sessions WHERE runtime IN ('claude','agy','dsh') AND archived_at IS NULL",[])
+    Ok(None) => db.all("SELECT key,runtime,archived_at FROM sessions WHERE runtime IN ('claude','agy','dsh','devin','grok') AND archived_at IS NULL",[])
     Err(e) => Err(e)
   }
   match rows_res {
@@ -665,7 +665,7 @@ fn resolve_left_runner_from[T](owner : TurnOwner, runners : String, id : String,
 // others is not taken up here or after a hand-over (hub.ts `everyChanged`).
 fn warm_signature(kind : station_drivers::RuntimeKind, row : Map[String,base_codec::Json], claude_artifacts~ : Bool = true, agy_proxied~ : Bool = false, agent_env~ : Array[(String,String)] = [], git~ : String = "", no_local~ : Bool = false) -> String {
   let fields : Array[base_codec::Json] = []
-  let own = if kind is Agy { ["profile","runtime","speed","fast","cwd","token"] } else { ["profile","runtime","model","effort","speed","fast","cwd","token"] }
+  let own = if kind is Agy || kind is Devin || kind is Grok { ["profile","runtime","speed","fast","cwd","token"] } else { ["profile","runtime","model","effort","speed","fast","cwd","token"] }
   for k in own { fields.push(sql_db::row_val(row,k)) }
   if kind is Claude && !claude_artifacts { fields.push(base_codec::json_bool(false)) }
   if kind is Agy && agy_proxied { fields.push(base_codec::json_bool(true)) }

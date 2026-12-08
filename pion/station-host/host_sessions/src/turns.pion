@@ -444,12 +444,12 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   if is_warm_kind(spec.runtime) {
     match runner_binary(w,owner.assets) {
       Some(bin) if bin != "" => {
-        let claude = spec.runtime is Claude
+        let turn_cancel = spec.runtime is Claude || spec.runtime is Agy || spec.runtime is Devin || spec.runtime is Grok
         let fresh = afresh_note.is_some() || owner.read_back.contains(key)
         match warm_start(w,s,owner,row,bin,spec,fresh,WarmTurn::{input:input,prompt:prompt,warm_only:false}) { Err(e) => { steer.release(w); return Err(e) }; Ok(_) => () }
         if pending_long { owner.long_chat_pending.set(key, turn) }
-        // (the turn asked to stop ends with its process, as one started for it would: Claude Code's goes on warm)
-        owner.active.set(key,if claude { run } else { Running::{..run,stop:owner.warm[key].stop} })
+        // (Claude Code and ACP runtimes cancel a turn via their dedicated turn token, keeping the warm process alive)
+        owner.active.set(key,if turn_cancel { run } else { Running::{..run,stop:owner.warm[key].stop} })
         owner.borrow.sync_local_active(owner)
         return Ok(())
       }

@@ -168,3 +168,46 @@ fn KeptTranscript::usage(self : KeptTranscript, prompt : String, answer : base_c
   let line = base_codec::json_obj([("type",base_codec::json_str("usage")),("run",base_codec::json_str(run)),("model",if model == "" { base_codec::json_null() } else { base_codec::json_str(model) }),("usage",usage),("calls",base_codec::json_int(1)),("context",base_codec::json_int(context)),("window",base_codec::json_int(window))])
   self.keep(base_codec::json_stringify(line))
 }
+
+let KEPT_TAIL_BYTES : Int64 = 1048576L
+
+// The last line of `kind` kept of `self.sid` since its last turn's end (`acp.ts` `KeptTranscript.lastOfTurn`):
+// None when none exists in the file's last 1 MiB or before an `end` line.
+fn KeptTranscript::last_of_turn(self : KeptTranscript, kind : String) -> Option[base_codec::Json] {
+  if self.home == "" || self.runtime == "" || !kept_sid_valid(self.sid) { return None }
+  let dir = kept_dir(self.home, self.runtime)
+  let root = match station_sys::realpath(dir) { Some(r) => r; None => return None }
+  let path = root + "/" + self.sid + ".jsonl"
+  let size = match station_sys::lstat_raw(path) {
+    Some(raw) => match station_jobs::parse_lstat_str(raw) {
+      Some(st) if st.kind == "file" => st.size
+      _ => return None
+    }
+    None => return None
+  }
+  if size <= 0L { return None }
+  let from = if size > KEPT_TAIL_BYTES { size - KEPT_TAIL_BYTES } else { 0L }
+  let want = size - from
+  let raw = match station_sys::read_range(path, from, want) {
+    Some(b) => b.to_string()
+    None => return None
+  }
+  let lines = raw.split("\n")
+  let start_idx = if from > 0L && lines.length() > 0 { 1 } else { 0 }
+  let mut i = lines.length() - 1
+  while i >= start_idx {
+    let trimmed = lines[i].trim()
+    if trimmed != "" {
+      match base_codec::json_parse(trimmed) {
+        Ok(line) => {
+          let t = field(line, "type")
+          if t == "end" { return None }
+          if t == kind { return Some(line) }
+        }
+        Err(_) => ()
+      }
+    }
+    i = i - 1
+  }
+  None
+}
