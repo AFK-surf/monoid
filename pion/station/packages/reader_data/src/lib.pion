@@ -206,6 +206,18 @@ pub fn Reader::answer_in_result(
         Err(e) => Err(e)
       }
     }
+    "outflowChats" => {
+      match readops_usage::outflow_chats_json(db, self.client, self.data, self.sep, ask) {
+        Ok(s) => Ok(ReadResult::PreSerialized(s))
+        Err(e) => Err(e)
+      }
+    }
+    "outflowUsage" => {
+      match readops_usage::outflow_usage_json(db, self.state, self.data, ask) {
+        Ok(s) => Ok(ReadResult::PreSerialized(s))
+        Err(e) => Err(e)
+      }
+    }
     _ => {
       match self.answer_in(db, op, ask, signals) {
         Ok(j) => Ok(ReadResult::JsonVal(j))
