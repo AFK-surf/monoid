@@ -167,6 +167,7 @@ fn Plane::members_changed(self : Plane, secs : Int64) -> Unit {
   }
   self.peer_duplex_check(secs)
   self.peer_exchanges_check(secs)
+  self.tell_plane_locks(secs)
   self.ask_needed_person_locks(secs)
   self.look_lock_events(secs)
 }

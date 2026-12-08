@@ -436,6 +436,18 @@ fn Plane::ask_new_kept_person_locks(self : Plane, secs : Int64) -> Unit {
   }
 }
 
+// presence.ts `planeTeller.tell`: what this station took of its locks since it last told the plane, told now.
+fn Plane::tell_plane_locks(self : Plane, secs : Int64) -> Unit {
+  match self.client.ws_handle {
+    Some(id) => {
+      let frames = station_cloud::plane_tell(self.client.store, secs.to_double())
+      for f in frames { self.queued.push(base_codec::json_stringify(f)) }
+      if frames.length() > 0 { self.send_next(id) }
+    }
+    None => ()
+  }
+}
+
 // A pinned chain that did not move binds a member by a log not kept here: asked of the plane whole, once a socket
 // (person-sync.ts `personLockAsksNeeded`, presence.ts `neededWord`), as no station brings another such a log.
 fn Plane::ask_needed_person_locks(self : Plane, secs : Int64) -> Unit {
@@ -568,6 +580,8 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
         // (each workspace's record told anew on each socket, presence.ts `waysTeller`)
         self.ways_sync.told=Map::new(); self.tell_ways_cloud(secs)
         self.synced_person_roots=Map::new(); self.person_lock_retries.clear()
+        // (what each workspace's chain is as the socket opens: told from here on, `plane_tell`)
+        self.client.store.plane_told=Map::new(); let _ = station_cloud::plane_tell(self.client.store, secs.to_double())
         if station_cloud::provider_eq(self.client.store.provider(), station_cloud::Provider::Stillfail) {
           for kv in self.client.store.person_chains { self.synced_person_roots.set(kv.0, true) }
           for n in self.client.store.bound_needed(secs.to_double()) { self.synced_person_roots.set(n.1, true) }

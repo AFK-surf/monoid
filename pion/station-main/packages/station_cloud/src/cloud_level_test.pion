@@ -136,3 +136,37 @@ test "the log a pinned chain binds a member by is asked of the plane whole thoug
   let _ = handle_person_lock_frame(store, cl_frame("u1", root, [web]), now, out)
   assert_true(linear_has(store, now, test_station3_pub))
 }
+
+test "plane_tell: an entry taken while the socket is open is told the plane after its head, once; nothing where the plane said no lock head, nothing of what was kept as the socket opened" {
+  let t0 = 1700000000.0
+  let now = t0 + 100.0
+  let ws = "ws_cl_tell"
+  let store = cl_store(ws)
+  let gen = make_genesis_entry(ws)
+  // As the socket opens: nothing kept, noted; the plane says it keeps no lock (`lock: null`, seq -1).
+  assert_true(plane_tell(store, now).length() == 0)
+  store.plane_lock_seq = Some(-1.to_int64())
+  // A device brings the genesis: told whole.
+  match store.take_lock([gen], Some(t0 + 10.0)) { Ok(n) => assert_true(n == 1); Err(_) => assert_true(false) }
+  let told = plane_tell(store, now)
+  assert_true(told.length() == 1)
+  let frame = base_codec::json_stringify(told[0])
+  assert_true(frame.contains("\"type\":\"lock.put\"") && frame.contains("\"kind\":\"genesis\"") && !frame.contains("\"keep\""))
+  assert_true(plane_tell(store, now).length() == 0)
+  // The plane took it (its head the genesis); the next entry is told alone.
+  store.plane_lock_seq = Some(0.to_int64())
+  store.plane_lock_hashes.set("", hash_of_entry(gen))
+  let next = linear_entry(ws, 1.0, Some(hash_of_entry(gen)), t0 + 20.0, "member", form::Json::Obj([
+    ("sub", form::Json::Str("u2")), ("email", form::Json::Str("u2@example.com")), ("role", form::Json::Str("member")),
+  ]))
+  match store.take_lock([next], Some(t0 + 30.0)) { Ok(n) => assert_true(n == 1); Err(_) => assert_true(false) }
+  let again = plane_tell(store, now)
+  assert_true(again.length() == 1)
+  let f2 = base_codec::json_stringify(again[0])
+  assert_true(f2.contains("\"kind\":\"member\"") && !f2.contains("\"kind\":\"genesis\""))
+  // A plane that says nothing of a lock (one from before locks) is told nothing.
+  let quiet = cl_store(ws)
+  let _ = plane_tell(quiet, now)
+  match quiet.take_lock([gen], Some(t0 + 10.0)) { Ok(_) => (); Err(_) => assert_true(false) }
+  assert_true(plane_tell(quiet, now).length() == 0)
+}
