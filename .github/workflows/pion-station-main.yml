@@ -255,7 +255,7 @@ jobs:
           grep -Fx '# skipped 0' "$RUNNER_TEMP/host.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/host.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/live-peers.tap"
-          grep -Fx '# pass 25' "$RUNNER_TEMP/live-peers.tap"
+          grep -Fx '# pass 26' "$RUNNER_TEMP/live-peers.tap"
           grep -Fx '# skipped 1' "$RUNNER_TEMP/live-peers.tap"
           echo "STILLFAIL_MB_STATION_BIN=$binary" >> "$GITHUB_ENV"
       - if: always() && !cancelled()
