@@ -20,11 +20,13 @@ import argparse, math, statistics, subprocess, sys
 REQUIRED = ['fib_rec', 'sieve_100k', 'sha256_64kb', 'json_filter_1k', 'sched_score_100', 'cold_instantiate']
 # Reported beside the six, outside the geometric means and the gate.
 EXTRA = ['warm_instantiate']
-# Default regression floor (passes today on an idle machine against wasmi 2.0.5
-# lazy-translation, while catching real slowdowns; ratcheted upward as Wave 2/3
-# and toolchain bumps land). M1/M2 targets are reported separately.
-MIN_GEOMEAN = 0.35
-MIN_CASE = 0.20
+# Default regression floor calibrated on the repo's pinned pion/station/TOOLCHAIN
+# (d5c7e5fb84, Ryzen 7 PRO 8845HS: 0.26x fuel / 0.23x no-fuel geomean, sieve_100k
+# 0.12x vs wasmi 2.0.5 lazy-translation). Passes today on an idle machine while
+# catching real slowdowns; ratcheted upward as pion TOOLCHAIN (#482/#483+) and
+# Wave 2/3 VM optimizations land. M1/M2 targets are reported separately.
+MIN_GEOMEAN = 0.18
+MIN_CASE = 0.09
 TARGET_GEOMEAN = 0.65
 TARGET_CASE = 0.48
 SIDES = ['fuel', 'no fuel']

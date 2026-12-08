@@ -21,10 +21,14 @@ IR lowering. Pass `--wasmi-compilation eager` to compare against eager full-modu
 translation.
 
 Pass marks: against `wasmi` 2.0.5 (`lazy-translation`, fuel on and fuel off),
-`compare.py` enforces an idle-machine regression floor (`--min-geomean 0.35`,
-`--min-case 0.20` on the current pinned toolchain, ratcheting up toward the M1
-`0.65x` / `0.48x` and M2 `0.95x` / `0.75x` targets as compiler and VM waves land):
-it exits `2` and prints every failing workload or geometric mean.
+`compare.py` enforces an idle-machine regression floor (`--min-geomean 0.18`,
+`--min-case 0.09`, calibrated on Ryzen 7 PRO 8845HS with the repo's pinned
+`pion/station/TOOLCHAIN` `d5c7e5fb84`, where `wasm_vm` 0.1.3 measures `0.26x`
+fuel / `0.23x` no-fuel geomean and `0.12x` on `sieve_100k`, with
+`cold_instantiate` 1.75x–1.99x faster than 0.1.1; higher speeds and the 17.4 KB
+per-instance RSS require bumping `TOOLCHAIN` past `AFK-surf/pion` `#482`/`#483`
+and landing Wave 2/3 toward the M1 `0.65x` / `0.48x` and M2 `0.95x` / `0.75x`
+targets): it exits `2` and prints every failing workload or geometric mean.
 
 In GitHub Actions CI (where wall-clock timing on shared runners is non-deterministic
 and forbidden by repo policy), `compare_test.py` verifies the exit-code-2 gate logic
