@@ -1118,6 +1118,50 @@ exit 99
   assert.deepEqual(list.stdout.trim().split("\n"), ["stillfail-station"]);
 });
 
+test("acquire-pipeline-natives.sh builds missing linux-x64 stillfail-cli locally on branches and main without waiting", { skip: process.platform === "win32" }, (t) => {
+  for (const ref of ["refs/pull/11047/merge", "refs/heads/main"]) {
+    const dir = mkdtempSync(join(tmpdir(), "acquire-cli-test-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const bin = join(dir, "bin"), out = join(dir, "out"), logFile = join(dir, "calls.log");
+    // (a checkout of the script alone, its pion/cli's build a stand-in's)
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "pion/cli/scripts"), { recursive: true });
+    writeFileSync(join(dir, "scripts/acquire-pipeline-natives.sh"), readFileSync(join(root, "scripts/acquire-pipeline-natives.sh")));
+    writeFileSync(join(dir, "pion/cli/scripts/build.sh"), `echo "build:$1 pinned=$PION_REQUIRE_PINNED cc=$CLI_HOST_CC" >> "${logFile}"\nprintf cli > "$2"\n`);
+    writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
+case "$2" in key) echo "$3-0123456789abcdef" ;; missing) echo "cli:linux-x64" ;; *) exit 98 ;; esac
+`);
+    writeFileSync(join(bin, "uname"), `#!/usr/bin/env bash
+if [ "$1" = "-m" ]; then echo x86_64; else echo Linux; fi
+`);
+    writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash
+echo "gh:$*" >> "${logFile}"
+exit 99
+`);
+    for (const name of ["node", "uname", "gh"]) chmodSync(join(bin, name), 0o755);
+    const run = spawnSync("bash", ["scripts/acquire-pipeline-natives.sh", "linux-x64", "70", out, "runner", "cli"], {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        JOB_END: String(Math.floor(Date.now() / 1000) + 180),
+        GITHUB_REF: ref,
+        GITHUB_SHA: "deadbeef",
+        GITHUB_REPOSITORY: "AFK-surf/monoid",
+        ACQUIRE_POLL_SLEEP: "60",
+        CLI_HOST_CC: "1",
+      },
+    });
+    assert.equal(run.status, 0, run.stderr + run.stdout);
+    assert.equal(readFileSync(logFile, "utf8"), "build:linux-x64 pinned=1 cc=\n", ref);
+    const archive = join(out, "cli-linux-x64-cli-0123456789abcdef.tar.gz");
+    const list = spawnSync("tar", ["-tzf", archive], { encoding: "utf8" });
+    assert.deepEqual(list.stdout.trim().split("\n"), ["stillfail-cli"], list.stderr);
+  }
+});
+
 test("acquire-pipeline-natives.sh on main builds missing linux-x64 launcher immediately without polling and preserves runner fallback", { skip: process.platform === "win32" }, (t) => {
   const dir = mkdtempSync(join(tmpdir(), "acquire-main-fallback-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

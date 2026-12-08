@@ -2,7 +2,8 @@
 # `pion/cli`'s checks: `pionc fmt --check` + `check` + `test`, then the real `stillfail-cli` built for this machine and
 # driven as a job drives it, against a stand-in station door (scripts/fake_station.py): notify (words, stdin's raw
 # bytes, cmd.exe's and the shell's special characters), screen and show (waiting, the order of take/run/give, an
-# error, exit codes passed on, the screen given back when told to stop), the usage, and the names it answers to.
+# error, exit codes passed on, the screen given back when told to stop), the usage, and the names it answers to. Then
+# `stillfail` through bin/stillfail, call by call as the sh it was (scripts/parity-stillfail.sh).
 set -euo pipefail
 
 CLI_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -10,7 +11,7 @@ ROOT="$(cd "$CLI_DIR/../.." && pwd)"
 ENV_OUT="$(sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --print-env)" || exit $?
 eval "$ENV_OUT"
 
-echo "=== [1/3] pionc fmt / check / test ==="
+echo "=== [1/4] pionc fmt / check / test ==="
 # std/* at the compiler's own revision (pion/station/TOOLCHAIN): the runtime and its std built from one commit.
 pin="$(tr -d '[:space:]' < "$ROOT/pion/station/TOOLCHAIN")"
 if grep -E '^rev = ' "$CLI_DIR/pion.lock" | grep -v "\"$pin\"" >/dev/null; then
@@ -29,14 +30,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "=== [2/3] build stillfail-cli ==="
+echo "=== [2/4] build stillfail-cli ==="
 mkdir -p "$work/bin"
 CLI_HOST_CC=1 bash "$CLI_DIR/scripts/build.sh" "" "$work/stillfail-cli" >/dev/null
 cp "$work/stillfail-cli" "$work/bin/stillfail-job"
 echo "built: $("$work/stillfail-cli" --version) ($(wc -c < "$work/stillfail-cli" | tr -d ' ') bytes)"
 [ "$("$work/stillfail-cli" --version)" = "stillfail-cli 0.1.0" ]
 
-echo "=== [3/3] stillfail-job against a stand-in station ==="
+echo "=== [3/4] stillfail-job against a stand-in station ==="
 fail() { echo "FAIL: $*" >&2; [ -f "$work/log" ] && cat "$work/log" >&2; exit 1; }
 hex() { printf '%s' "$1" | od -An -tx1 -v | tr -d ' \n'; }
 # A station whose /jobs/screen answers `take` with $1's answers in turn.
@@ -183,4 +184,27 @@ set +e
 "$work/stillfail-cli" 2>/dev/null; code=$?
 set -e
 [ "$code" = 2 ] || fail "stillfail-cli with nothing: $code"
+
+echo "=== [4/4] stillfail ==="
+bash "$CLI_DIR/scripts/parity-stillfail.sh" "$work/stillfail-cli"
+# Run with no script before it: by its own name, with a product's after it, and as a link of a product's name.
+mkdir -p "$work/home/bin"
+# (by its real path, which is where the program finds itself)
+home="$(cd "$work/home" && pwd -P)"
+app="$home/.monoid/app"
+mkdir -p "$app/station" "$app/mesh/target/release"
+cp "$work/stillfail-cli" "$app/station/stillfail-cli"
+printf '#!/bin/sh\necho "$*"\n' > "$app/mesh/target/release/stillfail-station"
+chmod +x "$app/mesh/target/release/stillfail-station"
+ln -s "$app/station/stillfail-cli" "$home/bin/stillfail"
+ln -s "$app/station/stillfail-cli" "$home/bin/ember"
+said() { env -i HOME="$home" PATH="/usr/bin:/bin" "$@" 2>&1 || true; }
+[ "$(said "$app/station/stillfail-cli" status)" = "status --data $home/.monoid" ] || fail "stillfail-cli status: $(said "$app/station/stillfail-cli" status)"
+[ "$(said "$app/station/stillfail-cli" start --port 1)" = "run --app $app --data $home/.monoid --port 1" ] || fail "stillfail-cli start: $(said "$app/station/stillfail-cli" start --port 1)"
+[ "$(said "$app/station/stillfail-cli" stillfail station id)" = "id --data $home/.monoid" ] || fail "stillfail-cli stillfail"
+[ "$(said "$app/station/stillfail-cli" monoid heap)" = "heap --data $home/.monoid" ] || fail "stillfail-cli monoid"
+[ "$(said "$home/bin/stillfail" status)" = "status --data $home/.monoid" ] || fail "a link named stillfail"
+[ "$(said "$home/bin/ember" status)" = "status --data $home/.monoid" ] || fail "a link named ember"
+[ "$(said "$app/station/stillfail-cli" update)" = "stillfail update: run it as $app/bin/stillfail update" ] || fail "stillfail-cli update: $(said "$app/station/stillfail-cli" update)"
+[ "$(said env STILLFAIL_REPLACE_APP=/x STILLFAIL_STATION_BIN=/bin/echo "$app/station/stillfail-cli" start)" = "run --app /x --data $home/.monoid" ] || fail "STILLFAIL_REPLACE_APP"
 echo "[PASS] pion/cli"
