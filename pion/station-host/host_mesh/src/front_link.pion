@@ -82,6 +82,7 @@ struct FrontLink {
   // Per-connection `conn.closed` subscriptions (`conn -> true`, `ask_id -> conn`), matching `front.ts:545`.
   watched_conns : Map[Int64,Bool]
   closed_asks : Map[Int64,Int64]
+  handoff_failed_serials : Map[Int64,Bool]
   // Answers made here, given to the plane once the call that made them has returned (never within it).
   ready : Array[host_shim::ShellDone]
 }
@@ -95,7 +96,7 @@ fn dir_of(path : String) -> String {
 // Its streams' socket is named as Node names its own (front.ts `Front.open`, `mesh-<pid>-<n>.sock`, Node's `n` from 1),
 // so whichever engine comes next takes away the one a process that is gone left (`sweep_streams`, front.ts `sweepStreams`).
 fn FrontLink::new(path : String, pid : Int) -> FrontLink {
-  FrontLink::{path:path,streams:dir_of(path)+"/mesh-"+pid.to_string()+"-0.sock",control:-1L,listener:-1L,next:0L,line:Bytes::new(0),writing:false,opening:false,again_at:0L,wait:250L,queue:[],held:[],asks:Map::new(),calls:Map::new(),socks:Map::new(),draining:Map::new(),incoming:Map::new(),takers:Map::new(),wanted:Map::new(),came:Map::new(),failed_sockets:Map::new(),forgotten:[],forgotten_next:0,remotes:Map::new(),alpns:Map::new(),vias:Map::new(),watched_conns:Map::new(),closed_asks:Map::new(),ready:[]}
+  FrontLink::{path:path,streams:dir_of(path)+"/mesh-"+pid.to_string()+"-0.sock",control:-1L,listener:-1L,next:0L,line:Bytes::new(0),writing:false,opening:false,again_at:0L,wait:250L,queue:[],held:[],asks:Map::new(),calls:Map::new(),socks:Map::new(),draining:Map::new(),incoming:Map::new(),takers:Map::new(),wanted:Map::new(),came:Map::new(),failed_sockets:Map::new(),forgotten:[],forgotten_next:0,remotes:Map::new(),alpns:Map::new(),vias:Map::new(),watched_conns:Map::new(),closed_asks:Map::new(),handoff_failed_serials:Map::new(),ready:[]}
 }
 
 fn rest(xs : Array[Int64]) -> Array[Int64] {
@@ -267,6 +268,7 @@ fn Plane::front_issue(self : Plane, serial : Int64, call : mesh_door::ShellEnvel
       self.front_forget(id)
     }
     "conn.closed" => self.front_ask(serial,"conn.closed",[("conn",base_codec::json_int64(id))])
+    "conn.answers" => self.front_ask(serial,"conn.answers",[("conn",base_codec::json_int64(id)),("within",base_codec::json_get(call.args,"within").unwrap_or(base_codec::json_int64(POOL_HEARD_MS)))])
     "conn.paths" | "conn.stats" => self.front_ask(serial,"conn.seen",[("conn",base_codec::json_int64(id))])
     "conn.acceptBi" => {
       if f.forgotten.contains(id) {
@@ -406,6 +408,7 @@ fn Plane::front_lost(self : Plane, why : String) -> Unit {
   f.asks.clear()
   f.watched_conns.clear()
   f.closed_asks.clear()
+  f.handoff_failed_serials.clear()
   for conn in f.takers.keys() { for serial in f.takers[conn] { self.deliver(serial,why,base_codec::json_obj([]),None) } }
   f.takers.clear()
   for sid in f.wanted.keys() { self.deliver(f.wanted[sid].1,why,base_codec::json_obj([]),None) }
@@ -448,7 +451,7 @@ fn Plane::front_response_ended(self : Plane, serial : Int64, sid : Int64) -> Boo
       StreamEnd(_) => true
       _ => false
     }
-    None => match self.net.active.get(serial) { Some(q) => q.stage is End; None => false }
+    None => self.net.pool.busy_finishes.contains(serial) || (match self.net.active.get(serial) { Some(q) => q.stage is End; None => false })
   }
 }
 
@@ -555,7 +558,8 @@ fn Plane::front_line(self : Plane, line : String) -> Unit {
     match f.wanted.get(sid) {
       Some((_,serial)) => {
         let _ = f.wanted.remove(sid)
-        self.deliver(serial,error,base_codec::json_obj([]),None)
+        f.handoff_failed_serials.set(serial, true)
+        self.deliver(serial, error, base_codec::json_obj([]), None)
       }
       None if sid >= 0L && !f.forgotten.contains(conn) => {
         if f.failed_sockets.length() >= FRONT_KEPT_MOST {
@@ -571,8 +575,9 @@ fn Plane::front_line(self : Plane, line : String) -> Unit {
   let n=station_common::json_int64_field(said,"id").unwrap_or(-1L)
   match f.closed_asks.get(n) {
     Some(conn) => {
-      let _=f.closed_asks.remove(n)
-      let _=f.asks.remove(n)
+      let _ = f.closed_asks.remove(n)
+      let _ = f.asks.remove(n)
+      self.pool_front_conn_closed(conn, base_codec::json_get(said, "ok").unwrap_or(base_codec::json_null()))
       self.front_forget(conn)
       return
     }
@@ -588,7 +593,7 @@ fn Plane::front_line(self : Plane, line : String) -> Unit {
   let ok=base_codec::json_get(said,"ok").unwrap_or(base_codec::json_null())
   match asked.op {
     "relayStatus" => self.deliver(asked.serial,"",base_codec::json_obj([("value",ok)]),None)
-    "mediaDatagrams" => self.deliver(asked.serial,"",base_codec::json_bool(ok is Bool(true)),None)
+    "mediaDatagrams" | "conn.answers" => self.deliver(asked.serial,"",base_codec::json_bool(ok is Bool(true)),None)
     "bind" => self.deliver(asked.serial,"",base_codec::json_obj([("id",base_codec::json_int64(0L)),("sockets",base_codec::json_get(ok,"sockets").unwrap_or(base_codec::json_arr([])))]),None)
     "accept" | "connect" => {
       let conn=station_common::json_int64_field(ok,"conn").unwrap_or(-1L)
@@ -611,7 +616,8 @@ fn Plane::front_line(self : Plane, line : String) -> Unit {
         match f.failed_sockets.get(sid) {
           Some((_,error)) => {
             let _ = f.failed_sockets.remove(sid)
-            self.deliver(asked.serial,error,base_codec::json_obj([]),None)
+            f.handoff_failed_serials.set(asked.serial, true)
+            self.deliver(asked.serial, error, base_codec::json_obj([]), None)
           }
           None => f.wanted.set(sid,(asked.conn,asked.serial))
         }
@@ -619,78 +625,6 @@ fn Plane::front_line(self : Plane, line : String) -> Unit {
     }
     _ => self.deliver(asked.serial,"",match ok { Obj(_) => ok; _ => base_codec::json_obj([]) },None)
   }
-}
-
-fn Plane::front_incoming_of(self : Plane, conn : Int64) -> IncomingQueue {
-  let f=match self.front { Some(f) => f; None => return IncomingQueue::new() }
-  match f.incoming.get(conn) {
-    Some(q) => q
-    None => {
-      let q=IncomingQueue::new()
-      f.incoming.set(conn,q)
-      q
-    }
-  }
-}
-
-fn Plane::incoming_put(self : Plane, conn : Int64, q : IncomingQueue, sid : Int64) -> Unit {
-  let f=match self.front { Some(f) => f; None => return }
-  let t=f.takers.get(conn).unwrap_or([])
-  if t.length()>0 {
-    f.takers.set(conn,rest(t))
-    self.deliver(t[0],"",base_codec::json_obj([("id",base_codec::json_int64(sid))]),None)
-  } else {
-    q.came.push(sid)
-  }
-}
-
-fn Plane::incoming_drain_early(self : Plane, conn : Int64, q : IncomingQueue) -> Unit {
-  if q.early.length()==0 { return }
-  let keys=q.early.keys()
-  let mut i=1
-  while i<keys.length() {
-    let cur=keys[i]
-    let mut j=i-1
-    while j>=0 && keys[j]>cur { keys[j+1]=keys[j]; j-=1 }
-    keys[j+1]=cur
-    i+=1
-  }
-  let ordered : Array[Int64]=[]
-  for k in keys { ordered.push(q.early[k]) }
-  q.early.clear()
-  for sid in ordered { self.incoming_put(conn,q,sid) }
-}
-
-fn Plane::incoming_give(self : Plane, conn : Int64, sid : Int64, index : Option[Int64]) -> Bool {
-  let q=self.front_incoming_of(conn)
-  if q.ended { return false }
-  match index {
-    None => { self.incoming_put(conn,q,sid); true }
-    Some(idx) => {
-      if idx<0L { return false }
-      if q.first_done {
-        if idx==0L { return false }
-        self.incoming_put(conn,q,sid)
-        return true
-      }
-      if idx==0L {
-        q.first_done=true
-        self.incoming_put(conn,q,sid)
-        self.incoming_drain_early(conn,q)
-        return true
-      }
-      if q.early.contains(idx) { return false }
-      q.early.set(idx,sid)
-      true
-    }
-  }
-}
-
-fn Plane::incoming_skip(self : Plane, conn : Int64, index : Int64) -> Unit {
-  let q=self.front_incoming_of(conn)
-  if q.ended || q.first_done || index!=0L { return }
-  q.first_done=true
-  self.incoming_drain_early(conn,q)
 }
 
 // A stream's socket come to `streams`, its head read: a stream asked for here, or one the other end opened.

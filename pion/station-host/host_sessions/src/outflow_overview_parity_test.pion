@@ -119,11 +119,11 @@ test "parity(overview-count-maintained): new station reads maintained session co
   debug_assert(loc_total == 1536 && loc_by.get("a") == Some(768) && loc_by.keys().length() == 1, "local overview only looks up visible connects via PK")
 
   // P1-2 / P2-2: Member SSE reconnect uses typed Option[String] (None skips overview, Some emits even if a connect is legally named "__overview_error").
-  let me = MemberEvents::{ data: "", db: db, log: host_http::EventLog::new("run-1"), clients: Map::new(), local_clients: Map::new(), next_local: 1L, last_overview: None, overview_seq: 0L, live_now: Map::new(), handed: Map::new(), listened: 0L, local_listened: false, next_ping: 0L, samples: EventSamples::new(), told_overviews: Map::new(), status_sink: None, status_procs: None, last_rows_made_with: None }
+  let me = MemberEvents::{ data: "", db: db, log: host_http::EventLog::new("run-1"), clients: Map::new(), local_clients: Map::new(), next_local: 1L, last_overview: None, overview_seq: 0L, live_now: Map::new(), handed: Map::new(), listened: 0L, local_listened: false, next_ping: 0L, samples: EventSamples::new(), told_overviews: Map::new(), status_sink: None, status_procs: None, last_rows_made_with: None, shared: SharedEventsState::{ ..SharedEventsState::new(), told: Some(Map::new()) } }
   let v = viewer_of("mine", false, "member")
-  let (none_sse, _) = me.first_told(v, "en", Some(me.log.at()), fn(_ : host_mesh::Viewer) -> Option[String] { None })
+  let (none_sse, _) = me.first_told_ready(v, "en", Some(me.log.at()), true, fn(_ : host_mesh::Viewer) -> Option[String] { None })
   debug_assert(!none_sse.contains("event: overview"), "SSE reconnect skips overview when OverviewBuild is NotReady/Err (None)")
-  let (named_sse, _) = me.first_told(v, "en", Some(me.log.at()), fn(_ : host_mesh::Viewer) -> Option[String] { Some("{\"connects\":[{\"id\":\"__overview_error\"}]}") })
+  let (named_sse, _) = me.first_told_ready(v, "en", Some(me.log.at()), true, fn(_ : host_mesh::Viewer) -> Option[String] { Some("{\"connects\":[{\"id\":\"__overview_error\"}]}") })
   debug_assert(named_sse.contains("event: overview") && named_sse.contains("__overview_error"), "SSE reconnect emits healthy overview even when a connect is named __overview_error")
 
   // Error propagation (P2-1): invalid metadata version and missing session_count_groups must return Err (never 200 zero).

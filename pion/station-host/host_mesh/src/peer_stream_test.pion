@@ -142,7 +142,7 @@ test "an ask with a file still queued as the plane stops is told so, its file cl
   let f = match station_sys::file_open_ro(path) { Ok(f) => f; Err(_) => { debug_assert(false,"opened"); return } }
   let inbox = PlaneInbox::new()
   let queue = ReplyQueue::new(1)
-  let message = PlaneMessage::AskFile(None,"st","{}",f.handle,f.size,Reply::{queue:queue,token:0L,wake:0L})
+  let message = PlaneMessage::AskFile(None,"st","{}",f.handle,f.size,false,false,Reply::{queue:queue,token:0L,wake:0L})
   debug_assert(inbox.input.send(move message), "queued")
   // (no plane reads it: the stop waits its bound, then answers what is left)
   inbox.stop(10L)
@@ -763,32 +763,25 @@ test "peer-gone & peer-streams parity: pre-write openBi timeout keeps stopped=fa
   debug_assert(plane.net.active.length() == 0, "post-write exchange removed from active")
 }
 
-test "peer_completed sets stopped=true only on pre-deadline post-connect transport error, never on local deadline expiry" {
+test "peer_completed sets stopped=true on post-write Read errors and deadline expiry, and stopped=false on pre-write Connect/Open" {
   let root = spool_scratch("peer-deadline-stopped")
   let peer_id = "peer-deadline-1"
   let plane = stream_test_plane(root, peer_id, true)
-  // 1. Pre-deadline (now=89999 < deadline=90000) post-connect transport error -> unreached=true, stopped=true.
   let q_err_rep = ReplyQueue::new(1)
   let q_err = exchange_for(peer_id, "w1", "{\"workspace\":\"w1\",\"request\":{\"method\":\"search.query\"}}\n".to_bytes(), None, None, Some(Reply::{ queue: q_err_rep, token: 1L, wake: 0L }), 20L, Read, 90000L)
-  q_err.stream = 201L
-  q_err.call_id = -701L
-  plane.net.active.set(-701L, q_err)
+  q_err.stream = 201L; q_err.call_id = -701L; plane.net.active.set(-701L, q_err)
   debug_assert(plane.peer_completed(host_shim::ShellDone::{ id: -701L, error: "stream reset", json: "{}", bytes: None }, 89999L, 1800000000L), "pre-deadline transport error handled")
-  match q_err_rep.recv_timeout(100L) {
-    Ok(Some(r)) => debug_assert(r.unreached && r.stopped, "pre-deadline post-connect error sets unreached=true, stopped=true")
-    _ => panic("expected PeerReply on pre-deadline transport error")
-  }
-  // 2. At deadline (now=90000 == deadline=90000) local expiry -> unreached=true, stopped=false (even with error).
+  match q_err_rep.recv_timeout(100L) { Ok(Some(r)) => debug_assert(r.unreached && r.stopped, "pre-deadline post-write error sets unreached=true, stopped=true"); _ => panic("expected PeerReply") }
   let q_exp_rep = ReplyQueue::new(1)
   let q_exp = exchange_for(peer_id, "w1", "{\"workspace\":\"w1\",\"request\":{\"method\":\"search.query\"}}\n".to_bytes(), None, None, Some(Reply::{ queue: q_exp_rep, token: 2L, wake: 0L }), 21L, Read, 90000L)
-  q_exp.stream = 202L
-  q_exp.call_id = -702L
-  plane.net.active.set(-702L, q_exp)
+  q_exp.stream = 202L; q_exp.call_id = -702L; plane.net.active.set(-702L, q_exp)
   debug_assert(plane.peer_completed(host_shim::ShellDone::{ id: -702L, error: "", json: "{}", bytes: None }, 90000L, 1800000000L), "deadline expiry handled")
-  match q_exp_rep.recv_timeout(100L) {
-    Ok(Some(r)) => debug_assert(r.unreached && !r.stopped, "local deadline expiry must set stopped=false")
-    _ => panic("expected PeerReply on deadline expiry")
-  }
+  match q_exp_rep.recv_timeout(100L) { Ok(Some(r)) => debug_assert(r.unreached && r.stopped, "post-write Read deadline expiry must set stopped=true"); _ => panic("expected PeerReply") }
+  let q_open_rep = ReplyQueue::new(1)
+  let q_open = exchange_for(peer_id, "w1", "{\"workspace\":\"w1\",\"request\":{\"method\":\"search.query\"}}\n".to_bytes(), None, None, Some(Reply::{ queue: q_open_rep, token: 4L, wake: 0L }), 22L, Open, 90000L)
+  q_open.call_id = -704L; plane.net.active.set(-704L, q_open)
+  debug_assert(plane.peer_completed(host_shim::ShellDone::{ id: -704L, error: "", json: "{}", bytes: None }, 90000L, 1800000000L), "pre-write Open deadline expiry handled")
+  match q_open_rep.recv_timeout(100L) { Ok(Some(r)) => debug_assert(r.unreached && !r.stopped, "pre-write Open deadline expiry must set stopped=false"); _ => panic("expected PeerReply") }
   // 3. Connect stage failure before deadline -> unreached=true, stopped=false.
   let q_conn_rep = ReplyQueue::new(1)
   let q_conn = exchange_for(peer_id, "w1", "{\"workspace\":\"w1\",\"request\":{\"method\":\"search.query\"}}\n".to_bytes(), None, None, Some(Reply::{ queue: q_conn_rep, token: 3L, wake: 0L }), -1L, Connect, 90000L)

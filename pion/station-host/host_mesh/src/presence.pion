@@ -15,8 +15,8 @@ pub enum PlaneMessage {
   Completion(Int64,String,String,Option[String])
   List(Option[String],String,Reply)
   Ask(Option[String],String,String,Option[String],Bool,Reply)
-  // An ask with a file's bytes after its head (peer_stream.pion `ask_file`): its read-only handle and size.
-  AskFile(Option[String],String,String,Int64,Int64,Reply)
+  // An ask with a file's bytes after its head (peer_stream.pion `ask_file`): handle, size, allow_rig, keep_on_no_bytes.
+  AskFile(Option[String],String,String,Int64,Int64,Bool,Bool,Reply)
   // Methods, `describe`, the queue and its wake; those of the methods whose bytes are written into a file, where, and
   // the gate saying which requests' bytes are.
   Serve(String,String,PeerQueue,Int64,String,String,Option[SpoolGate])
@@ -242,8 +242,8 @@ pub fn PlaneInbox::ask_reply(self : PlaneInbox, ws : Option[String], peer : Stri
   let _ = self.ask_to(ws, peer, request, bytes, Reply::{ queue: queue, token: 0L, wake: 0L }, allow_rig=allow_rig)
   match queue.recv_timeout(75000L) {
     Ok(Some(r)) => r
-    Ok(None) => PeerReply::{ token: 0L, result: Err("station mesh stopped"), unreached: false, stopped: false }
-    Err(_) => PeerReply::{ token: 0L, result: Err("peer request timed out"), unreached: false, stopped: false }
+    Ok(None) => PeerReply::{ token: 0L, result: Err("station mesh stopped"), unreached: true, stopped: true, stopping: false, no_bytes: false }
+    Err(_) => PeerReply::{ token: 0L, result: Err("peer request timed out"), unreached: false, stopped: false, stopping: false, no_bytes: false }
   }
 }
 
@@ -258,7 +258,7 @@ pub fn is_rig_retryable_method(method : String) -> Bool {
 }
 
 // Bounded [50, 150, 300] ms handover retry for idempotent rig reads and owner-signed statements (`station/src/rigs/module.ts` `askRig`).
-// Retries strictly on typed `PeerReply.stopped == true` (connected peer closed without answering, never dial failure/timeout/busy or text matching);
+// Retries strictly on typed `PeerReply.stopping == true` (explicit handover `PeerStopped`, never ordinary timeout/dial failure/busy);
 // never retries `rig.full`, `rig.join`, or `remote.start`.
 pub fn ask_rig_with_retry(
   method : String,
@@ -272,7 +272,7 @@ pub fn ask_rig_with_retry(
     match rep.result {
       Ok(v) => return Ok(v)
       Err(e) => {
-        if !retryable || !rep.stopped || attempt >= RIG_HANDOVER_BACKOFF_MS.length() {
+        if !retryable || !rep.stopping || attempt >= RIG_HANDOVER_BACKOFF_MS.length() {
           return Err(e)
         }
         sleep_ms(RIG_HANDOVER_BACKOFF_MS[attempt])
@@ -691,7 +691,7 @@ fn Plane::take_tool_result(self : Plane, call_id : String, req_ws_gen : Int64, r
 
 fn Plane::dispatch_endpoint_done(self : Plane, d : host_shim::ShellDone, now : Int64, secs : Int64) -> Bool {
   self.mesh_op_completed(d) || self.leaf_attach_completed(d, secs) || self.enroll_completed(d, now) || self.rescue_completed(d, now) || self.peer_completed(d, now, secs) ||
-  self.relay_sample_done(d, now) || self.relay_completed(d, now) || self.peer_relays_completed(d, secs) || self.storms_completed(d, now) || self.peer_rtt_completed(d) || self.gate_completed(d, now, secs) ||
+  self.relay_sample_done(d, now) || self.relay_completed(d, now) || self.peer_relays_completed(d, secs, now=now) || self.storms_completed(d, now) || self.peer_rtt_completed(d) || self.gate_completed(d, now, secs) ||
   self.forward_completed(d, now, secs)
 }
 
@@ -775,7 +775,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       }
       Ok(Some(List(ws,name,reply))) => p.lookup(ws,name,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
       Ok(Some(Ask(ws,peer,request,bytes,allow_rig,reply))) => p.ask(ws,peer,decoded(request),match bytes { Some(b) => Some(b.to_bytes()); None => None },None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,allow_rig=allow_rig)
-      Ok(Some(AskFile(ws,peer,request,handle,size,reply))) => p.ask(ws,peer,decoded(request),None,None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,source=Some(station_sys::ReadOnlyFile::{handle:handle,size:size}))
+      Ok(Some(AskFile(ws,peer,request,handle,size,allow_rig,keep_nb,reply))) => p.ask(ws,peer,decoded(request),None,None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,source=Some(station_sys::ReadOnlyFile::{handle:handle,size:size}),allow_rig=allow_rig,keep_on_no_bytes=keep_nb)
       Ok(Some(Serve(methods,describe,queue,wake,spooled,dir,gate))) => p.serve(methods.split(","),decoded(describe),queue,wake,if spooled=="" { [] } else { spooled.split(",") },dir,gate)
       Ok(Some(Answered(token,result,chat))) => p.answered(token,result,chat)
       Ok(Some(OutsideChat(token,chat))) => p.outside_chat(token,chat)
@@ -893,7 +893,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
         q.cancel_reason = "station stopping"
         host_runtime::cancel(q.cancel)
         p.remove_active(q)
-        p.end_exchange(q, Err("station stopping"))
+        p.end_unreached(q, "station stopping", 0L, stopped=!(q.stage is Connect || q.stage is Open))
       }
       None => ()
     }
@@ -904,7 +904,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
         q.cancel_reason = "station stopping"
         host_runtime::cancel(q.cancel)
         match q.req_cancelled { Some(c) => c.store(1); None => () }
-        p.end_exchange(q, Err("station stopping"))
+        p.end_unreached(q, "station stopping", 0L, stopped=!(q.stage is Connect || q.stage is Open))
       }
       None => ()
     }
@@ -927,7 +927,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     }
   }
   p.members.tool_asks.clear()
-  p.net.bus.fail_all_pending("station mesh stopped"); for local in p.forwards.by_local.keys() { p.shut(local) }
+  p.net.bus.fail_all_pending("station mesh stopped"); p.pool_close_all("station stopping"); for local in p.forwards.by_local.keys() { p.shut(local) }
   let closing=if p.net.endpoint>=0L { p.issue(mesh_door::direct_iroh_close(p.net.endpoint)) } else { 0L }
   p.cancel_cloud_dials()
   match p.client.ws_handle { Some(id) => { let _=p.call("ws.close",socket_arg(id)) }; None => () }

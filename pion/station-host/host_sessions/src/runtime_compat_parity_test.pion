@@ -287,6 +287,7 @@ test "parity(runtime-compat): MemberEvents::tell preserves MoreMany multicast fo
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
   let events = open_member_events("", db, None)
+  events.shared.told = Some(Map::new())
   let ask1 = host_mesh::MemberAsk::new(viewer, "GET", "/events?noping=1", "{}", "", 1L, inbox)
   let ask2 = host_mesh::MemberAsk::new(viewer, "GET", "/events?noping=1", "{}", "", 2L, inbox)
   events.open(ask1, fn(_v : host_mesh::Viewer) -> Option[String] { None })
@@ -421,6 +422,7 @@ test "parity(runtime-compat): real /events?overviewPatch=1 subscription sends fi
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
   let events = open_member_events("", db, None)
+  events.shared.told = Some(Map::new())
   let ov1 = rc_sample_overview()
   let ov2 = rc_sample_overview()
   .replace("\"sessions\":10", "\"sessions\":11")
@@ -514,6 +516,7 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
   let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
   let events = open_member_events("", db, None)
+  events.shared.told = Some(Map::new())
   let ask = host_mesh::MemberAsk::new(viewer, "GET", "/events?noping=1&overviewPatch=1&profilePatch=1", "{}", "", 12L, inbox)
   events.open(ask, fn(_v : host_mesh::Viewer) -> Option[String] { None })
   match inbox.input.try_recv() {
@@ -572,6 +575,7 @@ test "parity(profilePatch): checkedAt-only changes suppressed, profilePatch=1 se
   // 3) Legacy non-overviewPatch stream suppresses checkedAt-only changes too.
   let legacy_inbox = host_mesh::PlaneInbox::new()
   let legacy_events = open_member_events("", db, None)
+  legacy_events.shared.told = Some(Map::new())
   let legacy_ask = host_mesh::MemberAsk::new(viewer, "GET", "/events?noping=1", "{}", "", 13L, legacy_inbox)
   legacy_events.open(legacy_ask, fn(_v : host_mesh::Viewer) -> Option[String] { None })
   match legacy_inbox.input.try_recv() {

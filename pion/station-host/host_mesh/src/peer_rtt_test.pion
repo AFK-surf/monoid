@@ -104,9 +104,9 @@ test "parity(replica-pace): Plane probes conn.paths on Connect, records selected
       _ => ()
     }
   }
-  match ex21 { Some(e) => { p.remove_active(e); p.end_exchange(e, Ok(PeerAnswer::of(base_codec::json_obj([]), None))) }; None => panic("missing ex21") }
+  match ex21 { Some(e) => { p.remove_active(e); p.end_exchange(e, Ok(PeerAnswer::of(base_codec::json_obj([]), None)), 2070L) }; None => panic("missing ex21") }
   debug_assert(p.inbox.sample_peer_rtts().length() == 1, "RTT kept while another connection to peer remains open")
-  match ex22 { Some(e) => { p.remove_active(e); p.end_exchange(e, Ok(PeerAnswer::of(base_codec::json_obj([]), None))) }; None => panic("missing ex22") }
+  match ex22 { Some(e) => { p.remove_active(e); p.end_exchange(e, Ok(PeerAnswer::of(base_codec::json_obj([]), None)), 2080L) }; None => panic("missing ex22") }
   debug_assert(p.inbox.sample_peer_rtts().length() == 0, "normal connection close clears peer RTT when last conn closes")
 
   // 4. Late conn.paths reply arriving after connection close must NOT re-populate stale RTT.
@@ -132,7 +132,7 @@ test "parity(replica-pace): Plane probes conn.paths on Connect, records selected
       _ => ()
     }
   }
-  match ex23 { Some(e) => { p.remove_active(e); p.end_exchange(e, Ok(PeerAnswer::of(base_codec::json_obj([]), None))) }; None => panic("missing ex23") }
+  match ex23 { Some(e) => { p.remove_active(e); p.end_exchange(e, Ok(PeerAnswer::of(base_codec::json_obj([]), None)), 3015L) }; None => panic("missing ex23") }
   debug_assert(
     p.dispatch_endpoint_done(host_shim::ShellDone::{ id: probe3, error: "", json: "{\"value\":[{\"selected\":true,\"rttMs\":33.0}]}", bytes: None }, 3020L, secs),
     "late probe consumed",
@@ -204,6 +204,6 @@ test "parity(replica-pace): pre-connect dial failure preserves RTT of another ac
       _ => ()
     }
   }
-  match ex31 { Some(e) => { p.remove_active(e); p.end_exchange(e, Ok(PeerAnswer::of(base_codec::json_obj([]), None))) }; None => panic("missing ex31") }
+  match ex31 { Some(e) => { p.remove_active(e); p.end_exchange(e, Ok(PeerAnswer::of(base_codec::json_obj([]), None)), 1060L) }; None => panic("missing ex31") }
   debug_assert(p.inbox.sample_peer_rtts().length() == 0, "RTT cleared once last active connection closes")
 }

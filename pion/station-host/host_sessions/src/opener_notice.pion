@@ -207,9 +207,9 @@ fn opener_not_told_payload(words : host_upkeep::Words, error : String) -> (Strin
 }
 
 fn Remoting::opener_not_told(self : Remoting, turn : String, child : String, error : String) -> Unit {
-  io_eprintln(self.w,"the opener of "+child+" was not told: "+error)
-  let (text, notice) = opener_not_told_payload(host_upkeep::config_lang(self.w,self.data), error)
-  let _ = turn_notice(self.w,self.db,child,turn,text,bind_retry=false,notice=Some(notice))
+  io_eprintln(self.world(),"the opener of "+child+" was not told: "+error)
+  let (text, notice) = opener_not_told_payload(host_upkeep::config_lang(self.world(),self.data), error)
+  let _ = turn_notice(self.world(),self.db,child,turn,text,bind_retry=false,notice=Some(notice))
 }
 
 fn chat_named(surface : String, title : String, link : Option[String]) -> String {
