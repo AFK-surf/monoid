@@ -3,8 +3,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Core } from "../src/core.ts";
+import { dbName } from "../src/data.ts";
 import { messageOf, siteOf, splitShared } from "../src/share-in.ts";
-import type { FakeHost } from "../src/testing.ts";
+import { flush, type FakeHost } from "../src/testing.ts";
 import { apply, call, subscribe, v } from "./helpers.ts";
 import { base, chatsOf, overview, started } from "./station-fixture.ts";
 
@@ -127,6 +128,38 @@ test("a_link_shared_goes_into_the_composer_of_the_chat_picked_and_that_chat_come
   apply(host, values);
   assert.equal(v(values, 12).text, "另一段");
   core.close();
+});
+
+test("a share reply lets the window close with the draft already committed", async () => {
+  const { host, core } = await started(answers());
+  const account = dbName("s1");
+  const db = host.sqls.get(account)!.db;
+  const ui = core.connect();
+  const emit = host.emit.bind(host);
+  const url = "https://example.org/shared";
+  const replies: { committed: boolean; drafts: unknown[][] }[] = [];
+  host.emit = (client, message) => {
+    if (client === ui && "id" in message && message.id === 40 && "ok" in message) {
+      replies.push({
+        committed: !db.isTransaction,
+        drafts: host.rows(account, "SELECT json FROM draft WHERE station = ? AND chat = ?", ["ws/st", "k7"]),
+      });
+    }
+    emit(client, message);
+  };
+  try {
+    const before = host.time.now();
+    call(core, ui, 40, "shareIn.open", { scope: "ws", source: `Some notes\n${url}`, title: "Page", station: "ws/st", id: "k7" });
+    await flush();
+    assert.equal(host.time.now(), before);
+    const [replied] = replies;
+    assert.ok(replied);
+    assert.deepEqual(replied.drafts.map(([json]) => {
+      const { text, links } = JSON.parse(json as string);
+      return { text, links };
+    }), [{ text: "Some notes", links: [{ url, title: "Page", site: "example.org" }] }]);
+    assert.equal(replied.committed, true);
+  } finally { core.close(); }
 });
 
 test("a_shared_things_link_goes_as_an_attachment_and_the_words_around_it_as_words", () => {

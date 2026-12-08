@@ -403,6 +403,16 @@ export class Composers {
     else this.#inner.data.setSoon(topic, draft);
   }
 
+  /// Commit this draft before a caller can close the window that owns it.
+  flushDraft(key: string) {
+    const at = this.#at(key);
+    if (at === null) return Effect.void;
+    const [station, chat] = at;
+    const data = this.#inner.data;
+    data.flushSoon({ topic: "draft", station, chat });
+    return data.verifiedOf(station)?.writtenDurable ?? Effect.void;
+  }
+
   /// The creation reply arrived: join any live composers before their next edit or upload update.
   made(station: string, key: string): void {
     this.#state(`${station}:${key}`);
