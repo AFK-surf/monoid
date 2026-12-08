@@ -94,6 +94,7 @@ pub fn base32_bytes(text : String) -> Option[Bytes] {
     let c = padded.code_unit_at(j)
     let v = if c >= 65 && c <= 90 { c - 65 } else if c >= 50 && c <= 55 { c - 24 } else { -1 }
     if v < 0 {
+      vault_core::zero_bytes(out)
       return None
     }
     acc = (acc << 5) | v
@@ -106,6 +107,7 @@ pub fn base32_bytes(text : String) -> Option[Bytes] {
     }
   }
   if acc != 0 || o == 0 {
+    vault_core::zero_bytes(out)
     return None
   }
   Some(out)

@@ -13,9 +13,6 @@ sits between a `*_request` and its `*_answer`.
   time over the last block, one refusal for every way it is wrong. AES-CBC, Argon2id and TOTP's HOTP are the official
   `crypto`, `argon2` and `totp` tags', never copied here; this package only bounds them and says their refusals in its
   own words. A TOTP field is read as the TypeScript core reads it (`totp`'s own URI and base32 readers read otherwise).
-- Every workspace or standalone package that links this one (`pion/app`, `core_runtime`, `live_shell_smoke`) pins
-  `crypto-v0.7.0` or later itself: pionc gives the `crypto` that `argon2` and `totp` name by path the one the root
-  pins, and an older tag lacks what they call.
 - Every key derived on the way (a PIN's master key, a stretched key, a seal's shared secret and key, Argon2's memory) is
   wiped once done with; what a caller hands in or gets back is the caller's to wipe. A host's PBKDF2 or Argon2id is
   handed copies of the password and salt, and what it hands back (its own buffer or one of those copies) is wiped once
