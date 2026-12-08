@@ -163,6 +163,9 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
         }, loc="src/sfpages/stations_list.pion@stillfail")
         sf::group_node(b, fn(g) {
           sf::link_row_node(g, fn() { sf::t("web-pages.stations.overview.title") }, fn() { (core.push)(.StationsOverview) }, note=fn() { summed.get() }, lead=.LeadLine(fn(l) { sf::icon_node(l, "chart", st_row_glyph, .By(fn() { sf::theme().p.text }), loc="src/sfpages/stations_list.pion@stillfail") |> ignore }), loc="src/sfpages/stations_list.pion@stillfail")
+          // (the workspace's scheduling policy where a station serves it, its mode at its end once its page read it:
+          // scheduling_page.pion)
+          g.show(fn() { scheduling_offered(stations().unwrap_or([])) }, fn(r) { scheduling_row_node(r, core, here) }, loc="src/sfpages/stations_list.pion@stillfail")
         }, loc="src/sfpages/stations_list.pion@stillfail")
       }
       "hub" => hub_row_node(b, hub, fn() { (core.push)(.Hub) })

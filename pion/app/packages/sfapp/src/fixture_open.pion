@@ -759,6 +759,12 @@ pub fn open_mode(mode : String) -> Unit {
   } else if mode == "place-stations-overview" {
     sfbase::app.nav.replace(.Place("stations"))
     sfbase::place_pick.put(sfbase::place_key("ws1", "stations"), settings::Route::StationsOverview)
+  } else if mode.starts_with("place-stations-scheduling") {
+    // the stations' place with the workspace's scheduling policy picked: its page beside the list (settings' fixture
+    // says which policy, as settings-scheduling-<which> does)
+    settings::fixture_page("settings-scheduling" + utf16::substr(mode, start=25, end=utf16::len(mode))) |> ignore
+    sfbase::app.nav.replace(.Place("stations"))
+    sfbase::place_pick.put(sfbase::place_key("ws1", "stations"), settings::Route::Scheduling)
   } else if mode == "place-stations-hub" {
     // the stations' place with the workspace's Monoid Hub picked: its page beside the list
     sfbase::app.nav.replace(.Place("stations"))

@@ -35,6 +35,13 @@ fn place_route(src : sfbase::Source, w : sfbase::Workspace, place : String) -> O
     }
     // (the Hub's page while the workspace has a Hub: once it has none (taken off, or safe mode keeping it off the Hub)
     // the first, not a page saying it is gone)
+    // (the scheduling policy's page while the workspace has a station or a rig, as the overview's)
+    Option::Some(.Scheduling) =>
+    if stations_listed(src, w).is_empty() && settings::rigs_listed(sfbase::settings_core(src, w), settings::here_of(sfbase::settings_core(src, w), w.id, w.name)).is_empty() {
+      Option::None
+    } else {
+      Some(settings::Route::Scheduling)
+    }
     Option::Some(.Hub) =>
     match settings::hub_of(sfbase::settings_core(src, w), w.id).value {
       Some(codec::Json::Object(_)) | Option::None => Some(settings::Route::Hub)
@@ -145,7 +152,7 @@ fn place_reads(src : sfbase::Source, ws : String, place : String) -> sfbase::Ope
           _ => return Option::None
         }
         let address = match sfbase::place_pick.get(sfbase::place_key(ws, place)) {
-          Option::Some(.StationsOverview) | Option::Some(.Hub) => return Option::None
+          Option::Some(.StationsOverview) | Option::Some(.Hub) | Option::Some(.Scheduling) => return Option::None
           Option::Some(.Station(a)) => if listed.contains(a) { Option::Some(a) } else { Option::None }
           _ => collections::arr_get(listed, 0)
         }
@@ -227,6 +234,7 @@ fn has_profile_route(list : Array[codec::Json], target : settings::Route) -> Boo
 enum StationsShown {
   Overview
   Hub
+  Scheduling
   Picked(String)
   Reading
   First
@@ -243,6 +251,7 @@ fn stations_place_node(v : view::View, src : sfbase::Source, core : settings::Co
       match place_route(src, w, "stations") {
         Some(.StationsOverview) => StationsShown::Overview
         Some(.Hub) => StationsShown::Hub
+        Some(.Scheduling) => StationsShown::Scheduling
         Some(.Station(a)) => Picked(a)
         _ => if sfbase::station_rows(src, w.id).value is Some(_) { StationsShown::First } else { StationsShown::Reading }
       }
@@ -262,6 +271,7 @@ fn stations_place_node(v : view::View, src : sfbase::Source, core : settings::Co
         sfbase::place_pick.put(sfbase::place_key(here().workspace, "stations"), settings::Route::Station(address))
         sfbase::show_chosen()
       })
+      StationsShown::Scheduling => sfpages::scheduling_page_node(p, core, here, on_back=core.pop, frame=frame, said?=said, width=width)
       StationsShown::Picked(a) => {
         // Release any ahead-read handed over by show_answered after the frame draws
         // (idempotent with station_part_read's own shown_read).
@@ -271,9 +281,11 @@ fn stations_place_node(v : view::View, src : sfbase::Source, core : settings::Co
       .Reading => sfpages::stations_reading_node(p, core, src, here, on_back=core.pop, frame=frame, said?=said, width=width, tips?=tips)
       StationsShown::First => stations_first_node(p, core, here, frame, width, said?=said, tips?=tips)
     }
-  }, at_once=true, keeps_max=4, keep_if=fn(at) { at is StationsShown::Overview || at is StationsShown::Hub || at is .Picked(_) }, pin=fn(at) { at == StationsShown::Overview }, on_take=fn(_, at) {
+  }, at_once=true, keeps_max=4, keep_if=fn(at) { at is StationsShown::Overview || at is StationsShown::Hub || at is StationsShown::Scheduling || at is .Picked(_) }, pin=fn(at) { at == StationsShown::Overview }, on_take=fn(_, at) {
     { let m = at; match m {
       StationsShown::Picked(a) => ui::after_drawn_frame(fn() { sfbase::shown_read(sfpages::station_shown_at(a)) })
+      // (the policy's page kept, taken up again: what stands now read again)
+      StationsShown::Scheduling => sfpages::scheduling_refresh(core, signals::untracked(here))
       _ => ()
     } }
   }, loc="src/sfdesk/places.pion@stillfail")

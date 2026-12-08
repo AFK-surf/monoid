@@ -98,6 +98,7 @@ const STATION = {
   legacyRuntimes: listOf(runtimeCompatTs, "station/src/api/runtime-compat.ts", "LEGACY"),
   runtimeKinds: listOf(agentRuntimeTs, "station/src/agents/runtime.ts", "RUNTIME_KINDS"),
   langHeader: stringOf(stationRequestsTs, "client/core-ts/src/station/requests.ts", "LANG_HEADER"),
+  readsHeader: stringOf(stationRequestsTs, "client/core-ts/src/station/requests.ts", "READS"),
 };
 const hubRoutes = read("station/src/api/routes/hub.ts");
 const sessionRoutes = read("station/src/api/routes/sessions.ts");
@@ -111,6 +112,11 @@ const OLDEST_STATION = numberOf(read("client/core-ts/src/station/oldest.ts"), "c
 // What each route of the real cloud reads, as its source reads it: a route whose source no longer says so fails here
 // rather than passing against a contract of the past.
 const SAID = [
+  ["pion/station-host/host_sessions/src/scheduling_door.pion", read("pion/station-host/host_sessions/src/scheduling_door.pion"), [
+    '("GET","/scheduling/policy") => SettingsAnswered(sched_policy_get(',
+    '("POST","/scheduling/explain") | ("POST","/scheduling/simulate") =>',
+    '[("ok",base_codec::json_bool(ok)),("lines",base_codec::json_arr(lines)),("decision",prop(out,"decision")),("trace",prop(out,"trace"))]',
+  ]],
   ["cloud/src/api.ts", apiTs, ['path === "/v1/telemetry/traces" && method === "POST"', "receiveTraces(request, env, claims?.sub ?? null, ctx)"]],
   ["cloud/src/tracing.ts", read("cloud/src/tracing.ts"), ['request.headers.get("content-type")?.split(";")[0] !== "application/json"', "if (!Array.isArray(value.resourceSpans))"]],
 
@@ -761,6 +767,24 @@ class Loopback {
       return this.#json(res, 200, { moved: [], complete: true }, headers);
     }
     if (method === "GET" && p === "/station-marks") return this.#json(res, 200, { marks: {} }, headers);
+    // the workspace's scheduling policy and what it would decide (pion/station-host scheduling_door.pion), read-only
+    if (method === "GET" && p === "/scheduling/policy") {
+      return this.#json(res, 200, { ok: true, epoch: 2, policyHash: "a".repeat(64), policy: { version: 1, mode: "shadow", pools: [], rules: [] }, shadowStats: { evaluated: 0, diverged: 0, lastDivergences: [] } }, headers);
+    }
+    if (method === "POST" && p === "/scheduling/explain") {
+      // (asked as a read: never a sleeping station woken for it, never kept as a write)
+      if (req.headers[STATION.readsHeader] !== "1" || req.headers["stillfail-wake"] !== undefined) {
+        return this.#refuse(res, `POST ${p}: not said as a read`, 400, "bad_request");
+      }
+      let body;
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        return this.#refuse(res, `POST ${p}: no JSON body`, 400, "bad_request");
+      }
+      if (typeof body?.request !== "object" || body.request === null || Array.isArray(body.request)) return this.#refuse(res, `POST ${p}: ${raw}`, 400, "bad_request");
+      return this.#json(res, 200, { ok: true, lines: ["rule (none) (mode shadow)", "→ reject because no_candidate"], decision: { action: "reject", selected: null, candidates: [], why: "no_candidate" }, trace: { matchedRuleId: null, mode: "shadow", evaluatedTiers: [], filteredOut: [], filteredOutTruncated: false, scored: [], fairShare: null } }, headers);
+    }
     if (method === "GET" && this.fileFixture) {
       const match = openSession.exec(p);
       if (match?.[1] === "s-1" && match[2] === "peek") {
@@ -1258,6 +1282,55 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
     await core.stop();
     await station.close();
     fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("live contract: the workspace's scheduling policy read and what it would decide asked as a read, of its station by its address", { timeout: 60_000 }, async (t) => {
+  const station = await new Loopback().listen();
+  station.cloudDown = true;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-sched-"));
+  signedIn(dir, station);
+  // (a roster kept: the station up is the workspace's by its whole address, as the app names it)
+  let core = new Core(dir, "");
+  const state = { step: "keep the roster" };
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    core.proc.stdin.end();
+    await core.exited;
+    const db = new DatabaseSync(path.join(dir, "databases", "account-u-live.db"));
+    try {
+      db.prepare("INSERT INTO workspace(id,json) VALUES (?,?)").run(WS, JSON.stringify({ id: WS, stations: [{ id: STATION_ID }] }));
+    } finally {
+      db.close();
+    }
+    core = new Core(dir, station.origin);
+    onAbort(t, core, station, state);
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    await core.call(1, "client.device", { app: "desktop", build: BUILD });
+    const { ok } = await core.call(2, "station.connect", { station: STATION_ID });
+    assert.equal(ok?.station, `${WS}/${STATION_ID}`);
+    state.step = "scheduling.policy";
+    const policy = await core.call(3, "scheduling.policy", { stations: [ok.station] });
+    assert.equal(policy.ok?.supported, true, JSON.stringify(policy));
+    assert.equal(policy.ok?.station, ok.station);
+    assert.equal(policy.ok?.epoch, 2, JSON.stringify(policy));
+    assert.equal(policy.ok?.policy?.mode, "shadow", JSON.stringify(policy));
+    state.step = "scheduling.explain";
+    const explained = await core.call(4, "scheduling.explain", { stations: [ok.station], request: { kind: "chat_placement" } });
+    assert.equal(explained.ok?.ok, true, JSON.stringify(explained));
+    assert.equal(explained.ok?.decision?.why, "no_candidate", JSON.stringify(explained));
+    assert.deepEqual(explained.ok?.lines, ["rule (none) (mode shadow)", "→ reject because no_candidate"]);
+    const asks = station.seen.filter((e) => e.path.startsWith("/scheduling/"));
+    assert.deepEqual(asks.map((e) => `${e.method} ${e.path}`), ["GET /scheduling/policy", "POST /scheduling/explain"]);
+    // (what it would decide is asked as a read: a read-only member may ask it, and a sleeping station is never woken)
+    assert.equal(asks[1].headers[STATION.readsHeader], "1");
+    assert.equal(asks[1].headers["stillfail-wake"], undefined);
+    assert.deepEqual(station.broken, [], "every request is one the station takes");
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await station.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

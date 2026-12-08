@@ -499,6 +499,11 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       context_node(p)
       sfpages::hub_page_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
     })
+    .Setting(.Scheduling) =>
+    made("scheduling", fn(p, core, here, _stint, told, _acts) {
+      context_node(p)
+      sfpages::scheduling_page_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
+    })
     .Setting(.Profiles("")) =>
     made("profiles/", fn(p, core, here, _stint, told, acts) {
       context_node(p)
