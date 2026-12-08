@@ -563,6 +563,9 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       if ui::platform() != 4 {
         a.push(("dht", sf::t("web-pages.about.dht.title"), .Network, "DHT 网络 查找 Station 中继 公司网络 防火墙 network relay lookup firewall"))
       }
+      if ui::platform() != 1 && ui::platform() != 3 && ui::platform() != 4 {
+        a.push(("meshDscp", sf::t("web-pages.about.dscp.title"), .Network, "DSCP 流量标记 分流 直连 路由器 QoS iroh packet marking routing"))
+      }
       a
     }
     "files" =>

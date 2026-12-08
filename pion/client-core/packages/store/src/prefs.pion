@@ -16,7 +16,7 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "onlyMine" || f == "onlyWatching" || f == "listFilter" || f == "listGroups" || f == "groupCollapsed" || f == "boardViews" ||
   f == "boardGroups" || f == "boardShowEmpty" || f == "boardDrafts" || f == "appearance" ||
   f == "accent" || f == "groundTint" || f == "windowZoom" || f == "terminalZoom" || f == "motion" ||
-  f == "glass" || f == "glassFrost" || f == "haptics" || f == "dht" || f == "otherWorkspaces" || f == "appUpdate" ||
+  f == "glass" || f == "glassFrost" || f == "haptics" || f == "dht" || f == "meshDscp" || f == "otherWorkspaces" || f == "appUpdate" ||
   f == "rowPicture" || f == "absoluteTime" || f == "language" || f == "keys" ||
   f == "workspace" || f == "lastChat" || f == "chatTabs" || f == "dropFiles" ||
   f == "dropAs" || f == "openLinks" || f == "archiveHint" || f == "screenTouch" || f == "screenQuality" ||
@@ -114,6 +114,25 @@ fn is_valid_terminal_zoom(s : String) -> Bool {
     v = v * 10 + (c - 48)
   }
   v >= 60 && v <= 200
+}
+
+fn is_valid_mesh_dscp(s : String) -> Bool {
+  let bs = s.to_bytes()
+  if bs.length() < 1 || bs.length() > 2 {
+    return false
+  }
+  if bs[0].to_int() == 48 {
+    return false
+  }
+  let mut v = 0
+  for i in 0..<bs.length() {
+    let c = bs[i].to_int()
+    if c < 48 || c > 57 {
+      return false
+    }
+    v = v * 10 + (c - 48)
+  }
+  v >= 1 && v <= 63
 }
 
 fn is_valid_rate_overlay(s : String) -> Bool {
@@ -874,6 +893,12 @@ pub fn apply_prefs_patch(
   match prefs.get("dht") {
     Some(base_codec::Json::Str("off")) => ()
     Some(_) => return Err("invalid:dht")
+    None => ()
+  }
+  match prefs.get("meshDscp") {
+    Some(base_codec::Json::Str(s)) =>
+    if !is_valid_mesh_dscp(s) { return Err("invalid:meshDscp") }
+    Some(_) => return Err("invalid:meshDscp")
     None => ()
   }
   match prefs.get("otherWorkspaces") {

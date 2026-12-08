@@ -356,6 +356,12 @@ fn a_dscp_out_of_range_fails_the_bind() {
         let (_, error, _) = answer(id);
         assert!(error.contains("must be 1 to 63"), "{dscp}: {error}");
     }
+    // Explicit null clears DSCP and succeeds on every platform (used when turning off the app's DSCP pref).
+    shell.call(96_006, "iroh.bind".into(), serde_json::to_vec(&json!({ "relayUrls": [], "alpns": [], "dscp": Value::Null })).unwrap().as_slice(), Some(vec![3; 32]));
+    let (bound, error, _) = answer(96_006);
+    assert_eq!(error, "", "dscp: null should clear and bind cleanly");
+    shell.call(96_007, "iroh.close".into(), serde_json::to_vec(&json!({ "id": serde_json::from_str::<Value>(&bound).unwrap()["id"] })).unwrap().as_slice(), None);
+    assert_eq!(answer(96_007).1, "");
 }
 
 /// `backupKeepAliveMs` and `backupIdleMs` bind an endpoint together and are refused apart or malformed, never taken for off.
