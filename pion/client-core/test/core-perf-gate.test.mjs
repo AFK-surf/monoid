@@ -72,11 +72,11 @@ const KNOWN_CHAT_PLAN_GAPS = {
   "chat_list.pion:SELECT c.station, c.archived, c.id, c.title, c.mine FROM chat_agent AS a #176637": "USE TEMP B-TREE FOR ORDER BY",
   "chat_tag.pion:INSERT OR IGNORE INTO chat_agent (station, session, archived, id) SELECT #afeba6": "SCAN c",
   "ran:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #e2609d": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
+  "ran:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #8845f4": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
   "ran:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #83788b": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
   "ran:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #cfbf94": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
   "ran:SELECT t.station, t.archived, t.id, t.pinned_at, t.last_active, t.ord FR #68b827": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
   "ran:SELECT t.station, t.archived, t.id, t.pinned_at, t.last_active, t.ord FR #e4d197": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
-  "ran:SELECT CASE WHEN c.project IS NULL OR c.project = '' THEN 1 ELSE 2 END A #9da33f": "USE TEMP B-TREE FOR GROUP BY",
 };
 /// Statements that do not prepare on the database both cores made.
 const KNOWN_UNPREPARED = {};

@@ -5670,6 +5670,7 @@ fn sim_filter_stmt(stmt : String) -> Bool {
   stmt == store::sql_chat_counts_unread() || stmt == store::sql_chat_counts_tag_unread() ||
   stmt == store::sql_chat_window_project() || stmt == store::sql_chat_window_unclassified() ||
   stmt == store::sql_chat_window_tag() || stmt == store::sql_chat_window_watched() || stmt == store::sql_chat_window_hidden() ||
+  stmt == store::sql_chat_window_mine() ||
   stmt == store::sql_chat_window_unread_project() || stmt == store::sql_chat_window_tag_unread() ||
   stmt == store::sql_chat_group_summary(false) || stmt == store::sql_chat_group_summary(true) ||
   stmt == store::sql_chat_group_summary_tag(false) || stmt == store::sql_chat_group_summary_tag(true) ||
@@ -5697,7 +5698,7 @@ fn sim_json_strs(raw : String) -> Array[String] {
 fn SimAccountDb::filter_rows(self : SimAccountDb, stmt : String, p : Array[base_codec::Json], rows : Array[base_codec::Json]) -> Unit {
   let batch = stmt.starts_with("SELECT * FROM (SELECT count(*)")
   let counts = batch || stmt.starts_with("SELECT count(*)")
-  let groups = stmt.contains("GROUP BY grp, proj")
+  let groups = stmt.contains("GROUP BY c.station, c.project") || stmt.contains("GROUP BY t.station, proj") || stmt.contains("GROUP BY grp, proj")
   let overlaid = stmt == store::sql_chat_overlaid()
   let tagged = stmt.contains("FROM chat_tag AS t")
   let unread_only = stmt.contains(".unread = 1")
@@ -5709,6 +5710,8 @@ fn SimAccountDb::filter_rows(self : SimAccountDb, stmt : String, p : Array[base_
     (None, 2, p_str(p, 0), p_int(p, 7))
   } else if stmt == store::sql_chat_window_unclassified() {
     (None, 3, "", p_int(p, 6))
+  } else if stmt == store::sql_chat_window_mine() {
+    (None, 0, "", p_int(p, 6))
   } else if tagged {
     (Some(p_str(p, 1 - (if one_station { 0 } else { 1 }))), p_int(p, 5), p_str(p, 6), if one_station { 1000000 } else { p_int(p, 9) })
   } else if counts && !stmt.contains("c.project") && !unread_only {
@@ -5774,6 +5777,12 @@ fn SimAccountDb::filter_rows(self : SimAccountDb, stmt : String, p : Array[base_
         continue
       }
     }
+    if stmt.contains("INDEXED BY chat_mine") {
+      let is_mine = match base_codec::json_get(j, "mine") { Some(base_codec::Json::Bool(b)) => b; _ => false }
+      if !is_mine {
+        continue
+      }
+    }
     let proj = match base_codec::json_get(j, "project") {
       Some(base_codec::Json::Str(x)) => Some(x)
       _ => None
@@ -5808,7 +5817,8 @@ fn SimAccountDb::filter_rows(self : SimAccountDb, stmt : String, p : Array[base_
       let agents = match base_codec::json_get(j, "agents") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
       counts_by_station.set(c.station, (was.0+1, was.1 + (if store::row_state(agents) == Some("run") { 1 } else { 0 })))
     } else if groups {
-      let key = if unassigned { "" } else { proj.unwrap_or("") }
+      let pval = if unassigned { "" } else { proj.unwrap_or("") }
+      let key = c.station + "\u{01}" + pval
       let was = match sums.get(key) {
         Some(v) => v
         None => {
@@ -5841,20 +5851,27 @@ fn SimAccountDb::filter_rows(self : SimAccountDb, stmt : String, p : Array[base_
     }
     rows.push(base_codec::json_arr(cells))
   }
-  for k in sum_keys {
-    match sums.get(k) {
-      Some((cn, asks, unread, at)) => rows.push(base_codec::json_arr([
-        base_codec::json_int(if k.length() == 0 { 1 } else { 2 }),
-        base_codec::json_str(k),
-        base_codec::json_int(cn),
-        base_codec::json_int(0),
-        base_codec::json_int(asks),
-        base_codec::json_int(unread),
-        base_codec::json_int64(at),
-        base_codec::json_int(0),
-      ]))
-      None => ()
+  if groups {
+    let items : Array[base_codec::Json] = []
+    for k in sum_keys {
+      let sep = k.index_of("\u{01}")
+      let st = if sep >= 0 { k.slice(0, sep) } else { "" }
+      let pk = if sep >= 0 { k.slice(sep + 1, k.length()) } else { k }
+      match sums.get(k) {
+        Some((cn, asks, unread, at)) => items.push(base_codec::json_arr([
+          base_codec::json_str(st),
+          if pk.length() == 0 { base_codec::json_null() } else { base_codec::json_str(pk) },
+          base_codec::json_int(cn),
+          base_codec::json_int(0),
+          base_codec::json_int(asks),
+          base_codec::json_int(unread),
+          base_codec::json_int64(at),
+          base_codec::json_int(0),
+        ]))
+        None => ()
+      }
     }
+    rows.push(base_codec::json_arr([base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(items)))]))
   }
 }
 
