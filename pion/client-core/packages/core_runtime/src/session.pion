@@ -85,7 +85,8 @@ struct RuntimeSession {
   autodial_waiting : Map[String, Int]
   mut autodial_wait_turn : Int
   /// The workspaces whose `/v1/workspaces/<ws>` is being read after a `/v1/me`, as `<session_gen>|<ws>` (`station_autodial.pion`).
-  ws_detail_inflight : Map[String, Bool]
+  // the reads of each workspace's view out, by `<session gen>|<ws>`: each its sequence (`next_cloud_seq`)
+  ws_detail_inflight : Map[String, Array[Int64]]
   /// The workspaces whose `/v1/workspaces/<ws>` committed fresh in this session, as `<session_gen>|<ws>` (`station_autodial.pion`).
   ws_detail_fetched : Map[String, Bool]
   /// The workspaces read again of the cloud (`trigger_workspace_confirm_fetch`), each with who waits for its end.
@@ -311,9 +312,10 @@ fn bump_runtime_session_gen(sess : RuntimeSession) -> Int64 {
   sess.session_gen += 1L
   sess.core.clear_client_spans()
   sess.telemetry.clear(sess.core.client_trace_generation())
-  // Retire every old socket. A same-account sign-in can reuse the pool and its attached station wrappers.
+  // Retire every old socket. A same-account sign-in can reuse the pool and its attached station wrappers, which stay
+  // told of the Hub's presence (`retire`, never `close`).
   match sess.hub_pool {
-    Some(pool) => pool.close()
+    Some(pool) => pool.retire()
     None => ()
   }
   clear_all_ws_confirm_401_state(sess)

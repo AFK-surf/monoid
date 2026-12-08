@@ -39,6 +39,15 @@ fn HubStream::eof(self : HubStream) -> Unit {
   }
 }
 
+/// A write the shell failed: the socket is gone, and so is what it carried (`HUB_UNAVAILABLE`, `hub-wire.ts` `#send`'s
+/// `hub_down`). A link already closed is left as it closed: a failure told after a remote end never cuts short what
+/// the end let drain (a FIN queued before it).
+fn SharedHubLink::write_lost(self : SharedHubLink) -> Unit {
+  if !self.closed {
+    self.close(HUB_UNAVAILABLE)
+  }
+}
+
 fn hub_reset_error(code : Int) -> effect::EffectError {
   hub_error("hub_rst:" + code.to_string())
 }
@@ -77,7 +86,15 @@ fn SharedHubLink::send_binary_made_k(
         // An interrupted sender cannot release the write turn before shell has enqueued its frame.
         effect::uninterruptible_k(fn(taken : (effect::Exit[Unit]) -> Unit) -> Unit {
           self.sh.ws_send_bytes_k(self.handle, data, taken)
-        }, done)
+        }, fn(sent : effect::Exit[Unit]) -> Unit {
+          match sent {
+            effect::Exit::Failed(_) => {
+              self.write_lost()
+              done(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
+            }
+            other => done(other)
+          }
+        })
       }
       None => done(effect::Exit::Failed(hub_reset_error(HUB_PROTOCOL_ERROR)))
     }
@@ -94,7 +111,7 @@ fn SharedHubLink::reset_stream(self : SharedHubLink, stream : HubStream, code : 
         payload: hub_number(code.to_int64(), 2),
       }, fn() -> Bool { true }, fn(ex : effect::Exit[Unit]) -> Unit {
         match ex {
-          effect::Exit::Failed(_) => self.close(HUB_UNAVAILABLE)
+          effect::Exit::Failed(_) => self.write_lost()
           _ => ()
         }
         k(effect::Exit::Succeeded(()))
@@ -647,8 +664,11 @@ fn SharedHubLink::exchange_k(
                 release_permit()
                 let send_ex : effect::Exit[Unit] = match ack_ex {
                   effect::Exit::Succeeded(_) => effect::Exit::Succeeded(())
-                  effect::Exit::Failed(_) if self.closed => effect::Exit::Failed(hub_error(HUB_UNAVAILABLE))
-                  effect::Exit::Failed(e) => effect::Exit::Failed(e)
+                  // (the OPEN not written: the socket is gone, `hub-wire.ts` `#send`'s `hub_down`)
+                  effect::Exit::Failed(_) => {
+                    self.write_lost()
+                    effect::Exit::Failed(hub_error(HUB_UNAVAILABLE))
+                  }
                   effect::Exit::Interrupted => effect::Exit::Interrupted
                 }
                 let _ = write_done.succeed(send_ex)

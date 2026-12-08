@@ -407,16 +407,79 @@ fn read_linked_workspaces(sess : RuntimeSession, skip : String = "", missing_onl
     if only_unfetched && sess.ws_detail_fetched.get(key).is_some() {
       continue
     }
-    if sess.ws_detail_inflight.get(key).is_some() {
-      continue
+    read_workspace_view(sess, ws)
+  }
+}
+
+/// A read of workspace `ws`'s view, asked as `seq`, out (`ws_detail_inflight`).
+fn workspace_view_read_began(sess : RuntimeSession, ws : String, seq : Int64) -> Unit {
+  let key = sess.session_gen.to_string() + "|" + ws
+  match sess.ws_detail_inflight.get(key) {
+    Some(seqs) => seqs.push(seq)
+    None => sess.ws_detail_inflight.set(key, [seq])
+  }
+}
+
+/// The read of `ws`'s view asked as `seq` in session `gen` ended, whatever its end: its own record let go of alone.
+fn workspace_view_read_ended(sess : RuntimeSession, gen : Int64, ws : String, seq : Int64) -> Unit {
+  let key = gen.to_string() + "|" + ws
+  match sess.ws_detail_inflight.get(key) {
+    Some(seqs) => {
+      let kept : Array[Int64] = []
+      for s in seqs {
+        if s != seq { kept.push(s) }
+      }
+      if kept.length() == 0 { sess.ws_detail_inflight.remove(key) } else { sess.ws_detail_inflight.set(key, kept) }
     }
-    sess.ws_detail_inflight.set(key, true)
-    let _ = sess.core.rt.fork_quiet_named("cloud-workspace:" + ws, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-      runtime_reread_workspace_k(sess, ws, fn() -> Unit {
-        sess.ws_detail_inflight.remove(key)
-        fk(effect::Exit::Succeeded(()))
-      })
-    })
+    None => ()
+  }
+}
+
+/// Whether a read of `ws`'s view is out that the cloud's account as last committed does not turn away: asked after
+/// the latest `/v1/me` committed (`MembershipAuthority::can_commit_workspace`). One asked before it answers for nothing.
+fn workspace_view_read_out(sess : RuntimeSession, ws : String) -> Bool {
+  let latest = sess.core.membership.cloud_commit_seq()
+  match sess.ws_detail_inflight.get(sess.session_gen.to_string() + "|" + ws) {
+    Some(seqs) => {
+      for s in seqs {
+        if s > latest { return true }
+      }
+      false
+    }
+    None => false
+  }
+}
+
+/// Workspace `ws`'s view read, unless a read of it out already will be taken (`workspace_view_read_out`).
+fn read_workspace_view(sess : RuntimeSession, ws : String) -> Unit {
+  if workspace_view_read_out(sess, ws) {
+    return
+  }
+  let gen = sess.session_gen
+  let seq = sess.core.membership.next_cloud_seq()
+  workspace_view_read_began(sess, ws, seq)
+  let _ = sess.core.rt.fork_quiet_named("cloud-workspace:" + ws, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // (its session ended before it began: let go of where it was held out, never asked)
+    if sess.stopped || sess.session_gen != gen {
+      workspace_view_read_ended(sess, gen, ws, seq)
+      fk(effect::Exit::Succeeded(()))
+      return
+    }
+    runtime_reread_workspace_k(sess, ws, fn() -> Unit { fk(effect::Exit::Succeeded(())) }, seq=seq)
+  })
+}
+
+/// A read of `ws`'s view asked as `seq` ended without its view taken (turned away, or not answered): read again where
+/// a `/v1/me` committed while it was out (the view that `/v1/me` asked for is still owed), unless a view asked after
+/// that `/v1/me` was taken already or a read it does not turn away is out; never for a read nothing newer asked for (a
+/// 503 alone waits for the next `/v1/me`).
+fn workspace_view_read_lost(sess : RuntimeSession, gen : Int64, ws : String, seq : Int64) -> Unit {
+  if sess.stopped || sess.session_gen != gen || seq >= sess.core.membership.cloud_commit_seq() {
+    return
+  }
+  if sess.core.membership.ws_commit_seq_of(ws) <= sess.core.membership.cloud_commit_seq()
+  && sess.core.linked_workspaces().contains(ws) {
+    read_workspace_view(sess, ws)
   }
 }
 
