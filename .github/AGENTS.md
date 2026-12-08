@@ -49,8 +49,8 @@
   `natives-readers-linux`, `natives-linux-readers`, `natives-win-reader`, and `natives-harness` take their static shell
   from stage 1 when rebuilt, keeping pionc's CAS via `actions/pion-cas`. Each Rust check shard uses its own runner
   and Cargo target; `plan.sh` selects Rust checks when inputs change.
-- Keep the Apple native jobs and Xcode or simulator tasks on their existing Mac pools. A branch's `check-mac`
-  runs on `macos-26` (main's too when `vars.MINI1 = 'off'`). A branch plans `natives-mac` only when a job uses it,
+- Keep Apple natives, Xcode, and simulators on Mac pools. `check-mac` and `station-host-macos*` use `macos-26`
+  on branches (`macos-ci` on main unless `vars.MINI1 = 'off'`). A branch plans `natives-mac` only when used,
   `natives-mac-reader` for `check-mac`/`mac-build`, `natives-mac-shell-station` for
   `station`/`mac_build_macos`/`release_smoke`/`station_host_macos`, and `natives-mac-station-pion` for
   `station`/`mac_build_macos`/`release_smoke`. On main, those four jobs — and `workflows/stable.yml`'s
