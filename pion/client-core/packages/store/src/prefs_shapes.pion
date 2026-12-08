@@ -307,6 +307,15 @@ pub fn check_kept_maps(prefs : Map[String, base_codec::Json]) -> Result[Unit, St
     Some(base_codec::Json::Null) | None => ()
     _ => return Err("saveTo")
   }
+  match prefs.get("webPartitions") {
+    Some(base_codec::Json::Obj(fs)) => {
+      for f in fs {
+        match f.1 { base_codec::Json::Str(_) | base_codec::Json::Null => (); _ => return Err("webPartitions") }
+      }
+    }
+    Some(base_codec::Json::Null) | None => ()
+    _ => return Err("webPartitions")
+  }
   if !each("remoteTabs", fn(_k : String, v : base_codec::Json) -> Bool {
     match v {
       base_codec::Json::Str(s) => utf16_len(s) <= 16384

@@ -49,7 +49,7 @@ fn warm_input(prompt_of : String) -> RunnerInput {
   let inbox = match made_inbox { Ok(m) => m; Err(e) => panic(e) }
   let sessions = match made_sessions { Ok(m) => m; Err(e) => panic(e) }
   let events = match made_events { Ok(m) => m; Err(e) => panic(e) }
-  RunnerInput::{ compact: false, resume: prompt_of, mcp_url: "http://127.0.0.1:1/mcp", credential: "", profile_home: "", model: "", effort: "", instructions: "", data: "", key: "chat:k", turn: "t-1", inbox: inbox, sessions: sessions, events: events, stop: host_runtime::CancelToken::new() }
+  RunnerInput::{ compact: false, resume: prompt_of, mcp_url: "http://127.0.0.1:1/mcp", credential: "", profile_home: "", model: "", effort: "", instructions: "", skills_dir: None, data: "", key: "chat:k", turn: "t-1", inbox: inbox, sessions: sessions, events: events, stop: host_runtime::CancelToken::new() }
 }
 
 fn warm_spec(kind : station_drivers::RuntimeKind) -> station_drivers::DriverLaunchSpec {

@@ -357,3 +357,20 @@ fn CmftState::has_tool(self : CmftState, key : String, name : String) -> Bool {
   for it in self.tools(key) { if it.0 == name { return true } }
   false
 }
+
+/// Server names currently mounted for CMFT session `key` (`shadowedServers` in `station/src/tools/mcp.ts`).
+fn CmftState::shadowed_servers(self : CmftState, key : String) -> Array[String] {
+  match self.servers.get(key) { Some(m) => m.keys(); None => [] }
+}
+
+/// Whether global managed MCP tool `tool_name` belongs to a server prefix shadowed by `servers`.
+fn cmft_tool_shadowed(tool_name : String, servers : Array[String]) -> Bool {
+  for s in servers {
+    if s != "" && tool_name.starts_with(s + "__") { return true }
+  }
+  false
+}
+
+fn CmftState::is_shadowed_global(self : CmftState, key : String, tool_name : String) -> Bool {
+  cmft_tool_shadowed(tool_name, self.shadowed_servers(key))
+}

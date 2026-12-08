@@ -189,6 +189,7 @@ enum Job {
   Tier(TierJob)
   JobUpkeepAsked(JobUpkeepJob)
   RemoteJobsEnds(RemoteJobsEndsJob)
+  RemoteBackTidy(RemoteBackTidyJob)
   CcSend(CcSendJob)
   FeishuQuotedFetch(FeishuQuotedFetchJob)
   LocalFeishuWorking(LocalFeishuWorkingJob)
@@ -474,6 +475,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(Tier(job)) => job.run(w)
           Some(JobUpkeepAsked(job)) => job.run()
           Some(RemoteJobsEnds(job)) => job.run()
+          Some(RemoteBackTidy(job)) => job.run()
           Some(CcSend(job)) => job.run(w)
           Some(FeishuQuotedFetch(job)) => job.run(w)
           Some(LocalFeishuWorking(job)) => job.run(w)
@@ -605,6 +607,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     Tier(j) => { let _ = j.box.send(Request::TierDecided(TierDecided::{ key: j.key, kind: j.kind, tier: "medium", decided: false, why: "station stopping", targets: j.targets, hidden: false, held: j.held, thread: j.thread, due_mono_ms: j.due_mono_ms })) }
     JobUpkeepAsked(j) => j.refuse()
     RemoteJobsEnds(j) => j.refuse()
+    RemoteBackTidy(j) => j.refuse()
     CcSend(_) => ()
     FeishuQuotedFetch(_) => ()
     LocalFeishuWorking(_) => ()
