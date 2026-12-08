@@ -9,6 +9,10 @@ import "qrcode"
 /// `qr`: a text's QR code, `{ size, rows }`, each row a string of `1` (dark) and `0`, without the quiet zone; none for
 /// a text longer than a QR code holds.
 pub fn qr_code(text : String) -> Option[base_codec::Json] {
+  // Version 40 at level M holds 2,331 bytes: a longer text is refused before its bytes are copied.
+  if text.length() > 2331 {
+    return None
+  }
   let opts = qrcode::EncodeOptions::with_ec(qrcode::EcLevel::M)
   let qr = match qrcode::encode_segments([qrcode::Segment::byte(text.to_bytes())], opts) {
     Ok(q) => q
