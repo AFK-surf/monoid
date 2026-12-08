@@ -394,10 +394,6 @@ export const RigsLive = Layer.effectDiscard(
       unreached: (r) => carry.later(r.ws, r.rig),
       reached: (r) => carry.settled(r.ws, r.rig),
       release: (r, revoke) => {
-        if (r.targetStation !== undefined && revoke === null) {
-          void ask(r.targetStation, { method: "rig.delegate.release", workspace: r.ws, session: r.session, rig: r.rig, request: r.id }).catch(() => {});
-          return;
-        }
         queue(r.ws, r.rig, revoke === null ? "release" : "revoke", (revoke === null ? { request: r.id } : { signed: revoke.signed, chain: revoke.chain ?? null }) as unknown as Json);
         void flush(r.ws, r.rig);
       },

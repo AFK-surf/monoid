@@ -141,11 +141,13 @@ fn query_child_delivered_grant(db : sql_db::Db, child_session : String, rig_id :
     Ok(rs) => rs
     Err(_) => return None
   }
+  let now_secs = host_shim::now_ms() / 1000L
   for row in rows {
     match base_codec::json_parse(text_column(row, "body")) {
       Ok(j) => {
         let is_deliv = match base_codec::json_get(j, "delivered") { Some(Bool(true)) => true; _ => false }
-        if is_deliv && field(j, "targetStation") == "" && field(j, "device") == "" {
+        let until = match base_codec::json_get(j, "until") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
+        if is_deliv && (until <= 0L || until > now_secs) && field(j, "targetStation") == "" && field(j, "device") == "" {
           let to = match base_codec::json_get(j, "timeout") {
             Some(t) => t
             None => base_codec::json_obj([("kind", base_codec::json_str("idle")), ("seconds", base_codec::json_int(3600))])

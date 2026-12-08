@@ -409,11 +409,7 @@ pub fn RigRequests::adopt(
   let existing_open = self.of(session, rig.id, None)
   for i in 0..<existing_open.length() {
     if existing_open[i].status is RequestStatus::Granted {
-      if !existing_open[i].delivered {
-        self.deliver(existing_open[i].id)
-        return Ok(self.get(existing_open[i].id).unwrap_or(existing_open[i]))
-      }
-      return Ok(existing_open[i])
+      return Err("child chat already holds grant " + existing_open[i].id)
     }
   }
   let r = RigRequest::{

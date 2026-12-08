@@ -391,11 +391,7 @@ export class RigRequests {
     }
     const alreadyGranted = this.of(input.session, input.rig).find((r) => r.status === "granted");
     if (alreadyGranted !== undefined) {
-      if (alreadyGranted.delivered !== true) {
-        await this.deliver(alreadyGranted);
-        return this.get(alreadyGranted.id) ?? alreadyGranted;
-      }
-      return alreadyGranted;
+      throw new Refused(`child chat already holds grant ${alreadyGranted.id}`);
     }
     const r: RigRequest = {
       id: input.id, ws: input.ws, session: input.session, chat: input.chat,

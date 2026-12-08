@@ -447,6 +447,15 @@ test("delegated child chat request: same-station card on parent, cross-station t
     }),
     /grant id belongs to another request/,
   );
+  await assert.rejects(
+    () => w.requests.adopt({
+      id: "r-adopted-2", ws: WS, session: "s2", chat: "CHAT/2.0", rig: RIG.id, rigName: RIG.name,
+      owner: RIG.owner, ownerEmail: RIG.owner_email, reason: "dup", timeout: cross.timeout,
+      at: w.secs(), title: "Remote Child", by: "lee@example.com",
+      signed: w.grant({ ...cross, id: "r-adopted-2", session: "s2", chat: "CHAT/2.0" }, cross.timeout, { station: SELF }),
+    }),
+    /already holds grant r-adopted/,
+  );
 
   // 4. releaseById releases only the targeted request, leaving sibling grants intact (P2-3).
   const selfReq = await w.requests.ask("s1", RIG, WS, "parent own", undefined);
