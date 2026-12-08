@@ -1518,6 +1518,53 @@ test "the CPU's dial pressed says how much is used, pressed again how much is id
 }
 
 ///|
+test "the GPU dials follow the CPU dial between idle and busy, and pressing a percentage GPU dial turns both" {
+  for pair in page_cases { let (w, platform) = pair;
+    let t = setting_tester(.Station("ws1/st1"), w, platform=platform, mode="settings-station-gpu", h=2400.0)
+    t.run_for(ui::move_most_ms)
+    let at = "\{dmath::format_double_shortest(w)} \{platform}"
+    if !(t.find("GPU 1 空闲率") is Some(_)) { panic("assertion failed: GPU 1 idle at start: \{at}") }
+    if !(t.find("63") is Some(_)) { panic("assertion failed: GPU 1 idle figure: \{at}") }
+    if !(t.find("GPU 2 空闲率") is Some(_)) { panic("assertion failed: GPU 2 idle at start: \{at}") }
+    match cpu_dial_at(t, "CPU 空闲率", "CPU 空闲") {
+      Some((x, y)) => {
+        t.tap(x, y)
+        t.run_for(ui::move_most_ms)
+        if !(cpu_dial_at(t, "CPU 占用率", "CPU 占用") is Some(_)) { panic("assertion failed: CPU turned busy: \{at}") }
+        if !(t.find("GPU 1 占用率") is Some(_)) { panic("assertion failed: GPU 1 turned busy: \{at}") }
+        if !(t.find("37") is Some(_)) { panic("assertion failed: GPU 1 busy figure: \{at}") }
+        if !(t.find("63") is Option::None) { panic("assertion failed: GPU 1 idle figure gone: \{at}") }
+        if !(t.find("GPU 2 占用率") is Some(_)) { panic("assertion failed: GPU 2 turned busy: \{at}") }
+        if !(t.find("可用内存") is Some(_)) { panic("assertion failed: memory unchanged: \{at}") }
+        match t.find("GPU 1 占用率") {
+          Some((gx, gy)) => {
+            t.tap(gx, gy)
+            t.run_for(ui::move_most_ms)
+            if !(cpu_dial_at(t, "CPU 空闲率", "CPU 空闲") is Some(_)) { panic("assertion failed: CPU back to idle: \{at}") }
+            if !(t.find("GPU 1 空闲率") is Some(_)) { panic("assertion failed: GPU 1 back to idle: \{at}") }
+            if !(t.find("63") is Some(_)) { panic("assertion failed: GPU 1 idle figure back: \{at}") }
+          }
+          _ => panic("assertion failed: GPU 1 busy dial missing: \{at}")
+        }
+      }
+      _ => panic("assertion failed: no CPU dial: \{at}")
+    }
+  }
+}
+
+///|
+test "single GPU uses GPU label without index while VRAM-only and unmeasured GPUs do not turn" {
+  let pct_gpu = settings::obj([("big", codec::Json::String("79")), ("unit", codec::Json::String("%")), ("left", codec::Json::Number(79.0, Option::None)), ("level", codec::Json::String("ok")), ("title", codec::Json::String("GPU 空闲率")), ("titleShort", codec::Json::String("GPU 空闲")), ("total", codec::Json::String("16 核")), ("model", codec::Json::String("Apple M1 Pro"))])
+  let vram_gpu = settings::obj([("big", codec::Json::String("20.0")), ("unit", codec::Json::String("GB")), ("left", codec::Json::Number(83.0, Option::None)), ("level", codec::Json::String("ok")), ("title", codec::Json::String("GPU 可用显存")), ("titleShort", codec::Json::String("可用显存")), ("total", codec::Json::String("总显存 24 GB")), ("model", codec::Json::String("RTX 4090"))])
+  let dash_gpu = settings::obj([("big", codec::Json::String("—")), ("unit", codec::Json::String("")), ("left", codec::Json::Number(100.0, Option::None)), ("level", codec::Json::String("ok")), ("title", codec::Json::String("GPU 空闲率")), ("titleShort", codec::Json::String("GPU 空闲")), ("total", codec::Json::String("显存 16G")), ("model", codec::Json::String("AMD Radeon"))])
+  let (d1, _) = station_dials_of([], [pct_gpu], true)
+  if !(d1[0].label == "GPU 占用率" && d1[0].number == "21" && d1[0].turns) { panic("single percentage GPU should turn to GPU 占用率 21") }
+  let (d2, _) = station_dials_of([], [vram_gpu, dash_gpu], true)
+  if !(d2[0].label == "GPU 可用显存" && d2[0].number == "20.0" && !d2[0].turns) { panic("VRAM-only GPU should not turn") }
+  if !(d2[1].label == "GPU 空闲率" && d2[1].number == "—" && !d2[1].turns) { panic("unmeasured GPU should not turn") }
+}
+
+///|
 test "the stations' list says each machine's CPU the way this device has turned its dial: idle at first, busy as it is kept, idle again" {
   for pair in page_cases { let (w, platform) = pair;
     let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
