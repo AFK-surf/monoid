@@ -663,3 +663,14 @@ test "plugin connect marks that cannot be read, set aside as one fence ends: eve
   pcx_ck(!plugin_unfenced(root, "st_a", "ws_a", "acme.one") && plugin_unfenced(root, "st_a", "ws_a", "acme.two"), "the other still not fenced")
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
+
+test "plugin connect marks that cannot be read, set aside as a claim not held here is let go of: written anew all the same" {
+  let root = pcf_root("marks3")
+  pcx_ck(station_sys::mkdir_p(root), "data")
+  let _ = host_upkeep::plugin_connect_claim(root, "st_a", "ws_a", "acme.two")
+  pcx_ck(station_sys::write_file_mode(root + "/plugin-claims-unfenced.json", "{not json".to_bytes(), 384, false), "garbled")
+  // (acme.one is no claim of this station's: letting it go changes nothing of what is rebuilt, yet the file is written)
+  pcx_ck(plugin_unfenced_put(root, "st_a", plugin_connect_key("ws_a", "acme.one", ""), "") is Ok(_), "written")
+  pcx_ck(station_sys::read_file_strict(root + "/plugin-claims-unfenced.json") is Ok(_) && plugin_unfenced(root, "st_a", "ws_a", "acme.two"), "the file is there, acme.two still not fenced")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

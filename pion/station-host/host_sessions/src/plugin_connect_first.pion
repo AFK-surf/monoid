@@ -142,9 +142,12 @@ fn plugin_unfenced_of(data : String) -> Option[Map[String, String]] {
 /// be read is set aside first (`.bad`), never written over, and every claim held here (`here`) marked anew in it.
 fn plugin_unfenced_put(data : String, here : String, key : String, hash : String) -> Result[Unit, String] {
   let path = data + "/" + UNFENCED_FILE
+  let mut rebuilt = false
   let kept = match plugin_unfenced_of(data) {
     Some(m) => m
     None => {
+      // (set aside: written anew whatever this one change is, or the marks rebuilt would be lost)
+      rebuilt = true
       if !station_sys::rename(path, path + ".bad") { return Err("the unreadable " + UNFENCED_FILE + " could not be set aside") }
       let anew : Map[String, String] = Map::new()
       for x in host_upkeep::plugin_connect_held_hashes(data, here) {
@@ -154,7 +157,7 @@ fn plugin_unfenced_put(data : String, here : String, key : String, hash : String
       anew
     }
   }
-  if kept.get(key).unwrap_or("") == hash { return Ok(()) }
+  if !rebuilt && kept.get(key).unwrap_or("") == hash { return Ok(()) }
   if hash == "" {
     let _ = kept.remove(key)
   } else {
