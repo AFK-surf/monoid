@@ -195,6 +195,18 @@ int hc_watch_drain(int fd) {
   return n > 0 ? n : got == 0 || WSAGetLastError() != WSAEWOULDBLOCK ? -1 : 0;
 }
 
+int hc_watch_wait_readable(int fd, int timeout_ms) {
+  WSAPOLLFD pfd;
+  pfd.fd = hc_socket(fd);
+  pfd.events = POLLRDNORM;
+  pfd.revents = 0;
+  int r = WSAPoll(&pfd, 1, timeout_ms);
+  if (r < 0) return -1;
+  if (r == 0) return 0;
+  if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) return -1;
+  return (pfd.revents & POLLRDNORM) ? 1 : -1;
+}
+
 void hc_watch_close(int fd) {
   AcquireSRWLockExclusive(&hc_watch_lock);
   hc_watch **p = hc_find_watch(fd), *watch = *p;
@@ -1380,6 +1392,43 @@ int hc_watch_drain(int ifd) {
     total += (int)n;
   }
   return total;
+}
+
+int hc_watch_wait_readable(int ifd, int timeout_ms) {
+  struct timespec end;
+  int has_deadline = timeout_ms > 0;
+  if (has_deadline) {
+    clock_gettime(CLOCK_MONOTONIC, &end);
+    end.tv_sec += timeout_ms / 1000;
+    end.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+    if (end.tv_nsec >= 1000000000L) {
+      end.tv_sec += 1;
+      end.tv_nsec -= 1000000000L;
+    }
+  }
+  for (;;) {
+    int wait_ms = timeout_ms;
+    if (has_deadline) {
+      struct timespec now;
+      clock_gettime(CLOCK_MONOTONIC, &now);
+      long long rem = (long long)(end.tv_sec - now.tv_sec) * 1000LL +
+                      (long long)(end.tv_nsec - now.tv_nsec) / 1000000LL;
+      if (rem <= 0) return 0;
+      wait_ms = rem > 2147483647LL ? 2147483647 : (int)rem;
+    }
+    struct pollfd pfd;
+    pfd.fd = ifd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    int r = poll(&pfd, 1, wait_ms);
+    if (r < 0) {
+      if (errno == EINTR) continue;
+      return -1;
+    }
+    if (r == 0) return 0;
+    if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) return -1;
+    return (pfd.revents & POLLIN) ? 1 : -1;
+  }
 }
 
 #ifdef __APPLE__
