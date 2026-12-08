@@ -20,6 +20,7 @@ struct UsageCounter {
   flushed : Mutex[Map[String,Int64]]
   failed : Mutex[Map[String,Int64]]
   seq : AtomicInt
+  dead : AtomicInt
   wake : Channel[Bool]
   done : Channel[UsageCompletion]
   /// Told as calls are counted: the cache statistic's sessions they noted made again (`run_usage_cache_fill`).
@@ -27,7 +28,11 @@ struct UsageCounter {
 }
 
 fn UsageCounter::new() -> UsageCounter {
-  UsageCounter::{pending:Mutex::new(Map::new()),flushed:Mutex::new(Map::new()),failed:Mutex::new(Map::new()),seq:AtomicInt::new(0),wake:Channel::new(1),done:Channel::new(1),cache_wake:CacheWake::new()}
+  UsageCounter::{pending:Mutex::new(Map::new()),flushed:Mutex::new(Map::new()),failed:Mutex::new(Map::new()),seq:AtomicInt::new(0),dead:AtomicInt::new(0),wake:Channel::new(1),done:Channel::new(1),cache_wake:CacheWake::new()}
+}
+
+fn UsageCounter::is_dead(self : UsageCounter) -> Bool {
+  self.dead.load() != 0
 }
 
 fn UsageCounter::changed_seq(self : UsageCounter,key : String) -> Int64 {
@@ -447,7 +452,10 @@ fn UsageCounter::sweep_once(
 }
 
 fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : Int64, stop : host_runtime::CancelToken) -> Unit {
-  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => { io_eprintln(w, e.message); return } }
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => { io_eprintln(w, e.message); self.dead.store(1); wake(); return }
+  }
   let client = builders_core::ShellClient::new(routed=Some(fn(op : String, raw : String, payload : Option[Bytes]) -> Result[host_shim::ShellDone, builders_core::ShellError] {
     if host_runtime::cancelled(stop) { return Err(builders_core::shell_error("station stopping")) }
     host_shim::shell_call(usage_shell_id, op, raw, payload)
@@ -474,6 +482,8 @@ fn UsageCounter::serve(self : UsageCounter, w : World, data : String, started : 
     if keys.contains("") && first_sweep { first_sweep = false }
     let _ = self.sweep_once(db, counter, state, data, started, clock_now_ms(w), homes, keys, use_first, batch, fn(msg : String) -> Unit { io_eprintln(w, msg) })
   }
+  self.dead.store(1)
+  wake()
   db.close()
 }
 

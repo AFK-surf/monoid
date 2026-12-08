@@ -371,6 +371,7 @@ fn settle_suspended_turn_db(
   let _ = db.run("UPDATE sessions SET running=0 WHERE key=?1", [base_codec::json_str(wt.key)])
   surface_asked(db, owner, wt.key)
   owner.inbox_changed = true
+  wake_turn_waiters(owner, wt.key)
 }
 
 fn stop_suspended_auth_turn(db : sql_db::Db, owner : TurnOwner, key : String, now_ms : Int64) -> Bool {
@@ -413,6 +414,7 @@ fn settle_auth_recheck_for_handover(w : World, e : SessionEngine, db : sql_db::D
     }
     for wt in waiters {
       let _ = finish(w, e, db, wt.key, wt.run.turn, Some("station stopped"), group_bridge=Some(owner.group_bridge), data=owner.data, fail_kind=wt.fail_kind, hooks=owner.hooks)
+      wake_turn_waiters(owner, wt.key)
     }
   }
 }
@@ -438,6 +440,7 @@ fn finish_suspended_auth_turn_no_deliver(
     _ => ()
   }
   surface_asked(db, owner, wt.key)
+  wake_turn_waiters(owner, wt.key)
 }
 
 fn pop_next_auth_recheck_waiter(owner : TurnOwner, id : String, stale_only : Bool, cur_gen : Int64) -> Option[SuspendedAuthTurn] {
@@ -580,7 +583,7 @@ fn settle_auth_recheck_waiters(
     }
     let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(wt.key)]) {
       Ok(Some(r)) => r
-      _ => continue
+      _ => { wake_turn_waiters(owner, wt.key); continue }
     }
     let retry_tried : Array[String] = []
     for t in wt.run.tried { retry_tried.push(t) }

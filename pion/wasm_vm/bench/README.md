@@ -21,14 +21,14 @@ IR lowering. Pass `--wasmi-compilation eager` to compare against eager full-modu
 translation.
 
 Pass marks: against `wasmi` 2.0.5 (`lazy-translation`, fuel on and fuel off),
-`compare.py` enforces an idle-machine regression floor (`--min-geomean 0.18`,
-`--min-case 0.09`, calibrated on Ryzen 7 PRO 8845HS with the repo's pinned
-`pion/station/TOOLCHAIN` `d5c7e5fb84`, where `wasm_vm` 0.1.3 measures `0.26x`
-fuel / `0.23x` no-fuel geomean and `0.12x` on `sieve_100k`, with
-`cold_instantiate` 1.75x–1.99x faster than 0.1.1; higher speeds and the 17.4 KB
-per-instance RSS require bumping `TOOLCHAIN` past `AFK-surf/pion` `#482`/`#483`
-and landing Wave 2/3 toward the M1 `0.65x` / `0.48x` and M2 `0.95x` / `0.75x`
-targets): it exits `2` and prints every failing workload or geometric mean.
+`compare.py` enforces the M1 speed gate (`--min-geomean 0.65`,
+`--min-case 0.48`, calibrated with `pion/station/TOOLCHAIN` `bec1de0f2d`
+(`AFK-surf/pion` `#447`/`#482`/`#483`/`#502` threaded `Jjtbl` dispatch) and
+`wasm_vm` 0.1.4 on Ryzen 7 PRO 8845HS: `0.91x` fuel / `0.82x` no-fuel geomean,
+`0.66x` fuel / `0.60x` no-fuel min case on `sched_score_100`, `1.14x` on
+`sha256_64kb`, `1.31x` on `cold_instantiate`, `17.8 KB/instance` incremental
+RSS; M2 stretch targets are `0.95x` / `0.75x`): it exits `2` and prints every
+failing workload or geometric mean.
 
 In GitHub Actions CI (where wall-clock timing on shared runners is non-deterministic
 and forbidden by repo policy), `compare_test.py` verifies the exit-code-2 gate logic

@@ -4,7 +4,7 @@ import "mesh_door"
 import "mesh_wire"
 import "station_common"
 
-enum MemberStep { Credentials; CredentialRead; CredentialWrite; CredentialStopped; NextAsk; AskRead(Int64); DiscardRead(Int64); AnswerWrite(Int64); AnswerEnd(Int64); ZstdWhole(Int64, Int, String, String); StreamZstdOpen(Int64); StreamZstdPush(Int64, Bool); StreamWrite(Int64); StreamEnd(Int64); DuplexRead(Int64); DuplexWrite(Int64); DuplexEnd(Int64); DuplexMedia(Int64,Channel[Bool]); DuplexPathsReply(Channel[String]); ReverseOpen(Int64); Closing }
+enum MemberStep { Credentials; CredentialRead; CredentialWrite; CredentialStopped; NextAsk; AskRead(Int64); AskStopped(Int64); DiscardRead(Int64); AnswerWrite(Int64); AnswerEnd(Int64); ZstdWhole(Int64, Int, String, String); StreamZstdOpen(Int64); StreamZstdPush(Int64, Bool); StreamWrite(Int64); StreamEnd(Int64); DuplexRead(Int64); DuplexWrite(Int64); DuplexEnd(Int64); DuplexMedia(Int64,Channel[Bool]); DuplexPathsReply(Channel[String]); ReverseOpen(Int64); Closing }
 
 struct MemberCall {
   conn : Int64
@@ -99,6 +99,58 @@ fn Plane::members_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
 }
 
 fn clock_now_ms_host() -> Int64 { host_shim::wall_ms() }
+
+// Whether a member request only reads (serve.ts `readsOf`): abandoned when the device resets its stream.
+fn is_member_read(method : String, api : String) -> Bool {
+  if method == "GET" { return true }
+  if method != "POST" { return false }
+  let q = api.index_of("?")
+  let clean = if q >= 0 { api.slice(0, q) } else { api }
+  let mut start = 0
+  while start < clean.length() && clean.code_unit_at(start) == 47 {
+    start += 1
+  }
+  let rest = clean.slice(start, clean.length())
+  rest == "batch" || rest == "changed/chats" || rest == "changed/threads" || rest == "changed/sessions" || rest == "changed/shared"
+}
+
+// Hands an admitted member request to the sessions actor sink and watches `istream.stopped` on reads so per-stream
+// resets (`stream.reset(0)`) cancel the in-flight read without closing the parent connection (serve.ts `answerRequest`).
+fn Plane::member_dispatch_ask(self : Plane, door : Door, sid : Int64, viewer : Viewer, method : String, api : String, headers : String, body : String, want_zstd : Bool, now : Int64) -> Unit {
+  let (queue, wake) = match self.members.sink { Some(s) => s; None => { self.member_reply(door, sid, 503, "application/json", "{\"error\":\"the station is starting; try again shortly\",\"errorCode\":{\"key\":\"station.refused.station.starting\"}}"); return } }
+  if queue.full() { self.member_reply(door, sid, 503, "application/json", "{\"error\":\"the station is busy; try again shortly\"}"); return }
+  self.serial -= 1L
+  let token = self.serial
+  let cancel = host_runtime::CancelToken::new()
+  self.members.asked.set(token, MemberAsked::{ conn: door.conn, stream: sid, deadline: now + ASKED_MS, key: viewer_key(viewer), zstd: want_zstd, cancel: cancel })
+  let ask = MemberAsk::{ viewer: viewer, method: method, path: api, headers: headers, body: body, token: token, inbox: self.inbox, once: None, cancel: cancel }
+  let note = MemberNote::Asked(ask)
+  if queue.put(note) {
+    if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
+    if is_member_read(method, api) {
+      self.member_issue(door.conn, AskStopped(token), mesh_door::direct_istream_stopped(sid))
+    }
+  } else {
+    host_runtime::cancel(cancel)
+    let _ = self.members.asked.remove(token)
+    self.member_reply(door, sid, 503, "application/json", "{\"error\":\"the station is stopping\"}")
+  }
+}
+
+// A device reset or stopped reading its request stream while the read was still in flight: cancel it, reset the
+// server-side stream handle so neither `Handle::IStream` nor front `f.socks` leaks until connection close, and release
+// the stream slot while keeping the parent connection open. Late completions after normal reply are clean no-ops.
+fn Plane::member_ask_stopped(self : Plane, door : Door, token : Int64) -> Unit {
+  match self.members.asked.get(token) {
+    Some(asked) => {
+      host_runtime::cancel(asked.cancel)
+      let _ = self.members.asked.remove(token)
+      let _ = self.issue(mesh_door::direct_istream_reset(asked.stream, 0))
+      door.state.finish_request_stream(asked.stream)
+    }
+    None => ()
+  }
+}
 
 // The cloud's state or a lock changed: each door's member as they are now, the gone ones closed (serve.ts `gone`).
 fn Plane::members_changed(self : Plane, secs : Int64) -> Unit {

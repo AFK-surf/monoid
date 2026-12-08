@@ -209,6 +209,12 @@ def plan(
             matched_any_known = True
             continue
 
+        if p.startswith("pion/station-host/tests/e2e/"):
+            # Shared helper under pion/station-host/tests/e2e/: enable all gates using prebuilt pion-reader.
+            _enable_all_gates(out)
+            matched_any_known = True
+            continue
+
         if p.startswith("station/"):
             # Any station source, test helper, or unlisted station file: run all 5 gates using
             # prebuilt pion-reader (skipping pionc unit tests and build-linux).

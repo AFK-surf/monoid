@@ -323,6 +323,11 @@ test("handover: A->B->A file diffing, NULL-ts edits, live-key collision refusal,
   await run(data, "handover", data, "w5-handover-parity");
 });
 
+test("handover: keptSends transfer, move_on=false refusal, handed-copy return, git:true, unflushed settle drop, and #mend/dropOwed", async (t) => {
+  const data = await realpath(await sandbox(t));
+  await run(data, "handover", data, "w18-handover-told-back-flush");
+});
+
 test("disk quota reminders persist and recovery keeps remote station limits", async (t) => {
   const data = await sandbox(t);
   const ws = join(data,"workspace");

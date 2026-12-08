@@ -128,16 +128,21 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   let access : Array[SettingsRow] = []
   if lock is None || settings::flag(lock, "available") {
     let attention = sfbase::count(lock, "attention")
+    let reverify = settings::flag(lock, "locked") && settings::text(lock, "replacedGenesis") != ""
     let said = if lock is None {
       ""
     } else if !settings::flag(lock, "locked") {
       sf::t("web-mobile.settings.securityOff")
+    } else if reverify {
+      // (its stations report another record than the one this device confirmed, the core's `replacedGenesis`: never
+      // 已开启 beside a page that says it is to be verified again)
+      sf::t("web-mobile.settings.securityVerify")
     } else if attention > 0 {
       sf::t("web-mobile.settings.securityWaiting", args=[("n", attention.to_string())])
     } else {
       sf::t("web-mobile.settings.securityOn")
     }
-    access.push(settings_row(.Security, "security", "shield-check", sf::t("web-pages.security.title"), value=said, bad=attention > 0, words=settings_words_security))
+    access.push(settings_row(.Security, "security", "shield-check", sf::t("web-pages.security.title"), value=said, bad=attention > 0 || reverify, words=settings_words_security))
   }
   access.push(settings_row(settings::Route::Vault, "vault", "key", sf::t("android-settings.vault.title"), value=settings::text(vaults, "statusText"), bad=settings::flag(vaults, "statusBad"), words=settings_words_vault))
   parts.push(SettingsPart::{ key: "access", heading: "", rows: access })

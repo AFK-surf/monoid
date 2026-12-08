@@ -267,6 +267,8 @@ on:
       - "pion/station-host/tests/e2e/builders-readers-parity.test.ts"
       - "pion/station-host/tests/e2e/browser-passkey-hook-parity.test.ts"
       - "pion/station-host/tests/e2e/builders-reader-cold-parity.test.ts"
+      - "pion/station-host/tests/e2e/builders-front-serve-helpers.ts"
+      - "pion/station-host/tests/e2e/builders-front-serve-parity.test.ts"
       - "pion/station-host/tests/e2e/mb-runtime-timeline-golden-parity.test.ts"
       - "pion/station-host/tests/e2e/mb-dirsync-parity.test.ts"
       - ".github/workflows/pion-station.yml"
@@ -1225,6 +1227,13 @@ jobs:
             exit 1
           fi
           check_tap_strict "builders-reader-cold-parity.test.ts" "$COLD_BUILDERS_OUT"
+
+          if ! FRONT_SERVE_OUT="$(STILLFAIL_PION_READER="$BIN_PION" \
+            node --test --test-reporter=tap pion/station-host/tests/e2e/builders-front-serve-parity.test.ts 2>&1)"; then
+            printf '%s\n' "$FRONT_SERVE_OUT"
+            exit 1
+          fi
+          check_tap_strict "builders-front-serve-parity.test.ts" "$FRONT_SERVE_OUT"
 
           if ! DATA1_OUT="$(STILLFAIL_PION_READER="$BIN_PION" node --test --test-reporter=tap \
             station/test/mb-reader.test.ts \

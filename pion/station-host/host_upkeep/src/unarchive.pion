@@ -44,6 +44,222 @@ pub fn with_file_lock[T](w : World, t : host_runtime::CancelToken, path : String
   result
 }
 
+// Removes only this session room's own git worktree registrations (in `<data>/repos` AND external user repos),
+// handling both unpacked (`<room>/workspace/**/.git`) and packed (`<room>/workspace-locks.json`) workspaces,
+// while preserving unrelated worktrees and any registration with a foreign `locked` file (`reclaim-storage.test.ts:71,125`).
+pub fn remove_room_worktrees(data : String, room_paths : Array[String]) -> Unit {
+  let real_data = station_sys::realpath(data).unwrap_or(data)
+  let within_rooms = fn(target : String) -> Bool {
+    let real_t = station_sys::realpath(target).unwrap_or(target)
+    for rp in room_paths {
+      let real_rp = station_sys::realpath(rp).unwrap_or(rp)
+      if within(target, rp) || within(real_t, real_rp) { return true }
+    }
+    false
+  }
+  let own_lock = fn(locked_path : String) -> Bool {
+    if stat(locked_path).kind == 0 { return true }
+    let raw = match station_sys::read_file_strict(locked_path) {
+      Ok(b) => b.to_string()
+      Err(_) => return false
+    }
+    for rp in room_paths {
+      let real_rp = station_sys::realpath(rp).unwrap_or(rp)
+      if raw == ARCHIVE_MARKER + rp + "\n" || raw == ARCHIVE_MARKER + real_rp + "\n" { return true }
+    }
+    false
+  }
+  let is_wt_admin = fn(admin : String) -> Bool {
+    let parts = admin.split("/")
+    let n = parts.length()
+    n >= 4 && parts[n - 3] == ".git" && parts[n - 2] == "worktrees" && parts[n - 1] != ""
+  }
+  let try_remove_admin = fn(admin_raw : String) -> Unit {
+    let admin = match station_sys::realpath(admin_raw) { Some(a) => a; None => return }
+    if !is_wt_admin(admin) { return }
+    let gitdir_file = admin + "/gitdir"
+    let backlink = match station_sys::read_file_strict(gitdir_file) {
+      Ok(b) => b.to_string().trim()
+      Err(_) => return
+    }
+    if backlink == "" || !within_rooms(backlink) { return }
+    if !own_lock(admin + "/locked") { return }
+    let parent_wts = dirname_posix(admin)
+    let _ = remove_tree_under_root(parent_wts, admin)
+  }
+
+  // 1) Packed workspaces: `<room>/workspace-locks.json` lists our own `locked` files.
+  for rp in room_paths {
+    let locks_path = rp + "/workspace-locks.json"
+    if stat(locks_path).kind == 2 {
+      match station_sys::read_file_strict(locks_path) {
+        Ok(b) => match base_codec::json_parse(b.to_string()) {
+          Ok(Arr(items)) => {
+            for item in items {
+              if let Str(locked_path) = item {
+                if own_lock(locked_path) && stat(locked_path).kind == 2 {
+                  try_remove_admin(dirname_posix(locked_path))
+                }
+              }
+            }
+          }
+          _ => ()
+        }
+        Err(_) => ()
+      }
+    }
+    // 2) Unpacked workspaces: walk `<room>/workspace` (bounded, no symlinks) for `.git` files pointing to any repo (internal or external).
+    let ws = rp + "/workspace"
+    if stat(ws).kind == 1 {
+      let queue : Array[String] = [ws]
+      let mut qi = 0
+      let mut visited = 0
+      while qi < queue.length() && visited < 4096 {
+        let dir = queue[qi]
+        qi += 1
+        for name in station_sys::read_dir(dir).unwrap_or([]) {
+          if visited >= 4096 { break }
+          visited += 1
+          let p = dir + "/" + name
+          let raw_st = station_sys::lstat_raw(p).unwrap_or("")
+          if name == ".git" && raw_st.starts_with("file|") {
+            match station_sys::read_file_strict(p) {
+              Ok(b) => {
+                let text = b.to_string().trim()
+                if text.starts_with("gitdir: ") {
+                  let given = text.slice(8, text.length()).trim()
+                  let target = if given.starts_with("/") { given } else { dir + "/" + given }
+                  try_remove_admin(target)
+                }
+              }
+              Err(_) => ()
+            }
+          } else if raw_st.starts_with("dir|") && name != ".git" && name != "node_modules" {
+            queue.push(p)
+          }
+        }
+      }
+    }
+  }
+
+  // 3) Fallback scan of `<data>/repos` for any registration still pointing into `room_paths`.
+  let repos = real_data + "/repos"
+  if stat(repos).kind != 1 { return }
+  let rqueue : Array[String] = [repos]
+  let mut ri = 0
+  let mut rvisited = 0
+  while ri < rqueue.length() && rvisited < 4096 {
+    let dir = rqueue[ri]
+    ri += 1
+    for name in station_sys::read_dir(dir).unwrap_or([]) {
+      if rvisited >= 4096 { break }
+      rvisited += 1
+      if name.starts_with(".") { continue }
+      let p = dir + "/" + name
+      let raw_st = station_sys::lstat_raw(p).unwrap_or("")
+      if !raw_st.starts_with("dir|") { continue }
+      let wts = p + "/.git/worktrees"
+      if stat(wts).kind == 1 {
+        for wt_name in station_sys::read_dir(wts).unwrap_or([]) {
+          try_remove_admin(wts + "/" + wt_name)
+        }
+      } else if stat(p + "/.git").kind == 0 {
+        rqueue.push(p)
+      }
+    }
+  }
+}
+
+// Whether an archived room still holds anything `empty_workspace` would remove (`archive.ts` `holdsMore`).
+pub fn holds_more(room : String) -> Bool {
+  if stat(room + "/workspace.tar.zst").kind != 0 { return true }
+  for left in ["workspace.retiring", "workspace.restored-old", "workspace.restoring"] {
+    if stat(room + "/" + left).kind == 1 { return true }
+  }
+  let ws_dir = room + "/workspace"
+  if stat(ws_dir).kind == 1 {
+    for entry in station_sys::read_dir(ws_dir).unwrap_or([]) {
+      if entry != "uploads" { return true }
+    }
+  }
+  false
+}
+
+fn take_uploads_dir(from : String, workspace : String) -> Result[Unit, String] {
+  let src_uploads = from + "/uploads"
+  if stat(src_uploads).kind != 1 { return Ok(()) }
+  let dst_uploads = workspace + "/uploads"
+  if !station_sys::mkdir_p(dst_uploads) { return Err("cannot create " + dst_uploads) }
+  for entry in station_sys::read_dir(src_uploads).unwrap_or([]) {
+    let dst = dst_uploads + "/" + entry
+    if station_sys::lstat_raw(dst).is_none() {
+      let src = src_uploads + "/" + entry
+      if !station_sys::rename(src, dst) {
+        return Err("cannot move upload " + src + " to " + dst)
+      }
+    }
+  }
+  Ok(())
+}
+
+// Empties an archived session's workspace (both unpacked `workspace/` and packed `workspace.tar.zst`),
+// preserving `uploads/` from the archive and any leftover staging directories (`workspace.retiring`,
+// `workspace.restored-old`, `workspace.restoring`), skipping mount points instead of aborting, and
+// removing only this room's own git worktree registrations (`station/src/sessions/archive.ts` `emptyWorkspace`).
+pub fn empty_workspace(w : World, t : host_runtime::CancelToken, data : String, room : String, raw_room : String = "") -> Result[Unit, String] {
+  let real_data = real(data).unwrap_or(data)
+  let room_paths = [room]
+  if raw_room != "" && raw_room != room { room_paths.push(raw_room) }
+  let rm_root = if room.starts_with(real_data + "/") { real_data } else { data }
+  let ws_dir = room + "/workspace"
+  if !station_sys::mkdir_p(ws_dir) { return Err("cannot create " + ws_dir) }
+  let archive = room + "/workspace.tar.zst"
+  if stat(archive).kind != 0 && station_sys::os_name() != "win32" {
+    let stage = room + "/workspace.emptying"
+    if stat(stage).kind != 0 { remove_tree_under_root(rm_root, stage)? }
+    match station_sys::mkdir_mode(stage, 448) { Ok => (); _ => return Err("cannot create " + stage) }
+    let _ = station_sys::chmod(stage, 448)
+    let listing = command(w, t, ["env", "-u", "TAR_OPTIONS", "tar", "--zstd", "-tf", archive], 600000)?
+    let mut has_dot = false
+    let mut has_bare = false
+    for line in listing.split("\n") {
+      let item = line.trim()
+      if item == "./uploads" || item.starts_with("./uploads/") { has_dot = true }
+      if item == "uploads" || item.starts_with("uploads/") { has_bare = true }
+    }
+    if has_dot || has_bare {
+      let argv : Array[String] = ["env", "-u", "TAR_OPTIONS", "tar", "--zstd", "--no-same-owner", "-p", "-C", stage, "-xf", archive]
+      if has_dot { argv.push("./uploads") }
+      if has_bare { argv.push("uploads") }
+      let _ = command(w, t, argv, 600000)?
+      take_uploads_dir(stage, ws_dir)?
+    }
+    let _ = station_sys::unlink(archive)
+    let _ = remove_tree_under_root(rm_root, stage)
+  }
+  for left in ["workspace.retiring", "workspace.restored-old", "workspace.restoring"] {
+    let lp = room + "/" + left
+    if stat(lp).kind == 1 {
+      take_uploads_dir(lp, ws_dir)?
+      let _ = remove_tree_under_root(rm_root, lp)
+    }
+  }
+  remove_room_worktrees(data, room_paths)
+  if stat(ws_dir).kind == 1 {
+    for entry in station_sys::read_dir(ws_dir).unwrap_or([]) {
+      if entry == "uploads" { continue }
+      let target = ws_dir + "/" + entry
+      if check_mounts(w, t, target).is_err() { continue }
+      remove_tree_under_root(rm_root, target)?
+    }
+  }
+  for name in ["workspace.tar.zst.writing", "workspace-locks.json", "cold"] {
+    let p = room + "/" + name
+    if stat(p).kind != 0 { let _ = station_sys::unlink(p) }
+  }
+  Ok(())
+}
+
 // The worktrees `pack_workspace` (or Node's lockWorktrees) locked for the room let go: each `locked` file that still
 // says the room's marker, then the room's list of them. `rooms`: the room as it was named when it was packed (its real
 // path here, the data directory's own spelling of it by Node).

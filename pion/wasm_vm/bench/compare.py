@@ -21,14 +21,15 @@ REQUIRED = ['fib_rec', 'sieve_100k', 'sha256_64kb', 'json_filter_1k', 'sched_sco
 # Reported beside the six, outside the geometric means and the gate.
 EXTRA = ['warm_instantiate']
 # Default regression floor calibrated on the repo's pinned pion/station/TOOLCHAIN
-# (d5c7e5fb84, Ryzen 7 PRO 8845HS: 0.26x fuel / 0.23x no-fuel geomean, sieve_100k
-# 0.12x vs wasmi 2.0.5 lazy-translation). Passes today on an idle machine while
-# catching real slowdowns; ratcheted upward as pion TOOLCHAIN (#482/#483+) and
-# Wave 2/3 VM optimizations land. M1/M2 targets are reported separately.
-MIN_GEOMEAN = 0.18
-MIN_CASE = 0.09
-TARGET_GEOMEAN = 0.65
-TARGET_CASE = 0.48
+# (bec1de0f2d, AFK-surf/pion #447/#482/#483/#502 threaded Jjtbl) + wasm_vm 0.1.4
+# (Ryzen 7 PRO 8845HS: 0.91x fuel / 0.82x no-fuel geomean, min case 0.60x vs
+# wasmi 2.0.5 lazy-translation). Enforces the M1 speed gate (0.65x geomean /
+# 0.48x per case) on an idle machine; M2 targets (0.95x / 0.75x) are reported
+# separately.
+MIN_GEOMEAN = 0.65
+MIN_CASE = 0.48
+TARGET_GEOMEAN = 0.95
+TARGET_CASE = 0.75
 SIDES = ['fuel', 'no fuel']
 
 
@@ -131,7 +132,7 @@ def main(argv):
     print(
         f'\nrounds: {args.rounds}; wasmi compilation: {args.wasmi_compilation}; '
         f'regression floor: geomean >= {args.min_geomean:.2f}x, each >= {args.min_case:.2f}x '
-        f'(M1 target: {TARGET_GEOMEAN:.2f}x / {TARGET_CASE:.2f}x); '
+        f'(M2 target: {TARGET_GEOMEAN:.2f}x / {TARGET_CASE:.2f}x); '
         f'speedup = wasmi time / wasm_vm time (>1 means wasm_vm is faster)'
     )
 

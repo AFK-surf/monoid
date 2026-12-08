@@ -429,6 +429,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
           }
           Err(e) => {
             let _ = owner.active.remove(key)
+            wake_turn_waiters(owner, key)
             owner.borrow.sync_local_active(owner)
             steer.release(w)
             return Err(e)
