@@ -168,3 +168,39 @@ test "web page: on a 320-wide Android phone with 1.3x words, its page and 页内
   shown.v = t.all(.TextField, label=sf::t("web-pages.webPage.address")).length()
   wpt_check(shown.v == 1, "one address: \{shown.v}")
 }
+
+///|
+test "web page: on Android, a plain http link to a host its APK may not load plainly goes to the system's browser; loopback, the emulator's host and https open here (60 fps)" {
+  // (one with a user part before its host is never taken for loopback: refused here, and opened nowhere, as such a
+  // link is (web_link))
+  let t0 = wpa_phone(60.0)
+  wpt_check(sfbase::web_cleartext_refused("http://localhost@example.com/a"), "a user part: refused here")
+  sfbase::open_link("http://localhost@example.com/a")
+  wpt_settle(t0)
+  wpt_check(wpt_opened(t0) == 0 && !(sfbase::app.nav.top() is .WebPage(_)), "a user part: no page of its own")
+  for url in ["http://example.com/a", "HTTP://Example.COM:80/a", "http://127.0.0.1.example.com/"] {
+    let t = wpa_phone(60.0)
+    wpt_check(sfbase::web_cleartext_refused(url), url + ": refused here")
+    sfbase::open_link(url)
+    wpt_settle(t)
+    wpt_check(t.opened() == [url] && wpt_opened(t) == 0, url + ": the system's: " + t.opened().join(","))
+    wpt_check(!(sfbase::app.nav.top() is .WebPage(_)), url + ": no page of its own")
+  }
+  for url in ["http://localhost:8080/a", "http://127.0.0.1:3000/", "http://10.0.2.2:8080/", "http://LOCALHOST/b", "https://example.com/a"] {
+    let t = wpa_phone(60.0)
+    wpt_check(!sfbase::web_cleartext_refused(url), url + ": not refused")
+    sfbase::open_link(url)
+    wpt_settle(t)
+    wpt_check(t.opened() == [] && wpt_opened(t) == 1, url + ": here: " + t.opened().join(","))
+    wpt_check(sfbase::app.nav.top() is .WebPage(_), url + ": a page of its own")
+  }
+}
+
+///|
+test "web page: a plain http link is refused only on Android: elsewhere the host loads it (60 fps)" {
+  let t = wpt_desk(60.0)
+  wpt_check(!sfbase::web_cleartext_refused("http://example.com/a"), "a desktop loads plain http")
+  sfbase::open_link("http://example.com/a")
+  wpt_settle(t)
+  wpt_check(t.opened() == [] && wpt_opened(t) == 1, "here: " + t.opened().join(","))
+}

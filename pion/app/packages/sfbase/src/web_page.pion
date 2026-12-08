@@ -1094,6 +1094,31 @@ pub fn web_browser_here() -> Bool {
 }
 
 ///|
+/// Whether `url` is a plain `http:` address Android's app may not load (its network security config, the APK's
+/// `local_network.xml`, lets plain HTTP go to 127.0.0.1, localhost and 10.0.2.2 alone): its page would only say
+/// ERR_CLEARTEXT_NOT_PERMITTED, so the link is the system's browser's. A user part (`@`) before its host is never taken
+/// for one of those. False elsewhere: other hosts load plain HTTP.
+pub fn web_cleartext_refused(url : String) -> Bool {
+  if ui::platform() != 2 {
+    return false
+  }
+  let lower = utf16::to_lower(url)
+  guard lower.starts_with("http://") else { return false }
+  let n = utf16::len(lower)
+  for i in 7..<n {
+    let c = utf16::code_unit_at(lower, i)
+    if c == 0x2F || c == 0x3F || c == 0x23 || c == 0x5C {
+      break
+    }
+    if c == 0x40 {
+      return true
+    }
+  }
+  let host = ui::browser_url_host(lower)
+  !(host == "127.0.0.1" || host == "localhost" || host == "10.0.2.2")
+}
+
+///|
 /// Whether the app's browser is held off, a link the system's as before it had one: a replay of a run recorded then
 /// (sfreplay_flows' 75-open-link), whose core heard nothing of a page over the chat, plays as that run did.
 // kept across runs: put back by web_pages_reset
@@ -1106,7 +1131,7 @@ pub let web_browser_held_off : signals::Ref[Bool] = signals::ref_new(false)
 /// person came to it. `from`: the page whose new window it is (`target="_blank"`), a page of its own always, never one
 /// held. False where it opens none here (no browser's view on this host): the caller hands the link to the system.
 pub fn open_web_page(url : String, owner : String, epoch? : Int, from? : WebPageAt) -> Bool {
-  if !web_browser_here() {
+  if !web_browser_here() || web_cleartext_refused(url) {
     return false
   }
   let url = web_scheme_lowered(url)
