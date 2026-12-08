@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { adminRouteTemplate, consoleAdminResult, decodeAdminKeyScopes, redactInviteCode } from "../src/admin.ts";
+import { adminRouteTemplate, consoleAdminResult, decodeAdminKeyScopes, redactInviteCode, scopeSatisfies } from "../src/admin.ts";
 import { digest } from "../src/auth.ts";
 import { HUB_KEY_ROTATION_GRACE_SEC } from "../src/directory/hub.ts";
 import { API_KEY_RATE } from "../src/limits.ts";
@@ -740,6 +740,151 @@ test("tracing route() redacts lowercase redeemable invite codes in sampled spans
     for (const l of await h.takeLogs()) {
       assert.equal(l.text.includes(lowerCode), false, `lowercase invite code leaked in worker log: ${l.text}`);
       assert.equal(l.text.includes(made.code), false, `uppercase invite code leaked in worker log: ${l.text}`);
+    }
+  } finally {
+    await h.close();
+  }
+});
+
+test("Worker/Directory version skew fails closed without TypeError on missing admin key scopes and revokes unscoped creates", async () => {
+  // 1. Direct scopeSatisfies defensive checks (no TypeError on undefined/null/non-array)
+  assert.equal(scopeSatisfies(undefined, ["read"]), false);
+  assert.equal(scopeSatisfies(null, ["read"]), false);
+  assert.equal(scopeSatisfies("read" as unknown as never, ["read"]), false);
+  assert.equal(scopeSatisfies([], ["read"]), false);
+  assert.equal(scopeSatisfies(["*"], undefined), false);
+  assert.equal(scopeSatisfies(["*"], []), false);
+  assert.equal(scopeSatisfies(["feedback"], ["read", "feedback"]), true);
+
+  const h = await harness();
+  try {
+    const aliceTokens = await h.login("alice");
+    const bobTokens = await h.login("bob");
+    const aliceAdmin = h.as(aliceTokens, "admin");
+    const bob = h.as(bobTokens);
+    const directory = await h.object("DIRECTORY", "primary");
+
+    const fbRes = await bob("POST", "/v1/feedback", { key: "fb-skew", title: "Skew bug", body: "details", area: "web" });
+    assert.equal(fbRes.status, 201);
+    const fb = (await fbRes.json()) as { id: string; number: number };
+
+    const fbKey = (await (await aliceAdmin("POST", "/v1/admin/keys", { name: "FeedbackBot", scopes: ["feedback", "read"] })).json()) as {
+      id: string;
+      key: string;
+      prefix: string;
+      scopes: string[];
+    };
+    const keyCall = callWith(h, fbKey.key, "203.0.113.70");
+
+    // 2. Simulate pre-#11120 Directory DO returning verifyAdminKey without `scopes`
+    await directory.setAdminRpcSkew("omit_scopes");
+    await h.takeLogs();
+
+    const getFbRes = await keyCall("GET", `/v1/admin/feedback/${fb.id}`);
+    assert.equal(getFbRes.status, 503);
+    assert.equal(getFbRes.headers.get("retry-after"), "5");
+    assert.deepEqual(await getFbRes.json(), { error: "admin_scopes_unavailable" });
+
+    const replyFbRes = await keyCall("POST", `/v1/admin/feedback/${fb.id}/reply`, { text: "fixed" });
+    assert.equal(replyFbRes.status, 503);
+    assert.equal(replyFbRes.headers.get("retry-after"), "5");
+    assert.deepEqual(await replyFbRes.json(), { error: "admin_scopes_unavailable" });
+
+    // Unmapped route and /v1/admin/keys still fail closed 403 under DO skew
+    await assertInsufficientScope(await keyCall("POST", "/v1/admin/not-a-route", {}), "unknown", "unmapped route fails closed 403 under skew");
+    const keysRes = await keyCall("GET", "/v1/admin/keys");
+    assert.equal(keysRes.status, 403);
+    assert.deepEqual(await keysRes.json(), { error: "forbidden" });
+
+    // 3. Key creation under DO skew: older DO lacking `createScopedAdminKey` fails closed 503 with ZERO writes on both endpoints across retries
+    const countsBeforeSkew = await directory.adminKeyCounts();
+    assert.equal(countsBeforeSkew.total, 1);
+    assert.equal(countsBeforeSkew.active, 1);
+    await directory.setAdminRpcSkew("missing_scoped_create");
+    const badScopeRes = await aliceAdmin("POST", "/v1/admin/keys", { name: "BadUnderSkew", scopes: ["bogus"] });
+    assert.equal(badScopeRes.status, 400);
+    assert.deepEqual(await badScopeRes.json(), { error: "invalid_scopes" });
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const resDefault = await aliceAdmin("POST", "/v1/admin/keys", { name: `SkewDefault-${attempt}` });
+      assert.equal(resDefault.status, 503);
+      assert.equal(resDefault.headers.get("retry-after"), "5");
+      assert.deepEqual(await resDefault.json(), { error: "admin_scopes_unavailable" });
+
+      const resScoped = await aliceAdmin("POST", "/v1/admin/keys/scoped", { name: `SkewScoped-${attempt}`, scopes: ["feedback"] });
+      assert.equal(resScoped.status, 503);
+      assert.equal(resScoped.headers.get("retry-after"), "5");
+      assert.deepEqual(await resScoped.json(), { error: "admin_scopes_unavailable" });
+    }
+    const countsAfterRetries = await directory.adminKeyCounts();
+    assert.equal(countsAfterRetries.total, countsBeforeSkew.total, "repeated retries against older DO must leave total admin_keys rows unchanged");
+    assert.equal(countsAfterRetries.active, countsBeforeSkew.active, "repeated retries against older DO must leave active admin_keys count unchanged");
+
+    // Defense-in-depth: mismatched response scopes trigger immediate revocation; revoke failure is logged loudly instead of swallowed
+    await directory.setAdminRpcSkew("mismatch_scopes");
+    const skewMismatchRes = await aliceAdmin("POST", "/v1/admin/keys/scoped", { name: "SkewMismatch", scopes: ["feedback"] });
+    assert.equal(skewMismatchRes.status, 503);
+    assert.equal(skewMismatchRes.headers.get("retry-after"), "5");
+    assert.deepEqual(await skewMismatchRes.json(), { error: "admin_scopes_unavailable" });
+
+    await directory.setAdminRpcSkew("mismatch_revoke_failed");
+    const skewRevokeFailRes = await aliceAdmin("POST", "/v1/admin/keys/scoped", { name: "SkewRevokeFail", scopes: ["feedback"] });
+    assert.equal(skewRevokeFailRes.status, 503);
+    assert.equal(skewRevokeFailRes.headers.get("retry-after"), "5");
+    assert.deepEqual(await skewRevokeFailRes.json(), { error: "admin_scopes_unavailable" });
+
+    await directory.setAdminRpcSkew("off");
+
+    // Verify SkewMismatch was revoked in SQLite and neither mismatch wrote a `key.create` audit entry
+    const allKeys = ((await (await aliceAdmin("GET", "/v1/admin/keys")).json()) as { keys: { name: string; revoked_at: number | null }[] }).keys;
+    const mismatchKey = allKeys.find((k) => k.name === "SkewMismatch");
+    assert.ok(mismatchKey && mismatchKey.revoked_at !== null, "SkewMismatch key must be revoked immediately");
+    assert.equal(allKeys.some((k) => k.name.startsWith("SkewDefault-") || k.name.startsWith("SkewScoped-")), false, "zero rows written when DO lacks createScopedAdminKey");
+
+    const auditRows = ((await (await aliceAdmin("GET", "/v1/admin/audit")).json()) as { audit: { action: string; target: string }[] }).audit;
+    assert.equal(auditRows.some((e) => e.action === "key.create" && (e.target === "SkewMismatch" || e.target === "SkewRevokeFail")), false);
+    assert.ok(auditRows.some((e) => e.action === "key.revoke" && e.target === "SkewMismatch"));
+
+    // Once DO recovers, both creation endpoints persist exact requested scopes and the feedback key succeeds
+    const recoveredGet = await keyCall("GET", `/v1/admin/feedback/${fb.id}`);
+    assert.equal(recoveredGet.status, 200);
+
+    const postSkewDefault = (await (await aliceAdmin("POST", "/v1/admin/keys", { name: "PostSkewDefault" })).json()) as { id: string; key: string; scopes: string[] };
+    assert.deepEqual(postSkewDefault.scopes, ["read"]);
+    const postSkewDefaultMe = (await (await callWith(h, postSkewDefault.key, "203.0.113.71")("GET", "/v1/admin/me")).json()) as { key: { scopes: string[] } };
+    assert.deepEqual(postSkewDefaultMe.key.scopes, ["read"]);
+
+    const postSkewScoped = (await (await aliceAdmin("POST", "/v1/admin/keys/scoped", { name: "PostSkewScoped", scopes: ["feedback", "read"] })).json()) as { id: string; key: string; scopes: string[] };
+    assert.deepEqual(postSkewScoped.scopes, ["feedback", "read"]);
+    const postSkewScopedMe = (await (await callWith(h, postSkewScoped.key, "203.0.113.72")("GET", "/v1/admin/me")).json()) as { key: { scopes: string[] } };
+    assert.deepEqual(postSkewScopedMe.key.scopes, ["feedback", "read"]);
+
+    // 4. pending/remove skew: omitted `removed` (pre-#11120 DO) still records audit; explicit `removed: false` suppresses it
+    await directory.setAdminRpcSkew("omit_removed");
+    assert.equal((await aliceAdmin("POST", "/v1/admin/pending/remove", { email: "legacy-pending@example.test" })).status, 200);
+    await directory.setAdminRpcSkew("off");
+    assert.equal((await aliceAdmin("POST", "/v1/admin/pending/remove", { email: "noop-pending@example.test" })).status, 200);
+    const auditAfterPending = ((await (await aliceAdmin("GET", "/v1/admin/audit")).json()) as { audit: { action: string; target: string }[] }).audit;
+    assert.ok(auditAfterPending.some((e) => e.action === "pending.remove" && e.target === "legacy-pending@example.test"));
+    assert.equal(auditAfterPending.some((e) => e.action === "pending.remove" && e.target === "noop-pending@example.test"), false);
+
+    // 5. Verify structured denial logs and ZERO unhandled TypeError logs
+    const logs = await h.takeLogs();
+    const parsedWarnings = logs.flatMap((l) => {
+      try {
+        return [JSON.parse(l.text) as { kind?: string; status?: number; reason?: string; path?: string }];
+      } catch {
+        return [];
+      }
+    });
+    assert.equal(logs.some((l) => l.text.includes("Cannot read properties of undefined")), false, "no TypeError under skew");
+    assert.ok(parsedWarnings.some((w) => w.kind === "admin_denied" && w.status === 503 && w.reason === "scopes_unavailable" && w.path === "/v1/admin/feedback/:id"));
+    assert.ok(parsedWarnings.some((w) => w.kind === "admin_denied" && w.status === 503 && w.reason === "scopes_unavailable" && w.path === "/v1/admin/feedback/:id/reply"));
+    assert.ok(parsedWarnings.some((w) => w.kind === "admin_denied" && w.status === 503 && w.reason === "scopes_unavailable" && w.path === "/v1/admin/keys"));
+    assert.ok(parsedWarnings.some((w) => w.kind === "admin_denied" && w.status === 503 && w.reason === "scopes_unavailable" && w.path === "/v1/admin/keys/scoped"));
+    assert.ok(parsedWarnings.some((w) => w.kind === "admin_denied" && w.status === 503 && w.reason === "scopes_mismatch_revoke_failed" && w.path === "/v1/admin/keys/scoped"));
+    for (const l of logs) {
+      assert.equal(l.text.includes(fbKey.key), false, "raw admin key leaked to worker logs");
     }
   } finally {
     await h.close();
