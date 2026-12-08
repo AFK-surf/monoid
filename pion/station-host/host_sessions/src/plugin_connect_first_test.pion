@@ -47,6 +47,8 @@ struct PcfNet {
   // (the clock the settling in progress reads, and how many claims were written)
   now : Array[Int64]
   wrote : Array[Int]
+  // (the stations a fence found answering nothing, as handed to the exchanges' retry)
+  unreached : Array[String]
 }
 
 fn pcf_service() -> PcfService { PcfService::{ live: Map::new(), dialed: [], peak: [0] } }
@@ -76,7 +78,7 @@ fn pcf_station(root : String, name : String, sv : PcfService, runs : Bool) -> Pc
 }
 
 fn pcf_net(stations : Array[PcfStation]) -> PcfNet {
-  PcfNet::{ stations, cut: Map::new(), unheld: Map::new(), unfenced: Map::new(), rejects: Map::new(), at: Map::new(), holds_asked: [0], stopped: [false], now: [0L], wrote: [0] }
+  PcfNet::{ stations, cut: Map::new(), unheld: Map::new(), unfenced: Map::new(), rejects: Map::new(), at: Map::new(), holds_asked: [0], stopped: [false], now: [0L], wrote: [0], unreached: [] }
 }
 
 fn pcf_pair(a : String, b : String) -> String { if a < b { a + "|" + b } else { b + "|" + a } }
@@ -167,6 +169,7 @@ fn pcf_ways(me : PcfStation, net : PcfNet) -> PluginClaimWays {
       out
     },
     wrote: fn() { net.wrote[0] = net.wrote[0] + 1 },
+    unreached: fn(ps) { for p in ps { net.unreached.push(p) } },
     clock: fn() { net.now[0] },
     stopped: fn() { net.stopped[0] },
   }
@@ -340,6 +343,7 @@ test "plugin connect cut off from the other station: each runs its own until the
   let net = pcf_net([a, b])
   net.cut.set(pcf_pair("st_a", "st_b"), true)
   pcx_ck(pcf_held(pcf_settle(a, net, 1000L)) && pcf_held(pcf_settle(b, net, 1000L)), "cut off: each runs its own")
+  pcx_ck(net.unreached == ["st_b", "st_a"], "each asks the other's directory again with the exchanges' backoff: " + net.unreached.join(" "))
   pcf_exchange(a, b)
   let heal = pcf_net([a, b])
   let (ra, rb) = (pcf_settle(a, heal, 2000L), pcf_settle(b, heal, 2000L))
@@ -470,7 +474,7 @@ test "a fence's pages followed past any number of claims before the connect's pl
   pcx_ck(plugin_fence_follow("acme.race", page_at(0), endless) is None && asked.length() == PLUGIN_FENCE_PAGES - 1, "given up past the most pages: " + asked.length().to_string())
   pcx_ck(plugin_fence_follow("acme.race", page_at(0), fn(_a) { None }) is None, "a page not answered: not whole")
   let hash = fn(h : String) -> base_codec::Json { base_codec::json_obj([("claimHash", base_codec::json_str(h))]) }
-  pcx_ck(plugin_fence_confirms(false, [], None) && !plugin_fence_confirms(true, [], Some(hash("x"))), "none kept there: confirmed only where none was sent")
+  pcx_ck(plugin_fence_confirms(false, [], None) && !plugin_fence_confirms(true, [], Some(hash("x"))) && !plugin_fence_confirms(false, [], Some(hash("x"))), "none kept there: confirmed only where none was sent and none is kept here")
   pcx_ck(plugin_fence_confirms(true, [hash("x")], Some(hash("x"))) && !plugin_fence_confirms(true, [hash("y")], Some(hash("x"))) && !plugin_fence_confirms(false, [hash("y")], None), "one kept there: confirmed only where the same is kept here")
 }
 
@@ -489,4 +493,82 @@ test "connect plugins settled at once: with no station id nothing changes, not e
     None => panic("settled")
   }
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "plugin connect whose fence had not gone through as the process ended: fenced again before it starts, whatever the next process remembers" {
+  let root = pcf_root("restart")
+  let sv = pcf_service()
+  let (a, b) = (pcf_station(root, "st_a", sv, true), pcf_station(root, "st_b", sv, true))
+  let net = pcf_net([a, b])
+  let leader = host_upkeep::plugin_connect_leader("ws_a", PCF_ID, ["st_a", "st_b"])
+  let l = if leader == "st_a" { a } else { b }
+  net.unfenced.set(pcf_pair("st_a", "st_b"), true)
+  pcx_ck(pcf_waiting(pcf_settle(l, net, 1000L)) && plugin_unfenced(l.data, l.name, "ws_a", PCF_ID), "waits for its fence, kept on disk")
+  // (a process after: nothing in memory, the claim and its mark on disk)
+  l.waits.clear()
+  pcx_ck(plugin_claim_local(l.data, l.name, "ws_a", PCF_ID, l.waits, 1001L) is None, "the directory alone does not start it")
+  pcx_ck(pcf_waiting(pcf_settle(l, net, 1001L)) && sv.dialed.length() == 0, "fenced again, still not through: nothing dialed")
+  let _ = net.unfenced.remove(pcf_pair("st_a", "st_b"))
+  l.waits.clear()
+  pcx_ck(pcf_held(pcf_settle(l, net, 1002L)) && sv.dialed == [l.name] && !plugin_unfenced(l.data, l.name, "ws_a", PCF_ID), "through: started once, its mark let go")
+  pcx_ck(plugin_claim_local(l.data, l.name, "ws_a", PCF_ID, l.waits, 1003L) is Some(PluginClaimed::Held(None)), "held as the directory says from then on")
+  pcf_done(root, [a, b])
+}
+
+test "a connect plugin held elsewhere now is drained before whoever sent that claim is answered" {
+  let root = pcf_root("yield")
+  pcx_ck(station_sys::mkdir_p(root), "data")
+  let _ = host_upkeep::plugin_connect_claim(root, "st_b", "ws_y", "acme.lost")
+  let _ = host_upkeep::plugin_connect_claim(root, "st_a", "ws_y", "acme.kept")
+  let run = fn() -> PluginConnectRun { PluginConnectRun::{ serial: PLUGIN_CONNECT_SERIAL.fetch_add(1), inbox: host_plugins::ConnectInbox::new(), stop: host_runtime::CancelToken::new(), hard: host_runtime::CancelToken::new(), drained: Channel::new(1) } }
+  let (lost, kept) = (run(), run())
+  let (kl, kk) = (plugin_connect_key("ws_y", "acme.lost", "sha"), plugin_connect_key("ws_y", "acme.kept", "sha"))
+  PLUGIN_CONNECTS.lock().set(kl, lost)
+  PLUGIN_CONNECTS.unlock()
+  PLUGIN_CONNECTS.lock().set(kk, kept)
+  PLUGIN_CONNECTS.unlock()
+  // (its driver has not drained: not answered as done, ended hard)
+  pcx_ck(yield_plugin_connects(root, "st_a", 0L) is Err(_) && host_runtime::cancelled(lost.stop) && host_runtime::cancelled(lost.hard), "still draining: refused, told to stop and ended")
+  pcx_ck(!host_runtime::cancelled(kept.stop) && PLUGIN_CONNECTS.lock().contains(kk), "the one still held here goes on")
+  PLUGIN_CONNECTS.unlock()
+  // (another run of it, drained in time: answered once it said so)
+  let again = run()
+  PLUGIN_CONNECTS.lock().set(kl, again)
+  PLUGIN_CONNECTS.unlock()
+  let _ = again.drained.send("acme.lost")
+  pcx_ck(yield_plugin_connects(root, "st_a", 0L) is Ok(_) && host_runtime::cancelled(again.stop) && !PLUGIN_CONNECTS.lock().contains(kl), "drained: answered, gone from those running")
+  PLUGIN_CONNECTS.unlock()
+  let _ = PLUGIN_CONNECTS.lock().remove(kk)
+  PLUGIN_CONNECTS.unlock()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "the directory is exchanged again as the rosters change once it changed since a station was told it whole" {
+  let mh = MoveHandle::{
+    asks: Channel::new(4),
+    peers: host_mesh::PeerQueue::new(),
+    turns: Channel::new(4),
+    state: Mutex::new(Map::new()),
+    share: None,
+    waiting: Mutex::new(Map::new()),
+    pending: Mutex::new(Map::new()),
+    logins: host_upkeep::MachineLogins::new(),
+    rosters: host_mesh::RosterLatch::new(),
+    exchanging: Mutex::new(Map::new()),
+    unanswered: Mutex::new(Map::new()),
+    sizes: host_upkeep::MoveSizes::open(""),
+    sizes_wake: host_mesh::RosterLatch::new(),
+    usage_wake: host_mesh::RosterLatch::new(),
+    usage_stop: AtomicInt::new(0),
+    usage_pending: Mutex::new([]),
+    held_plan: host_upkeep::HeldMovePlans::new(),
+    stop_token: host_runtime::CancelToken::new(),
+  }
+  pcx_ck(mh.exchange_wanted("st_b"), "never told: asked")
+  mh.set("told:st_b", base_codec::json_int64(mh.dir_version()))
+  pcx_ck(!mh.exchange_wanted("st_b"), "told it as it is: not asked")
+  plugin_claim_wrote(Some(mh))()
+  pcx_ck(mh.exchange_wanted("st_b"), "a claim written here since: asked again")
+  mh.exchanged_at(1000L, "st_b", false)
+  pcx_ck(!mh.exchange_wanted("st_b"), "waiting for its retry: left to it")
 }

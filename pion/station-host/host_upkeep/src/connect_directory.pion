@@ -191,9 +191,26 @@ pub fn plugin_connect_claim(data : String, here : String, ws : String, id : Stri
   r
 }
 
+// The printable ASCII characters in order: a plugin id's last one stepped back by one.
+let PRINTABLE : String = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+
 /// Where a `connect.directory` page of plugin `id`'s connect's claim begins: just before its place in the directory's
-/// order (`directory_page`'s cursor), so that claim, if the station asked has one, is on its first page.
-pub fn plugin_connect_cursor_before(id : String) -> String { "plugin\u{0}" + id.slice(0,if id.length() > 0 { id.length() - 1 } else { 0 }) }
+/// order (`directory_page`'s cursor). For an id of printable ASCII (every plugin id) no other key lies between, so that
+/// claim, if the station asked has one, is the first of the first page; for any other it is on a page from there.
+pub fn plugin_connect_cursor_before(id : String) -> String {
+  let n = id.length()
+  if n == 0 { return "plugin\u{0}" }
+  let last = id.slice(n - 1,n)
+  for i in 1..<PRINTABLE.length() {
+    if PRINTABLE.slice(i,i + 1) == last { return "plugin\u{0}" + id.slice(0,n - 1) + PRINTABLE.slice(i - 1,i) + "\u{7f}" }
+  }
+  "plugin\u{0}" + id.slice(0,n - 1)
+}
+
+/// The `claimHash` of the claim of plugin `id`'s connect of `ws` this station's directory keeps ("": none).
+pub fn plugin_connect_claim_hash(data : String, ws : String, id : String) -> String {
+  match claim_at(data,ws,id,"plugin") { Some(c) => jstr(c,"claimHash"); None => "" }
+}
 
 /// Plugin `id`'s connect's place in the directory's order, as `directory_page` pages it.
 pub fn plugin_connect_cursor(id : String) -> String { "plugin\u{0}" + id }

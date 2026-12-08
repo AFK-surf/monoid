@@ -531,13 +531,14 @@ fn plugin_claim_case(w : World, a : String, b : String) -> Result[Unit,String] {
     let filler = fn(id : String) -> Result[base_codec::Json,String] {
       match base_codec::json_parse(CONNECT) { Ok(e) => Ok(host_upkeep::claim_of_entry(e,id,"plugin","w2","A",1L)); Err(e) => Err(e) }
     }
-    many.push(filler("a" + i.to_string())?)
-    many.push(filler("z" + i.to_string())?)
+    many.push(filler("acme.othe" + (1000 + i).to_string())?)
+    many.push(filler("acme.othf" + (1000 + i).to_string())?)
   }
   let _ = host_upkeep::directory_merge(w,b,many)?
   let (w2,_) = host_upkeep::plugin_connect_claim(b,"B","w2","acme.other")?
   let (page,_) = host_upkeep::directory_page(w,b,"w2",host_upkeep::plugin_connect_cursor_before("acme.other"),host_upkeep::PAGE_SIZE)
-  must(w2 && page.length() > 0 && jstr(jget(page[0],"known"),"id") == "acme.other" && jstr(page[0],"holder") == "B","the first page from just before its place begins with it: " + page.length().to_string())?
+  must(w2 && page.length() > 0 && jstr(jget(page[0],"known"),"id") == "acme.other" && jstr(page[0],"holder") == "B","the first page from just before its place begins with it, past 1,200 of its prefix: " + page.length().to_string())?
+  must(host_upkeep::plugin_connect_cursor_before("acme.other") == "plugin\u{0}acme.otheq\u{7f}" && host_upkeep::plugin_connect_cursor_before("x") == "plugin\u{0}w\u{7f}","just before its place")?
   // (a config.json connect's brought in line beside it leaves the plugin's claim as it is)
   let _ = host_upkeep::directory_refresh(w,a,"A","w1",Some([]))?
   let (ah3,_) = host_upkeep::plugin_connect_claim(a,"A","w1","acme.echo")?

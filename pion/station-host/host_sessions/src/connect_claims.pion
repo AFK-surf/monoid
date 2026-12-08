@@ -175,7 +175,13 @@ fn MoveHandle::merge_claims(self : MoveHandle, w : World, data : String, plane :
   let full = full_stations_in(plane,ws)
   let settled = match self.get("dirLocal") { Arr(xs) => { let out : Array[String] = []; for x in xs { match x { Str(id) => out.push(id); _ => () } }; Some(out) }; _ => None }
   let (won,yields) = host_upkeep::directory_merge_from(w,data,here,home,ws,raw,pusher,fn(s : String) -> Bool { full.contains(s) },settled=settled)?
-  if won.length() > 0 { self.dir_changed(); host_plugins::connects_changed() }
+  if won.length() > 0 {
+    self.dir_changed()
+    host_plugins::connects_changed()
+    // (a connect plugin's another station holds now: drained here before whoever sent its claim is answered, so that
+    // station dials out only once no socket of it is open here)
+    yield_plugin_connects(data, here, host_plugins::STOP_BUDGET_MS)?
+  }
   // (a connect plugin's another station handed here: this station's to tell, the others take its claim from it alone)
   let given : Array[base_codec::Json] = []
   for c in won { if pusher == "" && field(c,"holder") == here && field(prop(c,"known"),"origin") == PLUGIN_ORIGIN { given.push(c) } }
@@ -289,8 +295,12 @@ fn MoveHandle::retries_due(self : MoveHandle, w : World, data : String, plane : 
   next
 }
 
-// The rosters changed: each full station never told this one's directory, and not waiting for a retry, asked now (only
-// once this station fenced: `dirLocal`).
+// Whether `peer` is to be asked for an exchange as the rosters change: not told this station's directory as it is now
+// (never, or before it last changed), and not waiting for a retry, which asks it in its time.
+fn MoveHandle::exchange_wanted(self : MoveHandle, peer : String) -> Bool { !self.told_whole(peer) && self.get("retry:" + peer) is Null }
+
+// The rosters changed: each full station not told this one's directory as it is now, and not waiting for a retry, asked
+// now (only once this station fenced: `dirLocal`).
 fn MoveHandle::rosters_changed(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request]) -> Unit {
   if !(self.get("dirLocal") is Arr(_)) { return }
   let (here,home) = here_of(plane)
@@ -298,7 +308,7 @@ fn MoveHandle::rosters_changed(self : MoveHandle, w : World, data : String, plan
   let asked : Array[String] = []
   for ws in host_upkeep::directory_workspaces(w,data,home) {
     for p in full_stations_in(plane,ws) {
-      if p == here || asked.contains(p) || !(self.get("told:" + p) is Null) || !(self.get("retry:" + p) is Null) { continue }
+      if p == here || asked.contains(p) || !self.exchange_wanted(p) { continue }
       asked.push(p)
       let _ = self.exchange_directory(w,data,plane,box,p,PROBE_MS)
     }

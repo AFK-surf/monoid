@@ -244,19 +244,59 @@ fn plugin_connects_apply(w : World, s : Scope, data : String, tools : host_plugi
 
 // Runs `runs` told to stop and waited for, `STOP_BUDGET_MS` for all; one not done by then is ended.
 fn drained_within(w : World, runs : Array[PluginConnectRun]) -> Unit {
+  if !drained_in(runs, host_plugins::STOP_BUDGET_MS) { io_eprintln(w, "plugins: a connect not drained in time: ended") }
+}
+
+// Runs `runs` told to stop and waited for, `ms` for all, then ended whatever socket step each is in: whether every one
+// said it drained in time.
+fn drained_in(runs : Array[PluginConnectRun], ms : Int64) -> Bool {
   for r in runs {
     host_runtime::cancel(r.stop)
     r.inbox.nudge()
   }
-  let until = plugin_claim_now() + host_plugins::STOP_BUDGET_MS
+  let until = plugin_claim_now() + ms
+  let mut all = true
   for r in runs {
     let left = until - plugin_claim_now()
     match r.drained.recv_timeout(if left > 0L { left } else { 0L }) {
       Ok(Some(_)) => ()
-      _ => io_eprintln(w, "plugins: a connect not drained in time: ended")
+      _ => all = false
     }
     host_runtime::cancel(r.hard)
   }
+  all
+}
+
+/// Every connect running here whose claim this station's directory gives another station now (one taken in from
+/// another station: a push, an exchange, a fence) drained before this returns, `ms` at most: whoever sent that claim
+/// is answered only once no socket of it is open here. Err where one did not drain in time (ended, but not said so).
+/// Holds nothing a settling holds, so it never waits on one.
+pub fn yield_plugin_connects(data : String, here : String, ms : Int64) -> Result[Unit, String] {
+  let running = PLUGIN_CONNECTS.lock()
+  let keys = running.keys()
+  PLUGIN_CONNECTS.unlock()
+  // (the directory read with nothing locked)
+  let lost : Array[String] = []
+  for k in keys {
+    let parts = k.split("\n")
+    if parts.length() < 2 { continue }
+    let (ws, id) = (parts[0], parts[1])
+    if host_upkeep::plugin_connect_known(data, ws, id) && host_upkeep::plugin_connect_holder(data, ws, id) != here { lost.push(k) }
+  }
+  if lost.length() == 0 { return Ok(()) }
+  let gone : Array[PluginConnectRun] = []
+  let running = PLUGIN_CONNECTS.lock()
+  for k in lost {
+    match running.get(k) {
+      Some(r) => {
+        gone.push(r)
+        let _ = running.remove(k)
+      }
+      None => ()
+    }
+  }
+  PLUGIN_CONNECTS.unlock()
+  if drained_in(gone, ms) { Ok(()) } else { Err("a connect plugin held elsewhere now is still draining here") }
 }
 
 // Run `r` (under `key`) has ended: what still waits on it is answered, and it is taken out (so a change asks for it
@@ -303,9 +343,20 @@ fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String
       Err(e) => host_plugins::Net::{ resolve: fn(_h, _ms) { Err(e) }, dial: fn(_i, _p, _n, _c, _ms) { Err(e) } }
     }
     let secret = fn(key : String, host : String) { tools.connect_secret(w, ws, id, key, host, fn(item, h) { connect_vault(w, vault, ws, item, h) }, net, r.hard, fn(words) { io_eprintln(w, "plugins: " + words) }) }
-    let wire = host_plugins::station_wire(wake, secret, host_plugins::wall_clock, fn(conn : Int64, h : Int64, first : String) -> Unit {
+    let dialing = host_plugins::station_wire(wake, secret, host_plugins::wall_clock, fn(conn : Int64, h : Int64, first : String) -> Unit {
       spawn(ls, fn() -> Unit { host_plugins::read_link(inbox, conn, h, wake, first) })
     })
+    // (every dial, a redial too, only while this station still holds it and nothing stops it)
+    let wire = host_plugins::Wire::{
+      open: fn(mm, url, secret_ref, given, dl) {
+        if !may_run() || host_runtime::cancelled(r.stop) || host_runtime::cancelled(PLUGIN_CONNECTS_STOP) {
+          return Err(proto::policy_err("stopped", "this connect is held elsewhere now, or the station is stopping"))
+        }
+        (dialing.open)(mm, url, secret_ref, given, dl)
+      },
+      send: dialing.send,
+      close: dialing.close,
+    }
     let env = host_plugins::CallEnv::{ secret: fn(_p, k, h) { secret(k, h) }, net, stop: r.hard, now_ms: clock_now_ms(w), clock: host_plugins::wall_clock }
     let d = host_plugins::ConnectDriver::new(tools, ws, id, m, sha, wasm, wire, env, fn(msg) {
       let _ = inbound.send(plugin_inbound_event(msg))
