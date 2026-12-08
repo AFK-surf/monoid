@@ -1,0 +1,98 @@
+// What the cloud archive asks of an S3/R2 target beyond the live copies' PUT and GET (s3.ts `headObject`,
+// `listPrefix`, `putStream`): a `HEAD` told apart from absence, a listing page after page, and a body made as it goes,
+// sent whole under the multipart threshold and a part at a time above it, never more than a part held.
+
+fn pt_target() -> NormalizedS3Target {
+  match normalize_s3_target(base_codec::json_obj([
+    ("id", base_codec::json_str("r2")), ("name", base_codec::json_str("R2")), ("endpoint", base_codec::json_str("http://127.0.0.1:9000")),
+    ("bucket", base_codec::json_str("kept")), ("accessKeyId", base_codec::json_str("ak")), ("secretAccessKey", base_codec::json_str("sk")),
+    ("encryptionKey", base_codec::json_str("1111111111111111111111111111111111111111111111111111111111111111")),
+  ]), 0) {
+    Ok(t) => t
+    Err(e) => panic(e)
+  }
+}
+
+fn pt_answer(status : Int, headers : Map[String, String], body : Bytes) -> Result[S3HttpResponse, String] {
+  Ok(S3HttpResponse::{ status: status, headers: headers, body: body })
+}
+
+fn pt_pieces(n : Int, size : Int) -> () -> Result[Option[Bytes], String] {
+  let left = [n]
+  fn() -> Result[Option[Bytes], String] {
+    if left[0] == 0 { return Ok(None) }
+    let b = Bytes::new(size)
+    for i in 0..<size { b[i] = ((left[0] * 13 + i) & 255).to_byte() }
+    left[0] = left[0] - 1
+    Ok(Some(b))
+  }
+}
+
+test "head_object: a size where the target answers, None for 404, an error for anything else" {
+  let status = [200]
+  let c = S3Client::new(pt_target(), fn() -> Int64 { 0L }, fn(m : String, _u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+    debug_assert(m == "HEAD", "a HEAD")
+    let h : Map[String, String] = Map::new()
+    h.set("Content-Length", "1234")
+    pt_answer(status[0], h, Bytes::new(0))
+  })
+  match c.head_object("k") { Ok(Some(n)) => debug_assert(n == 1234L, "its size"); _ => panic("no size") }
+  status[0] = 404
+  match c.head_object("k") { Ok(None) => (); _ => panic("404 is absent") }
+  status[0] = 403
+  match c.head_object("k") { Err(S3ErrorKind::Auth) => (); _ => panic("403 is refused, never absent") }
+  status[0] = 500
+  match c.head_object("k") { Err(S3ErrorKind::HttpError(500, _)) => (); _ => panic("500 is an error") }
+}
+
+test "list_prefix: every page by its continuation token, refused past its bound" {
+  let asked : Array[String] = []
+  let c = S3Client::new(pt_target(), fn() -> Int64 { 0L }, fn(_m : String, u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+    asked.push(u)
+    let body = if u.contains("continuation-token=") {
+      "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>a/3</Key></Contents></ListBucketResult>"
+    } else {
+      "<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>t1</NextContinuationToken><Contents><Key>a/1</Key></Contents><Contents><Key>a/2&amp;x</Key></Contents></ListBucketResult>"
+    }
+    pt_answer(200, Map::new(), body.to_bytes())
+  })
+  match c.list_prefix("a/", 10) { Ok(keys) => debug_assert(keys == ["a/1", "a/2&x", "a/3"], "every page"); Err(_) => panic("listed") }
+  debug_assert(asked.length() == 2 && asked[1].contains("continuation-token=t1"), "asked again by its token")
+  match c.list_prefix("a/", 2) { Err(S3ErrorKind::ProtocolError(_)) => (); _ => panic("a listing past its bound is never taken for whole") }
+}
+
+test "put_pieces: whole under the threshold, a part at a time above it, aborted on a failed part" {
+  let calls : Array[String] = []
+  let parts : Map[String, Bytes] = Map::new()
+  let fail_part = [""]
+  let send = fn(m : String, u : String, _h : Map[String, String], b : Bytes) -> Result[S3HttpResponse, String] {
+    calls.push(m + " " + u)
+    if m == "POST" && u.contains("uploads") { return pt_answer(200, Map::new(), "<UploadId>u1</UploadId>".to_bytes()) }
+    if m == "PUT" && u.contains("partNumber=") {
+      let n = u.slice(u.index_of("partNumber=") + 11, u.index_of("partNumber=") + 12)
+      if n == fail_part[0] { return pt_answer(500, Map::new(), Bytes::new(0)) }
+      parts.set(n, b)
+      if b.length() > 512 { panic("a part past its size") }
+      return pt_answer(200, Map::new(), Bytes::new(0))
+    }
+    pt_answer(200, Map::new(), Bytes::new(0))
+  }
+  let c = S3Client::new(pt_target(), fn() -> Int64 { 0L }, send, multipart_threshold=1024, multipart_part_size=512)
+  debug_assert(c.put_pieces("small", pt_pieces(3, 300)).is_ok(), "small")
+  debug_assert(calls.length() == 1 && calls[0].starts_with("PUT ") && !calls[0].contains("partNumber"), "one PUT")
+  calls.clear()
+  debug_assert(c.put_pieces("big", pt_pieces(10, 300)).is_ok(), "big")
+  let mut total = 0
+  let mut n = 1
+  while parts.contains(n.to_string()) {
+    total = total + parts[n.to_string()].length()
+    n += 1
+  }
+  debug_assert(total == 3000 && n - 1 == 6, "3000 bytes in 6 parts of at most 512")
+  debug_assert(calls[calls.length() - 1].starts_with("POST ") && calls[calls.length() - 1].contains("uploadId=u1"), "completed")
+  calls.clear()
+  parts.clear()
+  fail_part[0] = "2"
+  debug_assert(c.put_pieces("big", pt_pieces(10, 300)).is_err(), "a failed part fails it")
+  debug_assert(calls[calls.length() - 1].starts_with("DELETE ") && calls[calls.length() - 1].contains("uploadId=u1"), "aborted")
+}

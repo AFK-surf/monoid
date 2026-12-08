@@ -228,3 +228,167 @@ pub fn cloud_stranded(db : sql_db::Db, gone : Array[String]) -> Result[Int, sql_
     None => Ok(0)
   }
 }
+
+/// The tables a thread's marks and outcomes are kept in, copied into the archive with it (none written back: they stay).
+let CLOUD_THREAD_SIDE_TABLES : Array[String] = [
+  "thread_sessions", "reads", "hidden_chats", "shown_chats", "muted_chats", "kept_chats", "dismissed", "closed_cards", "proposal_outcomes",
+  "deferred_files",
+]
+
+fn cloud_row_line(table : String, row : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  base_codec::json_obj([("t", base_codec::json_str(table)), ("r", base_codec::json_obj(row))])
+}
+
+fn cloud_page(table : String, rows : Array[Array[(String, base_codec::Json)]]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for r in rows { out.push(cloud_row_line(table, r)) }
+  out
+}
+
+fn cloud_row_num(row : Array[(String, base_codec::Json)], k : String) -> Int64 {
+  for f in row {
+    if f.0 == k {
+      match f.1 {
+        base_codec::Json::Num(n, _) => return n.to_int64()
+        _ => return 0L
+      }
+    }
+  }
+  0L
+}
+
+fn cloud_ordered(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> Result[Array[Array[(String, base_codec::Json)]], String] {
+  match db.all_ordered(sql, params) {
+    Ok(rows) => Ok(rows)
+    Err(e) => Err(e.message)
+  }
+}
+
+/// Conversation `conv`'s rows for its archive (store/cloud-archive.ts `cloudRows`), a page at a time given to `take`
+/// (each `{"t":<table>,"r":<row>}` in its columns' order), each a bounded read by a key and an index. `take` failing ends
+/// it with its error.
+pub fn cloud_rows(db : sql_db::Db, conv : CloudConversation, take : (Array[base_codec::Json]) -> Result[Unit, String]) -> Result[Unit, String] {
+  let side : Array[String] = []
+  for t in CLOUD_THREAD_SIDE_TABLES {
+    match db.first("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = ?1", [base_codec::json_str(t)]) {
+      Ok(Some(_)) => side.push(t)
+      Ok(None) => ()
+      Err(e) => return Err(e.message)
+    }
+  }
+  for thread in conv.threads {
+    let id = sql_db::int64_to_json(thread)
+    let row = cloud_ordered(db, "SELECT * FROM threads WHERE id = ?1", [id])?
+    if row.length() > 0 { take(cloud_page("threads", row))? }
+    for table in ["entries", "letters"] {
+      let mut after = -9007199254740991L
+      while true {
+        let page = cloud_ordered(db,
+          "SELECT * FROM " + table + " WHERE thread = ?1 AND n > ?2 ORDER BY n LIMIT " + CLOUD_ROWS_PAGE.to_string(),
+          [id, sql_db::int64_to_json(after)],
+        )?
+        if page.length() == 0 { break }
+        take(cloud_page(table, page))?
+        after = cloud_row_num(page[page.length() - 1], "n")
+        if page.length() < CLOUD_ROWS_PAGE { break }
+      }
+    }
+    for table in side {
+      let page = cloud_ordered(db, "SELECT * FROM " + table + " WHERE thread = ?1 LIMIT 10000", [id])?
+      if page.length() > 0 { take(cloud_page(table, page))? }
+    }
+  }
+  for m in conv.members {
+    let key = base_codec::json_str(m.key)
+    let row = cloud_ordered(db, "SELECT * FROM sessions WHERE key = ?1", [key])?
+    if row.length() > 0 { take(cloud_page("sessions", row))? }
+    let mut at = -9007199254740991L
+    let mut rowid = 0L
+    while true {
+      let page = cloud_ordered(db,
+        "SELECT rowid AS _rowid, * FROM turns INDEXED BY turns_by_session WHERE session_key = ?1 AND (started_at, rowid) > (?2, ?3) " +
+        "ORDER BY started_at, rowid LIMIT " + CLOUD_ROWS_PAGE.to_string(),
+        [key, sql_db::int64_to_json(at), sql_db::int64_to_json(rowid)],
+      )?
+      if page.length() == 0 { break }
+      let last = page[page.length() - 1]
+      at = cloud_row_num(last, "started_at")
+      rowid = cloud_row_num(last, "_rowid")
+      let rows : Array[Array[(String, base_codec::Json)]] = []
+      for r in page {
+        let kept : Array[(String, base_codec::Json)] = []
+        for f in r { if f.0 != "_rowid" { kept.push(f) } }
+        rows.push(kept)
+      }
+      take(cloud_page("turns", rows))?
+      if page.length() < CLOUD_ROWS_PAGE { break }
+    }
+    let runtime = cloud_ordered(db, "SELECT * FROM runtime_sessions WHERE session_key = ?1 LIMIT 10000", [key])?
+    if runtime.length() > 0 { take(cloud_page("runtime_sessions", runtime))? }
+    let opened = cloud_ordered(db,
+      "SELECT * FROM opened_chats WHERE child_station = '' AND child = ?1 UNION SELECT * FROM opened_chats WHERE parent_station = '' AND parent = ?1 LIMIT 10000",
+      [key],
+    )?
+    if opened.length() > 0 { take(cloud_page("opened_chats", opened))? }
+  }
+  Ok(())
+}
+
+/// What `cloud_evict` acts on, as it was when its archive was checked (`CloudEvictPlan`). `targets`: those whose receipts
+/// hold the conversation as it stands (marked let go to).
+pub struct CloudEvictPlan {
+  pub anchor : String
+  pub members : Array[String]
+  pub threads : Array[Int64]
+  pub max_archived_at : Int64
+  pub max_n : Array[CloudThreadN]
+  pub targets : Array[String]
+}
+
+/// Let conversation `plan` go from the store in one transaction, after checking it is as it was (`cloudEvictInTx`). Each
+/// thread keeps its last entry and letter, each session its latest turn; the rest of their entries, letters and turns go.
+/// False: it changed, nothing written.
+pub fn cloud_evict(db : sql_db::Db, plan : CloudEvictPlan, now : Int64) -> Result[Bool, sql_db::SqlError] {
+  db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    let conv = cloud_conversation(t, plan.anchor)?
+    if conv.blocked is Some(_) { return Ok(false) }
+    let keys = conv.keys()
+    let want = plan.members.copy()
+    keys.sort()
+    want.sort()
+    if keys != want { return Ok(false) }
+    let threads = conv.threads.copy()
+    let planned = plan.threads.copy()
+    threads.sort()
+    planned.sort()
+    if threads != planned { return Ok(false) }
+    if conv.max_archived_at != plan.max_archived_at { return Ok(false) }
+    for th in conv.threads {
+      let (a0, a1) = conv.n_of(th)
+      let mut b0 = 0L
+      let mut b1 = 0L
+      for x in plan.max_n { if x.thread == th { b0 = x.entry; b1 = x.letter } }
+      if a0 != b0 || a1 != b1 { return Ok(false) }
+    }
+    for th in conv.threads {
+      let (last_entry, last_letter) = conv.n_of(th)
+      let _ = t.run("DELETE FROM entries WHERE thread = ?1 AND n < ?2", [sql_db::int64_to_json(th), sql_db::int64_to_json(last_entry)])?
+      let _ = t.run("DELETE FROM letters WHERE thread = ?1 AND n < ?2", [sql_db::int64_to_json(th), sql_db::int64_to_json(last_letter)])?
+    }
+    for m in conv.members {
+      let _ = t.run(
+        "DELETE FROM turns WHERE session_key = ?1 AND rowid <> COALESCE((SELECT rowid FROM turns INDEXED BY turns_by_session " +
+        "WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1), -1)",
+        [base_codec::json_str(m.key)],
+      )?
+    }
+    let at = sql_db::int64_to_json(now)
+    let _ = t.run("UPDATE threads SET cloud_evicted_at = ?2 WHERE id IN (SELECT value FROM json_each(?1))", [cloud_ids_param(conv.threads), at])?
+    let _ = t.run("UPDATE sessions SET cloud_evicted_at = ?2 WHERE key IN (SELECT value FROM json_each(?1))", [cloud_list_param(keys), at])?
+    let _ = t.run(
+      "UPDATE cloud_archives SET evicted_at = ?2, touched_at = NULL WHERE conversation_key = ?1 AND target_id IN (SELECT value FROM json_each(?3))",
+      [base_codec::json_str(plan.anchor), at, cloud_list_param(plan.targets)],
+    )?
+    Ok(true)
+  })
+}

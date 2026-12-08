@@ -596,9 +596,10 @@ pub struct S3DeleteResult {
 }
 
 /// Optional upload pacer attached to `S3Client` (1:1 with `S3ClientOptions.pace` in `s3.ts`).
-/// `sleep` returns `true` when the wait completes, or `false` if cancelled.
+/// `take_wait` is the shared `Pace::take_wait_ms` (every upload of a backup takes from one rate: the copies' and the
+/// cloud archive's alike). `sleep` returns `true` when the wait completes, or `false` if cancelled.
 pub struct S3Pace {
-  pub pace : Pace
+  pub take_wait : (Int, Double, Double, Array[RttSample]) -> Double
   pub rate : () -> Double
   pub now_ms : () -> Double
   pub rtts : () -> Array[RttSample]
@@ -678,7 +679,7 @@ fn S3Client::pace_body(self : S3Client, method_name : String, body_len : Int) ->
       return Ok(())
     }
     let chunk = if rem > pace_slice { pace_slice } else { rem }
-    let wait_ms = p.pace.take_wait_ms(chunk, ceiling, (p.now_ms)(), (p.rtts)())
+    let wait_ms = (p.take_wait)(chunk, ceiling, (p.now_ms)(), (p.rtts)())
     if wait_ms > 0.0 {
       if !(p.sleep)(wait_ms) {
         return Err(S3ErrorKind::Offline)
@@ -843,4 +844,149 @@ pub fn s3_origin_tag(key : Bytes, origin : String) -> String {
 
 pub fn s3_file_tag(key : Bytes, hash : String) -> String {
   crypto::hmac_sha256_hex(key, ("file:" + hash).to_bytes())
+}
+
+/// `HEAD` of `key` (`s3.ts` `headObject`): its size where the target answers for it, `None` where it says 404; anything
+/// else (refused, unreachable, another status) is an error, never taken for absent.
+pub fn S3Client::head_object(self : S3Client, key : String) -> Result[Option[Int64], S3ErrorKind] {
+  let res = self.request("HEAD", key, Map::new(), Bytes::new(0), Map::new())?
+  if res.status == 404 { return Ok(None) }
+  if res.status < 200 || res.status >= 300 { return Err(s3_status_error(res.status, Bytes::new(0))) }
+  let size = match header_get_ci(res.headers, "content-length") {
+    Some(v) => digits_int64(station_common::trim_ascii(v))
+    None => 0L
+  }
+  Ok(Some(size))
+}
+
+/// Every key under `prefix` (`s3.ts` `listPrefix`), page after page, at most `most` (past it: an error, never a listing
+/// taken for whole).
+pub fn S3Client::list_prefix(self : S3Client, prefix : String, most : Int) -> Result[Array[String], S3ErrorKind] {
+  let keys : Array[String] = []
+  let mut token : Option[String] = None
+  while true {
+    let res = self.request("GET", "", s3_known_list_query(prefix, token), Bytes::new(0), Map::new())?
+    if res.status < 200 || res.status >= 300 { return Err(s3_status_error(res.status, res.body)) }
+    let page = match parse_s3_list_page(res.body.to_string()) {
+      Ok(p) => p
+      Err(e) => return Err(S3ErrorKind::ProtocolError(e))
+    }
+    for k in page.keys { keys.push(unescape_xml(k)) }
+    if keys.length() > most { return Err(S3ErrorKind::ProtocolError("S3 ListObjectsV2 named more than " + most.to_string() + " keys")) }
+    match page.next {
+      Some(t) => token = Some(t)
+      None => break
+    }
+  }
+  Ok(keys)
+}
+
+/// PUT of a body made a piece at a time by `next` (`None`: it ended; `s3.ts` `putStream`): one PUT where all of it fits
+/// under `multipart_threshold`, else a multipart upload sent a part at a time, aborted on any failure. Never more than
+/// one part is held.
+pub fn S3Client::put_pieces(self : S3Client, key : String, next : () -> Result[Option[Bytes], String]) -> Result[Unit, S3ErrorKind] {
+  let part_size = if self.multipart_part_size > 0 { self.multipart_part_size } else { multipart_part_size }
+  let threshold = if self.multipart_threshold > part_size { self.multipart_threshold } else { part_size }
+  let held : Array[Bytes] = []
+  let mut held_len = 0
+  let mut ended = false
+  // (what fits under the threshold is sent whole)
+  while !ended && held_len <= threshold {
+    match next() {
+      Ok(Some(b)) => if b.length() > 0 { held.push(b); held_len = held_len + b.length() }
+      Ok(None) => ended = true
+      Err(e) => return Err(S3ErrorKind::ProtocolError(e))
+    }
+  }
+  if ended {
+    let body = concat_pieces(held, held_len)
+    let extra : Map[String, String] = Map::new()
+    extra.set("content-type", "application/octet-stream")
+    let res = self.request("PUT", key, Map::new(), body, extra)?
+    if res.status >= 200 && res.status < 300 { return Ok(()) }
+    return Err(s3_status_error(res.status, res.body))
+  }
+  let init_query : Map[String, String] = Map::new()
+  init_query.set("uploads", "")
+  let init_extra : Map[String, String] = Map::new()
+  init_extra.set("content-type", "application/octet-stream")
+  let init_res = self.request("POST", key, init_query, Bytes::new(0), init_extra)?
+  if init_res.status < 200 || init_res.status >= 300 { return Err(s3_status_error(init_res.status, init_res.body)) }
+  let upload_id = match extract_xml_tag(init_res.body.to_string(), "UploadId") {
+    Some(id) if id != "" => id
+    _ => return Err(S3ErrorKind::ProtocolError("S3 CreateMultipartUpload returned no UploadId"))
+  }
+  let parts : Array[(Int, String)] = []
+  let mut rest = concat_pieces(held, held_len)
+  held.clear()
+  while true {
+    // (a part is sent once a whole one is held, the last as the body ends)
+    while !ended && rest.length() < part_size {
+      match next() {
+        Ok(Some(b)) => if b.length() > 0 { rest = concat_pieces([rest, b], rest.length() + b.length()) }
+        Ok(None) => ended = true
+        Err(e) => {
+          self.abort_multipart(key, upload_id)
+          return Err(S3ErrorKind::ProtocolError(e))
+        }
+      }
+    }
+    if rest.length() == 0 && parts.length() > 0 { break }
+    let cut = if rest.length() > part_size { part_size } else { rest.length() }
+    let chunk = station_common::bytes_slice(rest, 0, cut)
+    rest = station_common::bytes_slice(rest, cut, rest.length())
+    let pq : Map[String, String] = Map::new()
+    pq.set("partNumber", (parts.length() + 1).to_string())
+    pq.set("uploadId", upload_id)
+    let pres = match self.request("PUT", key, pq, chunk, Map::new()) {
+      Ok(r) => r
+      Err(e) => {
+        self.abort_multipart(key, upload_id)
+        return Err(e)
+      }
+    }
+    if pres.status < 200 || pres.status >= 300 {
+      self.abort_multipart(key, upload_id)
+      return Err(s3_status_error(pres.status, pres.body))
+    }
+    parts.push((parts.length() + 1, header_get_ci(pres.headers, "etag").unwrap_or("")))
+    if ended && rest.length() == 0 { break }
+  }
+  let sb = StringBuilder::new()
+  sb.write_string("<CompleteMultipartUpload>")
+  for p in parts {
+    sb.write_string("<Part><PartNumber>" + p.0.to_string() + "</PartNumber><ETag>" + p.1 + "</ETag></Part>")
+  }
+  sb.write_string("</CompleteMultipartUpload>")
+  let cq : Map[String, String] = Map::new()
+  cq.set("uploadId", upload_id)
+  let ce : Map[String, String] = Map::new()
+  ce.set("content-type", "application/xml")
+  let cres = match self.request("POST", key, cq, sb.to_string().to_bytes(), ce) {
+    Ok(r) => r
+    Err(e) => {
+      self.abort_multipart(key, upload_id)
+      return Err(e)
+    }
+  }
+  if cres.status < 200 || cres.status >= 300 {
+    self.abort_multipart(key, upload_id)
+    return Err(s3_status_error(cres.status, cres.body))
+  }
+  Ok(())
+}
+
+fn concat_pieces(parts : Array[Bytes], _total : Int) -> Bytes {
+  if parts.length() == 1 { parts[0] } else { station_common::bytes_concat_all(parts) }
+}
+
+/// A header's decimal number (0 where it is none).
+fn digits_int64(s : String) -> Int64 {
+  let mut n = 0L
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if !station_common::is_ascii_digit(c) { return 0L }
+    n = n * 10L + (c - 48).to_int64()
+  }
+  n
 }

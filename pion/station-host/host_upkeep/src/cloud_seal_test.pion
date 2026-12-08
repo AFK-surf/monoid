@@ -1,0 +1,548 @@
+import "base_codec"
+import "crypto"
+import "host_runtime"
+import "locate"
+import "sql_db"
+import "station_replica"
+import "station_store"
+import "station_sys"
+
+// The cloud archive's sealing and letting go (station/test/cloud-archive.test.ts on cloud-archive.ts), against an S3
+// that answers in memory: a conversation archived a day is sealed, one archived past `evictArchivedAfterDays` and held
+// whole by its archive lets go of its rows, transcripts and sent files, and is read back byte for byte; every check
+// before it goes keeps it on the disk when it fails.
+
+let CS_KEY_HEX : String = "2222222222222222222222222222222222222222222222222222222222222222"
+let CS_DAY : Int64 = 86400000L
+let CS_ARCHIVED : Int64 = 1000000L
+
+/// An S3 in memory: its objects, what was asked, and what it is told to answer otherwise.
+struct CsS3 {
+  objects : Map[String, Bytes]
+  parts : Map[String, Bytes]
+  /// A key's `HEAD` answered with this status.
+  head_status : Map[String, Int]
+  mut offline : Bool
+  mut lists : Int
+  mut puts : Int
+  mut gets : Int
+}
+
+fn cs_s3() -> CsS3 {
+  CsS3::{ objects: Map::new(), parts: Map::new(), head_status: Map::new(), offline: false, lists: 0, puts: 0, gets: 0 }
+}
+
+fn cs_unescape(s : String) -> String {
+  let sb = StringBuilder::new()
+  let mut i = 0
+  while i < s.length() {
+    let c = s.code_unit_at(i)
+    if c == 37 && i + 2 < s.length() {
+      let h = base_codec::hex_decode(s.slice(i + 1, i + 3)).unwrap_or(Bytes::new(0))
+      if h.length() == 1 {
+        sb.write_byte(h[0])
+        i += 3
+        continue
+      }
+    }
+    sb.write_byte(c.to_byte())
+    i += 1
+  }
+  sb.to_string()
+}
+
+fn cs_query(q : String, name : String) -> Option[String] {
+  for part in q.split("&") {
+    let eq = part.index_of("=")
+    let k = if eq >= 0 { part.slice(0, eq) } else { part }
+    if k == name { return Some(if eq >= 0 { cs_unescape(part.slice(eq + 1, part.length())) } else { "" }) }
+  }
+  None
+}
+
+fn cs_answer(status : Int, body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+  let h : Map[String, String] = Map::new()
+  h.set("content-length", body.length().to_string())
+  Ok(station_replica::S3HttpResponse::{ status: status, headers: h, body: body })
+}
+
+fn cs_send(s3 : CsS3) -> (String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String] {
+  fn(method : String, url : String, _h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    if s3.offline { return Err("offline") }
+    let base = "http://127.0.0.1:9000/kept"
+    let rest = if url.starts_with(base) { url.slice(base.length(), url.length()) } else { url }
+    let qi = rest.index_of("?")
+    let path = if qi >= 0 { rest.slice(0, qi) } else { rest }
+    let query = if qi >= 0 { rest.slice(qi + 1, rest.length()) } else { "" }
+    let key = cs_unescape(if path.starts_with("/") { path.slice(1, path.length()) } else { path })
+    if method == "GET" && cs_query(query, "list-type") is Some(_) {
+      s3.lists += 1
+      let prefix = cs_query(query, "prefix").unwrap_or("")
+      let names : Array[String] = []
+      for k in s3.objects.keys() { if k.starts_with(prefix) { names.push(k) } }
+      names.sort()
+      let sb = StringBuilder::new()
+      sb.write_string("<ListBucketResult><IsTruncated>false</IsTruncated>")
+      for k in names { sb.write_string("<Contents><Key>" + k + "</Key></Contents>") }
+      sb.write_string("</ListBucketResult>")
+      return cs_answer(200, sb.to_string().to_bytes())
+    }
+    if method == "POST" && cs_query(query, "uploads") is Some(_) { return cs_answer(200, "<UploadId>u1</UploadId>".to_bytes()) }
+    if method == "PUT" && cs_query(query, "partNumber") is Some(_) {
+      s3.parts.set(key + "#" + cs_query(query, "partNumber").unwrap_or(""), body)
+      return cs_answer(200, Bytes::new(0))
+    }
+    if method == "POST" && cs_query(query, "uploadId") is Some(_) {
+      let pieces : Array[Bytes] = []
+      let mut n = 1
+      while s3.parts.contains(key + "#" + n.to_string()) {
+        pieces.push(s3.parts[key + "#" + n.to_string()])
+        n += 1
+      }
+      s3.objects.set(key, station_common_concat(pieces))
+      s3.puts += 1
+      return cs_answer(200, "<CompleteMultipartUploadResult/>".to_bytes())
+    }
+    if method == "DELETE" { return cs_answer(204, Bytes::new(0)) }
+    if method == "PUT" {
+      s3.objects.set(key, body)
+      s3.puts += 1
+      return cs_answer(200, Bytes::new(0))
+    }
+    if method == "HEAD" {
+      match s3.head_status.get(key) {
+        Some(st) => return cs_answer(st, Bytes::new(0))
+        None => ()
+      }
+      return match s3.objects.get(key) {
+        Some(b) => {
+          let h : Map[String, String] = Map::new()
+          h.set("content-length", b.length().to_string())
+          Ok(station_replica::S3HttpResponse::{ status: 200, headers: h, body: Bytes::new(0) })
+        }
+        None => cs_answer(404, Bytes::new(0))
+      }
+    }
+    if method == "GET" {
+      s3.gets += 1
+      return match s3.objects.get(key) {
+        Some(b) => cs_answer(200, b)
+        None => cs_answer(404, "<Error><Code>NoSuchKey</Code></Error>".to_bytes())
+      }
+    }
+    cs_answer(400, Bytes::new(0))
+  }
+}
+
+fn cs_run(db : sql_db::Db, sql : String) -> Unit {
+  match db.exec(sql) { Ok(_) => (); Err(e) => panic(sql + ": " + e.message) }
+}
+
+fn cs_count(db : sql_db::Db, sql : String) -> Int {
+  match db.first(sql, []) {
+    Ok(Some(r)) => match r.get("c") { Some(base_codec::Json::Num(n, _)) => n.to_int(); _ => -1 }
+    _ => -1
+  }
+}
+
+fn cs_write(path : String, text : String) -> Unit {
+  let parts = path.split("/")
+  let dir : Array[String] = []
+  for i in 0..<(parts.length() - 1) { dir.push(parts[i]) }
+  debug_assert(station_sys::mkdir_p(dir.join("/")), "mkdir " + path)
+  debug_assert(station_sys::write_file_atomic(path, text.to_bytes()), "write " + path)
+}
+
+fn cs_read(path : String) -> String {
+  match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => "<none>" }
+}
+
+fn cs_there(path : String) -> Bool { station_sys::lstat_raw(path) is Some(_) }
+
+/// The clock and the randomness a test sets.
+struct CsClock {
+  mut now : Int64
+  mut seq : Int
+}
+
+struct CsFixture {
+  root : String
+  db : sql_db::Db
+  s3 : CsS3
+  clock : CsClock
+  stop : host_runtime::CancelToken
+  /// The JSON of `config.json`'s `backup` (what each round reads).
+  mut backup : base_codec::Json
+  told : Array[String]
+}
+
+fn cs_target_json(include : Bool) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str("r2")), ("name", base_codec::json_str("R2")), ("endpoint", base_codec::json_str("http://127.0.0.1:9000")),
+    ("bucket", base_codec::json_str("kept")), ("prefix", base_codec::json_str("p")), ("accessKeyId", base_codec::json_str("ak")),
+    ("secretAccessKey", base_codec::json_str("sk")), ("encryptionKey", base_codec::json_str(CS_KEY_HEX)),
+    ("includeTranscripts", base_codec::json_bool(include)),
+  ])
+}
+
+fn cs_backup(include : Bool, days : Int) -> base_codec::Json {
+  base_codec::json_obj([("s3", base_codec::json_arr([cs_target_json(include)])), ("evictArchivedAfterDays", base_codec::json_int(days))])
+}
+
+fn cs_config(f : CsFixture) -> station_replica::NormalizedBackupConfig {
+  station_replica::read_backup_config(base_codec::json_obj([("backup", f.backup)]))
+}
+
+fn cs_deps(f : CsFixture) -> CloudDeps {
+  let root = f.root
+  CloudDeps::{
+    data: root,
+    origin: "station-a",
+    home: Some("ws1"),
+    formerly: [],
+    config: cs_config(f),
+    config_now: fn() -> station_replica::NormalizedBackupConfig { cs_config(f) },
+    send: cs_send(f.s3),
+    abort_send: None,
+    pace: None,
+    now: fn() -> Int64 { f.clock.now },
+    random: fn(n : Int) -> Bytes {
+      let b = Bytes::new(n)
+      for i in 0..<n { b[i] = ((f.clock.seq * 7 + i) & 255).to_byte() }
+      f.clock.seq += 1
+      b
+    },
+    stop: f.stop,
+    profiles: [("p1", root + "/homes/p1")],
+    // (a source's transcript where the runtime keeps it under the data directory)
+    locate: fn(sources : Array[locate::Source], _places : Array[String]) -> Result[Array[(String, String)], String] {
+      let out : Array[(String, String)] = []
+      for s in sources {
+        let p = root + "/transcripts/" + s.runtime + "/proj/" + s.id + ".jsonl"
+        if cs_there(p) { out.push((p, s.runtime)) } else if cs_there(p + ".zst") { out.push((p + ".zst", s.runtime)) }
+      }
+      Ok(out)
+    },
+    restoring: fn(_ : String) -> Bool { false },
+    changed: fn(threads : Array[Int64], keys : Array[String]) -> Unit { f.told.push(threads.length().to_string() + ":" + keys.join(",")) },
+    warn: fn(_ : String, _ : Array[(String, base_codec::Json)]) -> Unit { () },
+    info: fn(_ : String, _ : Array[(String, base_codec::Json)]) -> Unit { () },
+    check_most: 64,
+    seal_most: 2,
+    evict_most: 8,
+  }
+}
+
+/// Session `key` of thread `thread`, archived at `CS_ARCHIVED`, with a Claude transcript `rt-<key>` under the data
+/// directory, a subagent's beside it, a file it sent, three entries, a letter and two turns.
+fn cs_session(f : CsFixture, key : String, thread : Int, runtime_id : String) -> Unit {
+  let workspace = f.root + "/sessions/thread/" + key + "/workspace"
+  debug_assert(station_sys::mkdir_p(workspace), "workspace")
+  cs_run(f.db, "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, archived_at, runtime_session_id) VALUES ('" + key + "', 'stillfail', 'thread', 'claude', 'p1', '" + workspace + "', 'tok-" + key + "', 1, 1, " + CS_ARCHIVED.to_string() + ", '" + runtime_id + "')")
+  cs_run(f.db, "INSERT OR IGNORE INTO threads (id, surface, channel, thread_ts, created_at) VALUES (" + thread.to_string() + ", 'stillfail', 'CHAT', 't" + thread.to_string() + "', 1)")
+  cs_run(f.db, "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (" + thread.to_string() + ", '" + key + "', 'stillfail', 1)")
+  for n in 1..<4 {
+    cs_run(f.db, "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (" + thread.to_string() + ", " + n.to_string() + ", 'message', '" + key + "-m" + n.to_string() + "', 'person', 'lin@example.com', 'said " + n.to_string() + "', " + n.to_string() + ")")
+  }
+  cs_run(f.db, "INSERT INTO letters (thread, n, ts, author_kind, author, text, at, letter) VALUES (" + thread.to_string() + ", 1, '" + key + "-l1', 'agent', '" + key + "', 'a letter', 1, 'l1')")
+  cs_run(f.db, "INSERT INTO turns (id, session_key, kind, started_at, ended_at, outcome) VALUES ('" + key + "-t1', '" + key + "', 'prompt', 1, 2, 'completed')")
+  cs_run(f.db, "INSERT INTO turns (id, session_key, kind, started_at, ended_at, outcome) VALUES ('" + key + "-t2', '" + key + "', 'prompt', 3, 4, 'completed')")
+  cs_run(f.db, "INSERT INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES ('" + key + "', '" + runtime_id + "', 'p1', 1, 'claude')")
+  cs_write(f.root + "/transcripts/claude/proj/" + runtime_id + ".jsonl", "{\"type\":\"user\",\"session\":\"" + key + "\"}\n")
+  cs_write(f.root + "/transcripts/claude/proj/" + runtime_id + "/subagents/agent-1.jsonl", "{\"type\":\"assistant\"}\n")
+  cs_write(workspace + "/uploads/shot.png", "a picture of " + key)
+}
+
+fn cs_fixture() -> CsFixture {
+  let root = "/tmp/host-upkeep-seal-" + station_sys::random_hex(8).unwrap_or("x")
+  debug_assert(station_sys::mkdir_p(root), "root")
+  let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  let f = CsFixture::{
+    root: root, db: db, s3: cs_s3(), clock: CsClock::{ now: CS_ARCHIVED + 2L * CS_DAY, seq: 1 }, stop: host_runtime::CancelToken::new(),
+    backup: cs_backup(true, 15), told: [],
+  }
+  cs_session(f, "s1", 1, "rt-s1")
+  f
+}
+
+fn cs_round(f : CsFixture, k : CloudKept) -> CloudDone {
+  match cloud_upkeep(cs_deps(f), k, f.db, f.clock.now) { Ok(d) => d; Err(e) => panic(e) }
+}
+
+fn cs_receipts(f : CsFixture) -> Int { cs_count(f.db, "SELECT COUNT(*) AS c FROM cloud_archives") }
+
+fn cs_evicted(f : CsFixture) -> Int { cs_count(f.db, "SELECT COUNT(*) AS c FROM sessions WHERE cloud_evicted_at IS NOT NULL") }
+
+test "cloud seal: no target, or none keeping transcripts: nothing is sealed or let go" {
+  let f = cs_fixture()
+  f.backup = base_codec::json_obj([("evictArchivedAfterDays", base_codec::json_int(15))])
+  f.clock.now = CS_ARCHIVED + 30L * CS_DAY
+  let k = CloudKept::new()
+  let d = cs_round(f, k)
+  debug_assert(d.sealed == 0 && d.evicted == 0, "no target")
+  f.backup = cs_backup(false, 15)
+  let d2 = cs_round(f, k)
+  debug_assert(d2.sealed == 0 && d2.evicted == 0, "no target keeps transcripts")
+  debug_assert(f.s3.objects.length() == 0, "nothing sent")
+  debug_assert(cs_count(f.db, "SELECT COUNT(*) AS c FROM entries") == 3, "every entry stays")
+  debug_assert(cs_there(f.root + "/transcripts/claude/proj/rt-s1.jsonl"), "its transcript stays")
+  f.db.close()
+}
+
+test "cloud seal: archived under a day: not sealed; past a day: sealed, its receipt written after HEAD, nothing let go before 15 days" {
+  let f = cs_fixture()
+  f.clock.now = CS_ARCHIVED + CS_DAY - 1L
+  let k = CloudKept::new()
+  debug_assert(cs_round(f, k).sealed == 0, "not a day yet")
+  f.clock.now = CS_ARCHIVED + 2L * CS_DAY
+  let d = cs_round(f, k)
+  debug_assert(d.sealed == 1 && d.evicted == 0, "sealed, not let go")
+  debug_assert(cs_receipts(f) == 1, "a receipt")
+  debug_assert(cs_count(f.db, "SELECT COUNT(*) AS c FROM cloud_archives WHERE origin = 'station-a' AND evicted_at IS NULL AND has_chat = 1 AND has_transcripts = 1") == 1, "its receipt names this station")
+  debug_assert(cs_count(f.db, "SELECT COUNT(*) AS c FROM cloud_archive_objects WHERE target_id LIKE 'r2:%'") == 3, "two pieces and a file held, by the target's scope")
+  debug_assert(cs_count(f.db, "SELECT COUNT(*) AS c FROM entries") == 3, "every entry stays")
+  debug_assert(cs_there(f.root + "/transcripts/claude/proj/rt-s1.jsonl"), "its transcript stays")
+  // (sealed again: nothing new sent, the receipt holds it)
+  let puts = f.s3.puts
+  debug_assert(cs_round(f, CloudKept::new()).sealed == 0, "fresh receipt: not sealed again")
+  debug_assert(f.s3.puts == puts, "nothing sent again")
+  f.db.close()
+}
+
+test "cloud seal: past evictArchivedAfterDays with its archive whole: rows, transcripts and sent files go, each thread keeps its last entry, and come back byte for byte" {
+  let f = cs_fixture()
+  let k = CloudKept::new()
+  let _ = cs_round(f, k)
+  let transcript = f.root + "/transcripts/claude/proj/rt-s1.jsonl"
+  let sub = f.root + "/transcripts/claude/proj/rt-s1/subagents/agent-1.jsonl"
+  let upload = f.root + "/sessions/thread/s1/workspace/uploads/shot.png"
+  let before = (cs_read(transcript), cs_read(sub), cs_read(upload))
+  f.clock.now = CS_ARCHIVED + 16L * CS_DAY
+  let d = cs_round(f, k)
+  debug_assert(d.evicted == 1, "let go")
+  debug_assert(cs_count(f.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 1") == 1, "one entry kept")
+  debug_assert(cs_count(f.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 1 AND n = 3") == 1, "its last")
+  debug_assert(cs_count(f.db, "SELECT COUNT(*) AS c FROM turns WHERE session_key = 's1'") == 1, "its latest turn kept")
+  debug_assert(cs_count(f.db, "SELECT COUNT(*) AS c FROM turns WHERE id = 's1-t2'") == 1, "the latest")
+  debug_assert(cs_evicted(f) == 1 && cs_count(f.db, "SELECT COUNT(*) AS c FROM threads WHERE cloud_evicted_at IS NOT NULL") == 1, "marked away")
+  debug_assert(cs_count(f.db, "SELECT COUNT(*) AS c FROM cloud_archives WHERE evicted_at IS NOT NULL") == 1, "its receipt says so")
+  debug_assert(!cs_there(transcript) && !cs_there(sub) && !cs_there(upload), "its files gone")
+  debug_assert(cs_there(f.root + "/sessions/thread/s1/workspace"), "its session directory stays")
+  debug_assert(f.told.length() == 1, "devices told")
+  // (read back as Node's chats/transcripts would: the same bytes, the same rows)
+  match cloud_bring_back(f.root, "station-a", f.db, cs_config(f).s3, cs_send(f.s3), f.clock.now, "s1", true, true) { Ok(_) => (); Err(e) => panic(e) }
+  debug_assert((cs_read(transcript), cs_read(sub), cs_read(upload)) == before, "byte for byte")
+  debug_assert(cs_count(f.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 1") == 3, "every entry back")
+  debug_assert(cs_count(f.db, "SELECT COUNT(*) AS c FROM letters WHERE thread = 1") == 1, "its letter")
+  debug_assert(cs_count(f.db, "SELECT COUNT(*) AS c FROM turns WHERE session_key = 's1'") == 2, "both turns back")
+  debug_assert(cs_evicted(f) == 0 && cs_count(f.db, "SELECT COUNT(*) AS c FROM cloud_archives WHERE evicted_at IS NULL") == 1, "wholly back")
+  f.db.close()
+}
+
+test "cloud seal: eviction off (0 days): sealed, never let go" {
+  let f = cs_fixture()
+  f.backup = cs_backup(true, 0)
+  f.clock.now = CS_ARCHIVED + 400L * CS_DAY
+  let d = cs_round(f, CloudKept::new())
+  debug_assert(d.sealed == 1 && d.evicted == 0, "sealed only")
+  debug_assert(cs_evicted(f) == 0, "nothing away")
+  f.db.close()
+}
+
+test "cloud seal: a manifest that does not answer HEAD (404, 403, unreached) keeps it on the disk" {
+  for status in [404, 403, 0] {
+    let f = cs_fixture()
+    let k = CloudKept::new()
+    let _ = cs_round(f, k)
+    f.clock.now = CS_ARCHIVED + 16L * CS_DAY
+    let manifest = match f.db.first("SELECT manifest_key AS m FROM cloud_archives", []) { Ok(Some(r)) => match r.get("m") { Some(base_codec::Json::Str(s)) => s; _ => "" }; _ => "" }
+    if status == 0 { f.s3.offline = true } else { f.s3.head_status.set(manifest, status) }
+    let d = match cloud_upkeep(cs_deps(f), k, f.db, f.clock.now) { Ok(d) => d; Err(_) => CloudDone::{ sealed: 0, evicted: 0 } }
+    debug_assert(d.evicted == 0, "kept: " + status.to_string())
+    debug_assert(cs_evicted(f) == 0 && cs_count(f.db, "SELECT COUNT(*) AS c FROM entries") == 3, "nothing away: " + status.to_string())
+    debug_assert(cs_there(f.root + "/transcripts/claude/proj/rt-s1.jsonl"), "its transcript stays: " + status.to_string())
+    f.db.close()
+  }
+}
+
+test "cloud seal: a piece the target lost keeps it on the disk, is never taken for held again, and the conversation is sealed anew" {
+  let f = cs_fixture()
+  let k = CloudKept::new()
+  let _ = cs_round(f, k)
+  let chunk = match f.db.first("SELECT key AS m FROM cloud_archive_objects WHERE key LIKE '%/chunks/%' LIMIT 1", []) { Ok(Some(r)) => match r.get("m") { Some(base_codec::Json::Str(s)) => s; _ => "" }; _ => "" }
+  let _ = f.s3.objects.remove(chunk)
+  f.clock.now = CS_ARCHIVED + 16L * CS_DAY
+  let d = cs_round(f, k)
+  debug_assert(d.evicted == 0, "kept")
+  debug_assert(cs_count(f.db, "SELECT COUNT(*) AS c FROM cloud_archive_objects WHERE key = '" + chunk + "'") == 0, "not held any more")
+  debug_assert(cs_count(f.db, "SELECT COUNT(*) AS c FROM cloud_archives WHERE has_transcripts = 0") == 1, "its receipt stale")
+  // (next round: sealed again, the lost piece sent again, then let go)
+  let d2 = cs_round(f, k)
+  debug_assert(d2.sealed == 1 && d2.evicted == 1, "sealed anew and let go")
+  debug_assert(f.s3.objects.contains(chunk), "the piece sent again")
+  f.db.close()
+}
+
+test "cloud seal: a conversation that went on after it was let go: kept tail numbered on, brought back whole and sealed again once due" {
+  let f = cs_fixture()
+  let k = CloudKept::new()
+  let _ = cs_round(f, k)
+  f.clock.now = CS_ARCHIVED + 16L * CS_DAY
+  let _ = cs_round(f, k)
+  debug_assert(cs_evicted(f) == 1, "away")
+  // (a platform's thread says more meanwhile: numbered after the kept last entry, never over an archived one)
+  cs_run(f.db, "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (1, (SELECT MAX(n) + 1 FROM entries WHERE thread = 1), 'message', 'more', 'person', 'lin@example.com', 'more', 9)")
+  debug_assert(cs_count(f.db, "SELECT MAX(n) AS c FROM entries WHERE thread = 1") == 4, "numbered on")
+  let d = cs_round(f, k)
+  debug_assert(d.sealed == 2 && d.evicted == 0, "brought back whole and sealed again")
+  debug_assert(cs_evicted(f) == 0 && cs_count(f.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 1") == 4, "on the disk again, whole")
+  // (brought back: it stays a day, then goes again by its new archive)
+  f.clock.now = f.clock.now + 2L * CS_DAY
+  debug_assert(cs_round(f, k).evicted == 1, "let go again")
+  debug_assert(cs_evicted(f) == 1 && cs_count(f.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 1") == 1, "away again, its new last kept")
+  match cloud_bring_back(f.root, "station-a", f.db, cs_config(f).s3, cs_send(f.s3), f.clock.now, "s1", true, true) { Ok(_) => (); Err(e) => panic(e) }
+  debug_assert(cs_count(f.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 1") == 4, "all four back, none renumbered")
+  debug_assert(cs_count(f.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 1 AND n = 4 AND ts = 'more'") == 1, "the new one where it was")
+  f.db.close()
+}
+
+test "cloud seal: a transcript another conversation goes on with is neither sealed nor removed" {
+  let f = cs_fixture()
+  // (another conversation's session, live, on the same runtime session)
+  cs_run(f.db, "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, runtime_session_id) VALUES ('other', 'stillfail', 'thread', 'claude', 'p1', '/elsewhere', 'tok-other', 1, 1, 'rt-s1')")
+  let k = CloudKept::new()
+  let _ = cs_round(f, k)
+  f.clock.now = CS_ARCHIVED + 16L * CS_DAY
+  debug_assert(cs_round(f, k).evicted == 1, "the conversation lets go of what is its alone")
+  debug_assert(cs_there(f.root + "/transcripts/claude/proj/rt-s1.jsonl"), "the shared transcript stays")
+  debug_assert(cs_there(f.root + "/transcripts/claude/proj/rt-s1/subagents/agent-1.jsonl"), "its subagents too")
+  debug_assert(!cs_there(f.root + "/sessions/thread/s1/workspace/uploads/shot.png"), "its own sent file goes")
+  f.db.close()
+}
+
+test "cloud seal: a thread another conversation's session is in, a waiting card, an undelivered message or a running session: never sealed" {
+  for case in ["shared", "card", "undelivered", "running"] {
+    let f = cs_fixture()
+    if case == "shared" {
+      cs_run(f.db, "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at) VALUES ('other', 'stillfail', 'thread', 'claude', 'p1', '/x', 'tok-o', 1, 1)")
+      cs_run(f.db, "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (1, 'other', 'stillfail', 1)")
+    } else if case == "card" {
+      cs_run(f.db, "INSERT INTO pending_cards (thread, n) VALUES (1, 3)")
+    } else if case == "undelivered" {
+      cs_run(f.db, "INSERT INTO deliveries (session, thread, n) VALUES ('s1', 1, 3)")
+    } else {
+      cs_run(f.db, "UPDATE sessions SET running = 1")
+    }
+    f.clock.now = CS_ARCHIVED + 30L * CS_DAY
+    let d = cs_round(f, CloudKept::new())
+    debug_assert(d.sealed == 0 && d.evicted == 0 && cs_receipts(f) == 0, "left: " + case)
+    f.db.close()
+  }
+}
+
+test "cloud seal: an archived idle conversation's Antigravity derived caches go, its conversation files stay" {
+  let f = cs_fixture()
+  let id = "0123abcd-0000-4000-8000-0000000000aa"
+  cs_run(f.db, "INSERT INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES ('s1', '" + id + "', 'p1', 2, 'agy')")
+  let brain = f.root + "/homes/p1/agy/.gemini/antigravity-cli/brain/" + id
+  cs_write(brain + "/.system_generated/steps/1.json", "step")
+  cs_write(brain + "/.system_generated/logs/chunks/1.log", "log")
+  cs_write(brain + "/scratch/x", "x")
+  cs_write(brain + "/notes.md", "kept")
+  cs_write(f.root + "/homes/p1/agy/.gemini/antigravity-cli/conversations/" + id + ".db", "db")
+  f.clock.now = CS_ARCHIVED + 2L * CS_DAY
+  let _ = cs_round(f, CloudKept::new())
+  debug_assert(!cs_there(brain + "/.system_generated/steps") && !cs_there(brain + "/.system_generated/logs/chunks") && !cs_there(brain + "/scratch"), "derived caches gone")
+  debug_assert(cs_there(brain + "/notes.md") && cs_there(f.root + "/homes/p1/agy/.gemini/antigravity-cli/conversations/" + id + ".db"), "its conversation stays")
+  // (sealed with them, let go with them)
+  f.clock.now = CS_ARCHIVED + 16L * CS_DAY
+  debug_assert(cs_round(f, CloudKept::new()).evicted == 1, "let go")
+  debug_assert(!cs_there(brain + "/notes.md"), "its brain went with it")
+  f.db.close()
+}
+
+test "cloud seal: a session working in a person's own directory: its uploads there are never sealed or removed" {
+  let f = cs_fixture()
+  let outside = "/tmp/host-upkeep-seal-repo-" + station_sys::random_hex(6).unwrap_or("x")
+  cs_write(outside + "/uploads/plan.txt", "a person's own file")
+  cs_run(f.db, "UPDATE sessions SET workspace = '" + outside + "'")
+  let k = CloudKept::new()
+  let _ = cs_round(f, k)
+  f.clock.now = CS_ARCHIVED + 16L * CS_DAY
+  debug_assert(cs_round(f, k).evicted == 1, "let go")
+  debug_assert(cs_read(outside + "/uploads/plan.txt") == "a person's own file", "a person's own file stays")
+  debug_assert(cs_count(f.db, "SELECT COUNT(*) AS c FROM cloud_archive_objects WHERE key LIKE '%/blobs/%'") == 0, "never sent")
+  f.db.close()
+}
+
+test "cloud seal: the station stopping ends a seal between pieces: no receipt, nothing let go" {
+  let f = cs_fixture()
+  host_runtime::cancel(f.stop)
+  f.clock.now = CS_ARCHIVED + 16L * CS_DAY
+  let d = cs_round(f, CloudKept::new())
+  debug_assert(d.sealed == 0 && d.evicted == 0 && cs_receipts(f) == 0, "stopped")
+  match cloud_seal(cs_deps(f), CloudKept::new(), f.db, "s1", "r2") {
+    Ok(_) => panic("sealed while stopping")
+    Err(e) => debug_assert(e.contains("stopping"), e)
+  }
+  debug_assert(cs_receipts(f) == 0 && cs_count(f.db, "SELECT COUNT(*) AS c FROM entries") == 3, "nothing written")
+  f.db.close()
+}
+
+test "cloud seal: a station restored from a copy finds every receipt it lost (past 64), and does not list the target again within 10 minutes" {
+  let f = cs_fixture()
+  for i in 2..<72 { cs_session(f, "s" + i.to_string(), i, "rt-s" + i.to_string()) }
+  let k = CloudKept::new()
+  let deps = CloudDeps::{ ..cs_deps(f), check_most: 200, seal_most: 200, evict_most: 200 }
+  f.clock.now = CS_ARCHIVED + 16L * CS_DAY
+  let _ = match cloud_upkeep(deps, k, f.db, f.clock.now) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(cs_evicted(f) == 71, "all away")
+  // (restored from a copy: its rows came without receipts)
+  cs_run(f.db, "DELETE FROM cloud_archives")
+  let lists = f.s3.lists
+  match cloud_recover(CloudDeps::{ ..cs_deps(f), now: fn() -> Int64 { CS_ARCHIVED + 20L * CS_DAY } }, f.db) { Ok(_) => (); Err(e) => panic(e) }
+  debug_assert(cs_receipts(f) == 71, "every receipt found again: " + cs_receipts(f).to_string())
+  debug_assert(f.s3.lists == lists + 1, "listed once")
+  cs_run(f.db, "DELETE FROM cloud_archives WHERE conversation_key = 's2'")
+  match cloud_recover(CloudDeps::{ ..cs_deps(f), now: fn() -> Int64 { CS_ARCHIVED + 20L * CS_DAY + 60000L } }, f.db) { Ok(_) => (); Err(e) => panic(e) }
+  debug_assert(f.s3.lists == lists + 1, "not listed again within 10 minutes")
+  match cloud_recover(CloudDeps::{ ..cs_deps(f), now: fn() -> Int64 { CS_ARCHIVED + 20L * CS_DAY + 700000L } }, f.db) { Ok(_) => (); Err(e) => panic(e) }
+  debug_assert(f.s3.lists == lists + 2 && cs_receipts(f) == 71, "listed again after, the lost one found")
+  // (and read back by its receipt)
+  match cloud_bring_back(f.root, "station-a", f.db, cs_config(f).s3, cs_send(f.s3), f.clock.now, "s2", true, true) { Ok(_) => (); Err(e) => panic(e) }
+  debug_assert(cs_count(f.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 2") == 3, "brought back")
+  f.db.close()
+}
+
+test "cloud seal: the sealed objects are Node's: its manifest's keys in Node's order, each object bound to its logical name" {
+  let f = cs_fixture()
+  let receipt = match cloud_seal(cs_deps(f), CloudKept::new(), f.db, "s1", "r2") { Ok(r) => r; Err(e) => panic(e) }
+  let key = base_codec::hex_decode(CS_KEY_HEX).unwrap_or(Bytes::new(0))
+  let base = station_replica::cloud_archive_base("p", key, "ws1", "station-a")
+  debug_assert(receipt.manifest_key == base + "/conv/" + receipt.archive_id + "/manifest.json.enc", "where Node puts it")
+  let enc = f.s3.objects[receipt.manifest_key]
+  let ctx = station_replica::Sfb1Context::{ ws: "ws1", origin: "station-a", logical_path: "archive/conv/" + receipt.archive_id + "/manifest" }
+  let plain = match station_replica::sfb1_open(key, ctx, enc) { Ok(p) => p; Err(e) => panic(e) }
+  debug_assert(crypto::sha256_hex(plain) == receipt.manifest_sha256, "the receipt's")
+  let text = plain.to_string()
+  debug_assert(text.starts_with("{\"v\":1,\"ws\":\"ws1\",\"origin\":\"station-a\",\"archiveId\":\"" + receipt.archive_id + "\",\"conversationKey\":\"s1\",\"sealedAt\":"), text)
+  debug_assert(text.contains(",\"maxEntryNByThread\":{\"1\":[3,1]},\"members\":[\"s1\"],\"threads\":[1],\"chatBlob\":{\"key\":\"" + base + "/conv/" + receipt.archive_id + "/chat.jsonl.zst.enc\",\"sha256\":"), text)
+  debug_assert(text.ends_with(",\"transcriptsComplete\":true}"), text)
+  let m = match station_replica::parse_cloud_manifest(text, "s1", receipt.archive_id) { Ok(m) => m; Err(e) => panic(e) }
+  debug_assert(m.transcripts.length() == 2 && m.attachments.length() == 1 && m.chat_rows > 0L, "what it holds")
+  for t in m.transcripts {
+    debug_assert(t.path.starts_with("transcripts/claude/proj/rt-s1"), t.path)
+    for c in t.chunks {
+      debug_assert(c.key == station_replica::cloud_chunk_key(base, key, c.sha256), "a piece's key")
+      let piece = match station_replica::sfb1_open(key, station_replica::Sfb1Context::{ ws: "ws1", origin: "station-a", logical_path: "archive/chunks/" + c.sha256 }, f.s3.objects[c.key]) { Ok(p) => p; Err(e) => panic(e) }
+      debug_assert(piece.length().to_int64() == c.comp_size, "its compressed size")
+    }
+  }
+  // (a frame bound to another name is refused)
+  match station_replica::sfb1_open(key, station_replica::Sfb1Context::{ ws: "ws1", origin: "station-b", logical_path: "archive/conv/" + receipt.archive_id + "/manifest" }, enc) {
+    Ok(_) => panic("opened as another station's")
+    Err(_) => ()
+  }
+  f.db.close()
+}

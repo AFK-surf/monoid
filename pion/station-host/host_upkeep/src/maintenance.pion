@@ -514,6 +514,8 @@ pub fn ArchiveCadence::run_archive_upkeep_if_due(self : ArchiveCadence,w : World
   let packed = self.pack_unfinished_archived(w,t,db,data,if ttl>0L { now-ttl } else { -1L },owner,now_ms=now,archived_ms=ttl,pack_fn=pack_fn)
   let measured = clean_idle(w,t,db,data,now,owner)
   let _ = self.run_archive_upkeep_post_steps(t,db,data,do_wait=seg_world_wait(w,t),now_ms=now)
+  // (archived conversations' cloud archive kept up on its own thread: started, never waited on, lifecycle.ts `kick`)
+  cloud_archive_kick(now)
   if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
   save_field(w,data,"lastArchiveUpkeepAt",base_codec::json_int64(now))?
   Ok(packed? + measured?)
@@ -529,6 +531,8 @@ pub fn ArchiveCadence::run_archive_upkeep_if_due_locked(self : ArchiveCadence,w 
   let packed = self.pack_unfinished_archived(w,t,db,data,if ttl>0L { now-ttl } else { -1L },owner,now_ms=now,archived_ms=ttl)
   let measured = clean_idle_custom(w,t,db,data,now,86400000L,16,owner,lock,None)
   let _ = self.run_archive_upkeep_post_steps(t,db,data,do_wait=seg_world_wait(w,t),now_ms=now)
+  // (archived conversations' cloud archive kept up on its own thread: started, never waited on, lifecycle.ts `kick`)
+  cloud_archive_kick(now)
   if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
   let _ = lock.lock()
   let saved = save_field(w,data,"lastArchiveUpkeepAt",base_codec::json_int64(now))

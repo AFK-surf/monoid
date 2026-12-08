@@ -326,9 +326,13 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
             "pion/station-host/host_upkeep/src/copies.pion",
             "pion/station-host/host_upkeep/src/copies_serve.pion",
             "pion/station-host/host_upkeep/src/copies_s3.pion",
+            "pion/station-host/host_upkeep/src/cloud_seal.pion",
+            "pion/station-host/host_upkeep/src/cloud_evict.pion",
+            "pion/station-host/host_upkeep/src/cloud_upkeep.pion",
+            "pion/station-host/host_upkeep/src/cloud_back.pion",
             "pion/station-host/host_main/src/take_back.pion",
         ],
-        "reason": "Replica export, restore, carry, S3 backup, and peer copies implemented in builders_replica, host_upkeep, and host_main.",
+        "reason": "Replica export, restore, carry, S3 backup, peer copies and the cloud archive (seal, eviction, receipts found again, bringing back) implemented in builders_replica, host_upkeep, and host_main.",
     },
     "rescue": {
         "counterparts": [

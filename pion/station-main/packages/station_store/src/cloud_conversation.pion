@@ -1,0 +1,474 @@
+// What sealing a conversation into its cloud archive and letting it go read and write in the store, as the Node station
+// does (station/src/store/cloud-archive.ts `cloudConversation`, `cloudReceipts`, `receiptFresh`, `cloudRows`,
+// `cloudEvictInTx`, `transcriptReferencedOutside`, store.ts `putCloudReceiptIf`, `cloudReceiptStale`, `cloudObjectsGone`,
+// `cloudUnreceiptedWs`, `archivedSessions`): a conversation as it stands, its receipts, its rows a page at a time, and
+// the one transaction that lets it go, each statement by an index and a limit or the conversation's own keys.
+
+import "base_codec"
+import "sql_db"
+import "station_conv"
+
+/// The most threads one conversation may span to be sealed (`CLOUD_THREADS_MOST`).
+pub let CLOUD_THREADS_MOST : Int = 512
+/// The most sessions one conversation may hold to be sealed (`CLOUD_MEMBERS_MOST`).
+pub let CLOUD_MEMBERS_MOST : Int = 64
+/// Rows read a page at a time for the archive (`CLOUD_ROWS_PAGE`).
+pub let CLOUD_ROWS_PAGE : Int = 500
+/// Archived sessions a page (store.ts `ARCHIVED_WORKSPACE_BATCH`).
+pub let CLOUD_ARCHIVED_PAGE : Int = 64
+
+pub struct CloudMember {
+  pub key : String
+  pub ws : Option[String]
+  pub archived_at : Option[Int64]
+  pub running : Bool
+  pub evicted_at : Option[Int64]
+  pub workspace : String
+}
+
+/// A thread's last entry and letter numbers.
+pub struct CloudThreadN {
+  pub thread : Int64
+  pub mut entry : Int64
+  pub mut letter : Int64
+}
+
+/// A conversation as it stands (`CloudConversation`). `blocked`: why it is neither sealed nor let go now.
+pub struct CloudConversation {
+  pub anchor : String
+  pub ws : Option[String]
+  pub members : Array[CloudMember]
+  pub threads : Array[Int64]
+  pub max_archived_at : Int64
+  pub max_n : Array[CloudThreadN]
+  /// Any of its threads or sessions let go to the cloud already.
+  pub evicted : Bool
+  /// Every one of its threads and sessions let go (nothing brought back since).
+  pub wholly : Bool
+  pub blocked : Option[String]
+}
+
+fn cc_text(r : Map[String, base_codec::Json], k : String) -> String {
+  match r.get(k) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn cc_opt_text(r : Map[String, base_codec::Json], k : String) -> Option[String] {
+  match r.get(k) {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+fn cc_num(r : Map[String, base_codec::Json], k : String) -> Int64 {
+  match r.get(k) {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => 0L
+  }
+}
+
+fn cc_opt_num(r : Map[String, base_codec::Json], k : String) -> Option[Int64] {
+  match r.get(k) {
+    Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+    _ => None
+  }
+}
+
+/// `keys` as one JSON array parameter (`json_each(?)`).
+pub fn cloud_list_param(keys : Array[String]) -> base_codec::Json {
+  let xs : Array[base_codec::Json] = []
+  for k in keys { xs.push(base_codec::json_str(k)) }
+  base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(xs)))
+}
+
+pub fn cloud_ids_param(ids : Array[Int64]) -> base_codec::Json {
+  let xs : Array[base_codec::Json] = []
+  for t in ids { xs.push(sql_db::int64_to_json(t)) }
+  base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(xs)))
+}
+
+pub fn CloudConversation::keys(self : CloudConversation) -> Array[String] {
+  let out : Array[String] = []
+  for m in self.members { out.push(m.key) }
+  out
+}
+
+/// Thread `thread`'s last entry and letter numbers (0, 0 where none).
+pub fn CloudConversation::n_of(self : CloudConversation, thread : Int64) -> (Int64, Int64) {
+  for x in self.max_n {
+    if x.thread == thread { return (x.entry, x.letter) }
+  }
+  (0L, 0L)
+}
+
+/// Conversation `anchor` as it stands (no write).
+pub fn cloud_conversation(db : sql_db::Db, anchor : String) -> Result[CloudConversation, sql_db::SqlError] {
+  let a = base_codec::json_str(anchor)
+  let owned = station_conv::owned_ws_sql
+  let rows = db.all(
+    "SELECT key, ws, archived_at, running, cloud_evicted_at, workspace FROM sessions WHERE conv = ?1 AND " + owned +
+    " UNION SELECT key, ws, archived_at, running, cloud_evicted_at, workspace FROM sessions WHERE key = ?1 AND " + owned +
+    " LIMIT " + (CLOUD_MEMBERS_MOST + 1).to_string(),
+    [a],
+  )?
+  let members : Array[CloudMember] = []
+  for r in rows {
+    members.push(
+      CloudMember::{
+        key: cc_text(r, "key"),
+        ws: cc_opt_text(r, "ws"),
+        archived_at: cc_opt_num(r, "archived_at"),
+        running: cc_num(r, "running") != 0L,
+        evicted_at: cc_opt_num(r, "cloud_evicted_at"),
+        workspace: cc_text(r, "workspace"),
+      },
+    )
+  }
+  let key_list : Array[String] = []
+  for m in members { key_list.push(m.key) }
+  let keys = cloud_list_param(key_list)
+  let threads : Array[Int64] = []
+  for r in db.all(
+    "SELECT DISTINCT thread FROM thread_sessions INDEXED BY thread_sessions_session WHERE session IN (SELECT value FROM json_each(?1)) ORDER BY thread LIMIT " +
+    (CLOUD_THREADS_MOST + 1).to_string(),
+    [keys],
+  )? {
+    threads.push(cc_num(r, "thread"))
+  }
+  let ids = cloud_ids_param(threads)
+  let max_n : Array[CloudThreadN] = []
+  for t in threads { max_n.push(CloudThreadN::{ thread: t, entry: 0L, letter: 0L }) }
+  for r in db.all("SELECT thread, MAX(n) AS n FROM entries WHERE thread IN (SELECT value FROM json_each(?1)) GROUP BY thread", [ids])? {
+    for x in max_n { if x.thread == cc_num(r, "thread") { x.entry = cc_num(r, "n") } }
+  }
+  for r in db.all("SELECT thread, MAX(n) AS n FROM letters WHERE thread IN (SELECT value FROM json_each(?1)) GROUP BY thread", [ids])? {
+    for x in max_n { if x.thread == cc_num(r, "thread") { x.letter = cc_num(r, "n") } }
+  }
+  let evicted_threads = match db.first(
+    "SELECT COUNT(*) AS c FROM threads WHERE id IN (SELECT value FROM json_each(?1)) AND cloud_evicted_at IS NOT NULL",
+    [ids],
+  )? {
+    Some(r) => cc_num(r, "c").to_int()
+    None => 0
+  }
+  let mut evicted_members = 0
+  let mut max_archived_at = 0L
+  for m in members {
+    if m.evicted_at is Some(_) { evicted_members += 1 }
+    match m.archived_at {
+      Some(at) => if at > max_archived_at { max_archived_at = at }
+      None => ()
+    }
+  }
+  let evicted = evicted_threads > 0 || evicted_members > 0
+  let wholly = evicted && evicted_threads == threads.length() && evicted_members == members.length()
+  let mut ws : Option[String] = None
+  let mut found = false
+  for m in members {
+    if m.key == anchor {
+      ws = m.ws
+      found = true
+    }
+  }
+  if !found && members.length() > 0 { ws = members[0].ws }
+  let blocked = cloud_blocked(db, members, threads, ids, keys)?
+  Ok(
+    CloudConversation::{
+      anchor: anchor,
+      ws: ws,
+      members: members,
+      threads: threads,
+      max_archived_at: max_archived_at,
+      max_n: max_n,
+      evicted: evicted,
+      wholly: wholly,
+      blocked: blocked,
+    },
+  )
+}
+
+fn cloud_blocked(
+  db : sql_db::Db,
+  members : Array[CloudMember],
+  threads : Array[Int64],
+  ids : base_codec::Json,
+  keys : base_codec::Json,
+) -> Result[Option[String], sql_db::SqlError] {
+  if members.length() == 0 { return Ok(Some("no sessions")) }
+  if members.length() > CLOUD_MEMBERS_MOST { return Ok(Some("too many sessions")) }
+  if threads.length() > CLOUD_THREADS_MOST { return Ok(Some("too many threads")) }
+  if threads.length() == 0 { return Ok(Some("no threads")) }
+  for m in members { if m.archived_at is None { return Ok(Some("not archived")) } }
+  for m in members { if m.running { return Ok(Some("running")) } }
+  let first = members[0].ws
+  for m in members {
+    let same = match (m.ws, first) {
+      (Some(a), Some(b)) => a == b
+      (None, None) => true
+      _ => false
+    }
+    if !same { return Ok(Some("several workspaces")) }
+  }
+  // A thread another conversation's session is (or was) in is not this conversation's alone to put away.
+  if db.first(
+    "SELECT 1 AS x FROM thread_sessions WHERE thread IN (SELECT value FROM json_each(?1)) AND session NOT IN (SELECT value FROM json_each(?2)) LIMIT 1",
+    [ids, keys],
+  )? is Some(_) {
+    return Ok(Some("shared thread"))
+  }
+  if db.first("SELECT 1 AS x FROM pending_cards WHERE thread IN (SELECT value FROM json_each(?1)) LIMIT 1", [ids])? is Some(_) {
+    return Ok(Some("card waiting"))
+  }
+  if db.first("SELECT 1 AS x FROM pending_system_cards WHERE thread IN (SELECT value FROM json_each(?1)) LIMIT 1", [ids])? is Some(_) {
+    return Ok(Some("card waiting"))
+  }
+  if db.first(
+    "SELECT 1 AS x FROM deliveries INDEXED BY deliveries_pending WHERE session IN (SELECT value FROM json_each(?1)) AND delivered_at IS NULL LIMIT 1",
+    [keys],
+  )? is Some(_) {
+    return Ok(Some("undelivered"))
+  }
+  Ok(None)
+}
+
+/// Whether two readings of a conversation are of the same state (cloud-archive.ts `sameState`): members, threads, how
+/// far each went.
+pub fn cloud_same_state(a : CloudConversation, b : CloudConversation) -> Bool {
+  if a.max_archived_at != b.max_archived_at { return false }
+  let ka = a.keys()
+  let kb = b.keys()
+  ka.sort()
+  kb.sort()
+  if ka != kb { return false }
+  if a.threads != b.threads { return false }
+  for t in a.threads {
+    let (x0, x1) = a.n_of(t)
+    let (y0, y1) = b.n_of(t)
+    if x0 != y0 || x1 != y1 { return false }
+  }
+  true
+}
+
+/// A sealed archive's receipt, as `cloud_archives` keeps it (`CloudReceipt`).
+pub struct CloudReceipt {
+  pub conversation_key : String
+  pub target_id : String
+  pub ws : String
+  pub archive_id : String
+  pub manifest_key : String
+  pub manifest_sha256 : String
+  pub max_archived_at : Int64
+  /// `max_entry_n_json` as kept (`{"<thread>":[entry,letter]}`).
+  pub max_n_json : String
+  pub has_chat : Bool
+  pub has_transcripts : Bool
+  pub uploaded_at : Int64
+  pub evicted_at : Option[Int64]
+  pub touched_at : Option[Int64]
+  pub bytes_chat : Int64
+  pub bytes_transcripts : Int64
+  pub bytes_uploads : Int64
+  /// The station that sealed it; "" for one sealed before it was kept.
+  pub origin : String
+}
+
+/// Conversation `anchor`'s receipts, a target each.
+pub fn cloud_receipts(db : sql_db::Db, anchor : String) -> Result[Array[CloudReceipt], sql_db::SqlError] {
+  let out : Array[CloudReceipt] = []
+  for r in db.all("SELECT * FROM cloud_archives WHERE conversation_key = ?1 LIMIT 64", [base_codec::json_str(anchor)])? {
+    out.push(
+      CloudReceipt::{
+        conversation_key: cc_text(r, "conversation_key"),
+        target_id: cc_text(r, "target_id"),
+        ws: cc_text(r, "ws"),
+        archive_id: cc_text(r, "archive_id"),
+        manifest_key: cc_text(r, "manifest_key"),
+        manifest_sha256: cc_text(r, "manifest_sha256"),
+        max_archived_at: cc_num(r, "max_archived_at"),
+        max_n_json: cc_text(r, "max_entry_n_json"),
+        has_chat: cc_num(r, "has_chat") != 0L,
+        has_transcripts: cc_num(r, "has_transcripts") != 0L,
+        uploaded_at: cc_num(r, "uploaded_at"),
+        evicted_at: cc_opt_num(r, "evicted_at"),
+        touched_at: cc_opt_num(r, "touched_at"),
+        bytes_chat: cc_num(r, "bytes_chat"),
+        bytes_transcripts: cc_num(r, "bytes_transcripts"),
+        bytes_uploads: cc_num(r, "bytes_uploads"),
+        origin: cc_text(r, "origin"),
+      },
+    )
+  }
+  Ok(out)
+}
+
+/// `maxEntryNByThread` / `max_entry_n_json` of `conv` as it stands.
+pub fn cloud_max_n_text(conv : CloudConversation) -> String {
+  let fields : Array[(String, base_codec::Json)] = []
+  for x in conv.max_n {
+    fields.push((x.thread.to_string(), base_codec::json_arr([base_codec::json_int64(x.entry), base_codec::json_int64(x.letter)])))
+  }
+  base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
+/// Whether `receipt` holds all of `conv` as it stands (`receiptFresh`): sealed after its last archiving, and no thread
+/// said more since.
+pub fn cloud_receipt_fresh(receipt : CloudReceipt, conv : CloudConversation) -> Bool {
+  if !receipt.has_chat || !receipt.has_transcripts { return false }
+  if receipt.max_archived_at < conv.max_archived_at { return false }
+  let then = match base_codec::json_parse(receipt.max_n_json) {
+    Ok(j) => j
+    Err(_) => base_codec::json_obj([])
+  }
+  for t in conv.threads {
+    let (e, l) = conv.n_of(t)
+    let pair = match base_codec::json_get(then, t.to_string()) {
+      Some(base_codec::Json::Arr(xs)) if xs.length() >= 2 => xs
+      _ => return false
+    }
+    match (pair[0], pair[1]) {
+      (base_codec::Json::Num(a, _), base_codec::Json::Num(b, _)) => if !(a >= e.to_double()) || !(b >= l.to_double()) { return false }
+      _ => return false
+    }
+  }
+  true
+}
+
+fn opt_json(v : Option[Int64]) -> base_codec::Json {
+  match v {
+    Some(n) => sql_db::int64_to_json(n)
+    None => base_codec::json_null()
+  }
+}
+
+fn put_cloud_receipt(db : sql_db::Db, r : CloudReceipt) -> Result[Unit, sql_db::SqlError] {
+  let _ = db.run(
+    "INSERT INTO cloud_archives (conversation_key, target_id, ws, archive_id, manifest_key, manifest_sha256, max_archived_at, " +
+    "max_entry_n_json, has_chat, has_transcripts, uploaded_at, evicted_at, touched_at, bytes_chat, bytes_transcripts, bytes_uploads, origin) " +
+    "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17) " +
+    "ON CONFLICT (conversation_key, target_id) DO UPDATE SET ws = excluded.ws, archive_id = excluded.archive_id, " +
+    "manifest_key = excluded.manifest_key, manifest_sha256 = excluded.manifest_sha256, max_archived_at = excluded.max_archived_at, " +
+    "max_entry_n_json = excluded.max_entry_n_json, has_chat = excluded.has_chat, has_transcripts = excluded.has_transcripts, " +
+    "uploaded_at = excluded.uploaded_at, bytes_chat = excluded.bytes_chat, bytes_transcripts = excluded.bytes_transcripts, " +
+    "bytes_uploads = excluded.bytes_uploads, origin = excluded.origin",
+    [
+      base_codec::json_str(r.conversation_key),
+      base_codec::json_str(r.target_id),
+      base_codec::json_str(r.ws),
+      base_codec::json_str(r.archive_id),
+      base_codec::json_str(r.manifest_key),
+      base_codec::json_str(r.manifest_sha256),
+      sql_db::int64_to_json(r.max_archived_at),
+      base_codec::json_str(r.max_n_json),
+      base_codec::json_int(if r.has_chat { 1 } else { 0 }),
+      base_codec::json_int(if r.has_transcripts { 1 } else { 0 }),
+      sql_db::int64_to_json(r.uploaded_at),
+      opt_json(r.evicted_at),
+      opt_json(r.touched_at),
+      sql_db::int64_to_json(r.bytes_chat),
+      sql_db::int64_to_json(r.bytes_transcripts),
+      sql_db::int64_to_json(r.bytes_uploads),
+      base_codec::json_str(r.origin),
+    ],
+  )?
+  Ok(())
+}
+
+/// A receipt written if its conversation, read again in the same transaction, passes `still` (store.ts
+/// `putCloudReceiptIf`). False: it changed, nothing written.
+pub fn put_cloud_receipt_if(db : sql_db::Db, r : CloudReceipt, still : (CloudConversation) -> Bool) -> Result[Bool, sql_db::SqlError] {
+  db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    if !still(cloud_conversation(t, r.conversation_key)?) { return Ok(false) }
+    put_cloud_receipt(t, r)?
+    Ok(true)
+  })
+}
+
+/// A receipt that no longer holds what is on the disk: sealed again next round (`cloudReceiptStale`).
+pub fn cloud_receipt_stale(db : sql_db::Db, anchor : String, target : String) -> Result[Unit, sql_db::SqlError] {
+  let _ = db.run(
+    "UPDATE cloud_archives SET has_transcripts = 0 WHERE conversation_key = ?1 AND target_id = ?2 AND evicted_at IS NULL",
+    [base_codec::json_str(anchor), base_codec::json_str(target)],
+  )?
+  Ok(())
+}
+
+/// The size of object `key` target scope `place` holds already (uploaded once by this station); `None`: none.
+pub fn cloud_object_held(db : sql_db::Db, place : String, key : String) -> Result[Option[Int64], sql_db::SqlError] {
+  match db.first("SELECT size FROM cloud_archive_objects WHERE target_id = ?1 AND key = ?2", [base_codec::json_str(place), base_codec::json_str(key)])? {
+    Some(r) => Ok(Some(cc_num(r, "size")))
+    None => Ok(None)
+  }
+}
+
+pub fn cloud_object_put(db : sql_db::Db, place : String, key : String, sha256 : String, size : Int64, at : Int64) -> Result[Unit, sql_db::SqlError] {
+  let _ = db.run(
+    "INSERT OR REPLACE INTO cloud_archive_objects (target_id, key, sha256, size, uploaded_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+    [base_codec::json_str(place), base_codec::json_str(key), base_codec::json_str(sha256), sql_db::int64_to_json(size), sql_db::int64_to_json(at)],
+  )?
+  Ok(())
+}
+
+/// Objects a target turned out not to hold: never taken for held again (`cloudObjectsGone`).
+pub fn cloud_objects_gone(db : sql_db::Db, place : String, keys : Array[String]) -> Result[Unit, sql_db::SqlError] {
+  for k in keys {
+    let _ = db.run("DELETE FROM cloud_archive_objects WHERE target_id = ?1 AND key = ?2", [base_codec::json_str(place), base_codec::json_str(k)])?
+  }
+  Ok(())
+}
+
+/// The workspaces ("" for the home one) of conversations let go to the cloud with no receipt here
+/// (`cloudUnreceiptedWs`: a station restored from a copy).
+pub fn cloud_unreceipted_ws(db : sql_db::Db) -> Result[Array[String], sql_db::SqlError] {
+  let out : Array[String] = []
+  for r in db.all(
+    "SELECT DISTINCT COALESCE(s.ws, '') AS ws FROM sessions s INDEXED BY sessions_cloud_evicted WHERE s.cloud_evicted_at IS NOT NULL " +
+    "AND NOT EXISTS (SELECT 1 FROM cloud_archives c WHERE c.conversation_key = COALESCE(NULLIF(s.conv, ''), s.key)) LIMIT 64",
+    [],
+  )? {
+    out.push(cc_text(r, "ws"))
+  }
+  Ok(out)
+}
+
+/// An archived session's place in the round (`ArchivedWorkspace`).
+pub struct CloudArchivedAt {
+  pub key : String
+  pub archived_at : Int64
+}
+
+/// A page of archived sessions archived by `through`, longest archived first, after `after` (`archivedSessions`).
+pub fn cloud_archived_page(db : sql_db::Db, after : Option[CloudArchivedAt], through : Int64) -> Result[Array[CloudArchivedAt], sql_db::SqlError] {
+  let rows = match after {
+    Some(a) =>
+    db.all(
+      "SELECT key, archived_at FROM sessions INDEXED BY sessions_put_away WHERE archived_at IS NOT NULL AND archived_at <= ?1 " +
+      "AND (archived_at, key) > (?2, ?3) ORDER BY archived_at, key LIMIT " + CLOUD_ARCHIVED_PAGE.to_string(),
+      [sql_db::int64_to_json(through), sql_db::int64_to_json(a.archived_at), base_codec::json_str(a.key)],
+    )?
+    None =>
+    db.all(
+      "SELECT key, archived_at FROM sessions INDEXED BY sessions_put_away WHERE archived_at IS NOT NULL AND archived_at <= ?1 " +
+      "ORDER BY archived_at, key LIMIT " + CLOUD_ARCHIVED_PAGE.to_string(),
+      [sql_db::int64_to_json(through)],
+    )?
+  }
+  let out : Array[CloudArchivedAt] = []
+  for r in rows { out.push(CloudArchivedAt::{ key: cc_text(r, "key"), archived_at: cc_num(r, "archived_at") }) }
+  Ok(out)
+}
+
+/// Whether any session other than those of `keys` (archived ones too) goes on with runtime `runtime`'s session `id`
+/// (`transcriptReferencedOutside`), so a conversation's own sessions never keep each other's transcripts.
+pub fn cloud_transcript_referenced_outside(db : sql_db::Db, runtime : String, id : String, keys : Array[String]) -> Result[Bool, sql_db::SqlError] {
+  let hit = db.first(
+    "SELECT 1 AS x FROM runtime_sessions r INDEXED BY runtime_sessions_by_id CROSS JOIN sessions s ON s.key = r.session_key " +
+    "WHERE r.id = ?1 AND COALESCE(r.runtime, s.original_runtime, s.runtime) = ?2 AND s.key NOT IN (SELECT value FROM json_each(?3)) " +
+    "UNION ALL SELECT 1 AS x FROM sessions s INDEXED BY sessions_by_runtime_id " +
+    "WHERE s.runtime_session_id = ?1 AND s.runtime = ?2 AND s.key NOT IN (SELECT value FROM json_each(?3)) " +
+    "AND NOT EXISTS (SELECT 1 FROM runtime_sessions r WHERE r.session_key = s.key AND r.id = ?1) LIMIT 1",
+    [base_codec::json_str(id), base_codec::json_str(runtime), cloud_list_param(keys)],
+  )?
+  Ok(hit is Some(_))
+}

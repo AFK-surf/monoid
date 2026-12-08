@@ -1,0 +1,241 @@
+import "base_codec"
+import "locate"
+import "host_runtime"
+import "sql_db"
+import "station_replica"
+import "station_store"
+import "station_sys"
+
+// Keeping archived conversations' cloud archive up (station/src/replica/cloud-archive.ts `kick`, `stop`, `upkeep`): a
+// round seals archived conversations into each transcript-keeping target and lets those archived past
+// `evictArchivedAfterDays` go of the disk, bounded (CHECK_MOST, SEAL_MOST, EVICT_MOST), going on next round from the
+// first conversation it did not look at. Rounds run on a thread of their own, kicked by archive upkeep's beat and never
+// waited on there (a first upload of gigabytes at the backup's pace holds up no other upkeep, no read), at most one at a
+// time; the station stopping ends one between pieces, files, pages and conversations. One conversation's seal,
+// eviction and bringing back (`cloud_back.pion`, the other thread) run one at a time (`cloud_hold`).
+
+/// Conversations looked at, sealed and let go in one round (`CHECK_MOST`, `SEAL_MOST`, `EVICT_MOST`).
+pub let CLOUD_CHECK_MOST : Int = 64
+pub let CLOUD_SEAL_MOST : Int = 2
+pub let CLOUD_EVICT_MOST : Int = 8
+
+/// The conversations being worked on now (sealed, let go or brought back), by anchor.
+let CLOUD_HELD : Mutex[Array[String]] = Mutex::new([])
+/// The upkeep thread's wake while it runs, and the time of the kick it has not taken yet (0: none).
+let CLOUD_UPKEEP_WAKE : Mutex[Array[Channel[Bool]]] = Mutex::new([])
+let CLOUD_KICKED_AT : Mutex[Array[Int64]] = Mutex::new([])
+
+/// Holds conversation `anchor` for this thread, after whatever else is under way on it (`#locked`). False: the station
+/// is stopping, nothing held.
+pub fn cloud_hold(anchor : String, stop : host_runtime::CancelToken) -> Bool {
+  let pause : Channel[Bool] = Channel::new(1)
+  while true {
+    let held = CLOUD_HELD.lock()
+    let free = !held.contains(anchor)
+    if free { held.push(anchor) }
+    CLOUD_HELD.unlock()
+    if free { return true }
+    if host_runtime::cancelled(stop) { return false }
+    // timer: short slice while another thread works on the same conversation (a piece or a page at a time)
+    let _ = pause.recv_timeout(20L)
+  }
+  false
+}
+
+pub fn cloud_free(anchor : String) -> Unit {
+  let held = CLOUD_HELD.lock()
+  let others : Array[String] = []
+  for h in held { if h != anchor { others.push(h) } }
+  held.clear()
+  for h in others { held.push(h) }
+  CLOUD_HELD.unlock()
+}
+
+/// Starts a round of upkeep unless one runs (`kick`): told to the upkeep thread, never waited on.
+pub fn cloud_archive_kick(now : Int64) -> Unit {
+  let wakes = CLOUD_UPKEEP_WAKE.lock()
+  let wake = if wakes.length() > 0 { Some(wakes[0]) } else { None }
+  CLOUD_UPKEEP_WAKE.unlock()
+  let c = match wake { Some(c) => c; None => return }
+  let kicked = CLOUD_KICKED_AT.lock()
+  let first = kicked.length() == 0
+  if first { kicked.push(now) }
+  CLOUD_KICKED_AT.unlock()
+  if first { let _ = c.send(true) }
+}
+
+/// What a round did.
+pub struct CloudDone {
+  mut sealed : Int
+  mut evicted : Int
+}
+
+/// What a bringing back left in the replica directory as the station stopped (`#leftovers`): a chat package read or
+/// made, never checked or sent.
+fn cloud_leftovers(data : String) -> Unit {
+  let dir = data + "/replica"
+  match station_sys::read_dir(dir) {
+    Some(names) => { for name in names { if name.starts_with("cloud-chat-") { let _ = station_sys::unlink(dir + "/" + name) } } }
+    None => ()
+  }
+}
+
+/// A round of archive upkeep (`upkeep`): bounded, going on next round from the first conversation it did not look at.
+pub fn cloud_upkeep(d : CloudDeps, k : CloudKept, db : sql_db::Db, now : Int64) -> Result[CloudDone, String] {
+  let done = CloudDone::{ sealed: 0, evicted: 0 }
+  if cloud_targets(d, true).length() == 0 { return Ok(done) }
+  cloud_leftovers(d.data)
+  match cloud_recover(d, db) {
+    Ok(_) => ()
+    Err(e) => (d.warn)("receipts of a restored station's cloud archives not found", [("error", base_codec::json_str(e))])
+  }
+  let days = d.config.evict_archived_after_days
+  let seen : Array[String] = []
+  let mut checked = 0
+  let through = now - CLOUD_DAY_MS
+  while true {
+    let page = match station_store::cloud_archived_page(db, k.cursor, through) { Ok(p) => p; Err(e) => return Err(e.message) }
+    if page.length() == 0 {
+      k.cursor = None
+      break
+    }
+    for s in page {
+      if cloud_stopping(d) { return Ok(done) }
+      let anchor = match sql_db::conversation_of(db, s.key) { Ok(a) => a; Err(e) => return Err(e.message) }
+      if seen.contains(anchor) {
+        k.cursor = Some(s)
+        continue
+      }
+      // (the cursor moves on only past a conversation looked at: one left for the next round is not skipped)
+      if checked >= d.check_most || (done.sealed >= d.seal_most && done.evicted >= d.evict_most) { return Ok(done) }
+      // (one still to be sealed once this round sealed all it may: left for the next, not passed over)
+      if done.sealed >= d.seal_most && cloud_needs_seal(d, db, anchor)? { return Ok(done) }
+      seen.push(anchor)
+      checked += 1
+      k.cursor = Some(s)
+      if !cloud_hold(anchor, d.stop) { return Ok(done) }
+      let kept = fn() -> Result[Unit, String] {
+        let _ = cloud_drop_derived(d, db, anchor)?
+        if done.sealed < d.seal_most && cloud_whole_if_stale(d, db, anchor, now, days)? { done.sealed += 1 }
+        if done.sealed < d.seal_most && cloud_seal_if_stale(d, k, db, anchor)? { done.sealed += 1 }
+        if days > 0 && done.evicted < d.evict_most && cloud_evict_if_due(d, k, db, anchor, now, days)? { done.evicted += 1 }
+        Ok(())
+      }()
+      cloud_free(anchor)
+      match kept {
+        Ok(_) => ()
+        Err(e) => (d.warn)("a conversation's cloud archive was not kept up", [("conversation", base_codec::json_str(anchor)), ("error", base_codec::json_str(e))])
+      }
+    }
+  }
+  Ok(done)
+}
+
+/// The station's home workspace (`<data>/mesh/cloud.json`), none where it is in none.
+fn cloud_home_of(data : String) -> Option[String] {
+  match station_sys::read_file_strict(data + "/mesh/cloud.json") {
+    Ok(b) => match base_codec::json_parse(b.to_string()) {
+      Ok(j) => match base_codec::json_get(j, "workspace") {
+        Some(base_codec::Json::Str(s)) if s.trim() != "" => Some(s.trim())
+        _ => None
+      }
+      Err(_) => None
+    }
+    Err(_) => None
+  }
+}
+
+fn cloud_config_of(w : World, data : String) -> station_replica::NormalizedBackupConfig {
+  station_replica::read_backup_config(read_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
+}
+
+/// What a round runs with on this station: its config, targets reached through the host's shell at the backup's
+/// shared pace, the station's clock and randomness.
+fn cloud_deps_of(
+  w : World,
+  data : String,
+  origin : String,
+  stop : host_runtime::CancelToken,
+  changed : (Array[Int64], Array[String]) -> Unit,
+) -> CloudDeps {
+  let config = cloud_config_of(w, data)
+  let profiles = profile_homes_from_disk(data)
+  CloudDeps::{
+    data: data,
+    origin: origin,
+    home: cloud_home_of(data),
+    formerly: formerly_of(data),
+    config: config,
+    config_now: fn() -> station_replica::NormalizedBackupConfig { cloud_config_of(w, data) },
+    send: fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      s3_send(w, stop, method, url, headers, body)
+    },
+    abort_send: Some(fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      s3_send_abort(w, method, url, headers, body)
+    }),
+    pace: Some(s3_pace(Some(w), stop, upload_pace(), config.upload_mbps, fn() -> Array[station_replica::RttSample] { upload_rtts() })),
+    now: fn() -> Int64 { clock_now_ms(w) },
+    random: fn(n : Int) -> Bytes {
+      match station_sys::random_hex(n) {
+        Ok(h) => base_codec::hex_decode(h).unwrap_or(Bytes::new(n))
+        Err(e) => panic("no randomness for the cloud archive: " + e)
+      }
+    },
+    stop: stop,
+    profiles: profiles,
+    locate: fn(sources : Array[locate::Source], places : Array[String]) -> Result[Array[(String, String)], String] {
+      locate_sources_with_hints(data, profiles, sources, places)
+    },
+    // (a session restored from cold storage is shown first, its conversation then "not archived": none is let go)
+    restoring: fn(_ : String) -> Bool { false },
+    changed: changed,
+    warn: fn(message : String, fields : Array[(String, base_codec::Json)]) -> Unit { station_log_warn(w, "copies", message, fields) },
+    info: fn(message : String, fields : Array[(String, base_codec::Json)]) -> Unit { station_log_info(w, "copies", message, fields) },
+    check_most: CLOUD_CHECK_MOST,
+    seal_most: CLOUD_SEAL_MOST,
+    evict_most: CLOUD_EVICT_MOST,
+  }
+}
+
+/// The cloud archive's upkeep thread: a round each kick, one at a time, until `stop`. `changed`: chats whose rows went or
+/// came back, told to devices.
+pub fn run_cloud_upkeep(w : World, data : String, origin : String, stop : host_runtime::CancelToken, changed : (Array[Int64], Array[String]) -> Unit) -> Unit {
+  let wake : Channel[Bool] = Channel::new(1)
+  let wakes = CLOUD_UPKEEP_WAKE.lock()
+  wakes.clear()
+  wakes.push(wake)
+  CLOUD_UPKEEP_WAKE.unlock()
+  let kept = CloudKept::new()
+  while !host_runtime::cancelled(stop) {
+    // timer: short slice to observe the station stopping between kicks
+    match wake.recv_timeout(250L) {
+      Ok(None) => break
+      Ok(Some(_)) => ()
+      Err(_) => continue
+    }
+    let kicked = CLOUD_KICKED_AT.lock()
+    let now = if kicked.length() > 0 { kicked[0] } else { clock_now_ms(w) }
+    CLOUD_KICKED_AT.unlock()
+    match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+      Ok(db) => {
+        match cloud_upkeep(cloud_deps_of(w, data, origin, stop, changed), kept, db, now) {
+          Ok(done) => {
+            if done.sealed > 0 || done.evicted > 0 {
+              station_log_info(w, "copies", "archived conversations' cloud archive kept up", [("sealed", base_codec::json_int(done.sealed)), ("evicted", base_codec::json_int(done.evicted))])
+            }
+          }
+          Err(e) => station_log_warn(w, "copies", "keeping archived conversations' cloud archive failed", [("error", base_codec::json_str(e))])
+        }
+        db.close()
+      }
+      Err(e) => station_log_warn(w, "copies", "keeping archived conversations' cloud archive failed", [("error", base_codec::json_str(e.message))])
+    }
+    // (a kick while it ran starts no second round at once: the next beat starts the next)
+    let after = CLOUD_KICKED_AT.lock()
+    after.clear()
+    CLOUD_KICKED_AT.unlock()
+  }
+  let gone = CLOUD_UPKEEP_WAKE.lock()
+  gone.clear()
+  CLOUD_UPKEEP_WAKE.unlock()
+}
