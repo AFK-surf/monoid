@@ -771,3 +771,45 @@ test "composer R5: station reconnect, failed alias consolidation, shareIn.open, 
   sim.fail_sql_contains = ""
   bp_must(bad_retry.contains("sql_error") && !bad_retry.contains("\"ok\""), "composer.retry must reject on read error: " + bad_retry)
 }
+
+test "C-P1-5 alias read failure with warm primary preserves composer and draft subscriptions" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let kept = KeptSim::new(rt)
+  let net = B6CmNet::new()
+  let (core, st, _, _) = b6e1a_cm_open(rt, sim, kept, net, "alias-warm-read-err")
+  let _ = store::put_draft(core.db, st, "new:pend-1", "{\"text\":\"typed while pending\",\"quotes\":[],\"files\":[]}")
+  let _ = store::put_draft(core.db, st, "c-made-1", "{\"text\":\"older canonical\",\"quotes\":[],\"files\":[]}")
+  let _ = b6e1a_cm_wire(core, "{\"id\":10,\"subscribe\":{\"topic\":\"composer\",\"key\":\"" + st + ":new:pend-1\"}}")
+  let _ = b6e1a_cm_wire(core, "{\"id\":11,\"call\":\"composer.text\",\"params\":{\"key\":\"" + st + ":new:pend-1\",\"text\":\"fresh pending edit\"}}")
+  core.composers.resolve_alias = fn(s : String, k : String) -> Option[(String, String)] {
+    if s == st && k == "new:pend-1" { Some(("new:pend-1", "c-made-1")) } else { None }
+  }
+  // 1. Alias SELECT failure: read-only composer & draft subscriptions keep warm text while explicit draft.get fails closed.
+  sim.fail_sql_contains = "SELECT station, chat, json FROM draft"
+  let sub_fail = b6e1a_cm_wire(core, "{\"id\":12,\"subscribe\":{\"topic\":\"composer\",\"key\":\"" + st + ":new:pend-1\"}}")
+  let draft_fail = b6e1a_cm_wire(core, "{\"id\":13,\"subscribe\":{\"topic\":\"draft\",\"station\":\"" + st + "\",\"chat\":\"new:pend-1\"}}")
+  let explicit_get = bp_call(core, 14, "draft.get", "{\"key\":\"" + st + ":new:pend-1\"}")
+  sim.fail_sql_contains = ""
+  bp_must(sub_fail.contains("fresh pending edit"), "composer sub must keep warm primary on alias SELECT error: " + sub_fail)
+  bp_must(draft_fail.contains("fresh pending edit"), "draft sub must keep warm primary on alias SELECT error: " + draft_fail)
+  bp_must(explicit_get.contains("sql_error") && !explicit_get.contains("\"ok\""), "draft.get must still fail closed: " + explicit_get)
+  // 2. Consolidation INSERT failure: composer and draft subscriptions both expose the uncommitted text consistently.
+  sim.fail_sql_contains = "INSERT OR REPLACE INTO draft"
+  let sub_ins = b6e1a_cm_wire(core, "{\"id\":15,\"subscribe\":{\"topic\":\"composer\",\"key\":\"" + st + ":new:pend-1\"}}")
+  let draft_ins = b6e1a_cm_wire(core, "{\"id\":16,\"subscribe\":{\"topic\":\"draft\",\"station\":\"" + st + "\",\"chat\":\"new:pend-1\"}}")
+  sim.fail_sql_contains = ""
+  bp_must(sub_ins.contains("fresh pending edit") && draft_ins.contains("fresh pending edit"), "composer=" + sub_ins + " draft=" + draft_ins)
+  // 3. After DB recovers, appending to displayed text preserves the warm edit instead of overwriting with "!".
+  let snap = match base_codec::json_parse(sub_fail) {
+    base_codec::JsonParseResult::Ok(j) => base_codec::json_get(j, "value").unwrap_or(base_codec::json_null())
+    _ => panic("invalid composer subscription json")
+  }
+  let displayed = proto_str(snap, "text").unwrap_or("")
+  let reply = bp_call(core, 17, "composer.text", "{\"key\":\"" + st + ":new:pend-1\",\"text\":\"" + displayed + "!\"}")
+  let persisted = match store::get_draft(core.db, st, "new:pend-1") {
+    sql::SqlResult::Ok(Some(r)) => r.json
+    _ => "<missing>"
+  }
+  bp_must(reply.contains("\"ok\"") && persisted.contains("fresh pending edit!"), "displayed=" + displayed + " reply=" + reply + " persisted=" + persisted)
+}

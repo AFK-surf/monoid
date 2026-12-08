@@ -462,7 +462,14 @@ fn ComposerManager::try_state_for(self : ComposerManager, raw_key : String, allo
   }
   let saved_alias = self.kept_draft_read(alias)
   if saved_alias is DraftRead::ReadErr {
-    return None
+    if !allow_uncommitted {
+      return None
+    }
+    return match (before, other) {
+      (Some(b), Some(o)) => if b.edited > o.edited { Some(b) } else { Some(o) }
+      (Some(b), None) => Some(b)
+      (None, o) => o
+    }
   }
   let other_edited = match other { Some(o) => o.edited; None => 0 }
   let s = match before {

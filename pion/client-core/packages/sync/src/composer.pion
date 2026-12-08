@@ -623,9 +623,9 @@ pub fn ComposerManager::value(self : ComposerManager, key : String) -> base_code
 
 /// `draft.get` (`composer.ts readDraft`): returns `None` when SQLite failed to read the draft so explicit callers
 /// surface `sql_error` instead of mistaking an unreadable draft for an empty one.
-pub fn ComposerManager::try_read_draft(self : ComposerManager, station : String, chat : String) -> Option[base_codec::Json] {
+pub fn ComposerManager::try_read_draft(self : ComposerManager, station : String, chat : String, allow_uncommitted : Bool = false) -> Option[base_codec::Json] {
   let key = draft_key_for(station, chat)
-  let s = match self.try_state_for(key) {
+  let s = match self.try_state_for(key, allow_uncommitted=allow_uncommitted) {
     Some(s) => s
     None => return None
   }
@@ -654,7 +654,7 @@ pub fn ComposerManager::try_read_draft(self : ComposerManager, station : String,
 
 /// Read-only `draft` topic projection (`composer.ts readDraft`).
 pub fn ComposerManager::read_draft(self : ComposerManager, station : String, chat : String) -> base_codec::Json {
-  match self.try_read_draft(station, chat) {
+  match self.try_read_draft(station, chat, allow_uncommitted=true) {
     Some(d) => d
     None => base_codec::json_obj([
       ("text", base_codec::json_str("")),
