@@ -2027,8 +2027,8 @@ jobs:
         with: { mode: save, slot: pipeline-station-host-sessions, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
 
   # macOS arm64 station-host gate: blocks branch merges via gate.needs when pion/station-host or its inputs break macOS.
-  # Main runs on Mini1 (`macos-ci`, matching `check-mac`) so main's 3 station-host macOS shards never contend with
-  # `desktop-build`/`desktop`/`station` for the org's 5 hosted `macos-26` slots; branches and `vars.MINI1 == 'off'` use `macos-26`.
+  # Main runs on Mini1 (`macos-ci`, matching `check-mac`) so main's own 3 shards do not take hosted `macos-26` slots
+  # from `desktop-build`/`desktop`/`station`; branches and `vars.MINI1 == 'off'` stay on `macos-26`.
   station-host-macos:
     needs: [plan, natives-mac-shell-station]
     if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && needs.plan.outputs.station_host_macos == 'true' }}
@@ -2040,7 +2040,11 @@ jobs:
           now=$(date +%s)
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v5
+      - if: runner.environment == 'self-hosted'
+        uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - if: runner.environment != 'self-hosted'
+        uses: actions/checkout@v5
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
       - if: runner.environment != 'self-hosted'
@@ -2110,7 +2114,11 @@ jobs:
           now=$(date +%s)
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v5
+      - if: runner.environment == 'self-hosted'
+        uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - if: runner.environment != 'self-hosted'
+        uses: actions/checkout@v5
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
       - if: runner.environment != 'self-hosted'
@@ -2178,7 +2186,11 @@ jobs:
           now=$(date +%s)
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v5
+      - if: runner.environment == 'self-hosted'
+        uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - if: runner.environment != 'self-hosted'
+        uses: actions/checkout@v5
       - if: runner.environment == 'self-hosted'
         uses: ./.github/actions/setup-mac
       - if: runner.environment != 'self-hosted'
