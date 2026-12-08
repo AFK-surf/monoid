@@ -15,7 +15,7 @@ Pure-Pion WebAssembly interpreter (Core 1.0 + sign-ext + sat-ftoi + bulk-memory)
 - Registers are 8-byte slots read and written through `ld`/`st` at absolute addresses (`ptr_read_f64` on a null base, which QBE inlines; `ptr_read_i64` is a runtime call). An i32/f32 register keeps its value in the low 32 bits with the upper bits unspecified: every i32 reader looks at 32 bits only, and `i64.extend_i32_s` must emit `EXT32_S`.
 - A callee's frame starts at the caller's argument temps; its two link slots (return pc, caller fp) sit right after its parameters, and `RET_V` reads them before writing the result over register 0.
 - Lazy operands (`local.get`, constants) never cross control flow: entering a block, loop or `if` materializes pending local reads.
-- Compile paths allocate nothing per instruction: operands are stack indices, errors go to `FnState.err`/`Reader.err`, and one `FnState` is reused for every function of a module.
+- Compile paths allocate nothing per instruction: operands are stack indices, errors go to `FnState.err`/`Reader.err`, one `FnState` is reused for every function of a module, its stacks are capacity arrays with a height (`sp`, `cn`), and a last element goes with `truncate` (`pop` boxes it in an `Option`). In those paths a value an argument would compute by calling a method of the receiver is read into a local first: such an argument makes the call take a reference to the receiver.
 - Every malformed or invalid module ends in `Err` from `compile`, never a panic (`fuzz_test.pion`).
 - Errors keep the spec's stages: `malformed:` from decoding (it wins over a validation error found earlier: `skip_rest`), `invalid:` from validation, `unlinkable:` / `uninstantiable:` from `instantiate`; the spec runner checks the stage and the trap kind.
 - Fuel bounds all work, not just instructions: bulk memory/table ops and `memory.grow` charge before they act, `ENTER` charges the locals it zeroes, a call into another instance runs on the caller's fuel and depth (`cross_call`) and a metered caller never enters unmetered code. `max_call_depth` counts Wasm frames and host re-entries alike, and nested host entries stop at 64 along a whole cross-instance chain (`reentry_left`, native stack). Every preset config starts with finite fuel.
@@ -23,8 +23,8 @@ Pure-Pion WebAssembly interpreter (Core 1.0 + sign-ext + sat-ftoi + bulk-memory)
 ## Fixtures
 
 - `tests/spec/*.bin` come only from `tests/gen/wast2bundle.py` over the upstream commits in `tests/spec/SOURCES.md`; never edit them by hand.
-- `bench/bench.wasm` and `tests/e2e/plugin.wasm` are the builds of their plugin sources through binaryen `version_125`'s `wasm-opt` (`PION_WASM_OPT`, commands in each source's head); CI fails when they differ, so a bump of `pion/station/TOOLCHAIN` rebuilds them in the same change. `tests/e2e/expected.txt` is `wasmi`'s transcript (`bench/wasmi_ref e2e`) and changes only with the plugin.
-- Performance claims come from `bench/compare.py` (interleaved runs, every checksum equal to `wasmi`'s) on an idle machine, never from a loaded one.
+- `bench/bench.wasm` and `tests/e2e/plugin.wasm` are the builds of their plugin sources through binaryen `version_125`'s `wasm-opt` (`PION_WASM_OPT`, commands in each source's head); CI fails when they differ, so a bump of `pion/station/TOOLCHAIN` rebuilds them in the same change. `tests/e2e/expected.txt` is `wasmi`'s transcript (`bench/wasmi_ref e2e`) and `bench/expected.txt` its workload checksums (`bench/README.md`); each changes only with its plugin.
+- Performance claims come from `bench/compare.py` (interleaved runs, every checksum equal to `wasmi`'s, its speed gate) on an idle machine, never from a loaded one, and never from CI.
 
 ## Verify
 

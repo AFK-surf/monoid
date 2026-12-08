@@ -30,6 +30,7 @@ fn FnState::new(m : WasmModule) -> FnState {
     lazy_hi: 0,
     lazy_cnt: [],
     max_depth: 0,
+    cn: 0,
     ck: [],
     ch: [],
     cres: [],
@@ -166,15 +167,24 @@ fn FnState::local_reg(self : FnState, x : Int) -> Int {
 
 ///| Register holding operand `o`, materializing a constant into its temp slot.
 fn FnState::reg(self : FnState, o : Int) -> Int {
-  if self.kind(o) == K_LOCAL {
-    self.local_reg(self.cv(o).to_int())
-  } else if self.kind(o) == K_CONST {
+  // Operands are read into locals before the calls taking them: an argument
+  // that calls a method of `self` makes the call count a reference to `self`.
+  let k = self.kind(o)
+  let v = self.cv(o)
+  if k == K_LOCAL {
+    let x = v.to_int()
+    if x < self.nparams {
+      x
+    } else {
+      x + 2
+    }
+  } else if k == K_CONST {
     let r = self.temp_reg(o)
-    self.emit_const(r, self.cv(o))
+    self.emit_const(r, v)
     r
-  } else if self.kind(o) == K_SEXT {
+  } else if k == K_SEXT {
     let r = self.temp_reg(o)
-    self.emit_dst(word(OP_EXT32_S, r, self.cv(o).to_int(), 0))
+    self.emit_dst(word(OP_EXT32_S, r, v.to_int(), 0))
     r
   } else {
     self.temp_reg(o)
@@ -192,10 +202,12 @@ fn FnState::emit_const(self : FnState, r : Int, v : Int64) -> Unit {
 
 ///| Moves operand `o` into register `dst` (no-op when already there).
 fn FnState::move_to(self : FnState, dst : Int, o : Int) -> Unit {
-  if self.kind(o) == K_CONST {
-    self.emit_const(dst, self.cv(o))
-  } else if self.kind(o) == K_SEXT {
-    self.emit_dst(word(OP_EXT32_S, dst, self.cv(o).to_int(), 0))
+  let k = self.kind(o)
+  let v = self.cv(o)
+  if k == K_CONST {
+    self.emit_const(dst, v)
+  } else if k == K_SEXT {
+    self.emit_dst(word(OP_EXT32_S, dst, v.to_int(), 0))
   } else {
     let src = self.reg(o)
     if src != dst {
@@ -208,7 +220,8 @@ fn FnState::move_to(self : FnState, dst : Int, o : Int) -> Unit {
 fn FnState::materialize_at(self : FnState, i : Int) -> Unit {
   let k = self.vk[i]
   if k == K_LOCAL || k == K_CONST || k == K_SEXT {
-    self.move_to(self.temp_reg(i), i)
+    let t = self.temp_reg(i)
+    self.move_to(t, i)
     self.uncount(i)
     self.vk[i] = K_TEMP
     self.vv[i] = 0L
@@ -269,13 +282,15 @@ fn FnState::extend_s(self : FnState) -> Unit {
   }
   let k = self.kind(a)
   if k == K_CONST {
-    self.push(K_CONST, T_I64, self.cv(a).to_int().to_int64())
+    let v = self.cv(a).to_int().to_int64()
+    self.push(K_CONST, T_I64, v)
   } else if k == K_LOCAL || k == K_TEMP {
     let src = self.reg(a)
     self.push(K_SEXT, T_I64, src.to_int64())
   } else {
     let src = self.reg(a)
-    self.emit_dst(word(OP_EXT32_S, self.temp_reg(a), src, 0))
+    let dst = self.temp_reg(a)
+    self.emit_dst(word(OP_EXT32_S, dst, src, 0))
     self.push(K_TEMP, T_I64, 0L)
   }
 }
@@ -291,7 +306,9 @@ fn FnState::add64(self : FnState) -> Unit {
       let (x, y) = if kb == K_SEXT { (a, b) } else { (b, a) }
       if self.kind(x) != K_CONST {
         let rx = self.reg(x)
-        self.emit_dst(word(OP_I64_ADD_SX, self.temp_reg(a), rx, self.cv(y).to_int()))
+        let dst = self.temp_reg(a)
+        let ry = self.cv(y).to_int()
+        self.emit_dst(word(OP_I64_ADD_SX, dst, rx, ry))
         self.push_temp(T_I64)
         return
       }
@@ -353,10 +370,15 @@ fn FnState::retarget(self : FnState, reg : Int) -> Unit {
 
 fn local_type(s : FnState, x : Int) -> Int {
   if x < 0 || x >= s.nlocals {
-    s.fail("invalid: unknown local \{x}")
-    return T_I32
+    return unknown_local(s, x)
   }
   s.local_types[x]
+}
+
+///| Kept out of `local_type` so its common path stays short.
+fn unknown_local(s : FnState, x : Int) -> Int {
+  s.fail("invalid: unknown local \{x}")
+  T_I32
 }
 
 fn block_type(s : FnState, r : Reader) -> Int {
@@ -387,7 +409,8 @@ fn FnState::unop(self : FnState, op : Int, in_ty : Int, out_ty : Int) -> Unit {
   let a = self.pop(in_ty)
   if !self.dead() {
     let ra = self.reg(a)
-    self.emit_dst(word(op, self.temp_reg(a), ra, 0))
+    let dst = self.temp_reg(a)
+    self.emit_dst(word(op, dst, ra, 0))
   }
   self.push_temp(out_ty)
 }
@@ -413,19 +436,24 @@ fn FnState::binop(self : FnState, op : Int, op_i : Int, comm : Bool, ty : Int, o
 fn FnState::binop_popped(self : FnState, a : Int, b : Int, op : Int, op_i : Int, comm : Bool, out_ty : Int) -> Unit {
   if !self.dead() && a >= 0 && b >= 0 {
     let dst = self.temp_reg(a)
-    let op_w = wide_op(op)
-    if op_w >= 0 && self.kind(b) == K_CONST && !fits16(self.cv(b)) {
+    let ka = self.kind(a)
+    let kb = self.kind(b)
+    let va = self.cv(a)
+    let vb = self.cv(b)
+    // Only a constant operand can take an immediate form.
+    let op_w = if ka == K_CONST || kb == K_CONST { wide_op(op) } else { -1 }
+    if op_w >= 0 && kb == K_CONST && !fits16(vb) {
       let ra = self.reg(a)
-      self.emit_dst2(word(op_w, dst, ra, 0), self.cv(b))
-    } else if op_w >= 0 && comm && self.kind(a) == K_CONST && !fits16(self.cv(a)) && self.kind(b) != K_CONST {
+      self.emit_dst2(word(op_w, dst, ra, 0), vb)
+    } else if op_w >= 0 && comm && ka == K_CONST && !fits16(va) && kb != K_CONST {
       let rb = self.reg(b)
-      self.emit_dst2(word(op_w, dst, rb, 0), self.cv(a))
-    } else if op_i >= 0 && self.kind(b) == K_CONST && fits16(self.cv(b)) {
+      self.emit_dst2(word(op_w, dst, rb, 0), va)
+    } else if op_i >= 0 && kb == K_CONST && fits16(vb) {
       let ra = self.reg(a)
-      self.emit_dst(word(op_i, dst, ra, self.cv(b).to_int()))
-    } else if op_i >= 0 && comm && self.kind(a) == K_CONST && fits16(self.cv(a)) && self.kind(b) != K_CONST {
+      self.emit_dst(word(op_i, dst, ra, vb.to_int()))
+    } else if op_i >= 0 && comm && ka == K_CONST && fits16(va) && kb != K_CONST {
       let rb = self.reg(b)
-      self.emit_dst(word(op_i, dst, rb, self.cv(a).to_int()))
+      self.emit_dst(word(op_i, dst, rb, va.to_int()))
     } else {
       let ra = self.reg(a)
       let rb = self.reg(b)
@@ -441,9 +469,10 @@ fn FnState::subop(self : FnState, op : Int, op_add_i : Int, ty : Int) -> Unit {
   let a = self.pop(ty)
   if !self.dead() {
     let dst = self.temp_reg(a)
-    if self.kind(b) == K_CONST && fits16(-self.cv(b)) && fits16(self.cv(b)) {
+    let vb = self.cv(b)
+    if self.kind(b) == K_CONST && fits16(-vb) && fits16(vb) {
       let ra = self.reg(a)
-      self.emit_dst(word(op_add_i, dst, ra, (-self.cv(b)).to_int()))
+      self.emit_dst(word(op_add_i, dst, ra, (-vb).to_int()))
     } else {
       let ra = self.reg(a)
       let rb = self.reg(b)
@@ -493,9 +522,10 @@ fn FnState::store(self : FnState, r : Reader, op : Int, max_align : Int, ty : In
   let a = self.pop(T_I32)
   if !self.dead() {
     let ra = self.reg(a)
-    if off < 65536L && self.kind(v) == K_CONST && fits16(self.cv(v)) {
+    let vv = self.cv(v)
+    if off < 65536L && self.kind(v) == K_CONST && fits16(vv) {
       let iop = if op == OP_ST_8 { OP_ST_8_I } else if op == OP_ST_16 { OP_ST_16_I } else if op == OP_ST_32 { OP_ST_32_I } else { OP_ST_64_I }
-      self.emit(word(iop, ra, self.cv(v).to_int(), off.to_int()))
+      self.emit(word(iop, ra, vv.to_int(), off.to_int()))
       return
     }
     let rv = self.reg(v)
@@ -545,13 +575,14 @@ fn fused_branch(op : Int, neg : Bool) -> Int {
 ///| taken when `cond` is non-zero (`when_true`) or zero; fuses a just-emitted compare.
 fn FnState::branch_if(self : FnState, cond : Int, when_true : Bool, fi : Int, target : Int) -> Unit {
   let code = self.code
-  if self.kind(cond) == K_TEMP && self.retargetable(self.temp_reg(cond)) {
+  let tc = self.temp_reg(cond)
+  if self.kind(cond) == K_TEMP && self.retargetable(tc) {
     let w = code[self.last_pos]
     let op = (w & 0xffffL).to_int()
     let b = ((w >> 32) & 0xffffL).to_int()
     let c = ((w >> 48) & 0xffffL).to_int()
     if op == OP_I32_EQZ || op == OP_I64_EQZ {
-      let _ = code.pop()
+      code.truncate(code.length() - 1)
       self.last_pos = -1
       let bop = if op == OP_I32_EQZ {
         if when_true { OP_BR_IF_Z } else { OP_BR_IF_NZ }
@@ -565,7 +596,7 @@ fn FnState::branch_if(self : FnState, cond : Int, when_true : Bool, fi : Int, ta
     }
     let bop = fused_branch(op, !when_true)
     if bop >= 0 {
-      let _ = code.pop()
+      code.truncate(code.length() - 1)
       self.last_pos = -1
       self.emit(word(bop, b, c, if target >= 0 && self.fuel { 1 } else { 0 }))
       self.emit_target_word(fi, target)
@@ -605,18 +636,19 @@ fn FnState::emit_target_word(self : FnState, fi : Int, target : Int) -> Unit {
   if target >= 0 {
     self.emit(target.to_int64())
   } else {
-    self.add_fix(fi, self.pc() * 2 + 1)
+    let f = self.pc() * 2 + 1
+    self.add_fix(fi, f)
     self.emit(0L)
   }
 }
 
 ///| Frame index of label `depth` (-1 and an error when there is none).
 fn FnState::label_fi(self : FnState, depth : Int) -> Int {
-  if depth < 0 || depth >= self.ck.length() {
+  if depth < 0 || depth >= self.cn {
     self.fail("invalid: unknown label \{depth}")
     return -1
   }
-  self.ck.length() - 1 - depth
+  self.cn - 1 - depth
 }
 
 ///| Known branch target of frame `fi` (loop start), or -1 when it needs a fixup.
@@ -703,16 +735,7 @@ fn compile_function(s : FnState, func_idx : Int, r : Reader) -> Result[Unit, Str
     s.lazy_cnt.push(0)
   }
   s.max_depth = 0
-  s.ck.clear()
-  s.ch.clear()
-  s.cres.clear()
-  s.cdead.clear()
-  s.cstart.clear()
-  s.cfix.clear()
-  s.celse.clear()
-  s.cfp.clear()
-  s.cfh.clear()
-  s.cfc.clear()
+  s.cn = 0
   s.fx_val.clear()
   s.fx_next.clear()
   s.last_pos = -1
@@ -756,12 +779,14 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
       return Err(r.err)
     }
     if s.err.length() > 0 {
-      return Err(skip_rest(r, s.ck.length(), s.err))
+      return Err(skip_rest(r, s.cn, s.err))
     }
     if r.pos >= r.end {
       return Err("malformed: unexpected end of section or function")
     }
-    let op = r.fu8()
+    // In bounds (checked above), so the byte is read here rather than through `fu8`.
+    let op = r.b[r.pos].to_int()
+    r.pos += 1
     s.tick()
     match op {
       0x00 => {
@@ -779,7 +804,7 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
         s.flush_locals()
         let dead = s.dead()
         s.push_ctrl(C_IF, bt)
-        let top = s.ck.length() - 1
+        let top = s.cn - 1
         if !dead {
           // Jump to else/end when the condition is zero.
           s.branch_if(c, false, top, -1)
@@ -793,9 +818,9 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
         }
       }
       0x05 => {
-        let top = s.ck.length() - 1
+        let top = s.cn - 1
         if s.ck[top] != C_IF {
-          return Err(skip_rest(r, s.ck.length(), "invalid: else without if"))
+          return Err(skip_rest(r, s.cn, "invalid: else without if"))
         }
         let res = s.cres[top]
         if res != 0 {
@@ -805,7 +830,7 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
           }
         }
         if s.sp != s.ch[top] {
-          return Err(skip_rest(r, s.ck.length(), "invalid: type mismatch (values remaining on stack at else)"))
+          return Err(skip_rest(r, s.cn, "invalid: type mismatch (values remaining on stack at else)"))
         }
         let was_dead = s.dead()
         if !was_dead {
@@ -824,11 +849,11 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
         s.celse[top] = -1
       }
       0x0b => {
-        let top = s.ck.length() - 1
+        let top = s.cn - 1
         let kind = s.ck[top]
         let res = s.cres[top]
         if kind == C_IF && res != 0 {
-          return Err(skip_rest(r, s.ck.length() - 1, "invalid: type mismatch (if without else must not produce a value)"))
+          return Err(skip_rest(r, s.cn - 1, "invalid: type mismatch (if without else must not produce a value)"))
         }
         if res != 0 {
           let o = s.pop(res)
@@ -848,7 +873,7 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
             s.emit(word(OP_RET, 0, s.nparams, 0))
           }
           if s.sp != s.ch[top] {
-            return Err(skip_rest(r, s.ck.length() - 1, "invalid: type mismatch (values remaining at function end)"))
+            return Err(skip_rest(r, s.cn - 1, "invalid: type mismatch (values remaining at function end)"))
           }
           let fix = s.cfix[top]
           if fix >= 0 {
@@ -860,7 +885,7 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
               s.emit(word(OP_RET, 0, s.nparams, 0))
             }
           }
-          let _ = s.ck.pop()
+          s.cn -= 1
           if r.err.length() > 0 {
             return Err(r.err)
           }
@@ -870,7 +895,7 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
           return Ok(())
         }
         if s.sp != s.ch[top] {
-          return Err(skip_rest(r, s.ck.length() - 1, "invalid: type mismatch (values remaining on stack at end of block)"))
+          return Err(skip_rest(r, s.cn - 1, "invalid: type mismatch (values remaining on stack at end of block)"))
         }
         let ef = s.celse[top]
         if ef >= 0 {
@@ -895,7 +920,7 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
         let d = r.fu32()
         let fi = s.label_fi(d)
         if fi < 0 {
-          return Err(skip_rest(r, s.ck.length(), s.err))
+          return Err(skip_rest(r, s.cn, s.err))
         }
         let target = s.label_target(fi)
         let lt = s.label_type(d)
@@ -914,7 +939,7 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
         let d = r.fu32()
         let fi = s.label_fi(d)
         if fi < 0 {
-          return Err(skip_rest(r, s.ck.length(), s.err))
+          return Err(skip_rest(r, s.cn, s.err))
         }
         let target = s.label_target(fi)
         let c = s.pop(T_I32)
@@ -933,7 +958,9 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
           } else if !s.dead() {
             s.branch_if(c, true, fi, target)
           }
-          s.push(if s.dead() { K_ANY } else { s.kind(o) }, lt, s.cv(o))
+          let k = if s.dead() { K_ANY } else { s.kind(o) }
+          let v = s.cv(o)
+          s.push(k, lt, v)
         } else if !s.dead() {
           s.branch_if(c, true, fi, target)
         }
@@ -950,19 +977,19 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
         let dflt = r.fu32()
         let c = s.pop(T_I32)
         if s.label_fi(dflt) < 0 {
-          return Err(skip_rest(r, s.ck.length(), s.err))
+          return Err(skip_rest(r, s.cn, s.err))
         }
         let arity = s.label_arity(dflt)
         let lt = s.label_type(dflt)
         for l in labels {
           if s.label_fi(l) < 0 {
-            return Err(skip_rest(r, s.ck.length(), s.err))
+            return Err(skip_rest(r, s.cn, s.err))
           }
           if s.label_arity(l) != arity {
-            return Err(skip_rest(r, s.ck.length(), "invalid: type mismatch (br_table arity)"))
+            return Err(skip_rest(r, s.cn, "invalid: type mismatch (br_table arity)"))
           }
           if s.label_type(l) != lt {
-            return Err(skip_rest(r, s.ck.length(), "invalid: type mismatch (br_table label types)"))
+            return Err(skip_rest(r, s.cn, "invalid: type mismatch (br_table label types)"))
           }
         }
         let mut v = -1
@@ -987,7 +1014,7 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
           for k in 0..<all.length() {
             let fi = s.label_fi(all[k])
             if fi < 0 {
-              return Err(skip_rest(r, s.ck.length(), s.err))
+              return Err(skip_rest(r, s.cn, s.err))
             }
             let target = s.label_target(fi)
             if arity == 1 && s.needs_move(fi, v) {
@@ -1002,7 +1029,7 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
             m.code[table_pos + k] = (s.pc() * 8).to_int64()
             let fi = s.label_fi(all[k])
             if fi < 0 {
-              return Err(skip_rest(r, s.ck.length(), s.err))
+              return Err(skip_rest(r, s.cn, s.err))
             }
             let target = s.label_target(fi)
             s.move_to(s.temp_reg(s.ch[fi]), v)
@@ -1018,7 +1045,7 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
       0x10 => {
         let f = r.fu32()
         if f >= m.func_types.length() {
-          return Err(skip_rest(r, s.ck.length(), "invalid: unknown function \{f}"))
+          return Err(skip_rest(r, s.cn, "invalid: unknown function \{f}"))
         }
         compile_call(s, f, -1, -1)
       }
@@ -1029,10 +1056,10 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
           return Err("malformed: zero byte expected (call_indirect table)")
         }
         if m.tables.length() == 0 {
-          return Err(skip_rest(r, s.ck.length(), "invalid: unknown table 0"))
+          return Err(skip_rest(r, s.cn, "invalid: unknown table 0"))
         }
         if ti >= m.types.length() {
-          return Err(skip_rest(r, s.ck.length(), "invalid: unknown type \{ti}"))
+          return Err(skip_rest(r, s.cn, "invalid: unknown type \{ti}"))
         }
         compile_call(s, -1, ti, tbl)
       }
@@ -1045,7 +1072,7 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
         let a = s.pop_any()
         let t = if s.ty(a) == T_ANY { s.ty(b) } else { s.ty(a) }
         if s.ty(a) != T_ANY && s.ty(b) != T_ANY && s.ty(a) != s.ty(b) {
-          return Err(skip_rest(r, s.ck.length(), "invalid: type mismatch (select)"))
+          return Err(skip_rest(r, s.cn, "invalid: type mismatch (select)"))
         }
         if !s.dead() {
           let ra = s.reg(a)
@@ -1062,31 +1089,33 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
       0x20 => {
         let x = r.fu32()
         let t = local_type(s, x)
-        s.push(if s.dead() { K_ANY } else { K_LOCAL }, t, x.to_int64())
+        let k = if s.dead() { K_ANY } else { K_LOCAL }
+        s.push(k, t, x.to_int64())
       }
       0x21 => compile_set_local(s, r, op)
       0x22 => compile_set_local(s, r, op)
       0x23 => {
         let g = r.fu32()
         if g >= m.globals.length() {
-          return Err(skip_rest(r, s.ck.length(), "invalid: unknown global \{g}"))
+          return Err(skip_rest(r, s.cn, "invalid: unknown global \{g}"))
         }
         let t = m.globals[g].ty
         if !s.dead() {
           let d = s.height()
           let gop = if g < m.num_imported_globals && m.globals[g].mutable { OP_GLOBAL_GET_CELL } else { OP_GLOBAL_GET }
-          s.emit_dst(word_hi(gop, s.temp_reg(d), g.to_int64()))
+          let dst = s.temp_reg(d)
+          s.emit_dst(word_hi(gop, dst, g.to_int64()))
         }
         s.push_temp(t)
       }
       0x24 => {
         let g = r.fu32()
         if g >= m.globals.length() {
-          return Err(skip_rest(r, s.ck.length(), "invalid: unknown global \{g}"))
+          return Err(skip_rest(r, s.cn, "invalid: unknown global \{g}"))
         }
         let gd = m.globals[g]
         if !gd.mutable {
-          return Err(skip_rest(r, s.ck.length(), "invalid: global is immutable"))
+          return Err(skip_rest(r, s.cn, "invalid: global is immutable"))
         }
         let o = s.pop(gd.ty)
         if !s.dead() {
@@ -1139,19 +1168,23 @@ fn compile_body(s : FnState, r : Reader) -> Result[Unit, String] {
       }
       0x41 => {
         let v = r.fsleb(32)
-        s.push(if s.dead() { K_ANY } else { K_CONST }, T_I32, v)
+        let k = if s.dead() { K_ANY } else { K_CONST }
+        s.push(k, T_I32, v)
       }
       0x42 => {
         let v = r.fsleb(64)
-        s.push(if s.dead() { K_ANY } else { K_CONST }, T_I64, v)
+        let k = if s.dead() { K_ANY } else { K_CONST }
+        s.push(k, T_I64, v)
       }
       0x43 => {
         let v = r.ffixed32()
-        s.push(if s.dead() { K_ANY } else { K_CONST }, T_F32, v)
+        let k = if s.dead() { K_ANY } else { K_CONST }
+        s.push(k, T_F32, v)
       }
       0x44 => {
         let v = r.ffixed64()
-        s.push(if s.dead() { K_ANY } else { K_CONST }, T_F64, v)
+        let k = if s.dead() { K_ANY } else { K_CONST }
+        s.push(k, T_F64, v)
       }
       0x45 => s.unop(OP_I32_EQZ, T_I32, T_I32)
       0x46 => s.binop(OP_I32_EQ, OP_I32_EQ_I, true, T_I32, T_I32)
@@ -1464,7 +1497,7 @@ fn compile_block(s : FnState, r : Reader, op : Int) -> Unit {
   s.flush_locals()
   s.push_ctrl(if op == 0x02 { C_BLOCK } else { C_LOOP }, bt)
   if op == 0x03 {
-    let top = s.ck.length() - 1
+    let top = s.cn - 1
     s.bind(-1)
     s.cstart[top] = s.pc() * 8
     if s.fuel {
@@ -1488,16 +1521,19 @@ fn compile_set_local(s : FnState, r : Reader, op : Int) -> Unit {
   let o = s.pop(t)
   if !s.dead() {
     let other = s.flush_local(x)
-    if s.kind(o) == K_TEMP && !other && s.retargetable(s.temp_reg(o)) {
-      s.retarget(s.local_reg(x))
+    let to = s.temp_reg(o)
+    let lx = s.local_reg(x)
+    if s.kind(o) == K_TEMP && !other && s.retargetable(to) {
+      s.retarget(lx)
       s.last_pos = -1
     } else if !(s.kind(o) == K_LOCAL && s.cv(o) == x.to_int64()) {
-      s.move_to(s.local_reg(x), o)
+      s.move_to(lx, o)
       s.last_pos = -1
     }
   }
   if op == 0x22 {
-    s.push(if s.dead() { K_ANY } else { K_LOCAL }, t, x.to_int64())
+    let k = if s.dead() { K_ANY } else { K_LOCAL }
+    s.push(k, t, x.to_int64())
   }
 }
 

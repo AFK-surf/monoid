@@ -1,12 +1,11 @@
-//! Same-machine `wasmi` 0.45 reference runner for `pion/wasm_vm/bench`.
-//! Usage: wasm_vm_wasmi_ref <bench.wasm> [fuel|nofuel] [samples]
+//! Same-machine `wasmi` 1.x reference runner for `pion/wasm_vm/bench`.
+//! Usage: wasm_vm_wasmi_ref <bench.wasm> [fuel|nofuel] [samples] [eager|lazy-translation]
 //!        wasm_vm_wasmi_ref e2e <tests/e2e/plugin.wasm>   (prints the parity transcript)
 //! Prints `name<TAB>median_ms<TAB>min_ms<TAB>checksum` per workload; the workloads,
 //! inner repeat counts and checksums match `bench/runner` (pion/wasm_vm).
 
 use std::time::Instant;
-use wasmi::core::TrapCode;
-use wasmi::{Caller, Config, Engine, Error, Extern, Instance, Linker, Module, Store, TypedFunc};
+use wasmi::{Caller, CompilationMode, Config, Engine, Error, Extern, Instance, Linker, Module, Store, TrapCode, TypedFunc};
 
 const FUEL: u64 = u64::MAX / 4;
 
@@ -19,15 +18,28 @@ fn fnv(bytes: &[u8]) -> u64 {
     h
 }
 
+/// `eager` (the default here, and what `pion/wasm_vm` does: every body translated
+/// at compile time) or `lazy-translation` (wasmi 1.x's own default: bodies validated
+/// at compile time, translated on first call). `lazy` (validation deferred too) is
+/// not offered: it is not deterministic across engines.
+fn compilation_mode(arg: Option<&String>) -> CompilationMode {
+    match arg.map(String::as_str) {
+        None | Some("eager") => CompilationMode::Eager,
+        Some("lazy-translation") => CompilationMode::LazyTranslation,
+        Some(m) => panic!("unknown compilation mode {m} (eager|lazy-translation)"),
+    }
+}
+
 struct Host {
     engine: Engine,
     fuel: bool,
 }
 
 impl Host {
-    fn new(fuel: bool) -> Self {
+    fn new(fuel: bool, mode: CompilationMode) -> Self {
         let mut config = Config::default();
         config.consume_fuel(fuel);
+        config.compilation_mode(mode);
         Host { engine: Engine::new(&config), fuel }
     }
 
@@ -39,10 +51,8 @@ impl Host {
         }
         let linker = Linker::<()>::new(&self.engine);
         let inst = linker
-            .instantiate(&mut store, &module)
-            .expect("instantiate")
-            .start(&mut store)
-            .expect("start");
+            .instantiate_and_start(&mut store, &module)
+            .expect("instantiate");
         (store, inst)
     }
 }
@@ -76,6 +86,7 @@ fn e2e(path: &str) {
     }
     let mut config = Config::default();
     config.consume_fuel(true);
+    config.compilation_mode(CompilationMode::Eager);
     let engine = Engine::new(&config);
     let module = Module::new(&engine, std::fs::read(path).unwrap()).unwrap();
     let mut store = Store::new(&engine, St { logs: Vec::new() });
@@ -113,7 +124,7 @@ fn e2e(path: &str) {
         .unwrap();
     linker.func_wrap("host", "add64", |a: i64, b: i64| -> i64 { a.wrapping_add(b) }).unwrap();
     store.set_fuel(50_000_000).unwrap();
-    let inst = linker.instantiate(&mut store, &module).unwrap().start(&mut store).unwrap();
+    let inst = linker.instantiate_and_start(&mut store, &module).unwrap();
     let m = inst.get_memory(&store, "memory").unwrap();
     let alloc: TypedFunc<i32, i32> = inst.get_typed_func(&store, "pion_plugin_alloc").unwrap();
     let free: TypedFunc<i32, ()> = inst.get_typed_func(&store, "pion_plugin_free").unwrap();
@@ -208,7 +219,7 @@ fn main() {
     let bytes = std::fs::read(&args[1]).expect("read wasm");
     let fuel = args.get(2).map(|s| s == "fuel").unwrap_or(true);
     let samples: usize = args.get(3).map(|s| s.parse().unwrap()).unwrap_or(7);
-    let host = Host::new(fuel);
+    let host = Host::new(fuel, compilation_mode(args.get(4)));
     let (mut store, inst) = host.instantiate(&bytes);
     let alloc: TypedFunc<i32, i32> = inst.get_typed_func(&store, "pion_plugin_alloc").unwrap();
     let free: TypedFunc<i32, ()> = inst.get_typed_func(&store, "pion_plugin_free").unwrap();
@@ -266,7 +277,7 @@ fn main() {
             s.set_fuel(FUEL).unwrap();
         }
         let linker = Linker::<()>::new(&host.engine);
-        let i = linker.instantiate(&mut s, &module).unwrap().start(&mut s).unwrap();
+        let i = linker.instantiate_and_start(&mut s, &module).unwrap();
         let ping: TypedFunc<(), i32> = i.get_typed_func(&s, "ping").unwrap();
         fnv(ping.call(&mut s, ()).unwrap().to_string().as_bytes())
     }));

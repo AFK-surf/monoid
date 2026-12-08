@@ -82,13 +82,18 @@ jobs:
           "$T/wasm-opt" --version
           echo "PION_WASM_OPT=$T/wasm-opt" >> "$GITHUB_ENV"
 
-      - name: Format, check, test, and plugin freshness
+      - name: Format, check, test, plugin freshness, and benchmark gate
         run: |
           set -euo pipefail
           eval "$(sh pion/station/scripts/ensure-pionc.sh --print-env)"
           "$PIONC" fmt --check pion/wasm_vm
           "$PIONC" check --json pion/wasm_vm
           "$PIONC" test --release --json pion/wasm_vm
+          # bench/compare.py's speed gate on synthetic runners (no timing), and the real runner's checksums
+          # (one sample, fuel on and off) against wasmi's in bench/expected.txt. Timings come from an idle machine,
+          # never from CI (bench/README.md).
+          "$PIONC" build --release -p wasm_vm_bench -o "$RUNNER_TEMP/vmbench" pion/wasm_vm
+          python3 pion/wasm_vm/bench/compare_test.py "$RUNNER_TEMP/vmbench" pion/wasm_vm/bench/bench.wasm
           # The committed plugin binaries are what their sources build to.
           "$PIONC" build --release --target wasm32 --wasm-plugin pion/wasm_vm/bench/plugin -o "$RUNNER_TEMP/bench.wasm"
           "$PIONC" build --release --target wasm32 --wasm-plugin pion/wasm_vm/tests/e2e/plugin -o "$RUNNER_TEMP/plugin.wasm"
