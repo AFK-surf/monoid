@@ -26,7 +26,7 @@ pub fn ClientCore::set_cloud_op_executor(
 
 fn ClientCore::reply_later(self : ClientCore, ev : protocol::CoreEvent) -> Unit {
   self.client_reports.finish_call_span(ev)
-  let (j, b) = protocol::encode_core_event(ev)
+  let (j, b) = self.encode_call_event(ev)
   self.emit_wire_out(j, bytes=b)
 }
 

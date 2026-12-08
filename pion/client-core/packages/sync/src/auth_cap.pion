@@ -74,6 +74,9 @@ pub struct AuthGenTracker {
   // (the connection's protected writes held to what they say they were asked under: `store.ts` `setAuthEnforced`,
   // one for the connection whichever account's core a call reaches)
   mut call_auth_enforced : Bool
+  // Whether this connection has emitted `{id: 0, auth}` (`connect({ authHandshake: true })` / `client.syncAuth`):
+  // from then on every call's progress and answer frames carry `{conn, authGen, vaultGen?}` (`core.ts` `callGen`).
+  mut auth_handshake_sent : Bool
   mut global_gen : Int
   mut aggregate_auth_gen : Int
   mut vault_global_gen : Int
@@ -94,6 +97,7 @@ pub fn AuthGenTracker::new(conn_seq : Int64 = 1L) -> AuthGenTracker {
     owner_id: alloc_tracker_owner_id(),
     conn_seq: eff_conn,
     call_auth_enforced: false,
+    auth_handshake_sent: false,
     global_gen: 1,
     aggregate_auth_gen: 1,
     vault_global_gen: 1,
@@ -234,6 +238,14 @@ pub fn AuthGenTracker::open_with_device(
 
 pub fn AuthGenTracker::conn_seq(self : AuthGenTracker) -> Int64 {
   self.conn_seq
+}
+
+pub fn AuthGenTracker::mark_auth_handshake_sent(self : AuthGenTracker) -> Unit {
+  self.auth_handshake_sent = true
+}
+
+pub fn AuthGenTracker::call_gen_active(self : AuthGenTracker) -> Bool {
+  self.conn_seq > 0L && (self.auth_handshake_sent || self.call_auth_enforced)
 }
 
 pub fn AuthGenTracker::global_gen(self : AuthGenTracker) -> Int {

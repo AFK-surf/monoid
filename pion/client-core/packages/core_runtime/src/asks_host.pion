@@ -104,12 +104,12 @@ fn handle_dev_sign_in_call(sess : RuntimeSession, id : Int64, params : base_code
     None => ""
   }
   if user.length() == 0 {
-    emit_call_err(id, "invalid_params", i18n::tr(lang, "core-misc.params.missing", [("field", "user")]))
+    emit_call_err(sess, id, "invalid_params", i18n::tr(lang, "core-misc.params.missing", [("field", "user")]))
     return
   }
   let origin = if sess.origin.length() > 0 { sess.origin } else { sess.core.cloud_origin }
   if !sync::ask_dev_cloud(origin) {
-    emit_call_err(id, "invalid_params", i18n::tr(lang, "core-misc.ask.dev_only"))
+    emit_call_err(sess, id, "invalid_params", i18n::tr(lang, "core-misc.ask.dev_only"))
     return
   }
   let url = origin + "/__dev/account?user=" + sync::encode_uri_component(user)
@@ -117,7 +117,7 @@ fn handle_dev_sign_in_call(sess : RuntimeSession, id : Int64, params : base_code
   asks_fetch_k(sess.sh, "GET", url, [], None, fn(got : Result[sync::AskReply, String]) -> Unit {
     let reply = match got {
       Err(said) => {
-        emit_call_err(id, "dev_cloud", i18n::tr(lang, "core-misc.ask.dev_cloud", [("error", said)]))
+        emit_call_err(sess, id, "dev_cloud", i18n::tr(lang, "core-misc.ask.dev_cloud", [("error", said)]))
         let _ = drain_and_emit(sess)
         return
       }
@@ -134,7 +134,7 @@ fn handle_dev_sign_in_call(sess : RuntimeSession, id : Int64, params : base_code
     let a = match account {
       Some(j) => j
       None => {
-        emit_call_err(id, "dev_cloud", i18n::tr(lang, "core-misc.ask.dev_cloud", [("error", reply.status.to_string())]))
+        emit_call_err(sess, id, "dev_cloud", i18n::tr(lang, "core-misc.ask.dev_cloud", [("error", reply.status.to_string())]))
         let _ = drain_and_emit(sess)
         return
       }
@@ -142,7 +142,7 @@ fn handle_dev_sign_in_call(sess : RuntimeSession, id : Int64, params : base_code
     match dev_account_of(a) {
       // (not an account as `migrate` takes one: nothing done, as it skips it)
       None => {
-        emit_reply(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
+        emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
         let _ = drain_and_emit(sess)
       }
       // (either way taken only while `login_gen` stands: `migrate_account_cas_k`'s check, `auth.complete`'s own)
@@ -236,8 +236,8 @@ fn dev_migrate_one_k(
 fn dev_migrate_k(sess : RuntimeSession, id : Int64, req_login_gen : Int64, stored : views::StoredAccount) -> Unit {
   dev_migrate_one_k(sess, req_login_gen, stored, fn(r : Result[Unit, (String, String)]) -> Unit {
     match r {
-      Err((code, msg)) => emit_call_err(id, code, msg)
-      Ok(_) => emit_reply(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
+      Err((code, msg)) => emit_call_err(sess, id, code, msg)
+      Ok(_) => emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
     }
     let _ = drain_and_emit(sess)
   })

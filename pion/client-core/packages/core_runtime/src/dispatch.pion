@@ -67,7 +67,7 @@ fn handle_auth_refresh_call(sess : RuntimeSession, id : Int64, params : base_cod
     None => sess_viewer_sub(sess)
   }
   if sub.length() == 0 {
-    emit_call_err(id, "bad_params", "missing sub")
+    emit_call_err(sess, id, "bad_params", "missing sub")
     return
   }
   runtime_refresh_account_token(sess, sub, fn(res : Result[String, String]) -> Unit {
@@ -75,7 +75,7 @@ fn handle_auth_refresh_call(sess : RuntimeSession, id : Int64, params : base_cod
       Ok(_) => protocol::CoreEvent::Ok(id, base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)
       Err(msg) => protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "auth_error", message: msg })
     }
-    emit_reply(ev)
+    emit_reply(sess, ev)
   })
   let _ = drain_and_emit(sess)
 }
@@ -203,7 +203,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
             ev,
             protocol::WireOutGen::{ conn: sess.core.auth.conn_seq(), auth_gen: None, vault_gen: None },
           )
-          _ => protocol::encode_core_event(ev)
+          _ => sess.core.encode_call_event(ev)
         }
       }
       emit_wire(out_j, payload=out_b)

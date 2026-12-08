@@ -276,6 +276,93 @@ pub fn ClientCore::verify_call_auth(self : ClientCore, name : String, params : b
   self.verify_call_auth_for(self.call_auth_target(name, params))
 }
 
+pub fn ClientCore::peek_call_wire_gen(self : ClientCore, id : Int64) -> Option[protocol::WireOutGen] {
+  self.call_wire_gens.get(id)
+}
+
+pub fn ClientCore::take_call_wire_gen(self : ClientCore, id : Int64) -> Option[protocol::WireOutGen] {
+  let g = self.call_wire_gens.get(id)
+  if g.is_some() {
+    self.call_wire_gens.remove(id)
+  }
+  g
+}
+
+pub fn ClientCore::adopt_call_wire_gen(self : ClientCore, id : Int64, gen : protocol::WireOutGen) -> Unit {
+  self.call_wire_gens.set(id, gen)
+}
+
+pub fn ClientCore::clear_call_wire_gens(self : ClientCore) -> Unit {
+  self.call_wire_gens.clear()
+}
+
+pub fn ClientCore::call_wire_gen_count(self : ClientCore) -> Int {
+  self.call_wire_gens.length()
+}
+
+/// Drop the recorded outbound `WireOutGen` for a completed call event `ev`.
+fn ClientCore::finish_call_wire_gen(self : ClientCore, ev : protocol::CoreEvent) -> Unit {
+  match ev {
+    protocol::CoreEvent::Ok(id, _, _) | protocol::CoreEvent::Err(id, _) =>
+    if id >= 0L {
+      let _ = self.take_call_wire_gen(id)
+    }
+    _ => ()
+  }
+}
+
+/// Capture and record the outbound `WireOutGen` for call `id` on a handshaked connection (`core.ts` `callGen`),
+/// stamped on every progress `Value` and final `Ok`/`Err` frame for that call.
+/// Returns `Some(invalid_params)` without modifying the existing entry if `id` is already in-flight on this core.
+pub fn ClientCore::begin_call_wire_gen(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Option[protocol::CoreError] {
+  if id < 0L || name == "client.syncAuth" || !self.auth.call_gen_active() {
+    return None
+  }
+  if self.call_wire_gens.contains(id) || self.device_pages.fonts.calls.contains(id) {
+    return Some(invalid_params("duplicate in-flight call id"))
+  }
+  let t = self.call_auth_target(name, params)
+  let gen_ws = match t.workspace {
+    Some(w) if w.length() > 0 => Some(w)
+    _ => match self.call_auth {
+      Some(a) => match a.workspace {
+        Some(w) if w.length() > 0 => Some(w)
+        _ => None
+      }
+      None => None
+    }
+  }
+  let gen_vault = match t.vault {
+    Some(v) if v.length() > 0 => Some(v)
+    _ => match self.call_auth {
+      Some(a) => match a.vault {
+        Some(v) if v.length() > 0 => Some(v)
+        _ => None
+      }
+      None => None
+    }
+  }
+  let auth_gen = match gen_ws {
+    Some(ws) => self.auth.workspace_auth_gen(ws)
+    None => self.auth.global_gen()
+  }
+  let vault_gen = if t.is_vault {
+    Some(match (gen_ws, gen_vault) {
+      (Some(ws), Some(v)) => self.auth.vault_gen(ws, v)
+      (Some(ws), None) => self.auth.vault_workspace_gen(ws)
+      _ => self.auth.vault_global_gen()
+    })
+  } else {
+    None
+  }
+  self.call_wire_gens.set(id, protocol::WireOutGen::{
+    conn: self.auth.conn_seq(),
+    auth_gen: Some(auth_gen),
+    vault_gen,
+  })
+  None
+}
+
 /// `verifyFor` of a call asked of `t` (`auth-gen.ts` `verifyCallAuth`, its protected write held only once the
 /// connection's protected writes must say it).
 fn ClientCore::verify_call_auth_for(self : ClientCore, t : CallAuthTarget) -> Option[protocol::CoreError] {

@@ -864,11 +864,13 @@ fn add_account_slot_k(
   done : () -> Unit,
   answer_null : Bool = false,
   answer_account : Bool = false,
+  reply_sess : Option[RuntimeSession] = None,
 ) -> Unit {
+  let reply_to = reply_sess.unwrap_or(dev)
   let slot = match new_slot_session(dev) {
     Ok(s) => s
     Err(e) => {
-      emit_call_err(id, "sql_error", e)
+      emit_call_err(reply_to, id, "sql_error", e)
       done()
       return
     }
@@ -879,7 +881,7 @@ fn add_account_slot_k(
   share_device_records(dev)
   wire_shared_resolvers(dev)
   wire_slot_peers(dev)
-  finish_verified_auth_complete_k(slot, id, slot.login_gen, req_origin, new_stored, session_id, return_to, answer_null=answer_null, answer_account=answer_account, mount_refresh=true, fn() -> Unit {
+  finish_verified_auth_complete_k(slot, id, slot.login_gen, req_origin, new_stored, session_id, return_to, answer_null=answer_null, answer_account=answer_account, mount_refresh=true, reply_sess=Some(reply_to), fn() -> Unit {
     let opened = if slot.stopped || slot.core.db_account_sub != Some(new_stored.sub) {
       retire_slot(slot)
       None

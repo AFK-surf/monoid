@@ -35,6 +35,7 @@ pub fn ClientCore::set_font_storage(self : ClientCore, storage : FontStorage) ->
 struct FontCall {
   mut active : Bool
   mut keep_bytes : Option[Bytes]
+  mut wire_gen : Option[protocol::WireOutGen]
 }
 
 struct FontWaiter {
@@ -426,9 +427,17 @@ fn FontsState::cancel_waiter(self : FontsState, call : FontCall) -> Unit {
 fn ClientCore::font_call_cancel(self : ClientCore, id : Int64, code : String, message : String) -> Unit {
   match self.device_pages.fonts.calls.get(id) {
     Some(call) => {
+      let gen = call.wire_gen
+      call.wire_gen = None
       self.device_pages.fonts.cancel_waiter(call)
       self.device_pages.fonts.calls.remove(id)
-      self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code, message }))
+      let ev = protocol::CoreEvent::Err(id, protocol::CoreError::{ code, message })
+      self.client_reports.finish_call_span(ev)
+      let (text, bytes) = match gen {
+        Some(g) => protocol::encode_sub_event_with_auth(ev, g)
+        None => protocol::encode_core_event(ev)
+      }
+      self.emit_wire_out(text, bytes=bytes)
     }
     None => ()
   }
@@ -466,21 +475,30 @@ fn ClientCore::call_fonts(self : ClientCore, id : Int64, call_name : String, par
     Some(old) => self.device_pages.fonts.cancel_waiter(old)
     None => ()
   }
-  let call = FontCall::{ active: true, keep_bytes: if call_name == "fonts.keep" { bytes } else { None } }
+  let wire_gen = self.take_call_wire_gen(id)
+  let call = FontCall::{ active: true, keep_bytes: if call_name == "fonts.keep" { bytes } else { None }, wire_gen }
   calls.set(id, call)
   let sink = self.wire_sink
   let pending = self.pending_wire_events
+  let reports = self.client_reports
+  // Capture only `sink`/`pending`/`reports`/`call` (never `self`) so `fetch_waiters` never forms an RC cycle with `ClientCore`.
   let answer = fn(r : Result[(base_codec::Json, Option[Bytes]), protocol::CoreError]) -> Unit {
     if !call.active {
       return
     }
     call.active = false
+    let gen = call.wire_gen
+    call.wire_gen = None
     calls.remove(id)
     let event = match r {
       Ok((j, b)) => protocol::CoreEvent::Ok(id, j, b)
       Err(e) => protocol::CoreEvent::Err(id, e)
     }
-    let (text, bytes) = protocol::encode_core_event(event)
+    reports.finish_call_span(event)
+    let (text, bytes) = match gen {
+      Some(g) => protocol::encode_sub_event_with_auth(event, g)
+      None => protocol::encode_core_event(event)
+    }
     match sink {
       Some(emit) => emit(text, bytes)
       None => queue_wire_event(pending, text, bytes, false)

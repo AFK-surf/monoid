@@ -32,19 +32,21 @@ fn finish_verified_auth_complete_k(
   answer_null : Bool = false,
   answer_account : Bool = false,
   mount_refresh : Bool = false,
+  reply_sess : Option[RuntimeSession] = None,
 ) -> Unit {
+  let reply_to = reply_sess.unwrap_or(sess)
   if sess.login_gen != req_login_gen {
-    emit_call_err(id, "login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))
+    emit_call_err(reply_to, id, "login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))
     done()
     return
   }
   match sess.core.db_account_sub {
     Some(existing) => if existing != new_stored.sub {
       // (another account signed in beside the one mounted: finished on its own slot, the others running on,
-      // `account_slots.pion`; one signed in again, on the slot it runs in)
+      // `account_slots.pion`; one signed in again, on the slot it runs in — always replying on the initiating slot)
       match slot_of(sess, new_stored.sub) {
-        Some(s) => finish_verified_auth_complete_k(s, id, s.login_gen, req_origin, new_stored, session_id, return_to, done, answer_null=answer_null, answer_account=answer_account, mount_refresh=mount_refresh)
-        None => add_account_slot_k(slot_dev(sess), id, req_origin, new_stored, session_id, return_to, done, answer_null=answer_null, answer_account=answer_account)
+        Some(s) => finish_verified_auth_complete_k(s, id, s.login_gen, req_origin, new_stored, session_id, return_to, done, answer_null=answer_null, answer_account=answer_account, mount_refresh=mount_refresh, reply_sess=Some(reply_to))
+        None => add_account_slot_k(slot_dev(sess), id, req_origin, new_stored, session_id, return_to, done, answer_null=answer_null, answer_account=answer_account, reply_sess=Some(reply_to))
       }
       return
     }
@@ -55,7 +57,7 @@ fn finish_verified_auth_complete_k(
     let staged_opt = match stage_res {
       Err(msg) => {
         let err_code = if msg.starts_with("account_sub_mismatch") { "account_sub_mismatch" } else { "sql_error" }
-        emit_call_err(id, err_code, msg)
+        emit_call_err(reply_to, id, err_code, msg)
         done()
         return
       }
@@ -63,14 +65,14 @@ fn finish_verified_auth_complete_k(
     }
     if sess.login_gen != req_login_gen {
       release_staged_db(sess, staged_opt)
-      emit_call_err(id, "login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))
+      emit_call_err(reply_to, id, "login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))
       done()
       return
     }
     match sess.core.db_account_sub {
       Some(existing) => if existing != new_stored.sub {
         release_staged_db(sess, staged_opt)
-        emit_call_err(id, "account_sub_mismatch", "account_sub_mismatch: expected " + existing + ", got " + new_stored.sub)
+        emit_call_err(reply_to, id, "account_sub_mismatch", "account_sub_mismatch: expected " + existing + ", got " + new_stored.sub)
         done()
         return
       }
@@ -82,7 +84,7 @@ fn finish_verified_auth_complete_k(
       Some(st) => match restage_if_stale(sess, st) {
         Ok(fresh) => Some(fresh)
         Err(e) => {
-          emit_call_err(id, "sql_error", e)
+          emit_call_err(reply_to, id, "sql_error", e)
           done()
           return
         }
@@ -155,6 +157,9 @@ fn finish_verified_auth_complete_k(
       fn(ures : Result[(Array[views::StoredAccount], Map[String, String]), String]) -> Unit {
         if sess.stopped {
           release_staged_db(sess, staged_opt)
+          if !physical_equal(reply_to, sess) && !reply_to.stopped {
+            emit_call_err(reply_to, id, "login_expired", i18n::tr(sess_lang(reply_to), "core-logic.accounts.login.expired"))
+          }
           done()
           return
         }
@@ -168,7 +173,7 @@ fn finish_verified_auth_complete_k(
             } else {
               "storage_error"
             }
-            emit_call_err(id, err_code, msg)
+            emit_call_err(reply_to, id, err_code, msg)
             done()
           }
           Ok((all_accts, all_sessions)) => {
@@ -182,14 +187,14 @@ fn finish_verified_auth_complete_k(
                 let st = match restage_if_stale(sess, staged) {
                   Ok(s) => s
                   Err(e) => {
-                    emit_call_err(id, "sql_error", e)
+                    emit_call_err(reply_to, id, "sql_error", e)
                     done()
                     return
                   }
                 }
                 match install_staged_account_db(sess, st, new_stored.sub, session_id) {
                   Err(e) => {
-                    emit_call_err(id, "sql_error", e)
+                    emit_call_err(reply_to, id, "sql_error", e)
                     done()
                     return
                   }
@@ -225,7 +230,7 @@ fn finish_verified_auth_complete_k(
             let _ = sess.core.auth.bump_all()
             if mount_refresh { emit_account_mount_refresh(sess) } else { emit_account_switch_refresh(sess) }
             if answer_null {
-              emit_reply(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
+              emit_reply(reply_to, protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
               done()
               return
             }
@@ -254,9 +259,14 @@ fn finish_verified_auth_complete_k(
                   ("returnTo", base_codec::json_str(return_to)),
                 ]), None)
               }
-              emit_reply(ok_ev)
+              emit_reply(reply_to, ok_ev)
               done()
-            }, done)
+            }, fn() -> Unit {
+              if !physical_equal(reply_to, sess) && !reply_to.stopped {
+                emit_call_err(reply_to, id, "login_expired", i18n::tr(sess_lang(reply_to), "core-logic.accounts.login.expired"))
+              }
+              done()
+            })
           }
         }
       },
@@ -293,12 +303,12 @@ fn handle_auth_complete_call(sess : RuntimeSession, id : Int64, params : base_co
     }
   }
   if !outcome.ok {
-    emit_call_err(id, outcome.error_code, outcome.recovery_hint)
+    emit_call_err(sess, id, outcome.error_code, outcome.recovery_hint)
     return
   }
   let req_origin = if sess.origin.length() > 0 { sess.origin } else { sess.core.cloud_origin }
   if outcome.code.length() == 0 || req_origin.length() == 0 {
-    emit_call_err(id, "login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))
+    emit_call_err(sess, id, "login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))
     return
   }
   let req_login_gen = sess.login_gen
@@ -311,14 +321,14 @@ fn handle_auth_complete_call(sess : RuntimeSession, id : Int64, params : base_co
       outcome.redirect_uri,
       fn(ex : effect::Exit[Result[sync::AuthTokenExchange, sync::CloudHttpError]]) -> Unit {
         if sess.login_gen != req_login_gen {
-          emit_call_err(id, "login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))
+          emit_call_err(sess, id, "login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))
           fk(effect::Exit::Succeeded(()))
           return
         }
         match ex {
           effect::Exit::Succeeded(Ok(tok)) => {
             if tok.subject.length() == 0 || tok.access_token.length() == 0 {
-              emit_call_err(id, "login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))
+              emit_call_err(sess, id, "login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))
               fk(effect::Exit::Succeeded(()))
               return
             }
@@ -346,7 +356,7 @@ fn handle_auth_complete_call(sess : RuntimeSession, id : Int64, params : base_co
             return
           }
           _ => {
-            emit_call_err(id, "login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))
+            emit_call_err(sess, id, "login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))
           }
         }
         fk(effect::Exit::Succeeded(()))
@@ -369,14 +379,14 @@ fn handle_auth_password_call(sess : RuntimeSession, id : Int64, params : base_co
   match params {
     base_codec::Json::Obj(_) | base_codec::Json::Null => ()
     _ => {
-      emit_call_err(id, "invalid_params", i18n::tr(lang, "core-misc.params.invalid", [("error", "invalid type, expected struct")]))
+      emit_call_err(sess, id, "invalid_params", i18n::tr(lang, "core-misc.params.invalid", [("error", "invalid type, expected struct")]))
       return
     }
   }
   match base_codec::json_get(params, "password") {
     None | Some(base_codec::Json::Str(_)) => ()
     Some(_) => {
-      emit_call_err(id, "invalid_params", i18n::tr(lang, "core-misc.params.invalid", [("error", "invalid type, expected a string")]))
+      emit_call_err(sess, id, "invalid_params", i18n::tr(lang, "core-misc.params.invalid", [("error", "invalid type, expected a string")]))
       return
     }
   }
@@ -387,12 +397,12 @@ fn handle_auth_password_call(sess : RuntimeSession, id : Int64, params : base_co
   ]) {
     Ok(p) => p
     Err(e) => {
-      emit_call_err(id, e.code, e.message)
+      emit_call_err(sess, id, e.code, e.message)
       return
     }
   }
   let req_origin = if sess.origin.length() > 0 { sess.origin } else { sess.core.cloud_origin }
-  let failed = fn() -> Unit { emit_call_err(id, "login_failed", i18n::tr(lang, "core-logic.accounts.login.password_failed")) }
+  let failed = fn() -> Unit { emit_call_err(sess, id, "login_failed", i18n::tr(lang, "core-logic.accounts.login.password_failed")) }
   if req_origin.length() == 0 {
     failed()
     return
@@ -408,7 +418,7 @@ fn handle_auth_password_call(sess : RuntimeSession, id : Int64, params : base_co
   let _ = sess.core.rt.fork_quiet_named("runtime:auth.password", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     sync::password_sign_in_k(sess.sh, req_origin, sync::param_str(p, "email"), sync::param_str(p, "password"), device_name, fn(ex : effect::Exit[sync::PasswordSignIn]) -> Unit {
       if sess.login_gen != req_login_gen {
-        emit_call_err(id, "login_expired", i18n::tr(lang, "core-logic.accounts.login.expired"))
+        emit_call_err(sess, id, "login_expired", i18n::tr(lang, "core-logic.accounts.login.expired"))
         fk(effect::Exit::Succeeded(()))
         return
       }
@@ -438,7 +448,7 @@ fn handle_auth_password_call(sess : RuntimeSession, id : Int64, params : base_co
           return
         }
         effect::Exit::Succeeded(sync::PasswordSignIn::Refused) =>
-        emit_call_err(id, "login_wrong_password", i18n::tr(lang, "core-logic.accounts.login.wrong_password"))
+        emit_call_err(sess, id, "login_wrong_password", i18n::tr(lang, "core-logic.accounts.login.wrong_password"))
         _ => failed()
       }
       fk(effect::Exit::Succeeded(()))

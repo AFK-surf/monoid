@@ -376,6 +376,7 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   // (the other accounts' slots first: the device's own is let go of last, by the primary)
   stop_other_slots(sess)
   sess.stopped = true
+  sess.core.clear_call_wire_gens()
   sess.startup_trace = None
   match sess.comma { Some(comma) => { sess.comma = None; comma.stop() }; None => () }
   // (approving face to face ends with the session: its connections let go, its endpoint the stations' one mesh)
