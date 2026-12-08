@@ -182,9 +182,9 @@ pub fn unframe_agent_messages(buf : Bytes) -> Result[(Array[Bytes], Bytes), Stri
 }
 
 /// An Ed25519 or RSA SSH key held in memory by the per-command agent.
-/// `scrub()` wipes the RSA key's secret CRT factors and exponents in place (`RsaPrivateKey::wipe`),
-/// drops the reference and zeroes every byte buffer owned by `station_vault` (`seed`, `blob`, and
-/// transient DER buffers during parsing).
+/// `scrub()` zeroes the Ed25519 `seed` in place and wipes the RSA key's secret CRT factors and
+/// exponents (`RsaPrivateKey::wipe`), then drops `seed`, `blob` and the RSA key. It does not wipe
+/// the buffers that parsing a key made.
 pub struct SshEd25519Key {
   pub mut seed : Bytes
   pub pub_key : Bytes
