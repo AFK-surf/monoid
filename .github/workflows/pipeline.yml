@@ -3016,7 +3016,19 @@ jobs:
             /pion/app/scripts/
           sparse-checkout-cone-mode: false
       - uses: ./.github/actions/node
-      - uses: actions/download-artifact@v4
+      - name: Fetch unsigned beta Mac bundle from R2 handoff
+        if: needs.desktop-build.outputs.hand != ''
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          HANDED: ${{ needs.desktop-build.outputs.hand }}
+          STILLFAIL_HAND_EXPECT_SHA256: ${{ needs.desktop-build.outputs.hand_sha256 }}
+        run: |
+          set -eu
+          [ -n "$STILLFAIL_HAND_EXPECT_SHA256" ] || { echo "::error::missing desktop-build.outputs.hand_sha256"; exit 1; }
+          # shellcheck disable=SC2086 # names, one word each
+          sh scripts/release-put.sh --unhand .ci/mac-unsigned $HANDED
+      - if: needs.desktop-build.outputs.hand == ''
+        uses: actions/download-artifact@v4
         with:
           name: mac-unsigned-${{ github.sha }}
           path: .ci/mac-unsigned
@@ -3083,7 +3095,7 @@ jobs:
   # restores `mbui-mac-updater-v2-*` inline from cache in ~2 s.
   desktop-updater-mac:
     needs: [plan]
-    if: ${{ !cancelled() && !failure() && ((github.ref == 'refs/heads/main' && needs.plan.outputs.mac_beta == 'true') || needs.plan.outputs.release_smoke == 'true') && needs.plan.outputs.mac_updater == 'true' }}
+    if: ${{ !cancelled() && !failure() && ((github.ref == 'refs/heads/main' && vars.MINI1 == 'off' && needs.plan.outputs.mac_beta == 'true') || needs.plan.outputs.release_smoke == 'true') && needs.plan.outputs.mac_updater == 'true' }}
     runs-on: macos-26
     timeout-minutes: 3
     steps:
@@ -3135,10 +3147,15 @@ jobs:
           retention-days: 1
 
   desktop-build:
-    # (the Apple parts alone: shell-apple for darwin-arm64, natives-mac's, never natives' slower Linux build)
+    # (the Apple parts alone: shell-apple for darwin-arm64, natives-mac's, never natives' slower Linux build; on main
+    # built warm on Mini1 unless vars.MINI1 == 'off' and handed to desktop/monoid-desktop through R2 --hand, mirroring
+    # stable.yml and freeing a hosted macos-26 slot for signing/notarization)
     needs: [plan, natives-mac, desktop-updater-mac]
     if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && ((github.ref == 'refs/heads/main' && needs.plan.outputs.mac_beta == 'true') || needs.plan.outputs.release_smoke == 'true') }}
-    runs-on: macos-26
+    runs-on: ${{ github.ref == 'refs/heads/main' && vars.MINI1 != 'off' && fromJSON('["self-hosted","macos-ci"]') || 'macos-26' }}
+    outputs:
+      hand: ${{ steps.hand.outputs.key }}
+      hand_sha256: ${{ steps.hand.outputs.sha256 }}
     environment: ${{ github.ref == 'refs/heads/main' && 'production' || '' }}
     timeout-minutes: ${{ github.event_name == 'push' && 5 || 10 }}
     env:
@@ -3148,37 +3165,51 @@ jobs:
       # less the 1-5 s of "Set up job" before this step)
       - run: |
           echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'push' && 5 || 10 }} * 60 - 5 ))" >> "$GITHUB_ENV"
-          echo "HBC_CACHE=$RUNNER_TEMP/ci-live/hbc" >> "$GITHUB_ENV"
-          echo "HBC_CACHE_KEEP=3" >> "$GITHUB_ENV"
-          sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
-          git config --global http.lowSpeedLimit 1024
-          git config --global http.lowSpeedTime 20
+          if [ "${{ runner.environment }}" = "self-hosted" ]; then
+            echo "HBC_CACHE=$HOME/stillfail-ci/mbui-mac-beta/hbc" >> "$GITHUB_ENV"
+            echo "HBC_CACHE_KEEP=8" >> "$GITHUB_ENV"
+          else
+            echo "HBC_CACHE=$RUNNER_TEMP/ci-live/hbc" >> "$GITHUB_ENV"
+            echo "HBC_CACHE_KEEP=3" >> "$GITHUB_ENV"
+            sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
+            git config --global http.lowSpeedLimit 1024
+            git config --global http.lowSpeedTime 20
+          fi
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: ${{ runner.environment == 'self-hosted' && '0' || '1' }}
       # (a branch's history first: mac-app.sh numbers the build by it, and desktop checks that number. Main takes its
       # build number from plan.outputs.build_number and needs no history fetch.)
-      - if: github.ref != 'refs/heads/main'
+      - if: github.ref != 'refs/heads/main' && runner.environment != 'self-hosted'
         run: bash scripts/git-history.sh main
-      # (core.hbc by what it holds, main's newest, as this job saves it below)
+      - if: runner.environment == 'self-hosted'
+        uses: ./.github/actions/setup-mac
+      # (core.hbc by what it holds, main's newest, as this job saves it below; self-hosted keeps HBC_CACHE on disk)
       - id: pion-hbc
+        if: runner.environment != 'self-hosted'
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/ci-live/hbc
           key: mbui-mac-pion-hbc-${{ github.sha }}
           restore-keys: mbui-mac-pion-hbc-
       - id: hermes
+        if: runner.environment != 'self-hosted'
         run: echo "key=$(grep -E '^HERMES_(RN|APPLE_URL|APPLE_SHA256)=' pion/app/scripts/core.sh | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - if: runner.environment != 'self-hosted'
+        uses: actions/cache@v4
         with:
           path: |
             ~/Library/Caches/stillfail-build
             pion/app/out/core/hermesc
           key: mbui-hermes-apple-${{ steps.hermes.outputs.key }}
-      - uses: ./.github/actions/setup
+      - if: runner.environment != 'self-hosted'
+        uses: ./.github/actions/setup
         with: { pnpm: 'false' }
       - uses: ./.github/actions/natives
         with: { exclude-parts: 'reader,pion-reader,shell-apple-station,station-pion', manifests: "${{ needs.natives-mac.result == 'success' && 'natives-mac' || '' }}" }
       - name: The macOS shell and core native keys
         id: native-keys
+        if: runner.environment != 'self-hosted'
         run: |
           set -o pipefail
           cc=$(xcrun --sdk macosx clang++ --version)
@@ -3194,10 +3225,11 @@ jobs:
       # (saved by main alone, below: a branch that changed the mesh saved it in its Post Run, after its five minutes)
       - uses: actions/cache/restore@v4
         id: shell
+        if: runner.environment != 'self-hosted'
         with:
           path: ~/Library/Caches/stillfail-native/shell-apple
           key: ${{ steps.native-keys.outputs.key }}
-      - if: steps.shell.outputs.cache-hit != 'true'
+      - if: runner.environment != 'self-hosted' && steps.shell.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: pion/app/out/core-target*/native/shell-apple-darwin-arm64
@@ -3210,20 +3242,26 @@ jobs:
       # Hermes; only that exact key is taken, never an older engine. Saved by main alone, below)
       - uses: actions/cache/restore@v4
         id: apple-native
+        if: runner.environment != 'self-hosted'
         with:
           path: pion/app/out/core/aarch64-apple-darwin/libmbui_core.a
           key: ${{ steps.native-keys.outputs.apple-native }}
       # (newer than every source and than core.sh, as engine() asks)
-      - if: steps.apple-native.outputs.cache-hit == 'true'
+      - if: runner.environment != 'self-hosted' && steps.apple-native.outputs.cache-hit == 'true'
         run: touch pion/app/out/core/aarch64-apple-darwin/libmbui_core.a
       - name: The core's Apple parts (the engine, the shell, Hermes) for macOS 12.0
         run: |
           mkdir -p pion/app/out && echo 12.0 > pion/app/out/.macos-min
-          MACOSX_DEPLOYMENT_TARGET=12.0 CARGO_TARGET_DIR="$GITHUB_WORKSPACE/pion/app/out/core-target-macos12.0" \
-            bash pion/app/scripts/core.sh apple-native aarch64-apple-darwin
+          if [ "${{ runner.environment }}" = "self-hosted" ]; then
+            MACOSX_DEPLOYMENT_TARGET=12.0 bash pion/app/scripts/core.sh apple-native aarch64-apple-darwin
+          else
+            MACOSX_DEPLOYMENT_TARGET=12.0 CARGO_TARGET_DIR="$GITHUB_WORKSPACE/pion/app/out/core-target-macos12.0" \
+              bash pion/app/scripts/core.sh apple-native aarch64-apple-darwin
+          fi
       # pnpm and its store only where the core's bytecode is not kept (HBC_CACHE): only a core made here installs the
       # packages. Asked with the PostHog project the build makes it with, so that the key is the build's.
       - id: hbc
+        if: runner.environment != 'self-hosted'
         env:
           POSTHOG_JSON: ${{ github.ref == 'refs/heads/main' && secrets.POSTHOG_JSON || '' }}
           MBUI_BUILD: ${{ github.ref == 'refs/heads/main' && needs.plan.outputs.build_number || '' }}
@@ -3238,32 +3276,56 @@ jobs:
       # Restore prebuilt client/core-ts/node_modules (exact lockfile match) so hbc misses skip npm i -g pnpm and the
       # 4-workspace pnpm-macOS store (~143 MB).
       - id: core-nm
-        if: steps.hbc.outputs.kept != 'true'
+        if: runner.environment != 'self-hosted' && steps.hbc.outputs.kept != 'true'
         uses: actions/cache/restore@v4
         with:
           path: client/core-ts/node_modules
           key: core-ts-nm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('client/core-ts/pnpm-lock.yaml') }}
       # Fall back to pnpm store restore only when core-ts-nm missed (e.g. after client/core-ts/pnpm-lock.yaml changes).
       # Avoid an unconditional 15 s Post Run 142 MB cache save; saved explicitly below on main only when >=30 s remain.
-      - if: steps.hbc.outputs.kept != 'true' && steps.core-nm.outputs.cache-hit != 'true'
+      - if: runner.environment != 'self-hosted' && steps.hbc.outputs.kept != 'true' && steps.core-nm.outputs.cache-hit != 'true'
         uses: ./.github/actions/setup
         with: { node: 'false', pnpm-save: 'false' }
-      - uses: actions/cache@v4
+      - if: runner.environment != 'self-hosted'
+        uses: actions/cache@v4
         with:
           path: pion/app/out/mac/AppIcon-*
           key: mbui-mac-icon-beta-${{ hashFiles('pion/app/scripts/mac-icon.swift') }}
       # Take the prebuilt helper from `desktop-updater-mac` when updater/toolchain inputs changed; on the other ~99% of
       # runs restore `mbui-mac-updater-v2-*` inline from cache (falling back to the prebuilt station toolchain cache if
-      # evicted so an inline rebuild only compiles `pion/updater` in ~10 s).
-      - if: needs.desktop-updater-mac.result == 'success'
+      # evicted so an inline rebuild only compiles `pion/updater` in ~10 s). On Mini1 keep content-hashed binaries on
+      # local disk across all runners (zero proxy download).
+      - name: Ensure stillfail-updater (darwin-arm64, Mini1)
+        if: runner.environment == 'self-hosted'
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          UPDATER_KEY: ${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+        run: |
+          set -eu
+          cache_dir="$HOME/stillfail-ci/mbui-mac-beta"
+          mkdir -p "$cache_dir" pion/app/out/mac
+          cached="$cache_dir/stillfail-updater-$UPDATER_KEY"
+          if [ ! -x "$cached" ]; then
+            MACOSX_DEPLOYMENT_TARGET=12.0 bash pion/updater/scripts/build.sh darwin-arm64 "$cached.tmp.$$"
+            strip -S -x "$cached.tmp.$$"
+            minos=$(otool -l "$cached.tmp.$$" | awk '/LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" && m == "" { m = $2 } END { print m }')
+            [ "$minos" = "12.0" ] || { rm -f "$cached.tmp.$$"; echo "::error::stillfail-updater minos=$minos (expected 12.0)"; exit 1; }
+            mv "$cached.tmp.$$" "$cached"
+            ls -t "$cache_dir"/stillfail-updater-* 2>/dev/null | grep -v '\.tmp\.' | tail -n +4 | xargs rm -f 2>/dev/null || true
+          fi
+          minos=$(otool -l "$cached" | awk '/LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" && m == "" { m = $2 } END { print m }')
+          [ "$minos" = "12.0" ] || { echo "::error::stillfail-updater minos=$minos (expected 12.0)"; exit 1; }
+          cp -f "$cached" pion/app/out/mac/stillfail-updater-darwin-arm64
+          chmod +x pion/app/out/mac/stillfail-updater-darwin-arm64
+      - if: runner.environment != 'self-hosted' && needs.desktop-updater-mac.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: desktop-updater-mac-${{ github.sha }}
           path: pion/app/out/mac
-      - if: needs.desktop-updater-mac.result == 'success'
+      - if: runner.environment != 'self-hosted' && needs.desktop-updater-mac.result == 'success'
         run: chmod +x pion/app/out/mac/stillfail-updater-darwin-arm64
       - id: updater-cache
-        if: needs.desktop-updater-mac.result != 'success'
+        if: runner.environment != 'self-hosted' && needs.desktop-updater-mac.result != 'success'
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -3271,13 +3333,13 @@ jobs:
             ~/.cache/pion-station-toolchain
           key: mbui-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
           restore-keys: mbui-mac-updater-v2-
-      - if: needs.desktop-updater-mac.result != 'success' && steps.updater-cache.outputs.cache-hit != 'true'
+      - if: runner.environment != 'self-hosted' && needs.desktop-updater-mac.result != 'success' && steps.updater-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
       - name: Ensure stillfail-updater (darwin-arm64)
-        if: needs.desktop-updater-mac.result != 'success'
+        if: runner.environment != 'self-hosted' && needs.desktop-updater-mac.result != 'success'
         run: |
           set -eu
           mkdir -p pion/app/out/mac
@@ -3292,7 +3354,7 @@ jobs:
           [ "$minos" = "12.0" ] || { echo "::error::stillfail-updater minos=$minos (expected 12.0)"; exit 1; }
       # Keep this save BEFORE bundling so an eviction-triggered inline rebuild still persists the updater and toolchain
       # even if the subsequent app bundle step is cut at `JOB_END - 40`.
-      - if: needs.desktop-updater-mac.result != 'success' && github.ref == 'refs/heads/main' && steps.updater-cache.outputs.cache-hit != 'true'
+      - if: runner.environment != 'self-hosted' && needs.desktop-updater-mac.result != 'success' && github.ref == 'refs/heads/main' && steps.updater-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         continue-on-error: true
         timeout-minutes: 1
@@ -3301,9 +3363,19 @@ jobs:
             pion/app/out/mac/stillfail-updater-darwin-arm64
             ~/.cache/pion-station-toolchain
           key: mbui-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
-      # The pure-Pion UI's pionc, its checkouts and this job's CAS (.github/actions/pion-ui), for mac-app.sh's link
-      # (pion/app/scripts/link-stillfail-ts.sh macos) in the bundling step below.
+      # The pure-Pion UI's pionc, its checkouts and this job's CAS (.github/actions/pion-ui on hosted; ensure-pionc.sh
+      # on Mini1's persistent disk, mirroring android and stable.yml), for mac-app.sh's link in the bundling step below.
+      - name: The pure-Pion UI's pionc (Mini1)
+        if: runner.environment == 'self-hosted'
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN > /dev/null
+          pionc=$(PION_TOOLCHAIN_FILE=pion/app/TOOLCHAIN sh pion/station/scripts/ensure-pionc.sh --print-path)
+          "$pionc" --version
+          echo "PIONC=$pionc" >> "$GITHUB_ENV"
       - id: pion-ui
+        if: runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-ui
         with: { slot: desktop-mac, token: "${{ secrets.PION_TOKEN }}" }
       # Hand over the same build to the signing job; mac-app.sh checks its build and beta face when taking it back.
@@ -3338,28 +3410,47 @@ jobs:
           ls -l "$exe"
           mkdir -p "$RUNNER_TEMP/mac-unsigned"
           ditto -c -k --sequesterRsrc --keepParent pion/app/out/mac/youdid.wtf.app "$RUNNER_TEMP/mac-unsigned/bundle.zip"
-      - uses: actions/upload-artifact@v4
+      # On Mini1, hand bundle.zip to macos-26 signing jobs through R2 (direct Cloudflare API via STILLFAIL_DIRECT_DNS,
+      # avoiding Shanghai proxy stalls on actions/upload-artifact); hosted runs keep actions/upload-artifact.
+      - name: Hand unsigned beta Mac bundle to signing through R2 (Mini1)
+        id: hand
+        if: runner.environment == 'self-hosted'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -eu
+          set -o pipefail
+          STILLFAIL_HAND_SHA256_OUT="$RUNNER_TEMP/hand.sha256" sh scripts/release-put.sh --hand "$RUNNER_TEMP/mac-unsigned" | tee "$RUNNER_TEMP/hand.out"
+          key=$(tail -1 "$RUNNER_TEMP/hand.out")
+          sha=$(tr -d ' \t\r\n' < "$RUNNER_TEMP/hand.sha256")
+          [ -n "$key" ]
+          case "$sha" in *[!0-9a-f]*|'') echo "::error::invalid handoff sha256: '$sha'"; exit 1 ;; esac
+          [ "${#sha}" -eq 64 ]
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
+      - if: runner.environment != 'self-hosted'
+        uses: actions/upload-artifact@v4
         with:
           name: mac-unsigned-${{ github.sha }}
           path: ${{ runner.temp }}/mac-unsigned/bundle.zip
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
-      # (main's: the UI's CAS and core.hbc as this build left them, where they changed)
-      - if: always() && !cancelled() && github.ref == 'refs/heads/main'
+      # (main's hosted fallback: the UI's CAS and core.hbc as this build left them, where they changed)
+      - if: always() && !cancelled() && runner.environment != 'self-hosted' && github.ref == 'refs/heads/main'
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
         continue-on-error: true
         with: { mode: save, slot: desktop-mac, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}" }
       - name: core.hbc's key, by what it holds
-        if: github.ref == 'refs/heads/main' && steps.bundle.outcome == 'success'
+        if: runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && steps.bundle.outcome == 'success'
         run: |
           left=$(( JOB_END - $(date +%s) ))
           [ "$left" -ge 14 ] || { echo "core.hbc not saved: ${left} s left"; exit 0; }
           key="mbui-mac-pion-hbc-$(cd "$HBC_CACHE" && find . -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -c1-16)"
           [ "$key" != "${{ steps.pion-hbc.outputs.cache-matched-key }}" ] || { echo "core.hbc unchanged ($key)"; exit 0; }
           echo "PION_HBC_KEY=$key" >> "$GITHUB_ENV"
-      - if: env.PION_HBC_KEY != ''
+      - if: runner.environment != 'self-hosted' && env.PION_HBC_KEY != ''
         uses: actions/cache/save@v4
         continue-on-error: true
         timeout-minutes: 1
@@ -3367,14 +3458,14 @@ jobs:
           path: ${{ runner.temp }}/ci-live/hbc
           key: ${{ env.PION_HBC_KEY }}
       # (main's, when it built the shell here)
-      - if: github.ref == 'refs/heads/main' && steps.shell.outputs.cache-hit != 'true'
+      - if: runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && steps.shell.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         continue-on-error: true
         timeout-minutes: 1
         with:
           path: ~/Library/Caches/stillfail-native/shell-apple
           key: ${{ steps.native-keys.outputs.key }}
-      - if: github.ref == 'refs/heads/main' && steps.shell.outputs.cache-hit != 'true' && hashFiles('pion/app/out/core-target*/native/shell-apple-darwin-arm64/**/libstillfail_shell.a') != ''
+      - if: runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && steps.shell.outputs.cache-hit != 'true' && hashFiles('pion/app/out/core-target*/native/shell-apple-darwin-arm64/**/libstillfail_shell.a') != ''
         uses: actions/cache/save@v4
         continue-on-error: true
         timeout-minutes: 1
@@ -3382,7 +3473,7 @@ jobs:
           path: pion/app/out/core-target*/native/shell-apple-darwin-arm64
           key: shell-apple-target-v2-darwin-arm64-${{ hashFiles('client/Cargo.lock') }}-${{ github.sha }}
       # (main's, when it compiled the engine here: a build that went through, the app handed over above)
-      - if: github.ref == 'refs/heads/main' && steps.apple-native.outputs.cache-hit != 'true' && hashFiles('pion/app/out/core/aarch64-apple-darwin/libmbui_core.a') != ''
+      - if: runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && steps.apple-native.outputs.cache-hit != 'true' && hashFiles('pion/app/out/core/aarch64-apple-darwin/libmbui_core.a') != ''
         uses: actions/cache/save@v4
         continue-on-error: true
         timeout-minutes: 1
@@ -3393,7 +3484,7 @@ jobs:
       # (so core.sh's pnpm install finished cleanly) and when >=25 s remain before JOB_END.
       - name: Room for core-ts node_modules save
         id: core-nm-save-room
-        if: github.ref == 'refs/heads/main' && steps.bundle.outcome == 'success' && steps.hbc.outputs.kept != 'true' && steps.core-nm.outputs.cache-hit != 'true'
+        if: runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && steps.bundle.outcome == 'success' && steps.hbc.outputs.kept != 'true' && steps.core-nm.outputs.cache-hit != 'true'
         run: |
           [ -x client/core-ts/node_modules/.bin/esbuild ] && [ -d client/core-ts/node_modules/@babel/core ] && [ -d client/core-ts/node_modules/@babel/plugin-transform-classes ] || { echo "core-ts node_modules incomplete: not saved"; exit 0; }
           left=$(( JOB_END - $(date +%s) ))
@@ -3402,7 +3493,7 @@ jobs:
           else
             echo "core-ts node_modules not saved: ${left} s left"
           fi
-      - if: steps.core-nm-save-room.outputs.ok == '1'
+      - if: runner.environment != 'self-hosted' && steps.core-nm-save-room.outputs.ok == '1'
         uses: actions/cache/save@v4
         continue-on-error: true
         timeout-minutes: 1
@@ -3412,7 +3503,7 @@ jobs:
       # Keep pnpm-macOS-* updated on main after lockfile changes, but only when >=30 s remain before JOB_END.
       - name: Room for pnpm store save
         id: pnpm-save-room
-        if: github.ref == 'refs/heads/main' && steps.hbc.outputs.kept != 'true' && steps.core-nm.outputs.cache-hit != 'true' && env.PNPM_CACHE_HIT != 'true' && env.PNPM_CACHE_KEY != ''
+        if: runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && steps.hbc.outputs.kept != 'true' && steps.core-nm.outputs.cache-hit != 'true' && env.PNPM_CACHE_HIT != 'true' && env.PNPM_CACHE_KEY != ''
         run: |
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -ge 30 ]; then
@@ -3420,7 +3511,7 @@ jobs:
           else
             echo "pnpm store not saved: ${left} s left"
           fi
-      - if: steps.pnpm-save-room.outputs.ok == '1'
+      - if: runner.environment != 'self-hosted' && steps.pnpm-save-room.outputs.ok == '1'
         uses: actions/cache/save@v4
         continue-on-error: true
         timeout-minutes: 1
@@ -3458,7 +3549,19 @@ jobs:
           sparse-checkout-cone-mode: false
       # (Node alone: signing, release-desktop.sh --out and release-put.sh through Cloudflare's API install no packages)
       - uses: ./.github/actions/node
-      - uses: actions/download-artifact@v4
+      - name: Fetch unsigned beta Mac bundle from R2 handoff
+        if: needs.desktop-build.outputs.hand != ''
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          HANDED: ${{ needs.desktop-build.outputs.hand }}
+          STILLFAIL_HAND_EXPECT_SHA256: ${{ needs.desktop-build.outputs.hand_sha256 }}
+        run: |
+          set -eu
+          [ -n "$STILLFAIL_HAND_EXPECT_SHA256" ] || { echo "::error::missing desktop-build.outputs.hand_sha256"; exit 1; }
+          # shellcheck disable=SC2086 # names, one word each
+          sh scripts/release-put.sh --unhand .ci/mac-unsigned $HANDED
+      - if: needs.desktop-build.outputs.hand == ''
+        uses: actions/download-artifact@v4
         with:
           name: mac-unsigned-${{ github.sha }}
           path: .ci/mac-unsigned
@@ -4454,7 +4557,9 @@ jobs:
         if: ${{ success() && contains(fromJSON('["success","skipped"]'), needs.station.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win-arm64.result) }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          HANDED: ${{ needs.station.outputs.hand }} ${{ needs.android.outputs.hand }} ${{ needs.desktop.outputs.hand }}
+          # Drop desktop-build's R2 handoff here only when monoid-desktop is disabled; when MONOID_CI=on,
+          # monoid-desktop may still be queued/unhanding in parallel, so scripts/release-prune.ts prunes it after 2 days.
+          HANDED: ${{ needs.station.outputs.hand }} ${{ needs.android.outputs.hand }} ${{ needs.desktop.outputs.hand }} ${{ vars.MONOID_CI != 'on' && needs.desktop-build.outputs.hand || '' }}
         run: |
           keys="$HANDED"
           [ -z "${STILLFAIL_STAGED_LIST:-}" ] || [ ! -f "$STILLFAIL_STAGED_LIST" ] || keys="$keys $(tr '\n' ' ' < "$STILLFAIL_STAGED_LIST")"
