@@ -152,23 +152,80 @@ fn claim_at(data : String, ws : String, id : String, origin : String) -> Option[
   None
 }
 
-// A connect plugin's claim in `ws` (`known` its plugin id under origin `plugin`, kind `plugin`): whether this station
-// holds it, and the claim made here where none was (to be told the workspace's other stations). The first station to
-// claim it holds it, in the directory's one order like any connect's: two that claimed at once settle by the claims'
-// hashes as they exchange, and nothing is taken because a station went quiet.
-pub fn plugin_connect_claim(w : World, data : String, here : String, ws : String, id : String) -> Result[(Bool,Option[base_codec::Json]),String] {
-  let held = fn(c : base_codec::Json) -> Bool { !jtrue(c,"removed") && jstr(c,"holder") == here }
-  match directory_get(w,data,ws,id,"plugin") {
-    Some(c) => return Ok((held(c),None))
-    None => ()
+// Which of `online` (the full stations of `ws` that could run plugin `id`'s connect and answered just now, this one
+// among them) makes its first claim while the directory has none: the one of the least `sha256(ws \0 id \0 station)`,
+// so every station that sees the same stations names the same one, and a workspace's plugins fall to stations of
+// their own. "" for none.
+pub fn plugin_connect_leader(ws : String, id : String, online : Array[String]) -> String {
+  let mut best = ""
+  let mut best_hash = ""
+  for s in online {
+    if s == "" { continue }
+    let h = crypto::sha256_hex((ws + "\u{0}" + id + "\u{0}" + s).to_bytes())
+    if best == "" || h < best_hash || (h == best_hash && s < best) { best = s; best_hash = h }
   }
-  let made = claim_made(id,"plugin",ws,"plugin","",id,"","","multi-session",[],here,1L,false)
-  let won = directory_merge(w,data,[made])?
-  match directory_get(w,data,ws,id,"plugin") {
-    Some(c) => Ok((held(c),if won.length() > 0 { Some(made) } else { None }))
-    None => Err("the connect directory kept no claim of plugin " + id)
-  }
+  best
 }
+
+// A connect plugin's claim in `ws` (`known` its plugin id under origin `plugin`, kind `plugin`): whether this station
+// holds it, and the claim made here where none was (to be told the workspace's other stations). Where the directory has
+// none, only the leader of `online_full` (`plugin_connect_leader`, this station counted in) makes it, the look and the
+// write one step under config.json's lock, so a claim heard meanwhile is never written over; another station claims
+// nothing and holds nothing while the leader is among those it sees. Two that claimed at once (each seeing only itself)
+// settle by the claims' order as they exchange, and nothing is taken because a station went quiet.
+pub fn plugin_connect_claim(data : String, here : String, ws : String, id : String, online_full : Array[String] = []) -> Result[(Bool,Option[base_codec::Json]),String] {
+  if here == "" { return Err("this station's id is not known yet: no claim of plugin " + id + " made") }
+  let held = fn(c : base_codec::Json) -> Bool { !jtrue(c,"removed") && jstr(c,"holder") == here }
+  let online : Array[String] = [here]
+  for s in online_full { if !online.contains(s) { online.push(s) } }
+  upkeep_config_lock()
+  let r = match claim_at(data,ws,id,"plugin") {
+    Some(c) => Ok((held(c),None))
+    None if plugin_connect_leader(ws,id,online) != here => Ok((false,None))
+    None => {
+      let made = claim_made(id,"plugin",ws,"plugin","",id,"","","multi-session",[],here,1L,false)
+      match directory_merge_now(data,[made]) { Ok(_) => Ok((true,Some(made))); Err(e) => Err(e) }
+    }
+  }
+  upkeep_config_unlock()
+  r
+}
+
+// The printable ASCII characters in order: a plugin id's last one stepped back by one.
+let PRINTABLE : String = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+
+/// Where a `connect.directory` page of plugin `id`'s connect's claim begins: just before its place in the directory's
+/// order (`directory_page`'s cursor). For an id of printable ASCII (every plugin id) no other key lies between, so that
+/// claim, if the station asked has one, is the first of the first page; for any other it is on a page from there.
+pub fn plugin_connect_cursor_before(id : String) -> String {
+  let n = id.length()
+  if n == 0 { return "plugin\u{0}" }
+  let last = id.slice(n - 1,n)
+  for i in 1..<PRINTABLE.length() {
+    if PRINTABLE.slice(i,i + 1) == last { return "plugin\u{0}" + id.slice(0,n - 1) + PRINTABLE.slice(i - 1,i) + "\u{7f}" }
+  }
+  "plugin\u{0}" + id.slice(0,n - 1)
+}
+
+/// The `claimHash` of the claim of plugin `id`'s connect of `ws` this station's directory keeps ("": none).
+pub fn plugin_connect_claim_hash(data : String, ws : String, id : String) -> String {
+  match claim_at(data,ws,id,"plugin") { Some(c) => jstr(c,"claimHash"); None => "" }
+}
+
+/// Plugin `id`'s connect's place in the directory's order, as `directory_page` pages it.
+pub fn plugin_connect_cursor(id : String) -> String { "plugin\u{0}" + id }
+
+/// Every connect plugin's claim this station holds: its workspace, plugin id and `claimHash`.
+pub fn plugin_connect_held_hashes(data : String, here : String) -> Array[(String,String,String)] {
+  let out : Array[(String,String,String)] = []
+  for c in claims_kept(data) {
+    if jstr(jget(c,"known"),"origin") == "plugin" && jstr(c,"holder") == here && !jtrue(c,"removed") { out.push((jstr(c,"workspace"),jstr(jget(c,"known"),"id"),jstr(c,"claimHash"))) }
+  }
+  out
+}
+
+/// Whether this station's directory has any claim of plugin `id`'s connect in `ws` (one removed too).
+pub fn plugin_connect_known(data : String, ws : String, id : String) -> Bool { claim_at(data,ws,id,"plugin") is Some(_) }
 
 /// The station holding plugin `id`'s connect in `ws` as this station's directory says ("": none).
 pub fn plugin_connect_holder(data : String, ws : String, id : String) -> String {
