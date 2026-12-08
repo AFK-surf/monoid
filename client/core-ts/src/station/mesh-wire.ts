@@ -794,9 +794,9 @@ export function meshWire(inner: Inner): StationWire {
     hubChanged: () => inner.hubShown?.changed(),
     hubFor: (workspace) => inner.cloudSync.workspaceHub(workspace),
     workspacesForUrl: (url, account) => inner.cloudSync.workspacesForHubUrl(url, account).filter((ws) => inner.stations.linksWorkspace(ws)),
-    fetchHubToken: (workspace, pkSha256) =>
+    fetchHubToken: (workspace, pkSha256, account) =>
       Effect.gen(function* () {
-        const sub = yield* inner.cloudSync.owner(workspace);
+        const sub = account ?? (yield* inner.cloudSync.owner(workspace));
         const ans = yield* inner.provider.request(sub, "POST", "/v1/hub/token", { pk_sha256: pkSha256 });
         if (ans !== null && typeof ans === "object" && typeof (ans as J).token === "string" && typeof (ans as J).expires_at === "number") {
           const rec = ans as J;

@@ -460,6 +460,11 @@ test "runtime station mesh: initial bind and prefs.set relook apply dht and mesh
   rsm_must(binds0.length() == 1, "one initial bind: " + binds0.length().to_string())
   rsm_must(binds0[0].contains("\"dht\":false") && binds0[0].contains("\"dscp\":46"), "initial bind carries dht:false and dscp:46: " + binds0[0])
 
+  // Re-saving the same dht/meshDscp values must not trigger a relook rebind.
+  send(h, sess, "{\"id\":301,\"call\":\"prefs.set\",\"params\":{\"dht\":\"off\",\"meshDscp\":\"46\"}}")
+  pr_answer_store_and_binds(h)
+  rsm_must(rsm_station_binds(h).length() == 1, "saving unchanged dht/meshDscp must not trigger relook rebind")
+
   // Clearing meshDscp and turning DHT back on triggers relook rebind with dscp:null and dht omitted.
   send(h, sess, "{\"id\":31,\"call\":\"prefs.set\",\"params\":{\"dht\":null,\"meshDscp\":null}}")
   pr_answer_store_and_binds(h)
