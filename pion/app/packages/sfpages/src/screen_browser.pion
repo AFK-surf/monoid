@@ -20,7 +20,8 @@ import "view"
 // woken.
 //
 // With keyboard and mouse, a browser's keys: ⌘L (Ctrl+L) the address bar, ⌘T a new tab (when allowed), ⌘W this one
-// closed (when closable), ⌘[ ⌘] back and forward, ⌘R again (screen_view's screen_keys_in).
+// closed (when closable), ⌘[ ⌘] back and forward, ⌘⇧[ ⌘⇧] (⌃⇧Tab ⌃Tab) the tab before and after, ⌘R again
+// (screen_view's screen_keys_in).
 
 ///|
 /// Whether the viewer shows the browser's bar: a tab of the station's browser (driven or watch-only, so the bar stays
@@ -577,13 +578,18 @@ fn browser_act(s : ScreenSess, call : String, what : String) -> Unit {
 }
 
 ///|
-/// A browser's own keys (⌘ or Ctrl with L, T, W, R, [ and ]) on a tab of the station's browser: what they do here, at
-/// their key-down; true where `code` is one of them (its keys not sent to the page).
+/// A browser's own keys (⌘ or Ctrl with L, T, W, R, [ and ]; with ⇧ [ and ] and ⌃Tab a step between its tabs) on a
+/// tab of the station's browser: what they do here, at their key-down; true where `code` is one of them (its keys not sent to the page).
 fn browser_key(s : ScreenSess, u : ScreenUi, code : String, mods : Int, down : Bool) -> Bool {
   if !browser_shown(s) || (mods & (mod_meta | mod_ctrl)) == 0 || (mods & mod_alt) != 0 {
     return false
   }
+  let shift = (mods & mod_shift) != 0
+  // (⌘⇧[ ⌘⇧] and ⌃Tab ⌃⇧Tab: a step between its tabs, as the app's own browser's and the Remote workbench's; ⌘[ ⌘]
+  // without ⇧ back and on in the tab's own history)
   let act : Option[String] = match code {
+    "BracketLeft" | "BracketRight" if shift => Some(if code == "BracketLeft" { "TabBack" } else { "TabNext" })
+    "Tab" if (mods & mod_ctrl) != 0 && (mods & mod_meta) == 0 => Some(if shift { "TabBack" } else { "TabNext" })
     "KeyL" | "KeyR" | "BracketLeft" | "BracketRight" if settings::flag(s.state, "openUrl") => Some(code)
     "KeyT" if view_tabs(s).1 => Some(code)
     "KeyW" if collections::arr_iter(view_tabs(s).0).any(fn(t) { t.current && t.close is Some(_) }) => Some(code)
@@ -601,6 +607,21 @@ fn browser_key(s : ScreenSess, u : ScreenUi, code : String, mods : Int, down : B
 }
 
 ///|
+/// The tab `by` steps from the one shown among the view's tabs (browser_key's ⌘⇧[ ⌘⇧], ⌃Tab ⌃⇧Tab), round at their
+/// ends: what pressing it does, none where it is the only one.
+fn browser_tab_step(s : ScreenSess, by : Int) -> Option[TabAct] {
+  let tabs = view_tabs(s).0
+  guard tabs.length() > 1 else { return Option::None }
+  let mut at = 0
+  for i, t in tabs {
+    if t.current {
+      at = i
+    }
+  }
+  Some(tabs[(at + by + tabs.length()) % tabs.length()].press)
+}
+
+///|
 /// What a browser's key (browser_key's) does.
 fn browser_key_do(s : ScreenSess, u : ScreenUi, code : String) -> Unit {
   match code {
@@ -610,6 +631,11 @@ fn browser_key_do(s : ScreenSess, u : ScreenUi, code : String) -> Unit {
     "BracketRight" => browser_act(s, "screen.forward", sf::t("web-pages.screen.forwardWhat"))
     "KeyT" => tab_do(s, u, .Add, u.close_page)
     "KeyW" => tab_do(s, u, .Close(s.screen), u.close_page)
+    "TabNext" | "TabBack" =>
+    match browser_tab_step(s, if code == "TabNext" { 1 } else { -1 }) {
+      Some(act) => tab_do(s, u, act, u.close_page)
+      Option::None => ()
+    }
     _ => ()
   }
 }

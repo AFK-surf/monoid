@@ -1,3 +1,4 @@
+import "codec"
 import "collections"
 import "settings"
 import "sfbase"
@@ -68,14 +69,19 @@ pub fn window_zoom_keys(c : ui::Ctx, src : sfbase::Source) -> Unit {
     if ui::key_catching() {
       return false
     }
+    // (⌃Tab ⌃⇧Tab: a window of its own's tabs, as a browser's, wherever its keyboard's focus is: web_window_tab_key;
+    // no binding names Tab)
+    if code == ui::key_tab && (mods | ui::mod_shift_key) == (ui::mod_ctrl | ui::mod_shift_key) && web_window_tab_key(if mods == ui::mod_ctrl { 1 } else { -1 }) {
+      return true
+    }
     guard settings::binding_of(code, mods) is Some(binding) else { return false }
     // (a page of the open web with the keyboard's focus in it still takes the app's keys for it, the page of this
     // window's: web_window_key. Off a Mac WebView2's and WebKitGTK's accelerators are told here; on a Mac its keys come
     // here before the window's tree, so only where no field of the app's has the focus, never a chat's own ⌘F)
-    if ui::keys_system() != 0 && web_window_key(src, binding) {
+    if ui::keys_system() != 0 && web_window_key(src, binding, prefs) {
       return true
     }
-    if ui::platform() == 0 && !ui::field_has_focus() && web_mac_key(binding) && web_window_key(src, binding) {
+    if ui::platform() == 0 && !ui::field_has_focus() && web_mac_key(binding, prefs) && web_window_key(src, binding, prefs) {
       return true
     }
     for action in ["zoom.in", "zoom.out", "zoom.reset"] {
@@ -114,14 +120,33 @@ pub fn zoom_actions(v : view::View, src : sfbase::Source, kept? : Bool) -> Unit 
 }
 
 ///|
+/// Whether this window is a page of the open web's own (a page of the stack's, a chat's tab of it: sfbase's
+/// window_here_page), whatever the first window shows.
+fn web_window_own() -> Bool {
+  let wid = ui::current_window_id()
+  wid > 0 && (match signals::untracked(fn() { sfbase::window_here_page(wid) }) {
+    Some(.WebPage(_)) => true
+    Some(.SideTab(f)) => sfbase::web_tab_parse(f.tab) is Some(_)
+    _ => false
+  })
+}
+
+///|
+/// Whether key `binding` is one the keymap (`prefs`) gives action `action`.
+fn web_key_is(prefs : Option[codec::Json], action : String, binding : String) -> Bool {
+  settings::keys_of(prefs, action).contains(binding)
+}
+
+///|
 /// Whether a Mac's key `binding` goes to the page of the open web in this window where no field of the app's has the
-/// focus (window_zoom_keys's): its address, its reload, a window of its own's tabs, and ⌘F where no chat is in view
-/// under it (a chat's ⌘F its own).
-fn web_mac_key(binding : String) -> Bool {
+/// focus (window_zoom_keys's): its address, its reload, a window of its own's tabs, back and on (the keymap's
+/// `nav.back`, `nav.forward`: `prefs`), and ⌘F in a window of its own or where no chat is in view under it (a chat's ⌘F
+/// its own).
+fn web_mac_key(binding : String, prefs : Option[codec::Json]) -> Bool {
   match binding {
     "Mod+L" | "Mod+R" | "Mod+T" | "Shift+Mod+[" | "Shift+Mod+]" => true
-    "Mod+F" => !(sfbase::app.nav.top() is .Chat(_)) || sfbase::tab_full.untracked() is Some(_)
-    _ => false
+    "Mod+F" => web_window_own() || !(sfbase::app.nav.top() is .Chat(_)) || sfbase::tab_full.untracked() is Some(_)
+    _ => web_key_is(prefs, "nav.back", binding) || web_key_is(prefs, "nav.forward", binding)
   }
 }
 
@@ -129,8 +154,10 @@ fn web_mac_key(binding : String) -> Bool {
 /// Key `binding` taken by the page of the open web drawn last in this window (sfpages' web_act): Mod+L its address,
 /// Mod+R loaded again, Mod+F its find bar, Mod+T and Shift+Mod+[ ] a window of its own's tabs, Mod+W it closed where
 /// it is (a tab, the whole window's layer, a page, a window of its own: never the window it is not alone in), Alt+← and
-/// Alt+→ back and on in its own history. Whether one took it.
-fn web_window_key(src : sfbase::Source, binding : String) -> Bool {
+/// Alt+→ back and on in its own history; the keymap's `nav.back` and `nav.forward` (`prefs`) in a window of its own
+/// its history's, elsewhere on a Mac what they are in the window's tree (a chat's own way back never taken from it). Whether
+/// one took it.
+fn web_window_key(src : sfbase::Source, binding : String, prefs : Option[codec::Json]) -> Bool {
   match binding {
     // (a window of its own's tabs: its new one, one before, the next: web_window_tab_key)
     "Mod+T" => web_window_tab_key(0)
@@ -142,6 +169,13 @@ fn web_window_key(src : sfbase::Source, binding : String) -> Bool {
     "Mod+W" => sfpages::web_act("web.close") || (sfpages::web_shown_here() && web_close(src))
     "Alt+Left" => sfpages::web_act("nav.back")
     "Alt+Right" => sfpages::web_act("nav.forward")
-    _ => false
+    _ =>
+    if web_key_is(prefs, "nav.back", binding) || web_key_is(prefs, "nav.forward", binding) {
+      let action = if web_key_is(prefs, "nav.back", binding) { "nav.back" } else { "nav.forward" }
+      // (off a Mac the window's tree has them from the page's web view already: the window's own alone here)
+      if web_window_own() { sfpages::web_act(action) } else if ui::platform() == 0 { ui::view_action(action) } else { false }
+    } else {
+      false
+    }
   }
 }
