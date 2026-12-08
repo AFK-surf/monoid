@@ -412,6 +412,7 @@ test("one whose manifest names a point this core does not know is never approved
   }
   assert.ok(knowsEveryPoint(JSON.stringify({ ...base, contributes: { ...base.contributes, views: [{ slot: "sidebar_applet" }], hooks: { events: ["chat.created"] }, provider: { kind: "signal" } } })));
   assert.ok(!knowsEveryPoint("not json") && !knowsEveryPoint("[]") && !knowsEveryPoint(JSON.stringify({ ...base, contributes: 1 })));
+  assert.ok(!knowsEveryPoint(JSON.stringify({ ...base, schema: 2 })) && !knowsEveryPoint(JSON.stringify({ ...base, schema: "1" })), "schema 1 alone");
   // (approved again: refused for its manifest, the same grants and everything else as asked)
   const future = JSON.stringify({ ...base, contributes: { ...base.contributes, future_panel: { x: 1 } } });
   const fBytes = utf8(future);

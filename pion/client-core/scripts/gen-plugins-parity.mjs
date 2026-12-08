@@ -271,9 +271,12 @@ const registries = [
       }
     }
   }
-  // (approved again where its manifest names a point this core does not know: refused, whatever it was granted)
-  {
-    const future = JSON.stringify({ ...JSON.parse(manifest), contributes: { sched: { hooks: ["filter", "score"], protocol: 2 }, future_panel: { x: 1 } } });
+  // (approved again where its manifest names a point this core does not know, or is of another schema: refused,
+  // whatever it was granted)
+  for (const future of [
+    JSON.stringify({ ...JSON.parse(manifest), contributes: { sched: { hooks: ["filter", "score"], protocol: 2 }, future_panel: { x: 1 } } }),
+    JSON.stringify({ ...JSON.parse(manifest), schema: 2 }),
+  ]) {
     const fSha = hex(sha(Buffer.from(future)));
     const fAgain = { ...again, manifest_json: future, manifest_sha256: fSha };
     const r = fx.registryOf([fx.entryOf(1), fAgain], 3);

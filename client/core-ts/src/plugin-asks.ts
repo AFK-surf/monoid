@@ -143,7 +143,7 @@ const HOOK_EVENTS = ["chat.created", "chat.state_changed", "turn.started", "turn
 const PROVIDER_KINDS = ["credentials", "signal"];
 
 /// Whether manifest `text` contributes only what this core knows (`unknown_points` empty in the Pion core's reading); a
-/// manifest it cannot read is none.
+/// manifest it cannot read, or of a schema other than 1 (`manifest.pion` `SCHEMA_V1`), is none.
 export function knowsEveryPoint(text: string): boolean {
   let m: unknown;
   try {
@@ -152,7 +152,7 @@ export function knowsEveryPoint(text: string): boolean {
     return false;
   }
   const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-  if (!isObj(m) || !isObj(m.contributes)) return false;
+  if (!isObj(m) || m.schema !== 1 || !isObj(m.contributes)) return false;
   const c = m.contributes;
   if (!Object.keys(c).every((k) => POINTS.includes(k))) return false;
   if (c.views !== undefined && (!Array.isArray(c.views) || !c.views.every((v) => isObj(v) && typeof v.slot === "string" && VIEW_SLOTS.includes(v.slot)))) return false;

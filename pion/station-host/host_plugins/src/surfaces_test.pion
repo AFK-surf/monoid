@@ -287,49 +287,47 @@ test "handshake: each of the four station calls tells its plugin hostApi and cap
   set_station_alpha_for_test(None)
 }
 
-test "sched: a plugin faulting in three decisions acted on is quarantined at once, the fourth runs it no more, a question keeps nothing" {
-  let d = temp_data("sched-quarantine")
+fn trap_filter_installed(tag : String) -> String {
+  let d = temp_data(tag)
   let w = repo_file("pion/sched/packages/sched_plugin/testdata/trap_filter.wasm")
   let m = repo_file("pion/sched/packages/sched_plugin/testdata/trap_filter.manifest.json").to_string()
   ck(status_of(install_here(d, WS, reg::canonical_json(next_registry(d, m, w, 0, "")), blobs_of([w]), 0L, open_policy(), admitted(), BlobCache::new())) == 200, "installed")
-  let id = "test.sched.trap-filter"
+  d
+}
+
+let TRAP_FILTER : String = "test.sched.trap-filter"
+
+test "sched: a plugin faulting in three placements is quarantined at once, the fourth runs it no more, a question keeps nothing" {
+  let d = trap_filter_installed("sched-quarantine")
   let box = SyncBox::new()
   let tools = PluginTools::new(d, box)
   let cache = CompiledSchedCache::new()
   // (a member's question: the fault is said in the answer alone, nothing kept)
   let eval = tools.sched_plugins_at(WS, reg::SafeModePolicy::Open, 1000L, cache)
-  ck(eval.ids() == [id], "loaded")
+  ck(eval.ids() == [TRAP_FILTER], "loaded")
   let said = form::json_stringify(eval.decide(vn_input()))
-  ck(said.contains("\"pluginFaults\":[{\"plugin\":\"" + id + "\""), "the fault said: " + said)
+  ck(said.contains("\"pluginFaults\":[{\"plugin\":\"" + TRAP_FILTER + "\""), "the fault said: " + said)
   ck(eval.done().length() == 0 && box.claim_traps() is None, "a question keeps nothing")
-  // (three placements acted on, each deciding twice as a task with its shadow does: one trap each, nothing drained)
+  // (three placements acted on, each deciding twice: one trap each, nothing written yet)
   for i in 0..<3 {
     let sp = tools.sched_plugins_at(WS, reg::SafeModePolicy::Open, 1000L, cache)
-    ck(sp.ids() == [id], "run in placement " + i.to_string())
+    ck(sp.ids() == [TRAP_FILTER], "run in placement " + i.to_string())
     sp.keep_faults()
     ck(form::json_stringify(sp.decide(vn_input())) == said && form::json_stringify(sp.decide(vn_input())) == said, "fail-open as ever")
     let _ = sp.done()
   }
+  ck(reg::local_of(must(load_local(d, WS), "local"), TRAP_FILTER).traps.length() == 0, "the disk not written by the deciding thread")
   // (the fourth, at once: left out with nothing of it run, the decision the policy's own)
   let next = tools.sched_plugins_at(WS, reg::SafeModePolicy::Open, 1000L, cache)
   next.keep_faults()
   ck(next.ids().length() == 0, "left out before the disk caught up")
   ck(form::json_stringify(next.decide(vn_input())) == form::json_stringify(sched_core::decide_json(vn_input())), "0 executions: decide_json's bytes")
   let _ = next.done()
-  // (what the box hands the syncing thread: three traps, one a placement, the third quarantining it on disk too)
-  match box.claim_traps() {
-    Some((ws, recs)) => {
-      ck(recs.length() == 3, "one a placement, its shadow's twice not counted: " + recs.length().to_string())
-      keep_traps(d, ws, recs)
-      box.release(ws)
-    }
-    None => panic("kept")
-  }
-  match reg::quarantine_of(must(load_local(d, WS), "local"), id) {
-    Some(q) => ck(q.trap_count == 3L && q.reason.contains("trap"), "quarantined: " + q.reason)
+  keep_box(d, box)
+  match reg::quarantine_of(must(load_local(d, WS), "local"), TRAP_FILTER) {
+    Some(q) => ck(q.trap_count == 3L && q.reason.contains("trap"), "quarantined on disk: " + q.reason)
     None => panic("not quarantined after three")
   }
-  ck(tools.sched_plugins_at(WS, reg::SafeModePolicy::Open, 1000L, cache).ids().length() == 0, "the disk's word now")
   remove_tree(d)
 }
 
@@ -338,8 +336,7 @@ test "sched: only a plugin called counts: one never asked keeps no clean run ove
   let box = SyncBox::new()
   let tools = PluginTools::new(d, box)
   let sha = crypto::sha256_hex(repo_file("pion/sched/packages/sched_plugin/testdata/sched_vn_affinity.wasm"))
-  keep_traps(d, WS, [TrapRec::{ id: VN, wasm_sha256: sha, at_ms: 1000L, reason: "earlier", ok: false }])
-  // (loaded for a placement that decided nothing: no word of it)
+  keep_traps(d, WS, [TrapRec::{ id: VN, wasm_sha256: sha, at_ms: host_shim::wall_ms(), reason: "earlier", ok: false }])
   let idle = tools.sched_plugins_at(WS, reg::SafeModePolicy::Open, 1000L, CompiledSchedCache::new())
   idle.keep_faults()
   let _ = idle.done()
@@ -350,6 +347,23 @@ test "sched: only a plugin called counts: one never asked keeps no clean run ove
   let _ = sp.done()
   keep_box(d, box)
   ck(reg::local_of(must(load_local(d, WS), "local"), VN).traps.length() == 0, "the clean run ended it")
+  remove_tree(d)
+}
+
+test "sched: the placement's plugin running cleanly and its shadow's faulting keeps nothing of the shadow" {
+  let d = trap_filter_installed("sched-shadow")
+  let box = SyncBox::new()
+  let tools = PluginTools::new(d, box)
+  let sp = tools.sched_plugins_at(WS, reg::SafeModePolicy::Open, 1000L, CompiledSchedCache::new())
+  sp.keep_faults()
+  // (the placement's own decision under a policy none of its plugins is asked in, its shadow's where it is)
+  let quiet = form::json_stringify(sp.decide(form::Json::Obj([("policy", sched_core::jfield(vn_input(), "policy")), ("world", form::Json::Obj([("targets", form::Json::Arr([])), ("accounts", form::Json::Arr([]))])), ("request", sched_core::jfield(vn_input(), "request")), ("nowMs", sched_core::jfield(vn_input(), "nowMs"))])))
+  ck(!quiet.contains("\"plugin\":\"" + TRAP_FILTER + "\""), "the placement's own: no fault of it")
+  let shadow = form::json_stringify(sp.read_only().decide(vn_input()))
+  ck(shadow.contains("\"pluginFaults\":[{"), "the shadow's fault said: " + shadow)
+  let _ = sp.done()
+  ck(box.claim_traps() is None, "nothing kept")
+  ck(reg::local_of(must(load_local(d, WS), "local"), TRAP_FILTER).traps.length() == 0, "nothing on disk")
   remove_tree(d)
 }
 
@@ -388,88 +402,110 @@ test "connect_runs: with experiments off nothing of the module is read, hashed o
   set_station_alpha_for_test(None)
 }
 
-test "sched traps: three in one millisecond quarantine at once; a clean run reads no disk and ends the traps there may be" {
-  let t = SchedTraps::new()
-  let mut reads = 0
-  let disk = fn() -> Array[Int64] {
-    reads = reads + 1
-    [1000L, 1000L]
-  }
-  // (cold: seeded from the disk once, two there and one now in the same millisecond: three)
-  ck(t.kept(WS, "p.a", "s", "trap: x", 1000L, disk) && reads == 1, "seeded once")
-  ck(t.held(WS, "p.a", "s", 1000L), "held at once")
-  let fresh = SchedTraps::new()
-  for _ in 0..<3 {
-    ck(fresh.kept(WS, "p.b", "s", "trap: y", 2000L, fn() { [] }), "kept")
-  }
-  ck(fresh.held(WS, "p.b", "s", 2000L) && !fresh.held(WS, "p.b", "s", 2000L + reg::TRAP_WINDOW_MS), "three in a millisecond, for the window")
-  // (two on disk, a clean run not yet written there, then one trap: one, never quarantined)
-  let c = SchedTraps::new()
-  let mut read = 0
-  let two = fn() -> Array[Int64] {
-    read = read + 1
-    [3000L, 3001L]
-  }
-  ck(c.kept(WS, "p.c", "s", "", 3002L, two) && read == 0, "a clean run told the disk, nothing read")
-  ck(!c.kept(WS, "p.c", "s", "", 3003L, two), "another clean run: nothing to tell")
-  ck(c.kept(WS, "p.c", "s", "trap: z", 3004L, two) && read == 0 && !c.held(WS, "p.c", "s", 3004L), "one trap after it")
-  // (cleared: let go at once, every module of it)
-  ck(t.held(WS, "p.a", "s", 1001L), "still held")
-  t.clear(WS, "p.a")
-  ck(!t.held(WS, "p.a", "s", 1001L), "lifted at once")
+// A plugin of one tool beside schedule hooks: `trap_filter`'s module with a tool (`ran`/`keep_traps` take the module's hash
+// alone; what runs it is no matter here).
+fn mixed_installed(tag : String) -> String {
+  let d = temp_data(tag)
+  let w = repo_file("pion/sched/packages/sched_plugin/testdata/trap_filter.wasm")
+  let only = repo_file("pion/sched/packages/sched_plugin/testdata/trap_filter.manifest.json").to_string()
+  let mixed = only.replace("\"protocol\": 2\n    }", "\"protocol\": 2\n    },\n    \"tools\": [{ \"name\": \"t\", \"description\": \"T.\" }]")
+  ck(mixed != only, "a tool beside")
+  ck(status_of(install_here(d, WS, reg::canonical_json(next_registry(d, mixed, w, 0, "")), blobs_of([w]), 0L, open_policy(), admitted(), BlobCache::new())) == 200, "installed")
+  d
 }
 
-test "sched traps: a quarantine lifted by a member runs the plugin in the very next decision" {
-  let d = temp_data("sched-lift")
-  let w = repo_file("pion/sched/packages/sched_plugin/testdata/trap_filter.wasm")
-  let m = repo_file("pion/sched/packages/sched_plugin/testdata/trap_filter.manifest.json").to_string()
-  ck(status_of(install_here(d, WS, reg::canonical_json(next_registry(d, m, w, 0, "")), blobs_of([w]), 0L, open_policy(), admitted(), BlobCache::new())) == 200, "installed")
-  let id = "test.sched.trap-filter"
+fn run_of(id : String, sha : String, ok : Bool, at : Int64) -> TrapRec {
+  TrapRec::{ id, wasm_sha256: sha, at_ms: at, reason: if ok { "" } else { "trap: x" }, ok }
+}
+
+test "local traps: every surface's runs are one state in order: a clean run of any ends the traps of all, the disk the same" {
+  let sha = crypto::sha256_hex(repo_file("pion/sched/packages/sched_plugin/testdata/trap_filter.wasm"))
+  let now = host_shim::wall_ms()
+  // (A: sched trap, sched trap, tool clean, sched trap: one trap, not quarantined)
+  let a = mixed_installed("lt-a")
+  let ta = PluginTools::new(a, SyncBox::new())
+  for r in [run_of(TRAP_FILTER, sha, false, now), run_of(TRAP_FILTER, sha, false, now), run_of(TRAP_FILTER, sha, true, now), run_of(TRAP_FILTER, sha, false, now)] {
+    ta.ran(WS, r)
+  }
+  ck(must(reckon(a, WS, reg::SafeModePolicy::Open), "rk").usable(TRAP_FILTER) is Ok(_), "A: usable in memory")
+  flush_traps(a, WS)
+  let la = reg::local_of(must(load_local(a, WS), "local"), TRAP_FILTER)
+  ck(la.quarantined.is_none() && la.traps.length() == 1, "A: one trap on disk too")
+  // (B: sched clean, tool trap, tool trap, sched clean, tool trap: one trap)
+  let b = mixed_installed("lt-b")
+  let tb = PluginTools::new(b, SyncBox::new())
+  for r in [run_of(TRAP_FILTER, sha, true, now), run_of(TRAP_FILTER, sha, false, now), run_of(TRAP_FILTER, sha, false, now), run_of(TRAP_FILTER, sha, true, now), run_of(TRAP_FILTER, sha, false, now)] {
+    tb.ran(WS, r)
+  }
+  ck(must(reckon(b, WS, reg::SafeModePolicy::Open), "rk").usable(TRAP_FILTER) is Ok(_), "B: usable in memory")
+  flush_traps(b, WS)
+  let lb = reg::local_of(must(load_local(b, WS), "local"), TRAP_FILTER)
+  ck(lb.quarantined.is_none() && lb.traps.length() == 1, "B: one trap on disk too")
+  // (three in one millisecond, of any surfaces: quarantined at once)
+  for _ in 0..<3 {
+    tb.ran(WS, run_of(TRAP_FILTER, sha, false, now + 5L))
+  }
+  ck(must(reckon(b, WS, reg::SafeModePolicy::Open), "rk").usable(TRAP_FILTER) is Err(_), "quarantined in memory")
+  remove_tree(a)
+  remove_tree(b)
+}
+
+test "local traps: however many plugins fault at once, none's trap is let go; written once and read back after a restart" {
+  let d = sched_installed("lt-many")
   let box = SyncBox::new()
   let tools = PluginTools::new(d, box)
-  let cache = CompiledSchedCache::new()
+  let now = host_shim::wall_ms()
+  // (255 others' traps, as many as plugins could fault: a state each, no queue to fill)
+  for i in 0..<255 {
+    tools.ran(WS, run_of("p.other" + i.to_string(), "s", false, now))
+  }
+  let sha = crypto::sha256_hex(repo_file("pion/sched/packages/sched_plugin/testdata/sched_vn_affinity.wasm"))
   for _ in 0..<3 {
-    let sp = tools.sched_plugins_at(WS, reg::SafeModePolicy::Open, 1000L, cache)
-    sp.keep_faults()
-    let _ = sp.decide(vn_input())
-    let _ = sp.done()
+    tools.ran(WS, run_of(VN, sha, false, now))
   }
-  keep_box(d, box)
-  ck(tools.sched_plugins_at(WS, reg::SafeModePolicy::Open, 1000L, cache).ids().length() == 0, "quarantined")
-  must(lift_quarantine(d, WS, id, tools.sched_traps), "lifted")
-  ck(tools.sched_plugins_at(WS, reg::SafeModePolicy::Open, 1000L, cache).ids() == [id], "runs at once")
-  remove_tree(d)
-}
-
-test "sched traps: a shadow decision beside a placement keeps nothing of what the plugins did in it" {
-  let d = temp_data("sched-shadow")
-  let w = repo_file("pion/sched/packages/sched_plugin/testdata/trap_filter.wasm")
-  let m = repo_file("pion/sched/packages/sched_plugin/testdata/trap_filter.manifest.json").to_string()
-  ck(status_of(install_here(d, WS, reg::canonical_json(next_registry(d, m, w, 0, "")), blobs_of([w]), 0L, open_policy(), admitted(), BlobCache::new())) == 200, "installed")
-  let box = SyncBox::new()
-  let tools = PluginTools::new(d, box)
-  let sp = tools.sched_plugins_at(WS, reg::SafeModePolicy::Open, 1000L, CompiledSchedCache::new())
-  sp.keep_faults()
-  // (the placement's own decision asked the plugin nothing; its shadow did, and it faulted)
-  let shadow = form::json_stringify(sp.read_only().decide(vn_input()))
-  ck(shadow.contains("\"pluginFaults\":[{"), "the shadow's fault said: " + shadow)
-  let _ = sp.done()
-  ck(box.claim_traps() is None, "nothing kept")
-  remove_tree(d)
-}
-
-test "sched traps: a trap is never the one the full box lets go" {
-  let box = SyncBox::new()
-  let ok = fn(i : Int) -> TrapRec { TrapRec::{ id: "p.ok" + i.to_string(), wasm_sha256: "s", at_ms: 1L, reason: "", ok: true } }
-  for i in 0..<MAX_PENDING_TRAPS {
-    ck(box.trap(WS, ok(i)), "kept " + i.to_string())
-  }
-  ck(!box.trap(WS, ok(9999)), "a clean run past the bound: let go")
-  ck(box.trap(WS, TrapRec::{ id: "p.bad", wasm_sha256: "s", at_ms: 2L, reason: "trap: x", ok: false }), "a trap makes room")
+  ck(must(reckon(d, WS, reg::SafeModePolicy::Open), "rk").usable(VN) is Err(_), "quarantined at once")
   match box.claim_traps() {
-    Some((_, recs)) => {
-      ck(recs.length() == MAX_PENDING_TRAPS && recs[recs.length() - 1].id == "p.bad", "kept, a clean run let go for it")
+    Some(ws) => {
+      flush_traps(d, ws)
+      box.release(ws)
     }
-    None => panic("kept")
+    None => panic("due")
   }
+  match reg::quarantine_of(must(load_local(d, WS), "local"), VN) {
+    Some(q) => ck(q.trap_count == 3L, "on disk")
+    None => panic("written")
+  }
+  remove_tree(d)
+}
+
+test "local traps: a quarantine kept a moment ago, before the disk has it, is lifted at once" {
+  let d = trap_filter_installed("lt-lift")
+  let box = SyncBox::new()
+  let tools = PluginTools::new(d, box)
+  let sha = crypto::sha256_hex(repo_file("pion/sched/packages/sched_plugin/testdata/trap_filter.wasm"))
+  let now = host_shim::wall_ms()
+  for _ in 0..<3 {
+    tools.ran(WS, run_of(TRAP_FILTER, sha, false, now))
+  }
+  ck(reg::quarantine_of(must(load_local(d, WS), "local"), TRAP_FILTER).is_none(), "not on disk yet")
+  ck(tools.sched_plugins_at(WS, reg::SafeModePolicy::Open, 1000L, CompiledSchedCache::new()).ids().length() == 0, "held")
+  must(lift_quarantine(d, WS, TRAP_FILTER), "lifted, never 409")
+  ck(tools.sched_plugins_at(WS, reg::SafeModePolicy::Open, 1000L, CompiledSchedCache::new()).ids() == [TRAP_FILTER], "runs at once")
+  ck(reg::quarantine_of(must(load_local(d, WS), "local"), TRAP_FILTER).is_none(), "the disk agrees")
+  ck(lift_quarantine(d, WS, TRAP_FILTER) is Err(_), "lifting none is still refused")
+  remove_tree(d)
+}
+
+test "local traps: a clean run of a plugin with nothing kept reads the disk once, after that nothing" {
+  let d = sched_installed("lt-clean")
+  let box = SyncBox::new()
+  let tools = PluginTools::new(d, box)
+  let sha = crypto::sha256_hex(repo_file("pion/sched/packages/sched_plugin/testdata/sched_vn_affinity.wasm"))
+  tools.ran(WS, run_of(VN, sha, true, 1L))
+  ck(box.claim_traps() is None, "nothing changed: nothing due")
+  // (the file gone unreadable: a clean run after does not read it)
+  ck(station_sys::write_file_atomic(local_path(d, WS), "{".to_bytes(), mode=384), "spoiled")
+  tools.ran(WS, run_of(VN, sha, true, 2L))
+  ck(box.claim_traps() is None, "still nothing")
+  remove_tree(d)
 }

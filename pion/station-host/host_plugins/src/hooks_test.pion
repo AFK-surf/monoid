@@ -147,8 +147,8 @@ fn hook_manifest(id : String, wasm : Bytes) -> String {
 
 fn keep_box(data : String, box : SyncBox) -> Unit {
   match box.claim_traps() {
-    Some((ws, recs)) => {
-      keep_traps(data, ws, recs)
+    Some(ws) => {
+      flush_traps(data, ws)
       box.release(ws)
     }
     None => panic("the trap waits in the box")
@@ -194,7 +194,7 @@ test "hooks: the whole dispatch's deadline and the station's stop end a hook at 
   ck(stopped.length() == 1 && stopped[0].outcome == "error stopped", "stopped: " + stopped[0].outcome)
   ck(tools.hook(WS, locked(), ended("CHAT/3"), no_title(), env_of(FakeNet::new().net(), stop, fn() { 1L })).length() == 0, "once stopped, nothing is run")
   ck(store_of_plugin(data, AUDIT).get("last:turn.completed") is None, "nothing kept by either")
-  keep_box(data, box)
+  ck(box.claim_traps() is None, "neither a trap: nothing to write")
   ck(reg::local_of(must(load_local(data, WS), "local"), AUDIT).traps.length() == 0, "no trap kept")
   remove_tree(data)
 }

@@ -43,12 +43,10 @@ pub struct PluginTools {
   pub signals : SignalStore
   // (a test's ear: each op's request as a plugin was handed it; None in production)
   heard : Option[Mutex[Array[(Int, String)]]]
-  // (the schedule plugins' traps as they ran, ahead of the disk: sched.pion)
-  sched_traps : SchedTraps
 }
 
 pub fn PluginTools::new(data : String, box : SyncBox) -> PluginTools {
-  PluginTools::{ data, box, kv: Mutex::new(Map::new()), tally: DiskTally::new(), signals: SignalStore::new(), heard: None, sched_traps: SchedTraps::new() }
+  PluginTools::{ data, box, kv: Mutex::new(Map::new()), tally: DiskTally::new(), signals: SignalStore::new(), heard: None }
 }
 
 // What a test listening hears of op `op`'s request (`req`, as the plugin is handed it).
@@ -250,34 +248,10 @@ pub fn PluginTools::call(self : PluginTools, ws : String, policy : reg::SafeMode
 fn PluginTools::kept(self : PluginTools, ws : String, id : String, sha : String, ran : Ran) -> Ran {
   let end = host_shim::wall_ms()
   match ran {
-    Ran::Trapped(why) => {
-      let _ = self.box.trap(ws, TrapRec::{ id, wasm_sha256: sha, at_ms: end, reason: why, ok: false })
-    }
-    Ran::Answered(_) => {
-      let _ = self.box.trap(ws, TrapRec::{ id, wasm_sha256: sha, at_ms: end, reason: "", ok: true })
-    }
+    Ran::Trapped(why) => self.ran(ws, TrapRec::{ id, wasm_sha256: sha, at_ms: end, reason: why, ok: false })
+    Ran::Answered(_) => self.ran(ws, TrapRec::{ id, wasm_sha256: sha, at_ms: end, reason: "", ok: true })
   }
   ran
-}
-
-/// Writes what calls saw into `local-state.json`; only the syncing thread holding `ws` calls it. What was seen of a
-/// module no longer the one installed (upgraded or removed since) is let go.
-pub fn keep_traps(data : String, ws : String, recs : Array[TrapRec]) -> Unit {
-  let (st0, r) = match (load_local(data, ws), load_registry(data, ws)) {
-    (Ok(st), Ok(r)) => (st, r)
-    _ => return
-  }
-  let mut st = st0
-  for t in recs {
-    match reg::find_entry(r, t.id) {
-      Some(e) if e.wasm_sha256 == t.wasm_sha256 => ()
-      _ => continue
-    }
-    st = if t.ok { reg::record_ok(st, t.id) } else { reg::record_trap(st, t.id, t.at_ms, t.reason) }
-  }
-  if reg::local_json(st) != reg::local_json(st0) {
-    let _ = save_local(data, st)
-  }
 }
 
 enum Ran {

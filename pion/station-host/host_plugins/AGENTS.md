@@ -7,9 +7,13 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   its plugins' directory; the serving thread only reads it and hands a winning offer to the box, which keeps one copy
   a workspace and is bounded in workspaces and bytes. Off the mesh (`PlaneInbox::on_mesh`) nothing is asked and
   nothing waited for but the plane's word that the rosters changed or a `Local`: an error said then would be a false
-  alarm, and a deadline then would spin. Every other writer (a member's install or quarantine lifted, a trap a tool
-  call or a schedule plugin's load records in `local-state.json`) goes through the box, never beside it; a plugin's
-  KV lives outside the plugins' directory.
+  alarm, and a deadline then would spin. Every other writer (a member's install or quarantine lifted, what a plugin's
+  runs leave in `local-state.json`) goes through the box, never beside it; a plugin's KV lives outside the plugins'
+  directory.
+- What every surface's runs come to (a tool, hook, connect or provider op, a schedule plugin's load or placement) is
+  one state a plugin, changed in the order the runs end by `local-state.json`'s own steps (`local_traps.pion`): every
+  reckoning reads the disk with it over it, the box only marks a workspace due, and its syncing thread writes each
+  plugin's latest state, so no run is let go for room and memory and disk never disagree.
 - A member's install is a whole registry their device made and signed: the station signs nothing, takes it only
   through `commit_from` (`policy_of` deciding) at `expectedEpoch + 1` or as the same body signed again, and answers
   409 for anything else that is not a refusal (an epoch moved on meanwhile, a copy as good here), never a silent 200.
@@ -20,10 +24,9 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   checked again. Every failure is fail-open. A trap is a module failing as it loads while still the one installed and
   usable (never a plugin doing more than schedule whose module imports what its other surfaces may: its hooks are left
   out alone), or a called plugin's first fault in a placement the station acts on (`keep_faults`: a task sent, a
-  connect's chat begun; once for all its decisions, never its shadow's), kept in memory at once (`SchedTraps`, let go
-  as a member lifts the quarantine) and only while its module is installed; what a plugin does in a member's question
-  (explain, simulate, place) or a dry run is said in the answer alone, or any member could quarantine it. The box never
-  lets a trap go for room: a clean run waiting goes first.
+  connect's chat begun; once for all its decisions, never its shadow's), kept as every surface's runs are and only
+  while its module is installed; what a plugin does in a member's question (explain, simulate, place) or a dry run is
+  said in the answer alone, or any member could quarantine it.
 - A plugin's schedule signals (`EmitSchedSignal`, granted `sched.signal`) live in this process alone (`SignalStore`:
   never on disk, another station or `cloud/`), bounded per run, plugin, target, workspace and in all, each a
   `PreferNoSchedule` taint living `HOST_MAX_SIGNAL_TTL_MS` at most, so no plugin can take a candidate away. The
