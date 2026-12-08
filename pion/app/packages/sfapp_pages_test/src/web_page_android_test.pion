@@ -145,6 +145,7 @@ test "web page: on Android, 设置 › 通用 shows 清除内置浏览器数据,
   t.tap(k.rect.0 + k.rect.2 / 2.0, k.rect.1 + k.rect.3 / 2.0)
   wpt_settle(t)
   wpt_check(t.browser_drops().contains(a) && a == store, "its store dropped: " + t.browser_drops().join(","))
+  wpt_check(sfbase::toast_words() == sf::t("web-pages.general.webData.clearedAndroid"), "said as Android does it: " + sfbase::toast_words())
   wpt_check(sfbase::web_partition("acct-a") != store, "named anew")
 }
 
@@ -203,4 +204,45 @@ test "web page: a plain http link is refused only on Android: elsewhere the host
   sfbase::open_link("http://example.com/a")
   wpt_settle(t)
   wpt_check(t.opened() == [] && wpt_opened(t) == 1, "here: " + t.opened().join(","))
+}
+
+///|
+test "web page: on Android, plain http typed into its address goes to the system's browser, never loaded in its page (60 fps)" {
+  let t = wpa_phone(60.0)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  wpt_took()
+  let id = wpt_view_id()
+  t.click(.TextField, label=sf::t("web-pages.webPage.address"))
+  t.frame()
+  t.type_text("http://example.com/plain")
+  t.enter()
+  wpt_settle(t)
+  wpt_check(t.opened() == ["http://example.com/plain"], "the system's: " + t.opened().join(","))
+  wpt_check(collections::arr_filter(t.views(), fn(v) { v.starts_with("site load \{id}") && v.contains("http://example.com/plain") }).is_empty(), "never loaded here")
+  wpt_check(sfbase::app.nav.top() == sfbase::Page::WebPage(wpt_at()), "its page kept")
+  // (loopback plain http loads here)
+  t.click(.TextField, label=sf::t("web-pages.webPage.address"))
+  t.frame()
+  t.type_text("http://localhost:8080/a")
+  t.enter()
+  wpt_settle(t)
+  wpt_check(t.views().contains("site load \{id} http://localhost:8080/a"), "loopback loaded here: " + t.views().join(" | "))
+}
+
+///|
+test "web page: on Android, its page's new window to plain http a person set off is asked to leave by, then the system's browser's; never a page of its own (60 fps)" {
+  let t = wpa_phone(60.0)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  wpt_took()
+  let first = wpt_at()
+  let id = wpt_view_id()
+  t.browser_follows(id, "http://example.com/new", new_window=true, user_gesture=true)
+  wpt_settle(t)
+  wpt_check(wpt_opened(t) == 1 && sfbase::app.nav.top() == sfbase::Page::WebPage(first), "no page of its own")
+  wpt_check(sf::presenting() && t.find(sf::t("web-pages.webPage.leaveTitle")) is Some(_), "asked")
+  t.click(.Button, label=sf::t("web-pages.webPage.leaveOpen"))
+  wpt_settle(t)
+  wpt_check(t.opened() == ["http://example.com/new"], "the system's: " + t.opened().join(","))
 }

@@ -647,6 +647,8 @@ fn web_address_node(parent : view::View, s : sfbase::WebSession, way : WebPageIn
       match sfbase::web_address_or_search(typed) {
         // (one of the clouds' own sites: the system's browser's, where the person is signed in to it)
         Some(url) if sfbase::web_link(url) == sfbase::WebLink::Outside => web_open_url(url)
+        // (plain http Android's app may not load: the system's browser's too, never a page that could only refuse it)
+        Some(url) if sfbase::web_cleartext_refused(url) => web_open_url(url)
         Some(url) => sfbase::web_page_went(s.at, url)
         Option::None => sfbase::toast_later(sf::t("web-pages.webPage.badAddress"))
       }
@@ -900,6 +902,8 @@ pub fn web_blank_node(v : view::View, field : ui::Field, way : WebPageIn, keys :
       sf::address_field_node(slot, field, fn() { signals::untracked(fn() { field.text() }) }, fn(typed) {
         match sfbase::web_address_or_search(typed) {
           Some(url) if sfbase::web_link(url) == sfbase::WebLink::Outside => web_open_url(url)
+          // (plain http Android's app may not load: the system's browser's too, never a page that could only refuse it)
+          Some(url) if sfbase::web_cleartext_refused(url) => web_open_url(url)
           Some(url) => go(url)
           Option::None => sfbase::toast_later(sf::t("web-pages.webPage.badAddress"))
         }

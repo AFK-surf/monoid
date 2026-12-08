@@ -851,7 +851,8 @@ fn web_window_of(at : WebPageAt) -> Option[Int] {
 ///|
 fn web_leave(at : WebPageAt, url : String, gesture : Bool) -> Unit {
   let link = web_link(url)
-  guard link == WebLink::Outside else { return }
+  // (and plain http this host may not load: the system's browser's, web_cleartext_refused)
+  guard link == WebLink::Outside || web_cleartext_refused(url) else { return }
   guard web_scheme_of(url.trim()) is Some(sc) && !web_own_scheme(sc) else { return }
   guard !web_gesture_said() || gesture else { return }
   guard web_sessions.get(at.id) is Some(s) && !s.leave_held.v else { return }
@@ -1019,6 +1020,9 @@ fn web_open_tab(at : WebPageAt, url : String, gesture : Bool) -> Unit {
     // under the app): nowhere, never tabs opened by a page's script; Apple's WebKit and WebKitGTK open none such
     // themselves)
     WebLink::Inside(_) if web_gesture_said() && !gesture => ()
+    // (plain http this host may not load (web_cleartext_refused): left by, as a link to another app's is, asked first
+    // where the person set it off)
+    WebLink::Inside(u) if web_cleartext_refused(u) => web_leave(at, u, gesture)
     WebLink::Inside(u) =>
     match web_openers.get(at.id) {
       Some(open) => open(u)
