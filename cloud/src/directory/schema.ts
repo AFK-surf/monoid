@@ -52,7 +52,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
       CREATE TABLE IF NOT EXISTS operators (sub TEXT PRIMARY KEY, email TEXT NOT NULL, seen_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS admin_audit (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '');
       CREATE INDEX IF NOT EXISTS idx_admin_audit_at ON admin_audit (created_at DESC);
-      CREATE TABLE IF NOT EXISTS admin_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL, prefix TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, created_by TEXT NOT NULL, created_by_email TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER, last_used_at INTEGER, revoked_at INTEGER);
+      CREATE TABLE IF NOT EXISTS admin_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL, prefix TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, scopes TEXT, created_by TEXT NOT NULL, created_by_email TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER, last_used_at INTEGER, revoked_at INTEGER);
       CREATE INDEX IF NOT EXISTS admin_keys_hash ON admin_keys (key_hash);
       CREATE TABLE IF NOT EXISTS provision_keys (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, name TEXT NOT NULL, prefix TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, created_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER, last_used_at INTEGER, revoked_at INTEGER);
       CREATE INDEX IF NOT EXISTS provision_keys_workspace ON provision_keys (workspace, created_at DESC);
@@ -83,6 +83,8 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   }
   // Nor had invite codes the test channel to give with them (1), before they could.
   if (!db.rows("PRAGMA table_info(invite_codes)").some((r) => r.name === "beta")) db.run("ALTER TABLE invite_codes ADD COLUMN beta INTEGER");
+  // Nor had admin API keys explicit scopes (JSON array; legacy NULL decodes to ["*"]).
+  if (!db.rows("PRAGMA table_info(admin_keys)").some((r) => r.name === "scopes")) db.run("ALTER TABLE admin_keys ADD COLUMN scopes TEXT");
   // Nor had workspaces relays of their own (a JSON array of URLs, null for none), before they could have.
   if (!db.rows("PRAGMA table_info(workspaces)").some((r) => r.name === "relays")) db.run("ALTER TABLE workspaces ADD COLUMN relays TEXT");
   // Nor ways turned off (a JSON array of relay URLs and kinds of way, null for none: setWay), before they could be.

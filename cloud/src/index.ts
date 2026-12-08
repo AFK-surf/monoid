@@ -9,6 +9,7 @@ import { TUI_FEED, verifyTuiFeedResponse } from "./install-tui.ts";
 import { windowsInstallScript } from "./install-windows.ts";
 import { cloudProduct, requestLang, setCloud, tr } from "./i18n.ts";
 import { cachedRelease, latestDownload, serveRelease, unavailable, upstreamRelease } from "./releases.ts";
+import { logAdminDenied } from "./admin";
 import { appleConfigured } from "./apple";
 import { authConfigured, bearerToken, clock, denied, digest, nowSeconds, readJson, readText, reply, validId, validSecret, verifyToken } from "./auth";
 import { devicePage, googleStart, consumeLoginRate, signedInPage } from "./login";
@@ -437,7 +438,10 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
   const listWorkspaces = path === "/v1/admin/workspaces/list";
   if ((admin || deleteWorkspace || listWorkspaces) && request.method === "POST") {
     const supplied = bearerToken(request);
-    if (!env.ADMIN_TOKEN || env.ADMIN_TOKEN.length < 43 || !supplied || (await digest(supplied)) !== (await digest(env.ADMIN_TOKEN))) return denied();
+    if (!env.ADMIN_TOKEN || env.ADMIN_TOKEN.length < 43 || !supplied || (await digest(supplied)) !== (await digest(env.ADMIN_TOKEN))) {
+      logAdminDenied({ path, method: request.method, status: 401, reason: "invalid_admin_token" });
+      return denied();
+    }
     if (listWorkspaces) return reply({ workspaces: await env.DIRECTORY.getByName("primary").adminWorkspaces() });
     if (deleteWorkspace) {
       return audited(env, "admin-token", "workspace.delete", `workspace:${deleteWorkspace[1]!}`, "", () => directory(async () => {
@@ -457,7 +461,10 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
   // The cloud's list of relays with ADMIN_TOKEN, for scripts (api.ts relayAdmin; the console's own are adminApi's).
   if (path.startsWith("/v1/admin/relays/") && request.method === "POST") {
     const supplied = bearerToken(request);
-    if (!env.ADMIN_TOKEN || env.ADMIN_TOKEN.length < 43 || !supplied || (await digest(supplied)) !== (await digest(env.ADMIN_TOKEN))) return denied();
+    if (!env.ADMIN_TOKEN || env.ADMIN_TOKEN.length < 43 || !supplied || (await digest(supplied)) !== (await digest(env.ADMIN_TOKEN))) {
+      logAdminDenied({ path, method: request.method, status: 401, reason: "invalid_admin_token" });
+      return denied();
+    }
     // (a list asked with no body)
     const body: Record<string, unknown> = await readJson(request).catch(() => ({}));
     return (await relayAdmin(env, "admin-token", path, request.method, body)) ?? notFound();
@@ -465,7 +472,10 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
   // The console's bug reports for the team's feedback monitor: FEEDBACK_TOKEN reads them, marks their status and replies
   // to them, and nothing else. A status marked or a reply with another token is the console's admin's, signed in (adminApi).
   if (path === "/v1/admin/feedback/list" && request.method === "POST") {
-    if (!(await feedbackMonitor(env, request))) return denied();
+    if (!(await feedbackMonitor(env, request))) {
+      logAdminDenied({ path, method: request.method, status: 401, reason: "invalid_feedback_token" });
+      return denied();
+    }
     return reply({ feedback: await feedbackList(env) });
   }
   const feedbackStatus = FEEDBACK_STATUS_PATH.exec(path);

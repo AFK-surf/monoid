@@ -26,6 +26,7 @@ test("console creates, lists, and revokes admin API keys; plaintext is returned 
     assert.equal(made1.name, "Ops CLI");
     assert.match(made1.key, /^sfa_[A-Za-z0-9_-]{43}$/);
     assert.equal(made1.prefix, made1.key.slice(0, 12));
+    assert.deepEqual(made1.scopes, ["read"]);
     assert.equal(made1.created_by, aliceTokens.subject);
     assert.equal(made1.created_by_email, "alice@example.test");
     assert.equal(made1.expires_at - made1.created_at, 30 * 86_400);
@@ -34,11 +35,12 @@ test("console creates, lists, and revokes admin API keys; plaintext is returned 
     assert.equal(made1.origin, h.origin);
     assert.equal(made1.host, new URL(h.origin).hostname);
 
-    // Create without expiry (never expires)
+    // Create without expiry (never expires), default least-privilege scopes = ["read"]
     const res2 = await aliceAdmin("POST", "/v1/admin/keys", { name: "CI Script" });
     assert.equal(res2.status, 201);
     const made2 = (await res2.json()) as any;
     assert.equal(made2.expires_at, null);
+    assert.deepEqual(made2.scopes, ["read"]);
 
     // Listing omits key and key_hash
     const listed = (await (await aliceAdmin("GET", "/v1/admin/keys")).json()) as { keys: Record<string, unknown>[] };
@@ -55,11 +57,11 @@ test("console creates, lists, and revokes admin API keys; plaintext is returned 
     const rev2 = await aliceAdmin("POST", `/v1/admin/keys/${made1.id}/revoke`);
     assert.equal(rev2.status, 200);
 
-    // Audit entries recorded
+    // Audit entries recorded (including granted scopes; idempotent revoke does not duplicate audit)
     const audit = (await (await aliceAdmin("GET", "/v1/admin/audit")).json()) as { audit: { actor: string; action: string; target: string; detail: string }[] };
-    assert.ok(audit.audit.some((e) => e.action === "key.create" && e.target === "Ops CLI" && e.detail === `${made1.prefix} · days=30`));
-    assert.ok(audit.audit.some((e) => e.action === "key.create" && e.target === "CI Script" && e.detail === `${made2.prefix} · never`));
-    assert.ok(audit.audit.some((e) => e.action === "key.revoke" && e.target === "Ops CLI" && e.detail === made1.prefix));
+    assert.ok(audit.audit.some((e) => e.action === "key.create" && e.target === "Ops CLI" && e.detail === `${made1.prefix} · days=30 · scopes=read`));
+    assert.ok(audit.audit.some((e) => e.action === "key.create" && e.target === "CI Script" && e.detail === `${made2.prefix} · never · scopes=read`));
+    assert.equal(audit.audit.filter((e) => e.action === "key.revoke" && e.target === "Ops CLI" && e.detail === made1.prefix).length, 1);
   } finally {
     await h.close();
   }
@@ -72,7 +74,7 @@ test("admin API key works on PUBLIC_ORIGIN across all admin endpoints, enforces 
     const bobTokens = await h.login("bob");
     const aliceAdmin = h.as(aliceTokens, "admin");
 
-    const made = (await (await aliceAdmin("POST", "/v1/admin/keys", { name: "Automation", days: 7 })).json()) as { id: string; key: string; prefix: string };
+    const made = (await (await aliceAdmin("POST", "/v1/admin/keys", { name: "Automation", days: 7, scopes: ["*"] })).json()) as { id: string; key: string; prefix: string; scopes: string[] };
     const call = (method: string, path: string, body?: unknown) =>
       h.fetch(path, {
         method,
@@ -88,7 +90,7 @@ test("admin API key works on PUBLIC_ORIGIN across all admin endpoints, enforces 
     assert.equal(meRes.status, 200);
     assert.deepEqual(await meRes.json(), {
       email: "alice@example.test",
-      key: { id: made.id, name: "Automation", prefix: made.prefix },
+      key: { id: made.id, name: "Automation", prefix: made.prefix, scopes: ["*"] },
     });
 
     // Key management endpoints are forbidden (403) for API keys
@@ -207,7 +209,7 @@ test("admin API workspace provision-keys manage keys for workspaces the actor ow
     const aliceAdmin = h.as(aliceTokens, "admin");
     const bob = h.as(bobTokens);
 
-    const adminKey = (await (await aliceAdmin("POST", "/v1/admin/keys", { name: "Provision Bot", days: 7 })).json()) as { id: string; key: string; prefix: string };
+    const adminKey = (await (await aliceAdmin("POST", "/v1/admin/keys", { name: "Provision Bot", days: 7, scopes: ["workspaces:provision", "read"] })).json()) as { id: string; key: string; prefix: string };
     const call = (method: string, path: string, body?: unknown) =>
       h.fetch(path, {
         method,
