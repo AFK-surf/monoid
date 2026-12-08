@@ -813,3 +813,28 @@ test "C-P1-5 alias read failure with warm primary preserves composer and draft s
   }
   bp_must(reply.contains("\"ok\"") && persisted.contains("fresh pending edit!"), "displayed=" + displayed + " reply=" + reply + " persisted=" + persisted)
 }
+
+test "C-P1-5 cold composer and draft subscriptions wait on SQLite read error instead of emitting fabricated blank" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let (core, st, _, _) = b6e1a_cm_open(rt, sim, KeptSim::new(rt), B6CmNet::new(), "cold-unreadable-draft")
+  let _ = store::put_draft(core.db, st, "c1", "{\"text\":\"kept words\"}")
+  let key = st + ":c1"
+  // 1. Cold key with SELECT failure: composer and draft subscriptions emit waiting, never a fabricated blank value.
+  sim.fail_sql_contains = "SELECT station, chat, json FROM draft"
+  let cold_comp = b6e1a_cm_wire(core, "{\"id\":10,\"subscribe\":{\"topic\":\"composer\",\"key\":\"" + key + "\"}}")
+  let cold_draft = b6e1a_cm_wire(core, "{\"id\":11,\"subscribe\":{\"topic\":\"draft\",\"station\":\"" + st + "\",\"chat\":\"c1\"}}")
+  sim.fail_sql_contains = ""
+  bp_must(cold_comp.contains("\"waiting\":true") && !cold_comp.contains("\"value\""), "cold unreadable composer must wait: " + cold_comp)
+  bp_must(cold_draft.contains("\"waiting\":true") && !cold_draft.contains("\"value\""), "cold unreadable draft must wait: " + cold_draft)
+  // 2. Once DB recovers, resubscribing reads the real persisted draft without loss.
+  let ok_comp = b6e1a_cm_wire(core, "{\"id\":12,\"subscribe\":{\"topic\":\"composer\",\"key\":\"" + key + "\"}}")
+  let ok_draft = b6e1a_cm_wire(core, "{\"id\":13,\"subscribe\":{\"topic\":\"draft\",\"station\":\"" + st + "\",\"chat\":\"c1\"}}")
+  bp_must(ok_comp.contains("kept words") && ok_draft.contains("kept words"), "recovered subs must show kept words: " + ok_comp + " / " + ok_draft)
+  // 3. A genuinely absent draft still emits empty value and allows normal typing.
+  let fresh_key = st + ":never-existed"
+  let fresh_sub = b6e1a_cm_wire(core, "{\"id\":14,\"subscribe\":{\"topic\":\"composer\",\"key\":\"" + fresh_key + "\"}}")
+  bp_must(fresh_sub.contains("\"value\"") && fresh_sub.contains("\"text\":\"\""), "missing draft still emits empty value: " + fresh_sub)
+  let typed = bp_call(core, 15, "composer.text", "{\"key\":\"" + fresh_key + "\",\"text\":\"hello\"}")
+  bp_must(typed.contains("\"ok\""), "typing into genuinely missing draft still succeeds: " + typed)
+}

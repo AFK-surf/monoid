@@ -564,8 +564,7 @@ fn ComposerManager::changed(
 }
 
 /// Project `ComposerView` for the `composer` topic (`shapes/composer.ts`).
-pub fn ComposerManager::value(self : ComposerManager, key : String) -> base_codec::Json {
-  let s = self.state_for(key)
+fn ComposerManager::project_value(self : ComposerManager, s : ComposerState) -> base_codec::Json {
   let mut uploading = false
   let mut has_failed = false
   let shown_files : Array[base_codec::Json] = []
@@ -619,6 +618,21 @@ pub fn ComposerManager::value(self : ComposerManager, key : String) -> base_code
   match s.error { Some(e) => out.push(("error", base_codec::json_str(e))); None => () }
   out.push(("version", base_codec::json_int(s.version)))
   base_codec::json_obj(out)
+}
+
+/// Project `ComposerView` for the `composer` topic (`shapes/composer.ts`), returning `None` when no warm or
+/// readable draft state exists (SQLite SELECT failure on a cold key) so topic subscriptions wait instead of emitting
+/// a fabricated blank view.
+pub fn ComposerManager::try_value(self : ComposerManager, key : String) -> Option[base_codec::Json] {
+  match self.try_state_for(key, allow_uncommitted=true) {
+    Some(s) => Some(self.project_value(s))
+    None => None
+  }
+}
+
+/// Project `ComposerView` for the `composer` topic (`shapes/composer.ts`).
+pub fn ComposerManager::value(self : ComposerManager, key : String) -> base_codec::Json {
+  self.project_value(self.state_for(key))
 }
 
 /// `draft.get` (`composer.ts readDraft`): returns `None` when SQLite failed to read the draft so explicit callers

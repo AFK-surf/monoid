@@ -146,9 +146,10 @@ fn ClientCore::evaluate_draft_topic_view(self : ClientCore, id : Int64, topic : 
     let canon = self.membership.canonicalize(raw_st, fallback_ws=self.workspace)
     if canon.length() > 0 { canon } else { raw_st }
   }
-  let raw_draft = self.composers.read_draft(target_st, ch)
-  let shaped = present::as_shaped("DraftView", raw_draft)
-  Some(protocol::CoreEvent::Value(id, shaped, None))
+  match self.composers.try_read_draft(target_st, ch, allow_uncommitted=true) {
+    Some(raw_draft) => Some(protocol::CoreEvent::Value(id, present::as_shaped("DraftView", raw_draft), None))
+    None => Some(protocol::CoreEvent::Waiting(id))
+  }
 }
 
 /// `draft.get`.
