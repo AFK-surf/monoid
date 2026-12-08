@@ -443,6 +443,7 @@ fn maybe_failover_before_turn_with_config(
           row.set("runtime_session_id", base_codec::json_null())
           match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
           owner.borrow.release_slot(key); if station_drivers::billed_per_use(next_p) { cloud_notify_billed_fallback_for(w_opt, db, cfg, owner, key, ws, rt, prof_id, next_rt, next_p, now_ms) }
+          post_run_switch_notice(w_opt, db, owner.data, key, rt, prof_id, profile_label_in_cfg(cfg, prof_id), next_rt, next_p.id, profile_label_in_cfg(cfg, next_p.id), now_ms)
           told_session(owner, key)
           (next_rt, next_p.id)
         }
@@ -504,36 +505,6 @@ fn select_cross_runtime_profile(
     }
   }
   None
-}
-
-fn post_account_switch_notice(w : Option[World], db : sql_db::Db, data : String, key : String, from_label : String, to_label : String, now_ms : Int64) -> Unit {
-  let lang = failover_words(w, data)
-  let said = lang.tr("station.notice.runAccountChanged", [("was", from_label), ("now", to_label)])
-  let code = station_ops::notice_code(
-    "station.notice.runAccountChanged",
-    args=[("was", base_codec::json_str(from_label)), ("now", base_codec::json_str(to_label))],
-  )
-  let _ = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    let thread = match session_notice_thread(t, key)? { Some(id) => id; None => return Ok(false) }
-    let msg = station_store::NewMessage::{
-      thread: thread,
-      ts: None,
-      author_kind: "station",
-      author: "station",
-      agent_identity: None,
-      text: Some(said),
-      attachments: None,
-      quotes: None,
-      declared: None,
-      client: None,
-      card: None,
-      options: None,
-      proposal: None,
-      at: now_ms,
-    }
-    let _ = station_store::insert_message_in_tx(t, msg, notice=Some(station_store::EntryNotice::coded(code)))?
-    Ok(true)
-  })
 }
 
 fn switch_unsupported_target(w : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, failed_profile : String, tried : Array[String], now_ms : Int64) -> Option[(String, String, String)] {
@@ -722,7 +693,7 @@ fn spend_profile_commit(
             match commit_account_switch_tx(db, owner, key, failed_profile, next.id, now_ms, next_runtime=Some(next_rt)) {
               Some((updated, afresh_note)) => {
                 let to_label = profile_label_in_cfg(cfg, next.id)
-                post_account_switch_notice(w, db, owner.data, key, from_label, to_label, now_ms)
+                post_run_switch_notice(w, db, owner.data, key, runtime, failed_profile, from_label, next_rt, next.id, to_label, now_ms)
                 return (Switched(from_label, to_label, next_rt, next.id), Some((updated, afresh_note)))
               }
               None => ()

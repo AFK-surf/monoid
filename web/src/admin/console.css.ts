@@ -68,6 +68,19 @@ export const code = style({ fontSize: vars.textBody, letterSpacing: ".04em" });
 export const keyPrefix = style({
   flex: "none", padding: "1px 6px", borderRadius: vars.rOption, background: vars.sidebar, fontSize: vars.textMeta, color: vars.muted,
 });
+export const keyScopes = style({
+  display: "flex", flexWrap: "wrap", gap: "4px", marginTop: "4px",
+});
+export const scopeList = style({
+  display: "grid", gap: "6px",
+});
+export const scopeOption = style({
+  display: "flex", alignItems: "flex-start", gap: "8px", padding: "6px 10px", borderRadius: vars.rOption, background: vars.sidebar,
+  fontSize: vars.textMeta, lineHeight: "18px", color: vars.text, cornerShape: vars.cornerShape, cursor: "pointer",
+});
+export const scopeBody = style({ display: "grid", gap: "1px", minWidth: "0" });
+export const scopeName = style({ fontSize: vars.textMeta, fontWeight: "500", color: vars.text });
+export const scopeDesc = style({ fontSize: vars.textMeta, color: vars.muted });
 export const vaultTip = style({
   display: "grid", gap: "4px", padding: "10px 12px", borderRadius: vars.rOption, background: vars.sidebar,
   fontSize: vars.textMeta, lineHeight: "18px", color: vars.muted, cornerShape: vars.cornerShape,

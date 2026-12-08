@@ -20,7 +20,11 @@ const LINK_BEFORE = /[A-Za-z0-9\-._~:/?#[\]@!$&*+,;=%]/u;
 export function linkSaid(text: string, url: string): boolean {
   if (!url) return false;
   for (let at = text.indexOf(url); at >= 0; at = text.indexOf(url, at + 1)) {
-    if ((at === 0 || !LINK_BEFORE.test(text[at - 1]!)) && LINK_ENDS.test(text.slice(at + url.length))) return true;
+    const end = at + url.length;
+    if (!LINK_ENDS.test(text.slice(end))) continue;
+    if (at === 0 || !LINK_BEFORE.test(text[at - 1]!)) return true;
+    // Square brackets mark a separate link only at a text boundary.
+    if (text[at - 1] === "[" && text[end] === "]" && (at === 1 || !LINK_BEFORE.test(text[at - 2]!))) return true;
   }
   return false;
 }

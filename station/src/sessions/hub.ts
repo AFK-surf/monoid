@@ -2965,7 +2965,11 @@ export class Hub {
 
   chatOf(connect: string): ChatSurface | undefined {
     if (connect === INTERNAL_CONNECT) return this.internal ?? undefined;
-    return this.options.chats(connect);
+    const external = this.options.chats(connect);
+    if (external) return external;
+    // CMFT sessions live on an internal still.fail home thread joined under connect="channel" (comma/cmft.ts).
+    if (connect === "channel") return this.internal ?? undefined;
+    return undefined;
   }
 
   /// Where a connect's threads live; the rule the v10 migration follows too. A Feishu connect's are its own (its people's
@@ -2977,6 +2981,7 @@ export class Hub {
     if (kind === "comma") return commaSurface(connect);
     if (kind === "group") return groupSurface(connect);
     if (kind === "weixin") return weixinSurface(connect);
+    if (connect === "channel" && kind === undefined) return STILLFAIL_SURFACE;
     return slackSurface(connect, this.chatOf(connect)?.workspace() ?? null);
   }
 

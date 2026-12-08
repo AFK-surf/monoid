@@ -355,6 +355,9 @@ fn handle_command(
     DeviceCommand::RigOutboxEnqueue(ws, rig_id, kind, body_json, reply) => {
       handle_rig_outbox_enqueue_and_flush(store, rig_reqs, rig_reqs.outbox, ws, rig_id, kind, body_json, now_ms, reply)
     }
+    DeviceCommand::RigOutboxEnqueueRecovery(ws, rig_id, body_json, reply) => {
+      handle_rig_outbox_enqueue_recovery_with(store, rig_reqs, ws, rig_id, body_json, spawn_rig_outbox_dispatch(s, actor_mailbox), reply)
+    }
     DeviceCommand::RigOutboxAsyncDone(ws, rig_id, deleted, grant_outcomes, had_transient) => {
       handle_rig_outbox_async_done_with(store, rig_reqs, ws, rig_id, deleted, grant_outcomes, had_transient, now_ms, spawn_rig_outbox_dispatch(s, actor_mailbox))
     }

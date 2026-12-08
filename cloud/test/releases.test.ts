@@ -340,6 +340,11 @@ test("/releases/latest/<app> goes to the app's latest build, as its updater's fe
     const mac = await h.fetch("/releases/latest/mac", { redirect: "manual" });
     assert.equal(mac.status, 302);
     assert.equal(new URL(mac.headers.get("location")!, "http://x").pathname, "/releases/desktop/stillfail-0.1.1200-arm64-mac.zip");
+    // When the Mac feed also publishes a DMG installer, /releases/latest/mac prefers it for first-time downloads.
+    await bucket.put("mac/latest.json", JSON.stringify({ versionCode: 1201, file: "desktop/stillfail-0.1.1201-arm64-mac.zip", dmg: "desktop/stillfail-0.1.1201-arm64-mac.dmg" }));
+    const macDmg = await h.fetch("/releases/latest/mac", { redirect: "manual" });
+    assert.equal(macDmg.status, 302);
+    assert.equal(new URL(macDmg.headers.get("location")!, "http://x").pathname, "/releases/desktop/stillfail-0.1.1201-arm64-mac.dmg");
     const android = await h.fetch("/releases/latest/android", { redirect: "manual" });
     assert.equal(new URL(android.headers.get("location")!, "http://x").pathname, "/releases/android/stillfail-1200.apk");
     assert.equal((await h.fetch("/releases/latest/windows", { redirect: "manual" })).status, 404);

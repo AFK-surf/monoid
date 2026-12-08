@@ -188,16 +188,29 @@
         {
           "file": "pion/station-host/host_sessions/src/pending_policy_parity_test.pion",
           "test": "parity(pending-existence): leftWorkspace timer cancel, shared-host takeUp, and idle goOn avoid scanning history or loading bodies"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pending_existence_top_parity_test.pion",
+          "test": "parity(pending-existence): leftWorkspace suspends active actors with running=1, zero failure notices, backIn recovery, and home-promotion guard"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pending_existence_top_parity_test.pion",
+          "test": "parity(pending-existence): rig_downgrade mixed-mode avoids full sessions scan, uses sessions_running index, and fails closed on ENOTDIR"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pending_existence_top_parity_test.pion",
+          "test": "parity(pending-existence): top-level take_up_left_from shared-host and idle retry_failed_preflight avoid history scan and body reads"
         }
       ],
       "bugs_fixed": [
         "pion/station-main/packages/station_store/src/store.pion + host_sessions/src/workspace_tools.pion + turns.pion: added station_store::has_pending_db, passed it directly into returning_sessions_in_with SAVEPOINT snapshot so back_in_workspace_plan excludes orphan deliveries without snapshot tear, and replaced unindexed UNION ALL in turns.pion",
-        "pion/station-main/packages/station_store/src/store.pion + host_sessions/src/pending_turns.pion: added PENDING_SESSIONS_SQL and O(1) has_any_pending_db (LIMIT 1 index seek wired into pending_batches_read fast-path)"
+        "pion/station-main/packages/station_store/src/store.pion + host_sessions/src/pending_turns.pion: added PENDING_SESSIONS_SQL and O(1) has_any_pending_db (LIMIT 1 index seek wired into pending_batches_read fast-path)",
+        "pion/station-host/host_sessions/src/{workspace_membership,releases_catalog,rig_downgrade,routes,turns,actor}.pion: wired Request::WorkspaceLeft via full_membership_view (excluding home-promotion, unbound, rig, and leftOut workspaces) -> non-blocking suspend_workspace_actors_in_actor + owner.suspending -> handle_suspended_turn_ended (aborted/cut_off, running=1, zero failure notices, no failed_input, backIn recovery) + owner.left cleanup, and made rig_downgrade fail-closed on ENOTDIR with indexed sessions_running/sessions_of_ws queries."
       ],
       "missing_assertions": [
-        "station/test/pending-existence.test.ts:178-253: leftWorkspace active-actor suspend on workspace removal (releases_catalog.pion:901-913 lacks suspend hook and rig_downgrade.pion:484-492 still scans sessions), top-level take_up_left_from shared-host adoption, and top-level actor.goOn() runtime resume"
+        "station/test/pending-existence.test.ts:240-253: top-level actor.goOn() real runtime process launch verification (retry_failed_preflight + has_pending_db + RESUME_AFTER_RESTART prompt are verified without reading message bodies, but full runtime spawn on idle goOn is not yet exercised end-to-end)"
       ],
-      "notes": "Verified HAS_PENDING_MESSAGE_SQL / HAS_PENDING_LETTER_SQL EXPLAIN QUERY PLAN, O(1) stop after 1 row on 2000 rows, zero body-column reads, PENDING_SESSIONS_SQL / has_any_pending_db O(1) probe, single-snapshot back_in_workspace_with rejoin filtering, cancel_waiting_for_downgrade timer cancel without scanning 200 sessions, and runner_takeup_sessions(db, []) shared-host lookup; top-level leftWorkspace active-actor suspend, take_up_left_from adoption, and actor.goOn() runtime launch remain partial."
+      "notes": "Verified HAS_PENDING_MESSAGE_SQL / HAS_PENDING_LETTER_SQL EXPLAIN QUERY PLAN, O(1) stop after 1 row on 2000 rows, zero body-column reads, PENDING_SESSIONS_SQL / has_any_pending_db O(1) probe, single-snapshot back_in_workspace_with rejoin filtering, full leftWorkspace active-actor suspend cycle (running=1, aborted/cut_off, 0 failure notices, backIn recovery, home-promotion/unbound/leftOut guards), rig_downgrade indexed queries + ENOTDIR fail-closed, top-level take_up_left_from shared-host lookup, and idle retry_failed_preflight zero-body-read check; top-level actor.goOn() real runtime launch remains partial."
     },
     {
       "ts_file": "station/test/pending-handed-bounded.test.ts",

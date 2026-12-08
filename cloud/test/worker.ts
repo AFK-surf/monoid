@@ -366,6 +366,109 @@ export class Directory extends ProductionDirectory {
   expireAdminKey(id: string) {
     this.ctx.storage.sql.exec("UPDATE admin_keys SET expires_at = ? WHERE id = ?", nowSeconds() - 1, id);
   }
+  /** `n` keys asked of this object at once (each awaits its hash between its count and its insert): the outcomes' codes. */
+  async provisionKeysAtOnce(sub: string, workspace: string, n: number): Promise<string[]> {
+    const made = await Promise.allSettled(Array.from({ length: n }, (_, i) => this.createProvisionKey(sub, workspace, `at once ${i}`)));
+    return made.map((m) => (m.status === "fulfilled" ? "made" : (m.reason as Error).message));
+  }
+  async adminKeysAtOnce(sub: string, email: string, n: number): Promise<string[]> {
+    const made = await Promise.allSettled(Array.from({ length: n }, (_, i) => this.createAdminKey(sub, email, `at once ${i}`)));
+    return made.map((m) => (m.status === "fulfilled" ? "made" : (m.reason as Error).message));
+  }
+  /** Starts `createAdminKey` (passes pre-await check, suspends at `await digest`), then blocks `sub` before it resumes. */
+  async raceCreateAdminKeyWithBlock(sub: string, email: string): Promise<string> {
+    const pending = this.createAdminKey(sub, email, "In-Flight");
+    this.setBlocked(sub, true);
+    try {
+      await pending;
+      return "made";
+    } catch (error) {
+      return (error as Error).message;
+    }
+  }
+  /** Starts `createAdminKey`, then deletes `sub`'s account before `await digest` resolves. */
+  async raceCreateAdminKeyWithDelete(sub: string, email: string): Promise<string> {
+    const pending = this.createAdminKey(sub, email, "In-Flight Delete");
+    const deleting = this.deleteAccount(sub);
+    let outcome = "made";
+    try {
+      await pending;
+    } catch (error) {
+      outcome = (error as Error).message;
+    }
+    await deleting;
+    return outcome;
+  }
+  /** Starts `createProvisionKey`, then blocks `sub` before `await digest` resolves. */
+  async raceCreateProvisionKeyWithBlock(sub: string, workspace: string): Promise<string> {
+    const pending = this.createProvisionKey(sub, workspace, "In-Flight Provision", undefined, true);
+    this.setBlocked(sub, true);
+    try {
+      await pending;
+      return "made";
+    } catch (error) {
+      return (error as Error).message;
+    }
+  }
+  /** Installs or removes a trigger that aborts any `INSERT INTO admin_audit`, to verify transactional rollback. */
+  failAuditInsert(on: boolean): void {
+    if (on) {
+      this.ctx.storage.sql.exec("CREATE TRIGGER IF NOT EXISTS test_fail_audit_insert BEFORE INSERT ON admin_audit BEGIN SELECT RAISE(ABORT, 'audit_failed'); END");
+    } else {
+      this.ctx.storage.sql.exec("DROP TRIGGER IF EXISTS test_fail_audit_insert");
+    }
+  }
+  clearAdminKeyScopes(id: string) {
+    this.ctx.storage.sql.exec("UPDATE admin_keys SET scopes = NULL WHERE id = ?", id);
+  }
+  corruptAdminKeyScopes(id: string, value: string) {
+    this.ctx.storage.sql.exec("UPDATE admin_keys SET scopes = ? WHERE id = ?", value, id);
+  }
+  /** Inserts a pre-upgrade `scopes IS NULL` admin key for `sub` (creating a `users` row if absent) to test legacy key hardening. */
+  seedLegacyAdminKey(sub: string, email: string, name: string, keyHash: string, prefix: string): string {
+    const now = nowSeconds();
+    this.ctx.storage.sql.exec(
+      "INSERT OR IGNORE INTO users (sub, email, name, picture, created_at) VALUES (?, ?, ?, '', ?)",
+      sub, email, name, now,
+    );
+    const id = `ak_legacy_${sub}`;
+    this.ctx.storage.sql.exec(
+      "INSERT INTO admin_keys (id, name, prefix, key_hash, scopes, created_by, created_by_email, created_at, expires_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, NULL)",
+      id, name, prefix, keyHash, sub, email, now,
+    );
+    return id;
+  }
+  /** Inserts a legacy `admin_audit` row directly (e.g. a pre-upgrade unredacted `code.create` row). */
+  seedLegacyAuditRow(actor: string, action: string, target: string, detail: string): void {
+    this.ctx.storage.sql.exec(
+      "INSERT INTO admin_audit (id, created_at, actor, action, target, detail) VALUES (?, ?, ?, ?, ?, ?)",
+      `legacy_${Math.random().toString(36).slice(2)}`, nowSeconds(), actor, action, target, detail,
+    );
+  }
+  /** Inserts an additional `users` row (e.g. second login provider sharing an email) for multi-sub seat-cap tests. */
+  seedUserRow(sub: string, email: string, name: string): void {
+    this.ctx.storage.sql.exec(
+      "INSERT OR IGNORE INTO users (sub, email, name, picture, created_at) VALUES (?, ?, ?, '', ?)",
+      sub, email, name, nowSeconds(),
+    );
+  }
+  #verifyAdminKeyCalls = 0;
+  #verifyProvisionKeyCalls = 0;
+  override verifyAdminKey(keyHash: string) {
+    this.#verifyAdminKeyCalls++;
+    return super.verifyAdminKey(keyHash);
+  }
+  override verifyProvisionKey(keyHash: string) {
+    this.#verifyProvisionKeyCalls++;
+    return super.verifyProvisionKey(keyHash);
+  }
+  keyVerifyCounts() {
+    return { admin: this.#verifyAdminKeyCalls, provision: this.#verifyProvisionKeyCalls };
+  }
+  resetKeyVerifyCounts() {
+    this.#verifyAdminKeyCalls = 0;
+    this.#verifyProvisionKeyCalls = 0;
+  }
   expireProvisionKey(id: string) {
     this.ctx.storage.sql.exec("UPDATE provision_keys SET expires_at = ? WHERE id = ?", nowSeconds() - 1, id);
   }
@@ -990,6 +1093,17 @@ export default {
       offline = !offline;
       return reply({ offline });
     }
+    if (path === "/__test/moving") {
+      const { moving } = (await readJson(request)) as { moving: boolean };
+      movingOverride = Boolean(moving);
+      return reply({ moving: movingOverride });
+    }
+    if (path === "/__test/logs") {
+      return reply({ logs: capturedLogs.splice(0) });
+    }
+    if (movingOverride !== null) {
+      env = { ...env, MOVING: movingOverride ? "1" : undefined };
+    }
     if (path === "/__test/lose-refresh-response") {
       loseRefreshResponse = true;
       return reply({ armed: true });
@@ -1028,7 +1142,20 @@ export default {
   scheduled: worker.scheduled,
 };
 let offline = false;
+let movingOverride: boolean | null = null;
 let loseRefreshResponse = false;
+
+const capturedLogs: { level: "log" | "warn"; text: string }[] = [];
+const origLog = console.log;
+const origWarn = console.warn;
+console.log = (...args: unknown[]) => {
+  if (capturedLogs.length < 500) capturedLogs.push({ level: "log", text: args.map(String).join(" ") });
+  origLog(...args);
+};
+console.warn = (...args: unknown[]) => {
+  if (capturedLogs.length < 500) capturedLogs.push({ level: "warn", text: args.map(String).join(" ") });
+  origWarn(...args);
+};
 
 let googleCut = false;
 let googleFetchesCut = 0;

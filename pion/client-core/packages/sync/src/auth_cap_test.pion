@@ -685,7 +685,7 @@ test "auth_cap 5: StationEvents SSE WorkspaceCapability guard allows event:lock,
 
   core.events.start(env.rt)
   env.rt.advance(10)
-  auth_cap_must(sse_paths().length() == 1 && sse_paths()[0] == "SSE /events?running=1&views=1&rows=1&shared=1&overviewPatch=1&spare=1", "initial SSE stream opened")
+  auth_cap_must(sse_paths().length() == 1 && sse_paths()[0] == "SSE /events?running=1&views=1&rows=1&shared=1&overviewPatch=1&profilePatch=1&spare=1", "initial SSE stream opened")
 
   // 1. Valid event under authGen=1 commits to SQLite and advances resume cursor to "ev-1"
   station.push_sse("id: ev-1\nevent: thread\ndata: {\"workspace\":\"ws-sse-cap\",\"id\":7,\"entries\":[{\"n\":1,\"thread\":7,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"alice\",\"text\":\"ok-g1\",\"at\":100}]}\n\n")
@@ -718,7 +718,7 @@ test "auth_cap 5: StationEvents SSE WorkspaceCapability guard allows event:lock,
   env.rt.advance(10)
   let paths_after = sse_paths()
   auth_cap_must(paths_after.length() == 2, "SSE stream reconnected after stale data drop")
-  auth_cap_must(paths_after[1] == "SSE /events?running=1&views=1&rows=1&shared=1&overviewPatch=1&spare=1&since=ev-1", "reconnected stream resumes from unadvanced cursor ev-1")
+  auth_cap_must(paths_after[1] == "SSE /events?running=1&views=1&rows=1&shared=1&overviewPatch=1&profilePatch=1&spare=1&since=ev-1", "reconnected stream resumes from unadvanced cursor ev-1")
 
   // 6. Push fresh data event under new stream_cap (authGen=2) -> commits cleanly & advances cursor to "ev-2"
   station.push_sse("id: ev-2\nevent: thread\ndata: {\"workspace\":\"ws-sse-cap\",\"id\":7,\"entries\":[{\"n\":2,\"thread\":7,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"alice\",\"text\":\"fresh-g2\",\"at\":300}]}\n\n")
@@ -1298,7 +1298,7 @@ test "auth_cap 10: real SSE event:lock {workspace, head} triggers ungated GET /l
   env2.rt.advance(10)
   let mut saw_reconn = false
   for i in 0..<st2.requests_seen.length() {
-    if st2.requests_seen[i] == "SSE /events?running=1&views=1&rows=1&shared=1&overviewPatch=1&spare=1&since=ev-before" {
+    if st2.requests_seen[i] == "SSE /events?running=1&views=1&rows=1&shared=1&overviewPatch=1&profilePatch=1&spare=1&since=ev-before" {
       saw_reconn = true
     }
   }

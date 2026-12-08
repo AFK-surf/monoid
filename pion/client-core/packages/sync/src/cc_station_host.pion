@@ -38,6 +38,8 @@ pub struct StationHostState {
   way_readers : Map[String, () -> Option[(Option[String], Option[String])]]
   // each's sampler's turn while one runs (`#sampling`)
   samplers : Map[String, Int64]
+  // whether a station's way has been sampled with a way_reader present
+  way_shown : Map[String, Bool]
   mut turn : Int64
   // a reading, a way or a silence changed: the `host`, `station` and `way` topics are said again
   mut touched : Bool
@@ -52,6 +54,7 @@ pub fn StationHostState::new() -> StationHostState {
     ways: Map::new(),
     way_readers: Map::new(),
     samplers: Map::new(),
+    way_shown: Map::new(),
     turn: 0L,
     touched: false,
   }
@@ -67,6 +70,7 @@ fn StationHostState::drop_stations(self : StationHostState, stations : Array[Str
     self.silent_wakes.remove(st)
     self.ways.remove(st)
     self.samplers.remove(st)
+    self.way_shown.remove(st)
   }
 }
 
@@ -78,6 +82,7 @@ fn StationHostState::clear(self : StationHostState) -> Unit {
   self.silent_wakes.clear()
   self.ways.clear()
   self.samplers.clear()
+  self.way_shown.clear()
   self.turn += 1L
   self.touched = false
 }
@@ -350,10 +355,19 @@ fn ClientCore::way_samplers_again(self : ClientCore) -> Unit {
   for i in 0..<sts.length() {
     let st = sts[i]
     let wanted = self.way_wanted(st)
+    let net_wanted = self.net_wanted(st)
+    let has_way_reader = self.station_host.way_readers.get(st).is_some()
+    let has_net_reader = self.station_cards.net_readers.get(st).is_some()
     match self.station_host.samplers.get(st) {
       Some(_) => if !wanted {
         self.station_host.samplers.remove(st)
-      } else if self.net_wanted(st) && self.station_cards.net_shown.get(st).is_none() {
+        self.station_host.way_shown.remove(st)
+        self.station_cards.net_last.remove(st)
+        self.station_cards.net_samples.remove(st)
+      } else if has_way_reader && self.station_host.way_shown.get(st).is_none() {
+        // Transport attached before way/net readers were installed: re-sample immediately once readers exist.
+        self.way_sample(st)
+      } else if net_wanted && has_net_reader && self.station_cards.net_shown.get(st).is_none() {
         // (its figures shown on a sampler already running: sampled at once, `#sampleNet`'s `joiningNet`)
         self.net_sample(st)
       }
@@ -365,6 +379,11 @@ fn ClientCore::way_samplers_again(self : ClientCore) -> Unit {
         self.way_sample(st)
         self.way_sample_later(st, turn)
       }
+    }
+    if wanted && has_way_reader {
+      self.station_host.way_shown.set(st, true)
+    } else {
+      self.station_host.way_shown.remove(st)
     }
     if self.p2p_warm_wanted(st) {
       let is_hub = match self.station_host.way_readers.get(st) {
@@ -378,10 +397,14 @@ fn ClientCore::way_samplers_again(self : ClientCore) -> Unit {
     } else {
       self.station_cards.let_p2p_go(st)
     }
-    if self.net_wanted(st) {
+    if net_wanted && has_net_reader {
       self.station_cards.net_shown.set(st, true)
     } else {
       self.station_cards.net_shown.remove(st)
+      if !net_wanted {
+        self.station_cards.net_last.remove(st)
+        self.station_cards.net_samples.remove(st)
+      }
     }
   }
 }
