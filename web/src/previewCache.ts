@@ -19,9 +19,9 @@ function staticResponse(answer: Pick<Answer, "status" | "headers">) {
 export class PreviewCache {
   private entries = new Map<string, Entry>();
   private size = 0;
-  private generation = 0;
+  private pending = new Map<string, symbol>();
 
-  clear() { this.entries.clear(); this.size = 0; this.generation++; }
+  clear() { this.entries.clear(); this.size = 0; this.pending.clear(); }
 
   prepare(asked: Asked) {
     if (!["GET", "HEAD"].includes(asked.method)) this.clear();
@@ -43,7 +43,10 @@ export class PreviewCache {
       if (saved.has("etag")) conditional.set("if-none-match", saved.get("etag")!);
       else if (saved.has("last-modified")) conditional.set("if-modified-since", saved.get("last-modified")!);
     }
-    const generation = this.generation;
+    // Cache hits use the stored bytes. Only the newest network request for a key may change them.
+    const ticket = eligible && !fresh ? Symbol() : undefined;
+    if (ticket !== undefined) this.pending.set(key, ticket);
+    const current = () => ticket !== undefined && this.pending.get(key) === ticket;
     return {
       fresh: fresh ? { status: entry.status, headers: entry.headers, body: entry.body.slice() } : undefined,
       headers: [...conditional] as [string, string][],
@@ -55,7 +58,8 @@ export class PreviewCache {
         return { status: 200, headers: [...merged], body: previous.body.slice() };
       },
       save: (answer: Answer) => {
-        if (!eligible || generation !== this.generation) return;
+        if (!current()) return;
+        this.pending.delete(key);
         this.remove(key);
         const h = new Headers(answer.headers);
         const cc = directives(h.get("cache-control"));
@@ -71,7 +75,8 @@ export class PreviewCache {
         this.size += answer.body.length;
       },
       collect: (head: Pick<Answer, "status" | "headers">) => eligible && staticResponse(head),
-      discard: () => { this.remove(key); },
+      discard: () => { if (current()) this.remove(key); },
+      finish: () => { if (current()) this.pending.delete(key); },
       maxBody: MAX_BODY,
     };
   }
