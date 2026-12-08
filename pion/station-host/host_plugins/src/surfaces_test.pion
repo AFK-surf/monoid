@@ -148,6 +148,103 @@ test "mixed plugin: its tools listed and called beside a point and a slot this s
   set_station_alpha_for_test(None)
 }
 
+test "mixed plugin: its tools listed and called beside a provider of a kind this station does not know, which is granted nothing and said" {
+  set_station_alpha_for_test(Some(true))
+  let data = temp_data("mixed-provider")
+  let text0 = linear_manifest()
+  let text = text0.replace("\"contributes\": {\n", "\"contributes\": {\n    \"provider\": { \"kind\": \"calendar\" },\n")
+  ck(text != text0, "the fixture changed")
+  let m = must(match proto::parse_manifest(text) { Ok(m) => Ok(m); Err(xs) => Err(xs[0].message) }, "parsed")
+  ck(m.unknown_points == ["provider.calendar"] && m.contributes.provider.is_none(), "kept by name")
+  ck(api_install_refusal(m) == "", "its tools run here: asked")
+  // (approved as a host that knows the kind would: its provider grant beside this build's)
+  let card = must(reg::build_approval_request(WS, text, linear_wasm()), "card")
+  ck(!card.granted_caps.contains("provider"), "this build's card asks nothing of it: " + card.granted_caps)
+  let ours = card.granted_caps
+  let granted = ours.slice(0, ours.length() - 1) + ",{\"key\":\"provider\",\"params\":[\"calendar\"]}]"
+  let newer = reg::ApprovalRequest::{ ..card, granted_caps: granted, tier: proto::Tier::Tier3Privileged }
+  let e0 = reg::entry_of_request(newer, "sub_member", Some(must(reg::sign_install_ed25519(seed(1), sub_of(1), newer), "sign")))
+  must(write_blob(data, WS, e0.wasm_sha256, linear_wasm()), "blob")
+  let r = must(reg::install_entry(must(load_registry(data, WS), "load"), e0), "install")
+  must(save_registry(data, must(reg::sign_registry_head(seed(1), sub_of(1), r), "head")), "save")
+  let tools = listening(data)
+  let get = tool_name("monoid.example.tool-linear", "linear_get_issue")
+  ck(names(tools.list(WS, locked(), fn(_n) { false })) == [get, tool_name("monoid.example.tool-linear", "linear_comment")], "both tools listed")
+  let fake = FakeNet::new()
+  fake.serve = fn(_r) { ok_json("{\"title\":\"Fix login\",\"state\":\"In Progress\"}") }
+  let secrets = Map::new()
+  secrets.set("api_token", TOKEN)
+  let a = call(tools, locked(), get, "{\"id\":\"ENG-1\"}", vault(secrets), fake.net(), 1000L)
+  ck(!a.is_error && a.text.contains("Fix login"), "called: " + a.text)
+  let rk = must(reckon(data, WS, locked()), "reckon")
+  let e = must(rk.usable("monoid.example.tool-linear"), "usable")
+  let eff = effective(e.manifest_json, e.granted_caps)
+  ck(eff.contributes.provider.is_none() && eff.contributes.tools.length() == 2, "its tools alone run")
+  let p = by_id(plugins_of(answer(data, locked())), "monoid.example.tool-linear")
+  let said = field(p, "apiIssues")
+  ck(said.contains("\"path\":\"contributes.provider.calendar\"") && said.contains("api_unsupported_point"), "said: " + said)
+  ck(field(p, "state") == "\"ready\"", "ready")
+  remove_tree(data)
+  set_station_alpha_for_test(None)
+}
+
+test "mixed plugin: two connect traps, a tool's clean call, one more connect trap: one trap kept, in memory and on disk, the connect running on" {
+  set_station_alpha_for_test(Some(true))
+  let data = temp_data("mixed-traps")
+  let id = "monoid.example.tool-linear"
+  let text0 = linear_manifest()
+  let text = text0.replace("\"contributes\": {\n", "\"contributes\": {\n    \"connect\": { \"kind\": \"linear\" },\n")
+  ck(text != text0, "the fixture changed")
+  let _ = install_on(data, text, linear_wasm(), 1)
+  let sha = crypto::sha256_hex(linear_wasm())
+  let tools = PluginTools::new(data, SyncBox::new())
+  let rk = must(reckon(data, WS, locked()), "reckon")
+  let m = effective(must(rk.usable(id), "usable").manifest_json, must(rk.usable(id), "usable").granted_caps)
+  ck(m.contributes.connect.is_some() && m.contributes.tools.length() == 2, "a connect beside its tools")
+  // (its connect runs on bytes that are no module: each op traps as it loads, kept as the installed module's)
+  let f = FakeWire::new()
+  let c = TestClock::{ now: 0L }
+  let env = CallEnv::{ secret: fn(_p, k, h) { token_of(k, h) }, net: FakeNet::new().net(), stop: host_runtime::CancelToken::new(), now_ms: 1L, clock: fn() { c.now } }
+  let d = ConnectDriver::new(tools, WS, id, m, sha, Bytes::new(8), f.wire(), env, fn(_m) { () })
+  let kept_now = fn() -> reg::LocalPlugin {
+    let held = LOCAL_TRAPS.lock()
+    let p = match held.get(kept_key(data, WS, id, sha)) {
+      Some(k) => k.plugin
+      None => reg::LocalPlugin::{ id, traps: [], quarantined: None, wasm_sha256: sha }
+    }
+    LOCAL_TRAPS.unlock()
+    p
+  }
+  for _ in 0..<2 {
+    ck(d.start() is Err(_), "the connect traps")
+    c.now = d.next_due()
+  }
+  ck(!d.quarantined && kept_now().traps.length() == 2, "two traps kept: " + kept_now().traps.length().to_string())
+  // (a clean call of its tool clears them: every surface's runs are one state)
+  let fake = FakeNet::new()
+  fake.serve = fn(_r) { ok_json("{\"title\":\"Fix login\",\"state\":\"In Progress\"}") }
+  let secrets = Map::new()
+  secrets.set("api_token", TOKEN)
+  let a = call(tools, locked(), tool_name(id, "linear_get_issue"), "{\"id\":\"ENG-1\"}", vault(secrets), fake.net(), 1000L)
+  ck(!a.is_error && a.text.contains("Fix login"), "the tool answered: " + a.text)
+  ck(kept_now().traps.length() == 0, "cleared")
+  ck(d.start() is Err(_), "the connect traps again")
+  c.now = d.next_due()
+  ck(!d.quarantined && !is_quarantined_here(data, WS, id, sha), "the connect runs on: one trap is not three")
+  ck(kept_now().traps.length() == 1 && kept_now().quarantined.is_none(), "one trap in memory")
+  ck(flush_traps(data, WS), "written")
+  let disk = reg::local_of(must(load_local(data, WS), "local"), id)
+  ck(disk.traps.length() == 1 && disk.quarantined.is_none(), "one trap on disk: " + disk.traps.length().to_string())
+  // (two more of any surface quarantine it, and the connect stops at once)
+  for _ in 0..<2 {
+    let _ = d.start()
+    c.now = d.next_due()
+  }
+  ck(d.quarantined && is_quarantined_here(data, WS, id, sha) && d.next_due() < 0L, "quarantined by the third in a row")
+  remove_tree(data)
+  set_station_alpha_for_test(None)
+}
+
 test "mixed plugin: a package of points this station does not know alone is not asked; one with a surface running here is" {
   set_station_alpha_for_test(Some(false))
   let w = plugin_module("only-future", 16)

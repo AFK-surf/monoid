@@ -238,3 +238,32 @@ test "approval: an entry a newer host approved of a mixed plugin loads here for 
   let wider = resigned(WS, InstalledPlugin::{ ..e, granted_caps: newer.replace("{\"key\":\"panel\"", "{\"key\":\"net.http\"") }, OWNER)
   refused(verify_install(WS, wider, w, locked()), "does not ask", "a known grant not asked for")
 }
+
+test "approval: a provider of a kind this build does not know beside a tool: the tool approved and loaded, the kind granted nothing" {
+  let w = plugin_module("calendar", 64)
+  let text = mixed_manifest(crypto::sha256_hex(w)).replace(
+    ",\"views\":[{\"slot\":\"future_slot\",\"title\":\"F\"}],\"future_panel\":{\"x\":1}",
+    ",\"provider\":{\"kind\":\"calendar\"}",
+  )
+  let card = ok_or_panic(build_approval_request(WS, text, w), "card")
+  ck(card.granted_caps == "[{\"key\":\"tool\",\"params\":[\"ping\"]}]" && card.permissions.length() == 1, "the card asks for the tool alone: " + card.granted_caps)
+  // (approved here: the tool alone)
+  let mine = resigned(WS, entry_of_request(card, "sub_member", None), OWNER)
+  ck(entry_state_name(entry_state(WS, mine, locked())) == "ready", "ready as approved here")
+  // (approved by a newer host knowing the kind: its provider grant passed over, nothing of it granted here)
+  let newer = "[{\"key\":\"tool\",\"params\":[\"ping\"]},{\"key\":\"provider\",\"params\":[\"calendar\"]}]"
+  let e = resigned(WS, entry_of_request(ApprovalRequest::{ ..card, granted_caps: newer, tier: proto::Tier::Tier3Privileged }, "sub_member", None), OWNER)
+  match verify_install(WS, e, w, locked()) {
+    Ok(m) => {
+      let eff = ok_or_panic(proto::effective_of_grants(m, e.granted_caps), "keys")
+      ck(eff.contributes.tools.length() == 1 && eff.contributes.provider.is_none(), "its tool alone")
+      ck(eff.unknown_points == ["provider.calendar"], "the kind it does not know, said")
+      ck(proto::plugin_api_issues(eff, [], false).length() == 1, "said as one issue")
+    }
+    Err(why) => panic(why)
+  }
+  ck(entry_state_name(entry_state(WS, e, locked())) == "ready", "ready")
+  // (a provider grant of a known kind it never asked for is still refused)
+  let wider = resigned(WS, InstalledPlugin::{ ..e, granted_caps: newer.replace("calendar", "credentials") }, OWNER)
+  refused(verify_install(WS, wider, w, locked()), "does not ask", "a known kind not asked for")
+}
