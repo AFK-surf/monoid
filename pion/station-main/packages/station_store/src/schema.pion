@@ -1027,6 +1027,7 @@ fn run_v13_migrations(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::S
   match add_letter_column(db) { Ok(_) => (), Err(e) => return Err(e) }
   match add_client_columns_and_merged(db) { Ok(_) => (), Err(e) => return Err(e) }
   match add_remaining_columns_and_indexes(db) { Ok(_) => (), Err(e) => return Err(e) }
+  add_cloud_archive(db)?
   match add_letters_table(db) { Ok(_) => (), Err(e) => return Err(e) }
   match add_list_state(db) { Ok(_) => (), Err(e) => return Err(e) }
   match add_said_index(db) { Ok(_) => (), Err(e) => return Err(e) }

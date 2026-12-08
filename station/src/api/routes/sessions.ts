@@ -96,7 +96,7 @@ async function file(tools: Tools, r: Request, key: string, name: string, thumb: 
   if ("status" in found) {
     if (found.status !== 404) return found;
     const deferred = deferredOf(tools, key, name);
-    if (deferred === null) return found;
+    if (deferred === null) return (await fromCloud(tools, key, name)) ?? found;
     const hub = tools.agents!.hub;
     if (thumb === "1" && deferred.file.thumbUrl) {
       try {
@@ -137,11 +137,19 @@ async function onDisk(tools: Tools, r: Request, key: string, name: string, allow
   if ("status" in found) {
     if (!allowDeferred || found.status !== 404) return found;
     const deferred = deferredOf(tools, key, name);
-    if (deferred === null) return found;
-    try {
-      await tools.agents!.hub.fetchDeferredFile(key, deferred.thread, deferred.connect, deferred.file.id);
-    } catch (e) {
-      return thrownAnswer(e, 502);
+    if (deferred === null) {
+      // In its conversation's cloud archive: back in its upload directory first (with the rest of its session's).
+      try {
+        if (!(await broughtBack(tools, key))) return found;
+      } catch (e) {
+        return thrownAnswer(e, 502);
+      }
+    } else {
+      try {
+        await tools.agents!.hub.fetchDeferredFile(key, deferred.thread, deferred.connect, deferred.file.id);
+      } catch (e) {
+        return thrownAnswer(e, 502);
+      }
     }
     found = await uploaded(tools, r, key, name);
     if ("status" in found) return found;
@@ -157,6 +165,31 @@ async function onDisk(tools: Tools, r: Request, key: string, name: string, allow
     return true;
   });
   return back ? { path, type: found.contentType } : fileNotFound();
+}
+
+/// A file sent in session `key`'s chat that its conversation's cloud archive holds (replica/cloud-archive.ts): its bytes
+/// as they are read and decrypted, nothing put on the disk (a thumbnail asked gets the file itself); null when the
+/// archive holds none of that name; an archive not reached is said as such.
+async function fromCloud(tools: Tools, key: string, name: string): Promise<Answer | null> {
+  const cloud = tools.agents?.hub.cloudArchive ?? null;
+  if (cloud === null) return null;
+  const base = name.split(/[/\\]/).at(-1) ?? "";
+  if (base === "") return null;
+  try {
+    const got = await cloud.attachment(key, base);
+    if (got === null) return null;
+    return answered(mime(base), got.body);
+  } catch (e) {
+    return thrownAnswer(e, 502);
+  }
+}
+
+/// Session `key`'s transcripts and files sent brought back from its conversation's cloud archive, when it is there.
+async function broughtBack(tools: Tools, key: string): Promise<boolean> {
+  const hub = tools.agents?.hub;
+  if (hub?.cloudArchive == null || tools.store?.cloudEvictedSession(key) !== true) return false;
+  await hub.cloudArchive.transcripts([key]);
+  return true;
 }
 
 /// The most a part (GET /sessions/:key/parts) takes.

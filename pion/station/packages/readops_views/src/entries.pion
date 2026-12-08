@@ -829,6 +829,7 @@ pub fn thread_entries(
     Ok(_) => ()
     Err(e) => return Err(e)
   }
+  readops_core::cloud_chat_pending(db, thread)?
   let p = match paging(args) {
     Ok(pg) => pg
     Err(e) => return Err(e)
@@ -897,6 +898,7 @@ pub fn thread_letters(
     Ok(_) => ()
     Err(e) => return Err(e)
   }
+  readops_core::cloud_chat_pending(db, thread)?
   let p = match paging(args) {
     Ok(pg) => pg
     Err(e) => return Err(e)

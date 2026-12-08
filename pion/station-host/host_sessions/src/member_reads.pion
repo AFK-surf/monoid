@@ -599,6 +599,19 @@ fn bring_on(db : sql_db::Db, refused : String, cancel : Option[host_runtime::Can
       _ => 0L
     }
   }
+  // (a chat or a history held in its cloud archive: brought back by the archive's thread, host_upkeep `cloud_back.pion`;
+  // never on the sessions actor, which is answered 503 and hands the read to the WaitPool, as a said state's)
+  let cloud_threads = listed(readops_core::CLOUD_CHAT_PENDING)
+  let cloud_sessions = listed(readops_core::CLOUD_TRANSCRIPTS_PENDING)
+  if cloud_threads is Some(_) || cloud_sessions is Some(_) {
+    let tok = match cancel { None => return Ok(false); Some(t) => t }
+    let threads : Array[Int64] = []
+    for j in cloud_threads.unwrap_or([]) { threads.push(thread(j)) }
+    let sessions : Array[String] = []
+    for j in cloud_sessions.unwrap_or([]) { match j { Str(k) => sessions.push(k); _ => () } }
+    host_upkeep::cloud_back_ask(threads, sessions, false, tok)?
+    return Ok(true)
+  }
   if refused == readops_core::LEGACY_EDITS_PENDING {
     wait_legacy_edits_ready(db, cancel=cancel)?
     return Ok(true)

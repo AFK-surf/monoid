@@ -2072,3 +2072,33 @@ test "s3 pace enforces per-64KiB slice waits, LEDBAT RTT backoff, and cancel abo
   }
   debug_assert(http_calls == 0, "cancelled pace sleep sends zero HTTP requests")
 }
+
+test "evictArchivedAfterDays: 15 by default, a whole number of days 0..3650, said in the view, refused otherwise" {
+  let none = read_backup_config(base_codec::json_obj([]))
+  assert(none.evict_archived_after_days == 15)
+  let at = fn(v : base_codec::Json) -> Int {
+    read_backup_config(base_codec::json_obj([("backup", base_codec::json_obj([("evictArchivedAfterDays", v)]))])).evict_archived_after_days
+  }
+  assert(at(base_codec::json_num(0.0)) == 0)
+  assert(at(base_codec::json_num(30.0)) == 30)
+  assert(at(base_codec::json_num(3650.0)) == 3650)
+  // (a persisted value out of range or not whole is read as the default, never crashing reads)
+  assert(at(base_codec::json_num(3651.0)) == 15)
+  assert(at(base_codec::json_num(1.5)) == 15)
+  assert(at(base_codec::json_num(-1.0)) == 15)
+  assert(at(base_codec::json_str("7")) == 15)
+  let view = build_backup_view(none, [], fn(_id) { S3TargetStatus::{ to: 0.to_int64(), at: None, error: None, reason: None } })
+  assert(base_codec::json_stringify(backup_view_to_json(view)).contains("\"evictArchivedAfterDays\":15"))
+  match apply_backup_update(base_codec::json_obj([]), base_codec::json_obj([("evictArchivedAfterDays", base_codec::json_num(0.0))]), fn(_n) { "" }) {
+    Ok(r) => assert(r.backup.evict_archived_after_days == 0)
+    Err(_) => assert(false)
+  }
+  match apply_backup_update(base_codec::json_obj([]), base_codec::json_obj([("evictArchivedAfterDays", base_codec::json_num(2.5))]), fn(_n) { "" }) {
+    Ok(_) => assert(false)
+    Err(e) => assert(e.contains("evictArchivedAfterDays"))
+  }
+  match apply_backup_update(base_codec::json_obj([]), base_codec::json_obj([("evictArchivedAfterDays", base_codec::json_num(4000.0))]), fn(_n) { "" }) {
+    Ok(_) => assert(false)
+    Err(e) => assert(e.contains("evictArchivedAfterDays"))
+  }
+}

@@ -1,0 +1,139 @@
+// The immutable cloud archive's format, as the Node station writes it (station/src/replica/cloud-archive.ts) under a
+// target's `<prefix>/archive/<wsTag>/<originTag>/`: what each object's SFB1 frames are bound to and the manifest written
+// last (`conv/<archiveId>/manifest.json.enc`). The objects' keys come from the receipt (`cloud_archives.manifest_key`)
+// and the manifest. What reads the target and writes the disk is the host's (host_upkeep `cloud_back.pion`).
+
+import "base_codec"
+import "station_common"
+
+/// The names each object's SFB1 frames are bound to (cloud-archive.ts `#ctx`): a transcript piece, a sent file, the
+/// chat, the manifest.
+pub fn cloud_chunk_logical(sha256 : String) -> String { "archive/chunks/" + sha256 }
+
+pub fn cloud_blob_logical(sha256 : String) -> String { "archive/blobs/" + sha256 }
+
+pub fn cloud_chat_logical(archive_id : String) -> String { "archive/conv/" + archive_id + "/chat" }
+
+pub fn cloud_manifest_logical(archive_id : String) -> String { "archive/conv/" + archive_id + "/manifest" }
+
+pub struct CloudChunk {
+  pub sha256 : String
+  pub raw_size : Int64
+  pub key : String
+}
+
+pub struct CloudTranscript {
+  /// Relative to the station's data directory, `/`-separated.
+  pub path : String
+  pub session : String
+  pub sha256 : String
+  pub chunks : Array[CloudChunk]
+}
+
+pub struct CloudAttachment {
+  pub session : String
+  pub name : String
+  pub sha256 : String
+  pub key : String
+}
+
+pub struct CloudManifest {
+  pub ws : String
+  pub archive_id : String
+  pub conversation_key : String
+  pub chat_key : String
+  pub chat_sha256 : String
+  pub threads : Array[Int64]
+  pub members : Array[String]
+  pub transcripts : Array[CloudTranscript]
+  pub attachments : Array[CloudAttachment]
+}
+
+fn str_of(j : base_codec::Json, k : String) -> Result[String, String] {
+  match station_common::json_str_field(j, k) {
+    Some(s) => Ok(s)
+    None => Err("the cloud archive's manifest has no " + k)
+  }
+}
+
+fn num_of(j : base_codec::Json, k : String) -> Result[Int64, String] {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Num(n, _)) => Ok(n.to_int64())
+    _ => Err("the cloud archive's manifest has no " + k)
+  }
+}
+
+fn arr_of(j : base_codec::Json, k : String) -> Result[Array[base_codec::Json], String] {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Arr(xs)) => Ok(xs)
+    _ => Err("the cloud archive's manifest has no " + k)
+  }
+}
+
+/// A manifest read: of the archive `archive_id` of conversation `conversation_key`, whole (`v` 1,
+/// `transcriptsComplete`); else why it is refused.
+pub fn parse_cloud_manifest(text : String, conversation_key : String, archive_id : String) -> Result[CloudManifest, String] {
+  let j = match base_codec::json_parse(text) {
+    Ok(v) => v
+    Err(e) => return Err("the cloud archive's manifest is not JSON: " + e)
+  }
+  if num_of(j, "v")? != 1L { return Err("the cloud archive's manifest is of another version") }
+  match base_codec::json_get(j, "transcriptsComplete") {
+    Some(base_codec::Json::Bool(true)) => ()
+    _ => return Err("the cloud archive's manifest is not whole")
+  }
+  if str_of(j, "conversationKey")? != conversation_key || str_of(j, "archiveId")? != archive_id {
+    return Err("the cloud archive's manifest is not of this conversation")
+  }
+  let chat = match base_codec::json_get(j, "chatBlob") {
+    Some(c) => c
+    None => return Err("the cloud archive's manifest has no chatBlob")
+  }
+  let threads : Array[Int64] = []
+  for t in arr_of(j, "threads")? {
+    match t {
+      base_codec::Json::Num(n, _) => threads.push(n.to_int64())
+      _ => return Err("the cloud archive's manifest names a thread that is no number")
+    }
+  }
+  let members : Array[String] = []
+  for m in arr_of(j, "members")? {
+    match m {
+      base_codec::Json::Str(s) => members.push(s)
+      _ => return Err("the cloud archive's manifest names a session that is no key")
+    }
+  }
+  let transcripts : Array[CloudTranscript] = []
+  for t in arr_of(j, "transcripts")? {
+    let path = str_of(t, "path")?
+    if path == "" || path.starts_with("/") || path.contains("\\") || path.split("/").contains("..") || path.split("/").contains(".") {
+      return Err("the cloud archive names a file outside the station's data: " + path)
+    }
+    let chunks : Array[CloudChunk] = []
+    for c in arr_of(t, "chunks")? {
+      chunks.push(CloudChunk::{ sha256: str_of(c, "sha256")?, raw_size: num_of(c, "rawSize")?, key: str_of(c, "key")? })
+    }
+    transcripts.push(CloudTranscript::{ path: path, session: str_of(t, "session")?, sha256: str_of(t, "sha256")?, chunks: chunks })
+  }
+  let attachments : Array[CloudAttachment] = []
+  for a in arr_of(j, "attachments")? {
+    let name = str_of(a, "name")?
+    if name == "" || name == "." || name == ".." || name.contains("/") || name.contains("\\") {
+      return Err("the cloud archive names a sent file outside its uploads: " + name)
+    }
+    attachments.push(CloudAttachment::{ session: str_of(a, "session")?, name: name, sha256: str_of(a, "sha256")?, key: str_of(a, "key")? })
+  }
+  Ok(
+    CloudManifest::{
+      ws: str_of(j, "ws")?,
+      archive_id: archive_id,
+      conversation_key: conversation_key,
+      chat_key: str_of(chat, "key")?,
+      chat_sha256: str_of(chat, "sha256")?,
+      threads: threads,
+      members: members,
+      transcripts: transcripts,
+      attachments: attachments,
+    },
+  )
+}

@@ -20,6 +20,10 @@
 // file (`takeUp`), and from the runners a crashed station left (no snapshot), then `recover` resumes the turns marked
 // running that nothing took up.
 import { pluginAskWaits, SystemCards } from "./system-cards.ts";
+import type { CloudArchive } from "../replica/cloud-archive.ts";
+
+/// What the hub asks of the cloud archive (replica/cloud-archive.ts `CloudArchive`).
+export type HubCloudArchive = Pick<CloudArchive, "upkeep" | "bringBack" | "evicted" | "chats" | "transcripts" | "attachment">;
 import { CONTEXT_RUNTIMES } from "./context-cap.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
@@ -558,6 +562,9 @@ export class Hub {
   leftPackCursor: { key: string; id: string } | null = null;
   /// When this Hub instance started (by its clock), used for the short startup grace before periodic archive upkeep.
   readonly startedAt: number;
+  /// The immutable cloud archive of archived conversations (replica/cloud-archive.ts), set by the copies' part; null:
+  /// none, as in tests that make no copies.
+  cloudArchive: HubCloudArchive | null = null;
   /// Last time periodic archive backfill & idle rebuildable cleanup ran (`lifecycle.ts` `runArchiveUpkeepIfDue`),
   /// loaded lazily from `<data>/upkeep-state.json`.
   lastArchiveUpkeepAt: number | null = null;
@@ -2810,6 +2817,11 @@ export class Hub {
       set.delete(settled);
       if (set.size === 0) this.restores.delete(key);
     });
+  }
+
+  /// Whether a session's files are being restored now (`trackRestore`).
+  restoring(key: string): boolean {
+    return (this.restores.get(key)?.size ?? 0) > 0;
   }
 
   async waitRestore(key: string): Promise<void> {

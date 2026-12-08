@@ -19,8 +19,8 @@ fn s3_target_raw(t : station_replica::NormalizedS3Target) -> base_codec::Json {
   ])
 }
 
-// config.json's `backup` as `applyBackupUpdate` makes it: `stations` "auto" or the ones named, `uploadMbps` only where
-// it is not the default.
+// config.json's `backup` as `applyBackupUpdate` makes it: `stations` "auto" or the ones named, `uploadMbps` and
+// `evictArchivedAfterDays` only where they are not the default.
 pub fn backup_raw(b : station_replica::NormalizedBackupConfig) -> base_codec::Json {
   let stations : Array[base_codec::Json] = []
   for s in b.stations { stations.push(base_codec::json_str(s)) }
@@ -32,6 +32,9 @@ pub fn backup_raw(b : station_replica::NormalizedBackupConfig) -> base_codec::Js
     ("s3",base_codec::json_arr(s3)),
   ]
   if b.upload_mbps != station_replica::default_upload_mbps { fields.push(("uploadMbps",base_codec::json_num(b.upload_mbps))) }
+  if b.evict_archived_after_days != station_replica::default_evict_archived_after_days {
+    fields.push(("evictArchivedAfterDays",base_codec::json_num(b.evict_archived_after_days.to_double())))
+  }
   base_codec::json_obj(fields)
 }
 
