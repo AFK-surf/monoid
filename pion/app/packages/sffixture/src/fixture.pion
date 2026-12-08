@@ -3416,6 +3416,9 @@ fn fixture_station_updates(f : Fixture, wholes : Option[codec::Json]) -> codec::
         _ => "offered"
       }
       let item : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(settings::text(Some(s), "station"))), ("name", codec::Json::String(settings::text(Some(s), "name"))), ("state", codec::Json::String(state)), ("versionText", codec::Json::String(settings::text(Some(u), "version") + " → " + settings::text(Some(u), "latest"))), ("canUpdate", (if (state != "updating") { codec::Json::True } else { codec::Json::False }))])
+      // (as views/station-updates.ts says it: up, saying 自动更新 is off, not overridden)
+      let auto_off = settings::field(Some(u), "auto") is Some(codec::Json::False)
+      item.set("canAuto", if auto_off && !settings::flag(Some(u), "overridden") { codec::Json::True } else { codec::Json::False })
       if state == "updating" {
         item.set("percent", codec::Json::Number(40.0, Option::None))
         item.set("detail", codec::Json::String(settings::text(Some(u), "progress")))

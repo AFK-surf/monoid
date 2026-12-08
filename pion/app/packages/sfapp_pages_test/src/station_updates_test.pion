@@ -394,3 +394,154 @@ test "station update row buttons stay centred on the row's first line at large s
     }
   }
 }
+
+///|
+/// A made-up core over the `station-updates-app` fixture whose calls are held (`calls`) and said as doing (`doing`)
+/// till answered by the test; `items` changes what `stationUpdates` lists (none: as the fixture lists).
+fn su_held_source(calls : Array[sfapptest::Made], items? : (Array[codec::Json]) -> Array[codec::Json]) -> sfbase::Source {
+  let base = sffixture::fixture("station-updates-app")
+  let in_flight : signals::Signal[Array[codec::Json]] = signals::signal([])
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "doing" {
+      let cur = in_flight.get()
+      sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array(cur))]))), error: Option::None, version: cur.length() }
+    } else if name == "stationUpdates" && items is Some(f) {
+      let t = (base.topic_read)(name, params)
+      match t.value {
+        Some(codec::Json::Object(m)) => {
+          let o = m.copy()
+          o.set("items", codec::Json::Array(f(settings::items(t.value, "items"))))
+          sfbase::Topic::{ ..t, value: Some(codec::Json::Object(o)) }
+        }
+        _ => t
+      }
+    } else {
+      (base.topic_read)(name, params)
+    }
+  }, call: fn(name, params, done) {
+    if name == "software.auto" || name == "software.update" {
+      let held = codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String(name)), ("params", params), ("stage", codec::Json::String("running"))]))
+      in_flight.set({ let next = in_flight.get().copy(); next.push(held); next })
+      calls.push(sfapptest::Made::{ name: name, params: params, bytes: Option::None, done: fn(r) {
+        in_flight.set(collections::arr_filter(in_flight.get(), fn(d) { !(settings::text(Some(d), "call") == name && settings::text(settings::field(Some(d), "params"), "station") == settings::text(Some(params), "station")) }))
+        done(r)
+      } })
+    } else {
+      calls.push(sfapptest::Made::{ name: name, params: params, bytes: Option::None, done: done })
+      (base.call)(name, params, done)
+    }
+  } }
+}
+
+///|
+test "开启自动更新 on a row turns that station's auto-update on alone, holds its 更新 and itself while asked, and says why it failed" {
+  for win in [(1280.0, 800.0, 0), (390.0, 844.0, 2)] {
+    let (w, h, platform) = win
+    let at = "\{dmath::format_double_shortest(w)}"
+    sfapp::new_run()
+    let calls : Array[sfapptest::Made] = []
+    let src = su_held_source(calls)
+    sfapp::open_fixture_over("station-updates-app", src)
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp_pages_test/station_updates_test.pion:470:13@stillfail")
+    t.run_for(ui::move_most_ms)
+    // (one a station that can, but not while it updates: Willow offered, Cedar failed; Maple under way none)
+    let autos = t.all(.Button, label="开启自动更新")
+    if !(autos.length() == 2) { panic("\{at}: 开启自动更新 \{autos.length()}: \{t.semantics_dump()}") }
+    if !(collections::arr_iter(autos).all(fn(b) { !b.disabled })) { panic("\{at}: 开启自动更新 enabled") }
+    // (on the version's line, after it: the same line's middle, to its right)
+    let (_, wy, _, wh) = su_row_title(t, "Willow", at)
+    let versions = collections::arr_filter(t.words_said(), fn(x) { x.0 == "0.1.4765 → 0.1.4800" && x.5 > 0.5 })
+    collections::arr_sort_by(versions, fn(a, b) { a.2.compare(b.2) })
+    let (_, vx, vy, vw, vh, _) = versions[0]
+    if !(vy >= wy + wh - 1.0) { panic("\{at}: version under Willow's name") }
+    let first = collections::arr_iter(autos).find_first(fn(b) { let (_, by, _, bh) = b.rect; (by + bh / 2.0 - (vy + vh / 2.0)).abs() < 3.0 })
+    match first {
+      Some(b) => { let (bx, _, _, _) = b.rect; if !(bx >= vx + vw) { panic("\{at}: 开启自动更新 after the version: x=\{dmath::format_double_shortest(bx)} version ends \{dmath::format_double_shortest(vx + vw)}") } }
+      None => panic("\{at}: no 开启自动更新 on Willow's version line")
+    }
+    let (bx, by, bw, bh) = collections::opt_unwrap(first).rect
+    t.tap(bx + bw / 2.0, by + bh / 2.0)
+    t.frame()
+    let asked = collections::arr_filter(calls, fn(c) { c.name == "software.auto" })
+    if !(asked.length() == 1) { panic("\{at}: software.auto \{asked.length()}") }
+    if !(settings::text(Some(asked[0].params), "station") == "ws1/st1") { panic("\{at}: station \{asked[0].params.stringify()}") }
+    if !(settings::field(Some(asked[0].params), "on") is Some(codec::Json::True)) { panic("\{at}: on \{asked[0].params.stringify()}") }
+    // (while asked: that row's 开启自动更新 and 更新 held, the others' not; a ring beside it)
+    if !(collections::arr_filter(t.all(.Button, label="开启自动更新"), fn(b) { !b.disabled }).length() == 1) { panic("\{at}: one row held") }
+    if !(su_row_button(t, "Willow", "更新", at).disabled) { panic("\{at}: its 更新 held while auto is asked") }
+    if !(!collections::opt_unwrap(t.query(.Button, label="重试")).disabled) { panic("\{at}: another row's 重试 not held") }
+    // (refused: said under its row, both pressable again)
+    (asked[0].done)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("本机已覆盖更新，无法开启自动更新"))]))))
+    t.frame()
+    if !(t.find("本机已覆盖更新，无法开启自动更新") is Some(_)) { panic("\{at}: why it failed: \{collections::arr_map(t.words(), fn(x) { x.0 }).join("|")}") }
+    if !(!su_row_button(t, "Willow", "更新", at).disabled) { panic("\{at}: 更新 again") }
+    t.run_for(ui::move_most_ms)
+    let faults = t.audit()
+    if !(faults.is_empty()) { panic("\{at}: audit \{faults.join(" | ")}") }
+  }
+}
+
+///|
+test "全部开启自动更新 turns every station that can on, not one under way nor the app; held while any is asked" {
+  for win in [(1280.0, 800.0, 0), (390.0, 844.0, 2)] {
+    let (w, h, platform) = win
+    let at = "\{dmath::format_double_shortest(w)}"
+    sfapp::new_run()
+    let calls : Array[sfapptest::Made] = []
+    let src = su_held_source(calls)
+    sfapp::open_fixture_over("station-updates-app", src)
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp_pages_test/station_updates_test.pion:520:13@stillfail")
+    t.run_for(ui::move_most_ms)
+    let all = t.query(.Button, label="全部开启自动更新")
+    if !(all is Some(_)) { panic("\{at}: \{t.semantics_dump()}") }
+    if !(!collections::opt_unwrap(all).disabled) { panic("\{at}: enabled") }
+    // (left of 全部更新)
+    let (ax, _, _, _) = collections::opt_unwrap(all).rect
+    let (ux, _, _, _) = collections::opt_unwrap(t.query(.Button, label="全部更新")).rect
+    if !(ax < ux) { panic("\{at}: before 全部更新") }
+    let app_before = t.update_asked().length()
+    t.click(.Button, label="全部开启自动更新")
+    t.frame()
+    let asked = collections::arr_map(collections::arr_filter(calls, fn(c) { c.name == "software.auto" }), fn(c) { settings::text(Some(c.params), "station") })
+    if !(asked == ["ws1/st1", "ws1/st3"]) { panic("\{at}: asked \{asked.join(",")}") }
+    if !(collections::arr_filter(calls, fn(c) { c.name == "software.update" }).is_empty()) { panic("\{at}: no update asked") }
+    if !(t.update_asked().length() == app_before) { panic("\{at}: the app untouched") }
+    if !(collections::opt_unwrap(t.query(.Button, label="全部开启自动更新")).disabled) { panic("\{at}: held while asked") }
+    // (全部更新 leaves out those being turned on)
+    t.click(.Button, label="全部更新")
+    t.frame()
+    if !(collections::arr_filter(calls, fn(c) { c.name == "software.update" }).is_empty()) { panic("\{at}: none updated while turned on") }
+    let faults = t.audit()
+    if !(faults.is_empty()) { panic("\{at}: audit \{faults.join(" | ")}") }
+  }
+}
+
+///|
+test "全部开启自动更新 is not offered where none listed can be turned on" {
+  sfapp::new_run()
+  let calls : Array[sfapptest::Made] = []
+  let src = su_held_source(calls, items=fn(items) {
+    collections::arr_map(items, fn(it) {
+      match it {
+        codec::Json::Object(m) => { let o = m.copy(); o.set("canAuto", codec::Json::False); codec::Json::Object(o) }
+        _ => it
+      }
+    })
+  })
+  sfapp::open_fixture_over("station-updates-app", src)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/station_updates_test.pion:560:11@stillfail")
+  t.run_for(ui::move_most_ms)
+  if !(t.query(.Button, label="全部更新") is Some(_)) { panic(t.semantics_dump()) }
+  if !(t.query(.Button, label="全部开启自动更新") is Option::None) { panic("none to turn on: none offered") }
+  if !(t.query(.Button, label="开启自动更新") is Option::None) { panic("no row offers it") }
+}
+
+///|
+/// The button `label` ending the row of `name` (its middle on the row's first line).
+fn su_row_button(t : ui::Tester, name : String, label : String, at : String) -> ui::SemNode {
+  let (_, ny, _, nh) = su_row_title(t, name, at)
+  match collections::arr_iter(t.all(.Button, label=label)).find_first(fn(b) { let (_, by, _, bh) = b.rect; (by + bh / 2.0 - (ny + nh / 2.0)).abs() < 3.0 }) {
+    Some(b) => b
+    None => halt::saying("\{at}: no \{label} on \{name}'s row", loc="src/sfapp_pages_test/station_updates_test.pion:600:13@stillfail")
+  }
+}
