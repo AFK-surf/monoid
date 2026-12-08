@@ -14,11 +14,12 @@ import "view"
 pub fn setting_node(parent : view::View, title : () -> String, control : (view::View) -> Unit, note? : () -> String, in_card? : Bool, loc~ : String = "") -> Unit {
   let note = match note { Some(v) => v, None => fn() { "" } }
   let in_card = match in_card { Some(v) => v, None => false }
+  let in_overlay = parent.lent(floating_host_lent) is Some(_)
 
   match look_node(parent) {
     Look::Wide =>
     wide_control_row_node(parent, title, note, Option::None, control, looks=(fn() { setting_title() }, fn() {
-      theme().rows.note
+      if in_overlay { panel_note_words } else { theme().rows.note }
     }), loc="src/controls/setting_node.pion@ui")
     .Narrow if in_card =>
     parent.box(made_for=loc, fn(r) {
@@ -30,7 +31,7 @@ pub fn setting_node(parent : view::View, title : () -> String, control : (view::
         control(k)
       }, loc="src/controls/setting_node.pion@ui")
       |> ignore
-      r.show(fn() { note() != "" }, fn(n) { words_node(n, note, fn() { meta.then(full_words) }, loc="src/controls/setting_node.pion@ui") |> ignore }, loc="src/controls/setting_node.pion@ui")
+      r.show(fn() { note() != "" }, fn(n) { words_node(n, note, fn() { (if in_overlay { panel_note_words } else { meta }).then(full_words) }, loc="src/controls/setting_node.pion@ui") |> ignore }, loc="src/controls/setting_node.pion@ui")
     }, loc="src/controls/setting_node.pion@ui")
     |> ignore
     .Narrow => section_node(parent, title, control, about=note, loc="src/controls/setting_node.pion@ui")
@@ -128,6 +129,7 @@ pub fn settings_block(b : view::View, key : String, keys : () -> Array[String], 
 /// that goes somewhere on one card share one edge and one hierarchy (no note left floating under its control).
 pub fn card_setting_node(parent : view::View, title : () -> String, control : (view::View) -> Unit, note? : () -> String, loc~ : String = "") -> Unit {
   let note = match note { Some(f) => f, None => fn() { "" } }
+  let in_overlay = parent.lent(floating_host_lent) is Some(_)
   match look_node(parent) {
     Look::Wide => setting_node(loc=loc, parent, title, control, note=note)
     .Narrow =>
@@ -138,7 +140,14 @@ pub fn card_setting_node(parent : view::View, title : () -> String, control : (v
         words_node(words, title, fn() { pg_switch_title }) |> ignore
         words.show(fn() { note() != "" }, fn(n) {
           n.margin(.Is((0.0, 2.0, 0.0, 0.0))) |> ignore
-          styled_words(n, note, fn() { switch_row_note }) |> ignore
+          styled_words(n, note, fn() {
+            if in_overlay {
+              panel_note_words.then(full_words).then(ui::text_style(balance=true))
+            } else {
+              switch_row_note
+            }
+          })
+          |> ignore
         })
       })
       |> ignore

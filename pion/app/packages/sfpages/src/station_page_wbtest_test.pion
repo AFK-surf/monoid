@@ -2473,7 +2473,7 @@ test "归档后本地保留: shown only where the station says it, the steps wit
     t.set_frame_period(1000.0 / fps)
     t.run_for(ui::move_most_ms)
     if !(t.find("归档后本地保留") is Some(_)) { panic("evict label: \{at}") }
-    if !(t.find("对话归档满这么多天、且已完整存入 S3/R2 云端归档后，才删除本机副本；没存入云端归档的不会删。打开或取消归档时自动从云端取回。") is Some(_)) { panic("evict note whole: \{at}") }
+    if !(t.find("仅删除已存入 S3/R2 云端归档满此时长的本机副本，需要时自动取回。") is Some(_)) { panic("evict note whole: \{at}") }
     // (under 上传限速, in the same group)
     let up_y = collections::opt_unwrap(t.find("上传限速")).1
     let ev_y = collections::opt_unwrap(t.find("归档后本地保留")).1
