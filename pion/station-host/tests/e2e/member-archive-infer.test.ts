@@ -219,13 +219,14 @@ test("a chat archived and packed comes back whole as a member shows it again: it
     write(data, "UPDATE sessions SET archived_at = ?, archived_by = 'auto' WHERE key = ?", Date.now(), key);
     write(data, "UPDATE threads SET hidden_at = ?, hidden_by = 'auto' WHERE id = ?", Date.now(), thread);
     pack(data, key, workspace, [transcript]);
+    const endedBefore = rows<{ n: number }>(data, "SELECT COUNT(*) AS n FROM turns WHERE session_key = ? AND ended_at IS NOT NULL", key)[0]!.n;
     const sent = await ask(conn, "POST", `/threads/${thread}/messages`, { text: "back again" });
     assert.equal(sent.status, 200, sent.text);
     await given("its agent ran in the restored room", () => existsSync(join(out, "started")) && readFileSync(join(out, "started"), "utf8").includes(sid), host.err, 30000);
     await given(
       "the restored turn ended before re-archiving",
       () =>
-        rows<{ n: number }>(data, "SELECT COUNT(*) AS n FROM turns WHERE session_key = ? AND ended_at IS NOT NULL", key)[0]!.n >= 1 &&
+        rows<{ n: number }>(data, "SELECT COUNT(*) AS n FROM turns WHERE session_key = ? AND ended_at IS NOT NULL", key)[0]!.n > endedBefore &&
         rows<{ n: number }>(data, "SELECT COUNT(*) AS n FROM turns WHERE session_key = ? AND ended_at IS NULL", key)[0]!.n === 0,
       host.err,
       30000,

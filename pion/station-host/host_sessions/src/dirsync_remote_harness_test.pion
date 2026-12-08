@@ -90,6 +90,7 @@ struct DsStation {
   disk : Array[Option[station_ops::DiskSpace]]
   disk_fn : Array[() -> Option[station_ops::DiskSpace]]
   last_op : Array[String]
+  pending_shell : Array[Int]
 }
 
 struct DsHarness {
@@ -190,6 +191,7 @@ fn ds_open_station(
   let clock_ref0 = clock
   let off = shell_id_offset
   let last_op : Array[String] = [""]
+  let pending_shell : Array[Int] = [0]
   let base = sessions_core::HostTransport::{
     ..live,
     now_ms: fn() -> Int64 { clock_ref0[0] },
@@ -197,6 +199,7 @@ fn ds_open_station(
     exit_process: fn(_ : Int) -> Unit { () },
     shell_call: fn(id : Int64, op : String, json : String, bytes : Option[Bytes]) -> Unit {
       last_op[0] = op + "#" + id.to_string()
+      pending_shell[0] = pending_shell[0] + 1
       host_shim::shell_call(id + off, op, json, bytes)
     },
   }
@@ -262,7 +265,7 @@ fn ds_open_station(
     }
     None => panic("hosts missing")
   }
-  DsStation::{ id, data, db, engine, plane, remoting, admin, requests, disk, disk_fn, last_op }
+  DsStation::{ id, data, db, engine, plane, remoting, admin, requests, disk, disk_fn, last_op, pending_shell }
 }
 
 fn DsStation::register_session(self : DsStation, key : String, workspace : String, now : Int64) -> Unit {
@@ -633,8 +636,10 @@ fn DsHarness::pump_shell_events(self : DsHarness, wait_ms : Int64) -> Bool {
         match ev {
           host_shim::HostEvent::ShellDone(d) => {
             if d.id >= 1_000_000L {
+              if self.b.pending_shell[0] > 0 { self.b.pending_shell[0] = self.b.pending_shell[0] - 1 }
               self.b.engine.tr.on_shell_done(host_shim::ShellDone::{ id: d.id - 1_000_000L, error: d.error, json: d.json, bytes: d.bytes })
             } else {
+              if self.a.pending_shell[0] > 0 { self.a.pending_shell[0] = self.a.pending_shell[0] - 1 }
               self.a.engine.tr.on_shell_done(d)
             }
           }
@@ -748,16 +753,22 @@ fn DsHarness::wait_task_done(self : DsHarness, session : String, key : String) -
         last_st = st
         last_json = base_codec::json_stringify(v)
         if st == "exited" || st == "failed" || st == "stopped" {
-          let mut quiet = 0
-          for _ in 0..<30 {
+          let outgoing_path = ds_outgoing_path(self.a, session, key)
+          for _ in 0..<200 {
             self.drain()
-            let got_ev = self.pump_shell_events(10L)
-            if got_ev || self.a.remoting.asks.keys().length() > 0 || self.b.remoting.asks.keys().length() > 0 {
-              quiet = 0
+            let done_delivered = if ds_dir_exists(outgoing_path) {
+              match base_codec::json_get(ds_read_json(outgoing_path), "delivered") {
+                Some(Bool(true)) => true
+                _ => false
+              }
             } else {
-              quiet += 1
-              if quiet >= 3 { break }
+              true
             }
+            let in_flight = self.a.pending_shell[0] > 0 || self.b.pending_shell[0] > 0 || self.a.remoting.asks.keys().length() > 0
+            if done_delivered && !in_flight {
+              break
+            }
+            let _ = self.pump_shell_events(10L)
           }
           return v
         }
@@ -784,6 +795,16 @@ fn ds_session_hash(session : String) -> String {
 fn ds_room_of(b : DsStation, session : String) -> String {
   let parts = base_codec::json_arr([base_codec::json_str("ws1"), base_codec::json_str("station-A"), base_codec::json_str(session)])
   b.remoting.root + "/sessions/" + crypto::sha256_hex(base_codec::json_stringify(parts).to_bytes())
+}
+
+fn ds_outgoing_path(a : DsStation, session : String, key : String) -> String {
+  let parts = base_codec::json_arr([
+    base_codec::json_str("ws1"),
+    base_codec::json_str(session),
+    base_codec::json_str("station-B"),
+    base_codec::json_str(key),
+  ])
+  a.remoting.root + "/outgoing/" + crypto::sha256_hex(base_codec::json_stringify(parts).to_bytes()) + ".json"
 }
 
 fn ds_read_json(path : String) -> base_codec::Json {
