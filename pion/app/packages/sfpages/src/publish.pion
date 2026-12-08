@@ -214,6 +214,7 @@ pub fn publish_left_out(k : String) -> Bool {
 }
 
 ///|
+/// Whether message `seq` is left out of the picture (tests).
 pub fn publish_message_left_out(seq : Double) -> Bool {
   !publishing.selected.contains(seq)
 }
@@ -753,9 +754,53 @@ fn publish_list_node(parent : view::View, src : sfbase::Source, r : sfbase::Chat
     }, head=fn(h) {
       h.fills_across(.Is(true), loc="src/sfpages/publish.pion@stillfail") |> ignore
       publish_block(h, column, false, fn(b) {
+        let title = settings::text(p, "title")
+        let inline_toggle = fn() {
+          (sf::native_on() || sf::layout(width()) is sf::Layout::Small) && !settings::items(publishing.preview.get(), "list").is_empty()
+        }
         b.padding(.By(fn() { (0.0, publish_head_w(width()) + publish_paper_in, 0.0, publish_paper_gap) }), loc="src/sfpages/publish.pion@stillfail") |> ignore
-        publish_title_node(b, column, false, settings::text(p, "title"))
-        b.show(fn() { sf::native_on() || sf::layout(width()) is sf::Layout::Small }, publish_selection_button, loc="src/sfpages/publish.pion@stillfail")
+        b.show(fn() { title != "" || inline_toggle() }, fn(slot) {
+          slot.fills_across(.Is(true), loc="src/sfpages/publish.pion@stillfail") |> ignore
+          slot.box(fn(row) {
+            row
+            .row(.Is(true), loc="src/sfpages/publish.pion@stillfail")
+            .fills_across(.Is(true), loc="src/sfpages/publish.pion@stillfail")
+            .lines_up(.Is(Some(.Start)), loc="src/sfpages/publish.pion@stillfail")
+            .gap(.Is(ui::Space::px(.S3)), loc="src/sfpages/publish.pion@stillfail")
+            .margin(.By(fn() { (publish_words_in(column(), false), 0.0, 0.0, 0.0) }), loc="src/sfpages/publish.pion@stillfail")
+            |> ignore
+            row.box(fn(t) {
+              t
+              .grow(.Is(1.0), loc="src/sfpages/publish.pion@stillfail")
+              .shrink(.Is(1.0), loc="src/sfpages/publish.pion@stillfail")
+              .min_width(.Is(Some(0.0)), loc="src/sfpages/publish.pion@stillfail")
+              |> ignore
+              if title != "" {
+                sf::words_node(t, fn() { title }, fn() { publish_title }, loc="src/sfpages/publish.pion@stillfail") |> ignore
+              }
+            }, loc="src/sfpages/publish.pion@stillfail")
+            |> ignore
+            row.show(inline_toggle, fn(act) {
+              act
+              .row(.Is(true), loc="src/sfpages/publish.pion@stillfail")
+              .shrink(.Is(0.0), loc="src/sfpages/publish.pion@stillfail")
+              .margin(.By(fn() {
+                if title == "" {
+                  return (0.0, 0.0, 0.0, 0.0)
+                }
+                act.words_redone() |> ignore
+                let th = ui::tree_theme()
+                let title_line = sf::node_sp(act, th.text_size(.Title).1)
+                let btn_line = sf::node_sp(act, th.text_size(.Ui).1)
+                let btn_h = sf::dmax(sf::button_height(), btn_line + 4.0)
+                (0.0, (title_line - btn_h) / 2.0, 0.0, 0.0)
+              }), loc="src/sfpages/publish.pion@stillfail")
+              |> ignore
+              publish_selection_button(act)
+            }, loc="src/sfpages/publish.pion@stillfail")
+          }, loc="src/sfpages/publish.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/publish.pion@stillfail")
       })
     }, top_covered=fn() { publish_head_w(width()) }, comes=fn(_) { false }, goes=fn(_) { false }, place=place)
     |> ignore

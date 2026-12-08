@@ -661,3 +661,22 @@ test "分享图片: an off-viewport HTML page mounts only when scrolled into sig
   if !(sfpages::publish_has_still("f0")) { panic("assertion failed at publish_wbtest.mbt:618: expected true") }
   if !(t.kept().length() == 1) { panic("assert_eq failed at publish_wbtest.mbt:619") }
 }
+
+///|
+test "分享图片: on a narrow screen the select-all button sits compactly beside the title's first line" {
+  let calls : Array[Made] = []
+  let t = publish_core(calls, menu=true, width=390.0, height=844.0, platform=2)
+  open_publish_page()
+  t.frame()
+  t.run_for(sf::presented_rest() - t.time())
+  t.run_for(sfpages::publish_in_ms)
+  let title = collections::opt_unwrap(t.rect_of("部署登录页"))
+  let btn = collections::opt_unwrap(t.query(.Button, label="全选")).rect
+  if !(btn.2 < 140.0) { panic("select-all button stretched too wide: w=\{dmath::format_double_shortest(btn.2)}") }
+  if !(btn.0 > title.0 + title.2) { panic("select-all button should sit to the right of title") }
+  let title_mid = title.1 + title.3 / 2.0
+  let btn_mid = btn.1 + btn.3 / 2.0
+  if !((btn_mid - title_mid).abs() <= 2.5) {
+    panic("select-all button not aligned with title first line: title_mid=\{dmath::format_double_shortest(title_mid)} btn_mid=\{dmath::format_double_shortest(btn_mid)}")
+  }
+}
