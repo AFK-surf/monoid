@@ -1912,7 +1912,7 @@ let init_v_stationupdates : Unit = {
   let asked =
   #|{"topic":"stationUpdates","scope":"ws"}
   let value =
-  #|{"items":[{"station":"ws/willow","name":"Willow","state":"offered","versionText":"0.1.7018 → 0.1.7020","canUpdate":true}],"offered":1,"labelText":"1 台 station 有新版本","titleText":"Station 更新"}
+  #|{"items":[{"station":"ws/willow","name":"Willow","state":"offered","versionText":"0.1.7018 → 0.1.7020","canUpdate":true,"canAuto":true}],"offered":1,"labelText":"1 台 station 有新版本","titleText":"Station 更新"}
   put(asked, value)
 }
 

@@ -17604,6 +17604,8 @@ let init_station_terminals_node : Unit = {
 // origin: station_updates.mbt:26:1:56:56
 let station_updates_in_flight : signals::Signal[Int] = signals::signal(0)
 
+let station_updates_auto_all_in_flight : signals::Signal[Int] = signals::signal(0)
+
 // origin: station_updates.mbt:31:1:58:58
 let station_updates_app_queued : signals::Signal[Bool] = signals::signal(false)
 
@@ -17626,6 +17628,10 @@ let su_name : ui::TextStyle = sw_name.then(ui::text_style(w=.Cut))
 
 // origin: station_updates.mbt:364:1:34:34
 let su_version : ui::TextStyle = sw_note
+
+fn su_first_line() -> ui::Style {
+  css_kept(1625, "row gap=S2_5 align=ACenter")
+}
 
 // origin: station_updates.mbt:369:1:38:38
 let su_failed_line : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Danger, dark=ui::text_patch(color=.Over(.Danger, .A(.Fg, .O25))), w=ui::Len::Full)

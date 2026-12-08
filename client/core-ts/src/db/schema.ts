@@ -374,12 +374,12 @@ export const overviewProfiledOf = (j: string) => `CASE WHEN json_type(${j}) = 'o
 
 /// The station's own software of an overview, the JSON `j` (its `updates`' entry of id `station`), as SQL: what the
 /// workspace's offer of its stations' newer releases reads (views/station-updates.ts): what runs and what is out (of
-/// which channel), whether it updates itself, can be updated from here and how its update goes, each as the overview has it (null where
+/// which channel), whether it updates itself (and whether that is held by a local override), can be updated from here and how its update goes, each as the overview has it (null where
 /// it says none); NULL where it lists no such entry. Kept in a column of its own (`station_part.software`): read of
 /// the overview, every station's whole for a few fields, as the sidebar's offer stands on every screen.
 export const overviewSoftwareOf = (j: string) => `(SELECT json_object('version', u.value -> '$.version', 'latest', u.value -> '$.latest',
       'newer', u.value -> '$.newer', 'channel', u.value -> '$.channel', 'auto', u.value -> '$.auto', 'updatable', u.value -> '$.updatable', 'state', u.value -> '$.state',
-      'percent', u.value -> '$.percent', 'progress', u.value -> '$.progress', 'message', u.value -> '$.message', 'builtAt', ${j} -> '$.builtAt')
+      'percent', u.value -> '$.percent', 'progress', u.value -> '$.progress', 'message', u.value -> '$.message', 'overridden', u.value -> '$.overridden', 'builtAt', ${j} -> '$.builtAt')
     FROM json_each(CASE json_type(${j}, '$.updates') WHEN 'array' THEN ${j} ELSE '{"updates":[]}' END, '$.updates') AS u
     WHERE u.type = 'object' AND json_type(u.value, '$.id') = 'text' AND json_extract(u.value, '$.id') = 'station' LIMIT 1)`;
 
