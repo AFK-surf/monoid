@@ -152,6 +152,18 @@ fn Plane::lock_route(self : Plane, viewer : Viewer, method : String, query : Str
   if store.chain(ws=ws) is None {
     if viewer.role != "owner" { return lock_said(403, [("error", form::Json::Str("only the workspace's owner turns its lock on"))]) }
     if has_moved {
+      // Only a chain that moved before (serve.ts `lockRoute`): the control plane's lock head for this workspace, as its
+      // state frame said it, is that very `moved`. One the plane never said is a chain handed over round the cloud.
+      if !self.members.allow_moved && station_cloud::provider_eq(store.provider(), station_cloud::Provider::Stillfail) {
+        let plane = store.plane_lock_hashes.get(match ws { Some(w) => w; None => "" })
+        let mut known = false
+        for e in entries {
+          if station_cloud::entry_kind(e) == "moved" && plane == Some(station_cloud::hash_of_entry(e)) { known = true }
+        }
+        if !known {
+          return lock_said(403, [("error", form::Json::Str("handover_disabled")), ("code", form::Json::Str("handover_disabled")), ("head", head_of(store, ws))])
+        }
+      }
       return self.pin_moved_lock(viewer, ws, entries, said, now, secs)
     }
     let brought = match station_rules_bridge::fold(entries, Some(now_d)) { Ok(s) => s; Err(e) => return lock_said(409, [("error", form::Json::Str(lock::error_msg(e)))]) }

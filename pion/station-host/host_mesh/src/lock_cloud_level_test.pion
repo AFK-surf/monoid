@@ -268,3 +268,49 @@ test "an owner's device brings a station of a pinned chain that did not move a n
   let kept_b = lo_kept(store_b, None)
   lcl_must(kept_b.length() == 2 && kept_b.contains(moved_hash), "B keeps what it kept")
 }
+
+test "a station with no chain pinned, or its lock turned off, is brought a genesis and its moved the control plane never said: refused 403 handover_disabled, nothing pinned or written; with the plane's head that very moved, it goes on to the pin" {
+  let st_a = lp_pub_hex(lp_seed(290))
+  let st_b = lp_pub_hex(lp_seed(291))
+  let ws = "ws-lcl-pin"
+  let secs = 1700000200L
+  let owner = lp_seed(293)
+  let ep = lp_pub_hex(lp_seed(294))
+  let gen = match make_signed_genesis(ws, "alice", "alice@x", [st_a, st_b], owner) { Ok(g) => g; Err(_) => panic("gen") }
+  let (moved_hash, moved_raw) = match sign_lock_entry_json(ws, 1L, Some(gen.hash), "moved", "{\"root\":\"" + gen.hash + "\"}", owner) { Ok(p) => p; Err(_) => panic("moved") }
+  let viewer = Viewer::{ sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(lp_pub_hex(owner)), lock_proof: Some(lp_proof(ws, owner, ep)) }
+  let body = "{\"entries\":[" + gen.raw_json + "," + moved_raw + "]}"
+  let refused = fn(p : Plane, store : station_cloud::CloudStore, why : String) -> Unit {
+    let (status, text) = p.lock_route(viewer, "POST", "", body, 1000L, secs)
+    lcl_must(status == 403 && text.contains("\"code\":\"handover_disabled\""), why + ": " + status.to_string() + " " + text)
+    lcl_must(store.chain(ws=None) is None, why + ": nothing pinned")
+    lcl_must(store.person_chains.length() == 0, why + ": no log kept")
+  }
+  // The plane said nothing of a lock there, or said another chain's head.
+  let (fs_a, fs_b) = lcl_pair(ws, st_a, st_b)
+  let store_a = station_cloud::CloudStore::open("/a", fs_a.as_fs())
+  store_a.peers_current = true
+  let a = lo_plane(store_a, 290, st_a, false)
+  refused(a, store_a, "nothing said")
+  lcl_must(fs_a.files.get("/a/mesh/lock.json") is None, "no lock.json written")
+  store_a.plane_lock_hashes.set("", gen.hash)
+  refused(a, store_a, "another head said")
+  // Its lock turned off (a chain that did not move): the same.
+  let store_b = station_cloud::CloudStore::open("/b", fs_b.as_fs())
+  store_b.peers_current = true
+  let dis_raw = match sign_lock_entry_json(ws, 1L, Some(gen.hash), "disable", "{}", owner) { Ok((_, r)) => r; Err(_) => panic("disable") }
+  lcl_must(store_b.keep_lock([lo_entry(gen.raw_json)], Some(1700000100.0), ws=None, fork=false).is_ok(), "B pins")
+  lcl_must(store_b.keep_lock([lo_entry(dis_raw)], Some(1700000101.0), ws=None, fork=false).is_ok(), "B turns it off")
+  let b = lo_plane(store_b, 291, st_b, false)
+  refused(b, store_b, "turned off")
+  // The plane's head is that very `moved` (a workspace that moved before): past this door, on to the pin's own
+  // conditions (its logs and bodies, none brought here; pinned whole in lock_parity_closure_test.pion, lock_moved_pin_test.pion).
+  store_a.plane_lock_hashes.set("", moved_hash)
+  let (status, text) = a.lock_route(viewer, "POST", "", body, 1000L, secs)
+  lcl_must(!text.contains("handover_disabled"), "not refused as a handover: " + status.to_string() + " " + text)
+  // (the tests' stations alone take one the plane never said, scripts/e2e-local.sh)
+  let _ = store_a.plane_lock_hashes.remove("")
+  a.members.allow_moved = true
+  let (_, allowed) = a.lock_route(viewer, "POST", "", body, 1000L, secs)
+  lcl_must(!allowed.contains("handover_disabled"), "the tests' switch")
+}

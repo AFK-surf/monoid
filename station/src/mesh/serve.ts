@@ -458,6 +458,15 @@ export function lockRoute(cloud: Cloud, method: string, query: [string, string][
       if (viewer.role !== "owner") return [403, { error: "only the workspace's owner turns its lock on" }];
       // A moved chain: by the same door, on the same condition read on its state in force (moved-pin.ts `pinBrought`).
       if ((entries as Entry[]).some((e) => e.kind === "moved")) {
+        // Only one that moved before: the control plane's lock head for this workspace, as its state frame said it,
+        // is that very `moved` (a chain that moved stays at it for good, so a station new to a moved workspace is
+        // still pinned). One the plane never said (it has no lock there, another chain, or said nothing yet) is a
+        // chain handed over round the cloud, which takes none (`handover_disabled`): refused, nothing pinned.
+        if (cloud.provider() === "stillfail" && process.env.STILLFAIL_ALLOW_MOVED_FOR_TESTS !== "1") {
+          const said = cloud.planeLockHashes?.get(ws ?? "");
+          const movedAt = (entries as Entry[]).filter((e) => e.kind === "moved").map(hashOf);
+          if (said === undefined || !movedAt.includes(said)) return [403, { error: "handover_disabled", code: "handover_disabled", head: lockHead(cloud, ws) }];
+        }
         try {
           pinBrought(cloud, ws, viewer.workspace || cloud.home() || "", entries as Entry[], withState.logs, withState.bodies, { sub: viewer.sub, endpoint: viewer.device, base: viewer.lockDevice?.base, proof: viewer.lockDevice?.proof }, cloud.state?.station ?? "");
         } catch (e) {

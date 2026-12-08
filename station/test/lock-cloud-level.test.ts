@@ -278,3 +278,51 @@ test("an owner's device brings a station of a pinned chain that did not move a n
     delete process.env.STILLFAIL_ALLOW_MOVED_FOR_TESTS;
   }
 });
+
+test("a station with no chain pinned, or its lock turned off, is brought a genesis and its `moved` the control plane never said: refused 403 handover_disabled, nothing pinned or written; the `moved` the plane's state frame says is its head is pinned as before", () => {
+  const w = moved.world();
+  moved.handover(w);
+  const fresh = () => {
+    const data = mkdtempSync(join(tmpdir(), "lock-cloud-level-pin-"));
+    writeState(data, {
+      origin: "https://app.still.fail", station: w.stations[0]!.hex, workspace: w.ws, workspace_name: "Team", name: "s0", relay_url: "", relay_urls: [],
+      grant_keys: { keys: [] }, peers: w.stations.map((s) => ({ id: s.hex })), revocations: [],
+    });
+    return new Cloud(data, false);
+  };
+  const logs = [w.alice, w.bob, w.carol].map((l) => l.entries);
+  const bodies = [w.alice, w.bob, w.carol].flatMap((l) => [...l.bodies.values()]);
+  const said = { entries: [w.first, w.moved], logs, bodies };
+  const owner = moved.viewerOf("alice", w.alice.app, "owner", w.ws);
+  const post = (c: Cloud) => lockRoute(c, "POST", [], Buffer.from(JSON.stringify(said)), owner as never);
+  const refused = (c: Cloud, why: string) => {
+    const out = post(c);
+    assert.equal(out[0], 403, `${why}: ${JSON.stringify(out[1])}`);
+    assert.equal((out[1] as { code: string }).code, "handover_disabled", why);
+    assert.equal(c.chain(), null, `${why}: nothing pinned`);
+    assert.equal(personChainsOf(c).every().length, 0, `${why}: no log kept`);
+  };
+  // The plane said nothing of a lock there, said no lock, or said another chain's head.
+  const none = fresh();
+  refused(none, "nothing said");
+  assert.throws(() => onDisk(none), /ENOENT/, "no lock.json written");
+  const other = fresh();
+  other.planeLockHashes.set("", entryHash(w.first));
+  refused(other, "another head said");
+  // Its lock turned off (a chain that did not move): the same.
+  const off = fresh();
+  off.takeLock([w.first]);
+  off.takeLock([moved.signed({ v: 1, ws: w.ws, seq: 1, prev: entryHash(w.first), at: 1001, kind: "disable", body: {} }, w.alice.app.signer)]);
+  assert.equal(off.chain(), null, "off");
+  refused(off, "turned off");
+  // The plane's head is that very `moved` (a workspace that moved before): pinned as before.
+  const known = fresh();
+  known.planeLockHashes.set("", entryHash(w.moved));
+  const out = post(known);
+  assert.equal(out[0], 200, JSON.stringify(out[1]));
+  assert.equal(known.chain()?.state?.moved, w.alice.genesis);
+  // Another control plane's station is not held to it.
+  const comma = fresh();
+  comma.update((st) => void ((st as { provider?: string }).provider = "comma"));
+  assert.equal(post(comma)[0], 200);
+});

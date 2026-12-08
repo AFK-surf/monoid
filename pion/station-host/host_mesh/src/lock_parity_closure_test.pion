@@ -803,6 +803,9 @@ test "closure lock-root-gone-ways: station-level A4 unmoved device replacement, 
     Some(Err(e)) => debug_assert(e.contains("no workspace lock"), "B1: peer lock.put refused on unpinned station")
     _ => panic("B1: peer lock.put must be refused on unpinned station")
   }
+  // (the control plane's lock head, as its state frame says a chain that moved before: only such a chain is pinned when
+  // brought, `lock_route`; one the plane never said is lock_cloud_level_test.pion's)
+  r0.plane_lock_hashes.set("", station_cloud::hash_of_entry(mv))
   // Bob posts moved chain WITHOUT logs/bodies -> 403!
   let (st_no_lb, body_no_lb) = post_entries(pr0, v_bob, [g_un, mv])
   debug_assert(st_no_lb == 403 && body_no_lb.contains("logs"), "B1 moved without logs/bodies refused 403")
