@@ -36,26 +36,27 @@ In GitHub Actions CI (`.github/workflows/pion-wasm-vm.yml`, `timeout-minutes: 3`
 and `--gate-mode`, and invalid/NaN timing rejection) and checks the real runner's
 7 workload checksums against `expected.txt`; `compare.py` then runs:
 
-1. A real interleaved 3-round (`--samples 3`) speed gate on `bench.wasm` against
-   a cached `wasmi 2.0.5` reference runner with fixed per-workload floors
-   calibrated to the validated `wasm_vm-v0.1.5` baseline (`--case-floor` on
-   `fib_rec=0.75`, `sieve_100k=0.60`, `sha256_64kb=0.70`, `cold_instantiate=1.00`,
-   plus default `0.65x` geomean / `0.48x` per-case floor so any single-workload
-   2x regression relative to that baseline fails).
-2. A second real interleaved 3-round (`--samples 3`) `--gate-mode` speed gate
-   against `wasmi 2.0.5` covering `f64_100k` (100k IEEE-754 f64 + sqrt, ground
-   truth `3ffc013774c9f853`), `coremark_1_0` (real upstream Apache-2.0
-   `coremark.wasm` from
-   `https://github.com/wasmi-labs/wasmi-benchmarks/blob/64100c21c2b7026d23c651a6024479c757b61b75/res/wasm/coremark.wasm`,
-   SHA-256 `1a4abcbf5f98089668d620aae935d53409d9f2bb5e685433f6d13f01de69cce4`,
-   Git blob `8f798717688e44fe713dbc5e738d8028d682247f`, driven with deterministic
-   synthetic `env.clock_ms` `[0, 2000, 2000, 14000]` so CoreMark runs fixed 60
-   real iterations and verifies all 4 upstream CRCs -> `0000000040a00000`), and
-   `hostcall_noop_200k` (`define_func_raw` vs `wasmi` `func_wrap`, ground truth
-   `0000000000030d40`), with `--expect` ground-truth enforcement and fixed
-   per-kernel ratio floors (`0.38x / 0.48x / 0.80x`) calibrated to the validated
-   `wasm_vm-v0.1.5` baseline so a 2x regression on any kernel fails without
-   wall-clock flakiness.
+1. **Same-engine regression gate vs pinned `wasm_vm-v0.1.5` (`8d74be13`)**
+   (`--ref-label baseline`, `--min-geomean 0.70`, `--min-case 0.60`): interleaves
+   the candidate `vmbench` against a cached `wasm_vm-v0.1.5` baseline runner on
+   the same runner across all 6 `bench.wasm` workloads and all 3 `--gate-mode`
+   kernels (`f64_100k`, `coremark_1_0`, `hostcall_noop_200k`), fuel on and off.
+   Because healthy ratios are ~`1.00x` on every CPU, any single-workload 2x
+   regression drops to ~`0.50x < 0.60x` and exits `2` without cross-CPU `wasmi`
+   drift.
+2. **Cross-engine speed & bit-exactness gate vs cached `wasmi 2.0.5`**:
+   - `bench.wasm` (3 rounds × 3 samples, `--min-geomean 0.65`, `--min-case 0.45`).
+   - `--gate-mode` (3 rounds × 3 samples, `--min-geomean 0.55`, `--min-case 0.35`)
+     covering `f64_100k` (100k IEEE-754 f64 + sqrt, ground truth
+     `3ffc013774c9f853`), `coremark_1_0` (real upstream Apache-2.0
+     `coremark.wasm` from
+     `https://github.com/wasmi-labs/wasmi-benchmarks/blob/64100c21c2b7026d23c651a6024479c757b61b75/res/wasm/coremark.wasm`,
+     SHA-256 `1a4abcbf5f98089668d620aae935d53409d9f2bb5e685433f6d13f01de69cce4`,
+     Git blob `8f798717688e44fe713dbc5e738d8028d682247f`, driven with deterministic
+     synthetic `env.clock_ms` `[0, 2000, 2000, 14000]` so CoreMark runs fixed 60
+     real iterations and verifies all 4 upstream CRCs -> `0000000040a00000`), and
+     `hostcall_noop_200k` (`define_func_raw` vs `wasmi` `func_wrap`, ground truth
+     `0000000000030d40`), with `--expect` ground-truth enforcement.
 3. `vmbench gate-mem --require-rss` checking deterministic 20-instance
    incremental RSS (`<= 48 KiB/inst`, fail-closed on Linux) and post-lowering
    IR expansion ratio (`<= 2.6x` across the 62/67 functions / ~90% of code

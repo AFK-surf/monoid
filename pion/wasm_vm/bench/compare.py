@@ -49,6 +49,8 @@ def parse_args(argv):
                    help='Required ground-truth checksum for a workload (repeatable; fails with exit 1 on mismatch)')
     p.add_argument('--gate-mode', action='store_true',
                    help='Compare extra gate kernels (f64_100k, coremark_1_0, hostcall_noop_200k) via runner `gate-bench`')
+    p.add_argument('--ref-label', default='wasmi',
+                   help='Display label for the reference runner (non-"wasmi" omits --wasmi-compilation arg)')
     p.add_argument('--wasmi-compilation', choices=['lazy-translation', 'eager'], default='lazy-translation')
     return p.parse_args(argv)
 
@@ -129,19 +131,21 @@ def main(argv):
         print(f'FAILED: {e}', file=sys.stderr)
         return 1
     samp = str(args.samples)
+    ref_label = args.ref_label
+    ref_extra = [args.wasmi_compilation] if ref_label == 'wasmi' else []
     if args.gate_mode:
         runs = {
             'wasm_vm (fuel)': [args.vm, 'gate-bench', args.wasm, 'fuel', samp],
             'wasm_vm (no fuel)': [args.vm, 'gate-bench', args.wasm, 'nofuel', samp],
-            'wasmi (fuel)': [args.wasmi, 'gate-bench', args.wasm, 'fuel', samp, args.wasmi_compilation],
-            'wasmi (no fuel)': [args.wasmi, 'gate-bench', args.wasm, 'nofuel', samp, args.wasmi_compilation],
+            'wasmi (fuel)': [args.wasmi, 'gate-bench', args.wasm, 'fuel', samp] + ref_extra,
+            'wasmi (no fuel)': [args.wasmi, 'gate-bench', args.wasm, 'nofuel', samp] + ref_extra,
         }
     else:
         runs = {
             'wasm_vm (fuel)': [args.vm, args.wasm, 'fuel', samp],
             'wasm_vm (no fuel)': [args.vm, args.wasm, 'nofuel', samp],
-            'wasmi (fuel)': [args.wasmi, args.wasm, 'fuel', samp, args.wasmi_compilation],
-            'wasmi (no fuel)': [args.wasmi, args.wasm, 'nofuel', samp, args.wasmi_compilation],
+            'wasmi (fuel)': [args.wasmi, args.wasm, 'fuel', samp] + ref_extra,
+            'wasmi (no fuel)': [args.wasmi, args.wasm, 'nofuel', samp] + ref_extra,
         }
     order = list(runs)
     res = {k: {} for k in runs}
@@ -192,7 +196,7 @@ def main(argv):
     )
     gms, fails = check_gate(med, args.min_geomean, args.min_case, case_floors, required)
 
-    print('| workload | wasm_vm fuel (ms) | wasm_vm no-fuel (ms) | wasmi fuel (ms) | wasmi no-fuel (ms) | vs wasmi (fuel) | vs wasmi (no fuel) | checksum |')
+    print(f'| workload | wasm_vm fuel (ms) | wasm_vm no-fuel (ms) | {ref_label} fuel (ms) | {ref_label} no-fuel (ms) | vs {ref_label} (fuel) | vs {ref_label} (no fuel) | checksum |')
     print('|---|---:|---:|---:|---:|---:|---:|---|')
     for n in names:
         a, b = med['wasm_vm (fuel)'][n], med['wasm_vm (no fuel)'][n]
@@ -203,11 +207,12 @@ def main(argv):
     print(f'| **geomean ({len(required)} workloads)** | | | | | **{gms["fuel"]:.2f}x** | **{gms["no fuel"]:.2f}x** | {"all equal" if ok else "MISMATCH"} |')
     missing = [k for k in runs for n in names if n not in res[k]]
     mixed = [f'{k}/{n}' for k in runs for n in names if len(sums[k].get(n, set())) > 1]
+    ref_meta = f'wasmi compilation: {args.wasmi_compilation}; ' if ref_label == 'wasmi' else f'reference: {ref_label}; '
     print(
-        f'\nrounds: {args.rounds}; wasmi compilation: {args.wasmi_compilation}; '
+        f'\nrounds: {args.rounds}; {ref_meta}'
         f'regression floor: geomean >= {args.min_geomean:.2f}x, each >= {args.min_case:.2f}x '
         f'(M2 target: {TARGET_GEOMEAN:.2f}x / {TARGET_CASE:.2f}x); '
-        f'speedup = wasmi time / wasm_vm time (>1 means wasm_vm is faster)'
+        f'speedup = {ref_label} time / wasm_vm time (>1 means wasm_vm is faster)'
     )
 
     if not ok or missing or mixed:

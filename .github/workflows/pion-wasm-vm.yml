@@ -71,6 +71,12 @@ jobs:
           path: ~/.cache/wasm-vm-wasmi-ref
           key: wasm-vm-wasmi-ref-linux-x64-v1-${{ hashFiles('pion/wasm_vm/bench/wasmi_ref/Cargo.toml', 'pion/wasm_vm/bench/wasmi_ref/Cargo.lock', 'pion/wasm_vm/bench/wasmi_ref/src/**') }}
 
+      - name: Cache pinned wasm_vm-v0.1.5 baseline runner
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/wasm-vm-baseline-bench
+          key: wasm-vm-baseline-bench-linux-x64-v1-8d74be13-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/wasm_vm/bench/runner/src/main.pion') }}
+
       - name: Build wasmi 2.0.5 reference runner (cache miss only)
         run: |
           set -eu
@@ -110,23 +116,37 @@ jobs:
           # Verify bench/compare.py's exit-code-2 speed gate on synthetic runners (incl. 100x regression)
           # and the real runner's checksums (1 sample, fuel on/off) against wasmi 2.0.5's expected.txt.
           "$PIONC" build --release -p wasm_vm_bench -o "$RUNNER_TEMP/vmbench" pion/wasm_vm
+          # Build & cache pinned wasm_vm-v0.1.5 (8d74be13) baseline runner for same-engine 2x regression gating.
+          VMBENCH_BASE="$HOME/.cache/wasm-vm-baseline-bench/vmbench_baseline"
+          if [ ! -x "$VMBENCH_BASE" ]; then
+            mkdir -p "$(dirname "$VMBENCH_BASE")" "$RUNNER_TEMP/vmbench_base_pkg/src"
+            cp pion/wasm_vm/bench/runner/src/main.pion "$RUNNER_TEMP/vmbench_base_pkg/src/main.pion"
+            printf '%s\n' \
+              '[package]' \
+              'name = "wasm_vm_bench"' \
+              'version = "0.1.0"' \
+              '' \
+              '[dependencies]' \
+              'wasm_vm = { git = "https://github.com/AFK-surf/pion-packages.git", rev = "8d74be133a54b117307197548a843fc8e209b0e6", subdir = "packages/wasm_vm" }' \
+              > "$RUNNER_TEMP/vmbench_base_pkg/pion.toml"
+            "$PIONC" build --release -o "$VMBENCH_BASE" "$RUNNER_TEMP/vmbench_base_pkg"
+          fi
           python3 pion/wasm_vm/bench/compare_test.py "$RUNNER_TEMP/vmbench" pion/wasm_vm/bench/bench.wasm
-          # Real interleaved speed regression gate against real wasmi 2.0.5 (fuel on + fuel off).
-          # Fixed per-workload floors calibrated to the validated wasm_vm-v0.1.5 baseline ensure a
-          # single-workload 2x regression from that baseline fails CI (exit 2).
+          # 1. Same-engine interleaved regression gate vs pinned wasm_vm-v0.1.5 baseline (healthy ~1.00x on any CPU):
+          # uniform 0.70x geomean / 0.60x per-case floors guarantee catching any single-workload 2x regression
+          # (0.50x < 0.60x -> exit 2) across all 9 workloads x 2 fuel modes without cross-CPU wasmi drift.
+          python3 pion/wasm_vm/bench/compare.py pion/wasm_vm/bench/bench.wasm "$RUNNER_TEMP/vmbench" "$VMBENCH_BASE" 3 --samples 3 \
+            --ref-label baseline --min-geomean 0.70 --min-case 0.60
+          python3 pion/wasm_vm/bench/compare.py --gate-mode pion/wasm_vm/bench/coremark.wasm "$RUNNER_TEMP/vmbench" "$VMBENCH_BASE" 3 --samples 3 \
+            --ref-label baseline --min-geomean 0.70 --min-case 0.60 \
+            --expect f64_100k=3ffc013774c9f853 \
+            --expect coremark_1_0=0000000040a00000 \
+            --expect hostcall_noop_200k=0000000000030d40
+          # 2. Cross-engine speed & bit-exactness reference vs real wasmi 2.0.5 (fuel on + fuel off).
           python3 pion/wasm_vm/bench/compare.py pion/wasm_vm/bench/bench.wasm "$RUNNER_TEMP/vmbench" "$WASMI_REF" 3 --samples 3 \
-            --case-floor fib_rec=0.75 \
-            --case-floor sieve_100k=0.60 \
-            --case-floor sha256_64kb=0.70 \
-            --case-floor cold_instantiate=1.00
-          # Multi-dimensional interleaved speed gate vs real wasmi 2.0.5:
-          # f64 arithmetic+sqrt, real upstream CoreMark 1.0 (fixed 60 iters + all 4 upstream CRCs),
-          # and raw host-call round-trip (per-kernel floors catch any 2x regression; --expect enforces ground-truth).
+            --min-geomean 0.65 --min-case 0.45
           python3 pion/wasm_vm/bench/compare.py --gate-mode pion/wasm_vm/bench/coremark.wasm "$RUNNER_TEMP/vmbench" "$WASMI_REF" 3 --samples 3 \
-            --min-geomean 0.55 --min-case 0.38 \
-            --case-floor f64_100k=0.38 \
-            --case-floor coremark_1_0=0.48 \
-            --case-floor hostcall_noop_200k=0.80 \
+            --min-geomean 0.55 --min-case 0.35 \
             --expect f64_100k=3ffc013774c9f853 \
             --expect coremark_1_0=0000000040a00000 \
             --expect hostcall_noop_200k=0000000000030d40

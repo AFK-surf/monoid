@@ -212,19 +212,22 @@ class CompareGateTest(unittest.TestCase):
             os.chmod(p, 0o755)
             return p
 
+        # Calibrated from live GitHub Actions ubuntu-24.04 run 48058741317 (Intel runner):
+        # coremark_1_0 healthy is 0.60x fuel / 0.44x no-fuel, so floor 0.38x passes healthy
+        # on both AMD and Intel runners while catching a 2x slowdown on every kernel.
         wasmi_t = {
-            'fuel': {'f64_100k': 0.806, 'coremark_1_0': 25.0, 'hostcall_noop_200k': 3.749},
-            'nofuel': {'f64_100k': 0.802, 'coremark_1_0': 22.0, 'hostcall_noop_200k': 3.469},
+            'fuel': {'f64_100k': 0.857, 'coremark_1_0': 20.060, 'hostcall_noop_200k': 3.939},
+            'nofuel': {'f64_100k': 0.858, 'coremark_1_0': 18.772, 'hostcall_noop_200k': 3.865},
         }
         vm_ok = {
-            'fuel': {'f64_100k': 1.395, 'coremark_1_0': 30.0, 'hostcall_noop_200k': 2.607},
-            'nofuel': {'f64_100k': 1.368, 'coremark_1_0': 28.0, 'hostcall_noop_200k': 2.584},
+            'fuel': {'f64_100k': 1.242, 'coremark_1_0': 33.291, 'hostcall_noop_200k': 2.374},
+            'nofuel': {'f64_100k': 1.256, 'coremark_1_0': 42.787, 'hostcall_noop_200k': 2.342},
         }
         flags = [
             '--gate-mode', '--min-geomean', '0.55', '--min-case', '0.38',
             '--case-floor', 'f64_100k=0.38',
-            '--case-floor', 'coremark_1_0=0.48',
-            '--case-floor', 'hostcall_noop_200k=0.80',
+            '--case-floor', 'coremark_1_0=0.38',
+            '--case-floor', 'hostcall_noop_200k=0.90',
             '--expect', 'f64_100k=3ffc013774c9f853',
             '--expect', 'coremark_1_0=0000000040a00000',
             '--expect', 'hostcall_noop_200k=0000000000030d40',
@@ -279,6 +282,42 @@ class CompareGateTest(unittest.TestCase):
         code_n, _o, err_n = self.compare(make_replay('vm_cold_2x_nofuel', 0.129, 0.252), wasmi, *flags)
         self.assertEqual(code_n, 2, err_n)
         self.assertIn('cold_instantiate (no fuel)', err_n)
+
+    def test_same_engine_baseline_ref_label_catches_all_2x(self):
+        # Verify --ref-label baseline omits the --wasmi-compilation argv item and catches
+        # any single-workload 2x regression with uniform --min-geomean 0.70 --min-case 0.60.
+        gate_names = ['f64_100k', 'coremark_1_0', 'hostcall_noop_200k']
+        sums = {'f64_100k': '3ffc013774c9f853', 'coremark_1_0': '0000000040a00000', 'hostcall_noop_200k': '0000000000030d40'}
+        def make_strict_vm(name, mults):
+            p = os.path.join(self.td.name, name)
+            with open(p, 'w') as f:
+                f.write('#!/usr/bin/env python3\nimport sys\n')
+                f.write('assert len(sys.argv) == 5, f"unexpected extra args: {sys.argv}"\n')
+                f.write(f'mults = {mults!r}\nsums = {sums!r}\n')
+                f.write('side = sys.argv[3]\n')
+                f.write('for n, m in mults[side].items():\n')
+                f.write('    print(f"{n}\\t{10.0 * m:.4f}\\t{10.0 * m:.4f}\\t{sums[n]}")\n')
+            os.chmod(p, 0o755)
+            return p
+
+        base_m = {'fuel': {n: 1.0 for n in gate_names}, 'nofuel': {n: 1.0 for n in gate_names}}
+        base = make_strict_vm('vm_base', base_m)
+        flags = [
+            '--gate-mode', '--ref-label', 'baseline',
+            '--min-geomean', '0.70', '--min-case', '0.60',
+            '--expect', 'f64_100k=3ffc013774c9f853',
+            '--expect', 'coremark_1_0=0000000040a00000',
+            '--expect', 'hostcall_noop_200k=0000000000030d40',
+        ]
+        code, out, err = self.compare(make_strict_vm('vm_cand_ok', base_m), base, *flags)
+        self.assertEqual(code, 0, err)
+        self.assertIn('vs baseline (fuel)', out)
+        for target in gate_names:
+            for side in ('fuel', 'nofuel'):
+                bad_m = {k: dict(v) for k, v in base_m.items()}
+                bad_m[side][target] = 2.0
+                c, _o, e = self.compare(make_strict_vm(f'vm_cand_2x_{target}_{side}', bad_m), base, *flags)
+                self.assertEqual(c, 2, f'{target} ({side}) 2x vs baseline did not exit 2: {e}')
 
 
 def check_real_runner(vm, wasm):
