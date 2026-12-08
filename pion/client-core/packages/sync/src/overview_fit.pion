@@ -374,8 +374,14 @@ pub fn ClientCore::with_overview_read_scope[T](self : ClientCore, f : () -> T) -
 pub fn ClientCore::invalidate_overview_cache(self : ClientCore, station : String) -> Unit {
   if station.length() == 0 {
     self.overview_cache.clear_entries()
+    self.clear_profile_rows_memos()
   } else {
     self.overview_cache.drop_station(station)
+    self.forget_profile_rows_workspace(choose_scope_of(station))
+    let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
+    if ws.length() > 0 {
+      self.forget_profile_rows_workspace(ws)
+    }
   }
 }
 

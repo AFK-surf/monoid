@@ -166,6 +166,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.chat_move_reads.clear()
   self.profile_pace.clear()
   self.profiles_overview.clear()
+  self.clear_profile_rows_memos()
   self.attention_made.clear()
   self.made.clear()
   self.chat_rows_moved.clear()
