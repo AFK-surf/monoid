@@ -388,6 +388,11 @@ test "fonts: handshaked fonts.fetch answer stamps conn and authGen" {
   h.answer = fn(_u : String, _h : Array[(String, String)]) -> Option[Result[AskReply, String]] { None }
   dp_must(ak_wire(core, "{\"id\":22,\"call\":\"fonts.fetch\",\"params\":{\"id\":\"inter\"}}").is_none(), "pending fetch")
   dp_must(core.peek_call_wire_gen(22L).is_none(), "fonts.fetch moved wire_gen onto FontCall immediately")
+  // While fonts.fetch id=22 is still in-flight, reusing id=22 must be rejected at ingress without disturbing it.
+  match ak_wire(core, "{\"id\":22,\"call\":\"prefs.get\",\"params\":{}}") {
+    Some(j) => dp_must(dp_s(j).contains("\"invalid_params\""), "duplicate id while fonts.fetch in-flight rejected: " + dp_s(j))
+    None => panic("duplicate id while fonts.fetch in-flight must fail synchronously")
+  }
   let _ = ak_wire(core, "{\"id\":22,\"cancel\":true}")
   match ak_said(core, 22) {
     Some((f, _)) => {

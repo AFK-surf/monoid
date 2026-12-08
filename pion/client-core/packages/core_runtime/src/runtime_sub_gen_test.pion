@@ -113,5 +113,25 @@ test "runtime: handshaked calls stamp conn and authGen on both core and runtime 
   rsg_must(frames61.length() == 2, "both slots answered id=61 independently")
   rsg_must(frames61[0].contains("\"authGen\":" + (ag + 5).to_string()), "other slot stamped its own gen: " + frames61[0])
   rsg_must(frames61[1].contains("\"authGen\":" + ag.to_string()), "primary slot kept its own gen: " + frames61[1])
+  // 5. Re-login of an already-online second slot B initiated on primary slot A encodes the final reply on A,
+  // consuming A's call_wire_gens[id] and leaving B's same-id entry untouched.
+  let slot_b = signed_in_session(h, db_name="account-u-b2")
+  slot_b.core.db_account_sub = Some("u-b")
+  slot_b.core.adopt_call_wire_gen(70L, protocol::WireOutGen::{ conn, auth_gen: Some(ag + 9), vault_gen: None })
+  sess.slots.others.push(slot_b)
+  rsg_must(slot_of(sess, "u-b").is_some(), "slot_b is online in sess.slots.others")
+  sess.core.adopt_call_wire_gen(70L, protocol::WireOutGen::{ conn, auth_gen: Some(ag + 2), vault_gen: None })
+  let re_stored = views::StoredAccount::{ sub: "u-b", email: "b@example.com", name: "B", picture: "", access: "tok-b", refresh: "ref-b", access_expires: 9999999999L }
+  // Run the delegated `Some(s)` re-login path on `slot_b` initiated from primary `sess`.
+  let mut finished70 = false
+  finish_verified_auth_complete_k(sess, 70L, sess.login_gen, IT_ORIGIN, re_stored, "s-b2", "", fn() -> Unit { finished70 = true }, answer_null=true)
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let _ = drain_and_emit(slot_b)
+  let frames70 = rsg_frames(70)
+  rsg_must(frames70.length() == 1 && frames70[0].contains("\"conn\":" + conn.to_string()) && frames70[0].contains("\"authGen\":" + (ag + 2).to_string()), "re-login reply stamped from initiating slot A: " + (if frames70.length() > 0 { frames70[0] } else { "" }))
+  rsg_must(sess.core.peek_call_wire_gen(70L).is_none(), "initiating slot A consumed id=70")
+  rsg_must(slot_b.core.peek_call_wire_gen(70L).is_some(), "existing slot B kept its own id=70 untouched")
+  let _ = finished70
   g_session[0] = None
 }

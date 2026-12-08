@@ -318,7 +318,7 @@ pub fn ClientCore::begin_call_wire_gen(self : ClientCore, id : Int64, name : Str
   if id < 0L || name == "client.syncAuth" || !self.auth.call_gen_active() {
     return None
   }
-  if self.call_wire_gens.contains(id) {
+  if self.call_wire_gens.contains(id) || self.device_pages.fonts.calls.contains(id) {
     return Some(invalid_params("duplicate in-flight call id"))
   }
   let t = self.call_auth_target(name, params)
