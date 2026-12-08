@@ -94,6 +94,6 @@ test "terminal QR preserves quiet zone and does not crop" {
   let qr = match QrView::new("https://example.com") { Some(view) => view; None => panic("QR encodes URL") }
   require(!qr.draw(screen, cellbuf::Rect::new(0, 0, 12, 12)), "QR too small")
   require(qr.draw(screen, cellbuf::Rect::new(0, 0, 40, 28)), "whole QR")
-  let (_, _, background) = screen.cell(0, 0)
+  let background = screen.cell(0, 0).style
   require(background.bg == 0xffffff, "white quiet zone")
 }
