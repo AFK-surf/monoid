@@ -212,12 +212,9 @@ jobs:
             timeout 20 node pion/station-host/tests/lifecycle.mjs "$binary" & p_lc=$!
             timeout 30 node pion/station-host/tests/slack_cards.mjs "$binary" & p_sc=$!
             timeout 60 node pion/station-host/tests/plugin_mcp.mjs "$binary" & p_pm=$!
-            # Run all host CLI/lifecycle tests that exercise STILLFAIL_MB_STATION_BIN directly
-            # (the combined lifecycle case needs additional MCP tools).
-            # Using --test-skip-pattern ensures any new host test runs by default rather than being skipped.
+            # Run all host CLI/lifecycle tests that exercise STILLFAIL_MB_STATION_BIN directly.
             env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
               STILLFAIL_MB_STATION_BIN="$binary" STILLFAIL_MB_READER="$exporter" node --test --test-reporter=tap \
-              --test-skip-pattern='^run: ready, serving' \
               station/test/mb-admin-cli.test.ts station/test/mb-station-e2e.test.ts \
               pion/station-host/tests/e2e/live-hooks-parity.test.ts > "$RUNNER_TEMP/host.tap" 2>&1 & p_cli=$!
             env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
@@ -251,7 +248,7 @@ jobs:
             cat "$RUNNER_TEMP/rig_tunnel.log"
           fi
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-          grep -Fx '# pass 10' "$RUNNER_TEMP/host.tap"
+          grep -Fx '# pass 11' "$RUNNER_TEMP/host.tap"
           grep -Fx '# skipped 0' "$RUNNER_TEMP/host.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/host.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/live-peers.tap"

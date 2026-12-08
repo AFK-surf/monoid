@@ -267,6 +267,8 @@ on:
       - "pion/station-host/tests/e2e/builders-readers-parity.test.ts"
       - "pion/station-host/tests/e2e/browser-passkey-hook-parity.test.ts"
       - "pion/station-host/tests/e2e/builders-reader-cold-parity.test.ts"
+      - "pion/station-host/tests/e2e/mb-runtime-timeline-golden-parity.test.ts"
+      - "pion/station-host/tests/e2e/mb-dirsync-parity.test.ts"
       - ".github/workflows/pion-station.yml"
   workflow_dispatch:
 
@@ -1819,7 +1821,8 @@ jobs:
             station/test/live-locate-hints.test.ts \
             station/test/remote-run-bounded.test.ts \
             station/test/remote-task-workspace.test.ts \
-            station/test/remote-run-index.test.ts 2>&1)"; then
+            station/test/remote-run-index.test.ts \
+            pion/station-host/tests/e2e/mb-runtime-timeline-golden-parity.test.ts 2>&1)"; then
             printf '%s\n' "$OUT"
             exit 1
           fi
@@ -1865,7 +1868,8 @@ jobs:
             station/test/jobs.test.ts \
             station/test/jobs-logs.test.ts \
             station/test/jobs-main-thread.test.ts \
-            station/test/jobs-tools.test.ts 2>&1)"; then
+            station/test/jobs-tools.test.ts \
+            pion/station-host/tests/e2e/mb-dirsync-parity.test.ts 2>&1)"; then
             printf '%s\n' "$OUT"
             exit 1
           fi

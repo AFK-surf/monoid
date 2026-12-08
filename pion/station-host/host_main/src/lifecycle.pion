@@ -304,6 +304,7 @@ fn Launcher::handle_control_line(
   on_hup : () -> Unit,
   on_freeze_passwords : () -> Option[json::JsonValue],
   on_apply_passwords : (json::JsonValue) -> Unit,
+  on_warn : (String) -> Unit = fn(_ : String) -> Unit {},
 ) -> Result[Bool, String] {
   let m = json::parse(line)?
   match string_field(m, "op") {
@@ -324,14 +325,17 @@ fn Launcher::handle_control_line(
               Some(pv) => merged.push(json::field("passwords", pv))
               None => ()
             }
-            // Export live vault boxes, attributed grants, and unsaved secrets; omit `"vault"` when empty.
+            // Export live vault boxes, attributed grants, and unsaved secrets; keep empty `"vault": {}` for handover parity.
             match self.vault {
               Some(v) => match (v.export_carried)() {
                 Some(vj) => match json::parse(base_codec::json_stringify(vj)) {
                   Ok(vv) => merged.push(json::field("vault", vv))
-                  Err(_) => ()
+                  Err(_) => {
+                    on_warn("vault handover export parse failed; falling back to empty vault")
+                    merged.push(json::field("vault", obj([])))
+                  }
                 }
-                None => ()
+                None => merged.push(json::field("vault", obj([])))
               }
               None => ()
             }
@@ -402,6 +406,9 @@ fn Launcher::read(self : Launcher, w : World, data : String, dir : String) -> Re
       },
       fn(carried_obj : json::JsonValue) -> Unit {
         match self.passwords { Some(pw) => apply_carried_passwords(w, pw, carried_obj); None => () }
+      },
+      on_warn=fn(msg : String) -> Unit {
+        host_upkeep::station_log_warn(w, "vault", msg, [])
       },
     )?
     if !keep { return Ok(false) }
