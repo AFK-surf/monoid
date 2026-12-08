@@ -352,7 +352,7 @@ navigator.serviceWorker?.addEventListener("message", (event: MessageEvent) => {
 const PAGE_CHANNEL = "stillfail.page";
 const tellApp = (said: unknown) => host()?.post(PAGE_CHANNEL, JSON.stringify(said));
 
-const kept = (storage: () => Storage, key: string): string | null => {
+const storedIn = (storage: () => Storage, key: string): string | null => {
   try {
     return storage().getItem(key);
   } catch {
@@ -372,8 +372,8 @@ function planHere(initial: boolean, revisit: boolean) {
     initial,
     webdriver: Boolean(navigator.webdriver),
     userAgent: navigator.userAgent,
-    storedStay: kept(() => sessionStorage, STAY_IN_WEB_KEY),
-    linkOpens: kept(() => localStorage, LINK_OPENS_KEY),
+    storedStay: storedIn(() => sessionStorage, STAY_IN_WEB_KEY),
+    linkOpens: storedIn(() => localStorage, LINK_OPENS_KEY),
     revisit,
   });
 }
