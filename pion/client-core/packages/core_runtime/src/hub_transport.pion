@@ -9,7 +9,7 @@ fn hub_client_pool(sess : RuntimeSession) -> sync::HubClientPool {
     None => {
       let account = sess.core.db_account_sub.unwrap_or("")
       let pool = sync::HubClientPool::new(sess.sh, fn(
-        hash : String, link_current : () -> Bool, k : (effect::Exit[base_codec::Json]) -> Unit,
+        hash : String, link_current : () -> Bool, on_abort : (() -> Unit) -> Unit, k : (effect::Exit[base_codec::Json]) -> Unit,
       ) -> Unit {
         let gen = sess.session_gen
         let current = fn() -> Bool {
@@ -33,7 +33,7 @@ fn hub_client_pool(sess : RuntimeSession) -> sync::HubClientPool {
                 _ => k(effect::Exit::Failed(effect::EffectError::Custom("hub_unavailable")))
               }
             }
-          }, may_send=current)
+          }, may_send=current, timeout_ms=Some(sync::HUB_TOKEN_MS.to_int64()), on_abort=Some(on_abort))
       })
       pool.set_connector_changed(fn(ws : String, available : Bool) -> Unit {
         if !sess.stopped && sess.core.db_account_sub == Some(account) {
@@ -150,5 +150,6 @@ fn wrap_hub_station(
     ctrl.with_hold_k(reason, body, k)
   }),
   trace_fence=fn(headers) { ctrl.trace_fence(headers) },
+  on_path=Some(fn(headers, path) { sess.core.note_request_path(headers, path) }),
   lang=fn() -> String { sess.core.lang })
 }

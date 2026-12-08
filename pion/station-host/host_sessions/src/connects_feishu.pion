@@ -211,21 +211,28 @@ fn move_connect(w : World, job : MemberConnects, asker : Asker, id : String, inp
   if entry is Null || ws == "" || (home != "" && ws != asker.viewer.workspace) { return Err(refusal(404,"unknown connect " + id)) }
   if !(prop(entry,"hubTransfer") is Null) { return Err(refusal(409,"Finish or cancel this connector's Hub move first")) }
   if to == here || !stations_in(plane,ws).contains(to) { return Err(refusal(400,asker.tr("station.connect.moveWhere",[]))) }
-  // (it takes nothing here while it goes: stopped first, what it took in the store, as a whole station's move does)
-  let print = host_upkeep::connect_fingerprint(w,data,id)
-  let paused : Channel[Bool] = Channel::new(1)
-  if !job.box.send(Request::ConnectsPause(id,paused)) { return Err(refusal(503,"the station is stopping")) }
-  wake()
-  match paused.recv_timeout(30000L) {
-    Ok(Some(true)) => ()
-    _ => { if job.box.send(Request::ConnectsResumeOne(id)) { wake() }; return Err(refusal(503,"the connect did not stop taking messages in time: nothing moved, try again")) }
-  }
+  // (it takes nothing here while it goes: marked busy, stopped first, re-read once stopped so pause-time edits go with
+  // it and pause-time delete/disable returns 409, matching Node workspace.ts `move`)
   let lang = host_upkeep::config_lang(w,data)
   let there = match host_upkeep::mapped_of(w,data,ws,to) { Ok(m) => m; Err(_) => Map::new() }
-  let moved = host_upkeep::connect_move(w,data,here,home,id,to,there,Some(print),fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) },tell_of(plane),stations_in(plane,ws))
-  if job.box.send(Request::ConnectsResumeOne(id)) { wake() }
+  let moved = host_upkeep::connect_move_paused(
+    w,data,here,home,id,to,there,
+    fn() -> Result[Unit,String] {
+      let paused : Channel[Bool] = Channel::new(1)
+      if !job.box.send(Request::ConnectsPause(id,paused)) { return Err("the station is stopping") }
+      wake()
+      match paused.recv_timeout(30000L) {
+        Ok(Some(true)) => Ok(())
+        _ => Err("the connect did not stop taking messages in time: nothing moved, try again")
+      }
+    },
+    fn() -> Unit { if job.box.send(Request::ConnectsResumeOne(id)) { wake() } },
+    fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) },
+    tell_of(plane),
+    stations_in(plane,ws),
+  )
   match moved {
     Ok(_) => Ok(route_answer(base_codec::json_null(),"*",true))
-    Err(e) => Err(refusal(500,e))
+    Err((status,e)) => Err(refusal(status,e))
   }
 }
