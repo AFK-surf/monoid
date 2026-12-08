@@ -331,6 +331,11 @@ fn web_window_tabs_node(n : view::View, app_src : sfbase::Source, src : sfbase::
     close_tab(w.front.untracked())
     true
   })
+  // (off a Mac Ctrl+W, the keymap's web.close: the one in front, a new tab too, which no page's keys take)
+  .on_action("web.close", fn(_) {
+    close_tab(w.front.untracked())
+    true
+  })
   .on_action("web.tab_next", fn(_) { step(1) })
   .on_action("web.tab_prev", fn(_) { step(-1) })
   // (⌘L on a new tab: its address, what was typed picked to be written over)

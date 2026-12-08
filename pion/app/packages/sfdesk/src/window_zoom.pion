@@ -132,6 +132,13 @@ fn web_window_own() -> Bool {
 }
 
 ///|
+/// Whether the page of the open web in this window is what is in view, no chat under it: a window of its own, a page
+/// of the stack, one over the whole window (a chat's own ⌘F and way back its own).
+fn web_sole() -> Bool {
+  web_window_own() || !(sfbase::app.nav.top() is .Chat(_)) || sfbase::tab_full.untracked() is Some(_)
+}
+
+///|
 /// Whether key `binding` is one the keymap (`prefs`) gives action `action`.
 fn web_key_is(prefs : Option[codec::Json], action : String, binding : String) -> Bool {
   settings::keys_of(prefs, action).contains(binding)
@@ -145,7 +152,7 @@ fn web_key_is(prefs : Option[codec::Json], action : String, binding : String) ->
 fn web_mac_key(binding : String, prefs : Option[codec::Json]) -> Bool {
   match binding {
     "Mod+L" | "Mod+R" | "Mod+T" | "Shift+Mod+[" | "Shift+Mod+]" => true
-    "Mod+F" => web_window_own() || !(sfbase::app.nav.top() is .Chat(_)) || sfbase::tab_full.untracked() is Some(_)
+    "Mod+F" => web_sole()
     _ => web_key_is(prefs, "nav.back", binding) || web_key_is(prefs, "nav.forward", binding)
   }
 }
@@ -154,9 +161,8 @@ fn web_mac_key(binding : String, prefs : Option[codec::Json]) -> Bool {
 /// Key `binding` taken by the page of the open web drawn last in this window (sfpages' web_act): Mod+L its address,
 /// Mod+R loaded again, Mod+F its find bar, Mod+T and Shift+Mod+[ ] a window of its own's tabs, Mod+W it closed where
 /// it is (a tab, the whole window's layer, a page, a window of its own: never the window it is not alone in), Alt+← and
-/// Alt+→ back and on in its own history; the keymap's `nav.back` and `nav.forward` (`prefs`) in a window of its own
-/// its history's, elsewhere on a Mac what they are in the window's tree (a chat's own way back never taken from it). Whether
-/// one took it.
+/// Alt+→ back and on in its own history; the keymap's `nav.back` and `nav.forward` (`prefs`) its history's while it
+/// can go there, where it is what is in view (web_sole; off a Mac in a window of its own alone). Whether one took it.
 fn web_window_key(src : sfbase::Source, binding : String, prefs : Option[codec::Json]) -> Bool {
   match binding {
     // (a window of its own's tabs: its new one, one before, the next: web_window_tab_key)
@@ -172,8 +178,10 @@ fn web_window_key(src : sfbase::Source, binding : String, prefs : Option[codec::
     _ =>
     if web_key_is(prefs, "nav.back", binding) || web_key_is(prefs, "nav.forward", binding) {
       let action = if web_key_is(prefs, "nav.back", binding) { "nav.back" } else { "nav.forward" }
-      // (off a Mac the window's tree has them from the page's web view already: the window's own alone here)
-      if web_window_own() { sfpages::web_act(action) } else if ui::platform() == 0 { ui::view_action(action) } else { false }
+      // (only where a page is drawn here and it is what is in view (Mod+F's): its history while it can go there, at its
+      // end the window's tree's as ever; off a Mac the tree has them from the web view already but in a window of its
+      // own)
+      sfpages::web_shown_here() && (web_window_own() || (ui::platform() == 0 && web_sole())) && sfpages::web_act(action)
     } else {
       false
     }

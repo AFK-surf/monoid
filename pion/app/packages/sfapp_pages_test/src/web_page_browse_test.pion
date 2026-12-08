@@ -905,3 +905,62 @@ test "web page: a window of its own while the first shows a chat (a Mac's, no fi
   wpt_check(at_now() == "https://example.com/next", "⌘]: on in its page: " + at_now())
   wpt_check(sfbase::app.nav.top() is .Chat(_) && sfbase::app.nav.pages().length() == pages, "the chat's own way back untouched")
 }
+
+///|
+test "web page: on Windows a window of its own's Ctrl+W closes the new tab in front, the window with its last (60 fps)" {
+  let t = wpt_side_desk(60.0, platform=3)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let _ = wpt_tab_took()
+  wpt_window(t)
+  wpt_settle(t)
+  let wid = t.windows_beside()[0].0
+  let ctrl = fn(c : Char) { t.in_window(wid, fn() { t.key(ui::key_of_char(c), mods=ui::mod_ctrl) }) }
+  ctrl('t')
+  wpt_settle(t)
+  wpt_check(wpb_tabs_in(t, wid).0.length() == 2, "Ctrl+T: a new tab: " + wpb_tabs_in(t, wid).0.join(","))
+  ctrl('w')
+  wpt_settle(t)
+  wpt_check(wpb_tabs_in(t, wid).0.length() == 0 && t.windows_beside().length() == 1 && sfbase::web_sessions_held() == 1, "Ctrl+W: the new tab closed, its page kept: \{t.windows_beside().length()} windows, \{sfbase::web_sessions_held()} held")
+  // (its page's tab closed first: the new tab alone, closed with the window)
+  ctrl('t')
+  wpt_settle(t)
+  t.in_window(wid, fn() {
+    t.key(ui::key_escape)
+    t.key(ui::key_tab, mods=ui::mod_ctrl)
+  })
+  wpt_settle(t)
+  ctrl('w')
+  wpt_settle(t)
+  wpt_check(t.windows_beside().length() == 1 && sfbase::web_sessions_held() == 0, "Ctrl+W on its page: the new tab alone: \{t.windows_beside().length()} windows, \{sfbase::web_sessions_held()} held")
+  ctrl('w')
+  wpt_settle(t)
+  wpt_check(t.windows_beside().length() == 0, "Ctrl+W on the new tab alone: its window closed: \{t.windows_beside().length()}")
+}
+
+///|
+test "web page: over the whole window on a Mac, no field of the app's focused: ⌘[ ⌘] back and on in its page's history, the layer kept (60 fps)" {
+  let t = wpt_side_desk(60.0)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let _ = wpt_tab_took()
+  let id = wpt_view_id()
+  t.click(.Button, label=sf::t("web-main.preview.fullWindow"))
+  wpt_settle(t)
+  wpt_check(sfbase::tab_full.untracked() is Some(_), "over the whole window")
+  t.browser_follows(id, "https://example.com/next")
+  wpt_settle(t)
+  let at_now = fn() {
+    match sfbase::web_session_of(wpt_at()) {
+      Some(s) => signals::untracked(fn() { s.view.page_at().0 })
+      Option::None => ""
+    }
+  }
+  wpt_check(t.query(.TextField, label=sf::t("web-pages.webPage.address")) is Some(f) && !f.focused, "no field of the app's focused")
+  t.key(ui::key_of_char('['), mods=ui::mod_cmd)
+  wpt_settle(t)
+  wpt_check(at_now() == wpt_url && sfbase::tab_full.untracked() is Some(_), "⌘[: back in its page, the layer kept: " + at_now())
+  t.key(ui::key_of_char(']'), mods=ui::mod_cmd)
+  wpt_settle(t)
+  wpt_check(at_now() == "https://example.com/next" && sfbase::tab_full.untracked() is Some(_), "⌘]: on in its page: " + at_now())
+}
