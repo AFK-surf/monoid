@@ -52,6 +52,47 @@ export function isAppLinkPath(pathname: string): boolean {
   return pathname.startsWith("/o/") || pathname.startsWith("/w/") || pathname === "/invite";
 }
 
+/** What kind of page an app link opens, read from its path and query alone (client/core-ts/src/asks.ts `linkTarget`):
+ *  used to tailor the handoff page's title before anything of the app is fetched. */
+export type HandoffTarget = "chat" | "invite" | "service" | "screen" | "terminal" | "profiles" | "adb" | "login" | "link";
+
+const decodeSeg = (v: string): string => {
+  try {
+    return decodeURIComponent(v);
+  } catch {
+    return v;
+  }
+};
+
+export function handoffTarget(pathname: string, search = ""): HandoffTarget {
+  const s = pathname.split("/").filter(Boolean);
+  if (s.length === 1 && s[0] === "invite") return "invite";
+  const hasService = () => {
+    const v = new URLSearchParams(search).get("service");
+    return v !== null && v !== "";
+  };
+  if (s[0] === "w") {
+    if (s.length >= 5 && s[2] === "s") {
+      if (s[4] === "chats" && (s.length === 5 || (s.length === 6 && s[5] !== ""))) return hasService() ? "service" : "chat";
+      if (s.length === 5 && s[4] === "adb") return "adb";
+      if (s.length === 5 && s[4] === "profiles") return "profiles";
+      if (s[4] === "services" && (s.length === 5 || (s.length === 6 && s[5] !== ""))) return "service";
+      if (s.length === 6 && s[4] === "screen" && s[5] !== "") return "screen";
+      if (s.length === 6 && s[4] === "terminal" && s[5] !== "") return "terminal";
+      if (s.length === 6 && s[4] === "login" && s[5] !== "") return "login";
+    }
+    if (hasService()) return "service";
+    return "link";
+  }
+  if (s[0] === "o" && s.length === 4 && s[3] !== "") {
+    const target = decodeSeg(s[3]!);
+    if (target.startsWith("profile:") || target.startsWith("billed:")) return "profiles";
+    if (hasService()) return "service";
+    return "chat";
+  }
+  return "link";
+}
+
 export function planLinkHandoff(input: LinkHandoffInput): LinkHandoffResult {
   const p = input.pathname;
   if (p === "/" || p === "/mbui.html" || p === "/mbui" || p === "/share") {

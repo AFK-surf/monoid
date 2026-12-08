@@ -70,6 +70,20 @@ export function bootFailed(): void {
   offerReload(true);
 }
 
+/** Out of sight while the page shows something in its place (handoff-page.ts), with no reload offered meanwhile; kept
+ *  in the page to come back (bootShow) should the person go on to the app. */
+export function bootHide(): void {
+  clearTimeout(waiting);
+  const b = boot();
+  if (b) b.hidden = true;
+}
+
+/** Back in sight, as the app is loaded after all. */
+export function bootShow(): void {
+  const b = boot();
+  if (b) b.hidden = false;
+}
+
 /** Taken away from the page at once (the guide put up in the app's place). */
 export function bootGone(): void {
   clearTimeout(waiting);
