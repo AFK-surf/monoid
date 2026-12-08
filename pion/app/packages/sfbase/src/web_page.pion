@@ -206,8 +206,14 @@ fn web_prefs_now() -> Option[codec::Json] {
 /// came. Before they came none is made or written: one made then would be written over the name its sign-ins are
 /// kept under, losing them.
 pub fn web_partition_known(owner : String) -> Bool {
-  web_nonces.get(owner) is Some(_) || web_prefs_now() is Some(_)
+  web_nonces.get(owner) is Some(_) || web_prefs_seen.untracked() || web_prefs_now() is Some(_)
 }
+
+///|
+/// Whether the device's prefs came in this run (web_prefs_came): what a page drawn before them waits for to be made
+/// (sfpages' web_page_node, web_tab_node), never taken as gone meanwhile.
+// kept across runs: put back by web_pages_reset
+pub let web_prefs_seen : signals::Signal[Bool] = signals::signal(false)
 
 ///|
 /// The name account `owner`'s store has now, where it has one: named in this run, else kept in the prefs come; none
@@ -1181,6 +1187,9 @@ let web_links_waiting : Array[(String, Option[WebTap], Bool)] = []
 /// still holds (open_web_link's).
 pub fn web_prefs_came(prefs : Option[codec::Json]) -> Unit {
   guard prefs is Some(_) else { return }
+  if !web_prefs_seen.untracked() {
+    web_prefs_seen.set(true)
+  }
   // (stores let go of before: dropped first, so no link waiting opens in one of them)
   if !web_stores_waiting.is_empty() {
     let owners = web_stores_waiting.copy()
@@ -1193,6 +1202,7 @@ pub fn web_prefs_came(prefs : Option[codec::Json]) -> Unit {
   let waiting = web_links_waiting.copy()
   web_links_waiting.clear()
   web_stores_waiting.clear()
+  web_prefs_seen.set(false)
   ui::after_frame(fn() {
     for w in waiting {
       let (href, tap, in_app) = w
