@@ -145,6 +145,55 @@ test "parity(host-info): HostSampleFlight shares simultaneous in-flight GET /hos
     "{\"cpuBusy\":0.25,\"seq\":2}"
   })
   debug_assert(calls == 1 && r4 == "{\"cpuBusy\":0.25,\"seq\":2}", "subsequent call after settle runs fresh")
+
+  // 3. Top-level production MemberHostJob path (`run_member_host_request` -> `HOST_SAMPLE_FLIGHT`):
+  //    While an in-flight GET /host request is sampling, a simultaneous caller joins the same
+  //    HOST_SAMPLE_FLIGHT and receives the exact shared JSON payload; a cancelled request returns 503.
+  let viewer = host_mesh::Viewer::{
+    sub: "u-host",
+    email: "lin@example.com",
+    name: "Lin",
+    role: "member",
+    workspace: "ws-a",
+    device: "d1",
+    home: true,
+    lock_base: None,
+    lock_proof: None,
+  }
+  let inbox1 = host_mesh::PlaneInbox::new()
+  let stop_ok = host_runtime::CancelToken::new()
+  let ask1 = host_mesh::MemberAsk::new(viewer, "GET", "/host", "{}", "", 701L, inbox1)
+  let shared_payload = "{\"hostname\":\"shared-host\",\"cpuBusy\":0.42}"
+  let mut waiter_ch : Option[Channel[String]] = None
+  let mut sample_runs = 0
+  run_member_host_request(ask1, stop_ok, fn() -> String {
+    sample_runs += 1
+    match HOST_SAMPLE_FLIGHT.begin() {
+      Wait(ch) => waiter_ch = Some(ch)
+      Run => panic("simultaneous GET /host caller must join active HOST_SAMPLE_FLIGHT")
+    }
+    shared_payload
+  })
+  debug_assert(sample_runs == 1, "single in-flight sample ran once")
+  match inbox1.input.try_recv() {
+    Ok(Some(Told(tok, status, _, body))) => {
+      debug_assert(tok == 701L && status == 200 && body == shared_payload, "first GET /host answered with shared payload")
+    }
+    _ => panic("expected PlaneMessage::Told for ask1")
+  }
+  match waiter_ch {
+    Some(ch) => debug_assert(ch.recv() == Some(shared_payload), "concurrent waiter received identical shared payload")
+    None => panic("expected waiter channel from HOST_SAMPLE_FLIGHT")
+  }
+  let inbox_cancel = host_mesh::PlaneInbox::new()
+  let stop_cancelled = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop_cancelled)
+  let ask_cancel = host_mesh::MemberAsk::new(viewer, "GET", "/host", "{}", "", 702L, inbox_cancel)
+  run_member_host_request(ask_cancel, stop_cancelled, fn() -> String { panic("cancelled GET /host must not sample") })
+  match inbox_cancel.input.try_recv() {
+    Ok(Some(Told(tok, status, _, _))) => debug_assert(tok == 702L && status == 503, "cancelled GET /host returns 503")
+    _ => panic("expected PlaneMessage::Told for cancelled ask")
+  }
 }
 
 test "parity(load): sample_member_gpus_cached reuses GPU reading for 10s and returns stale reading while slow probe refreshes" {

@@ -20,7 +20,7 @@ enum GroupPingMsg {
 
 enum GroupAuxTask {
   UploadAndPost(String, String, String, String, Option[String], ImmArray[GroupOutFile], GroupPostMeta, Int64, AtomicInt, Channel[Result[String, String]])
-  Download(String, String, String, String, Channel[Result[String, String]])
+  Download(String, String, String, String, String, Channel[Result[String, String]])
   FindNotice(String, String, String, String, Option[String], Int, Int64, Channel[Result[(Option[String], Option[String], Bool), String]])
   Live(String, String, String, Option[String])
 }
@@ -86,7 +86,7 @@ fn drain_fail_aux(aux_in : Channel[GroupAuxTask], aux_out : Channel[GroupAuxDone
   while true {
     match aux_in.try_recv() {
       Ok(Some(UploadAndPost(_, _, _, _, _, _, _, _, _, reply))) => { let _ = reply.send(Err(reason)) }
-      Ok(Some(Download(_, _, _, _, reply))) => { let _ = reply.send(Err(reason)) }
+      Ok(Some(Download(_, _, _, _, _, reply))) => { let _ = reply.send(Err(reason)) }
       Ok(Some(FindNotice(_, _, _, _, _, _, _, reply))) => { let _ = reply.send(Err(reason)) }
       Ok(Some(Live(_, _, _, _))) => ()
       _ => break
@@ -421,6 +421,9 @@ pub fn run_group_worker(
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened(st.bot_user_id))
         let _ = on_change.send(true)
 
+        let ep_id_val = link.endpoint_id
+        let spaces_snap = st.spaces_snapshot
+        spawn(cs, fn() -> Unit { run_group_secret_accept(w, ep_id_val, conn_id_val, ctrl_id_val, server_val, transport.clone(), spaces_snap, sse_ch, conn_stop, stop) })
         let init_carry_str = ev_carry.to_string()
         spawn(cs, fn() -> Unit {
           let parser = GroupSseParser::new()
@@ -530,9 +533,13 @@ pub fn run_group_worker(
                   }
                 }
               }
-              Some(Download(space, sha256, root_dir, upload_name, reply)) => {
+              Some(Download(space, sha256, url, root_dir, upload_name, reply)) => {
                 let a_aux = inflight_since.lock(); a_aux[2] = clock_monotonic_us() / 1000L; inflight_since.unlock()
-                let dl_res = download_file_nofollow(flink, space, sha256, root_dir, upload_name)
+                let dl_res = if url.starts_with("secret:") {
+                  download_secret_nofollow(space, url.slice(7, url.length()), root_dir, upload_name)
+                } else {
+                  download_file_nofollow(flink, space, sha256, root_dir, upload_name)
+                }
                 let a_aux2 = inflight_since.lock(); a_aux2[2] = 0L; inflight_since.unlock()
                 let _ = reply.send(dl_res)
               }
@@ -681,9 +688,9 @@ pub fn run_group_worker(
                       let _ = aux_in.send(GroupAuxTask::Live(space, topic, status_text, mts))
                     }
                   }
-                  DownloadFile(ws, space, sha256, root_dir, upload_name, reply) => {
+                  DownloadFile(ws, space, sha256, url, root_dir, upload_name, reply) => {
                     if ws != "" && eff_ws != "" && ws != eff_ws { let _ = reply.send(Err("group connect workspace mismatch")) }
-                    else if !aux_in.send(GroupAuxTask::Download(space, sha256, root_dir, upload_name, reply)) { let _ = reply.send(Err("group download queue busy")) }
+                    else if !aux_in.send(GroupAuxTask::Download(space, sha256, url, root_dir, upload_name, reply)) { let _ = reply.send(Err("group download queue busy")) }
                   }
                   FindNotice(ws, space, topic, prop_id, cursor, max_pages, deadline_ms, reply) => {
                     if ws != "" && eff_ws != "" && ws != eff_ws { let _ = reply.send(Err("group connect workspace mismatch")) }
@@ -772,10 +779,10 @@ pub fn run_group_worker(
       aux_out.close()
       link.reset_stream(opened_ev_stream)
       link.drop("connection ended")
+      link.close()
     })
     drain_fail_aux(aux_in, aux_out, "group connection ended")
     drain_fail_group_out(out_ch, "group connection ended")
-    link.close()
     if auth_refused || permanent_stop || host_runtime::cancelled(stop) || host_runtime::cancelled(worker_stop) { break }
     let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
     let _ = on_change.send(true)

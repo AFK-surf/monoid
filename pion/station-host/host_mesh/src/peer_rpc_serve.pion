@@ -11,6 +11,7 @@ fn Plane::accepted(self : Plane,handle : Int64,now : Int64,secs : Int64) -> Unit
   let n=self.net
   let id=self.conn_value(handle,"remoteId")
   let alpn=self.conn_value(handle,"alpn")
+  if self.conn_value(handle,"via") == "relay" { self.note_relay_reach(now) }
   if alpn==hex_of(station_mesh::ALPN) || alpn==station_mesh::ALPN { self.storms_watch(handle,id,now); self.member_accepted(handle,id); return }
   if alpn==hex_of(station_mesh::ENROLLMENT_ALPN) || alpn==station_mesh::ENROLLMENT_ALPN { self.storms_watch(handle,id,now); self.enroll_accepted(handle,id,now); return }
   if alpn==hex_of(station_mesh::TOOLS_ALPN) || alpn==station_mesh::TOOLS_ALPN { self.storms_watch(handle,id,now); self.tools_alpn_accepted(handle,id,now); return }
@@ -55,7 +56,7 @@ fn hex_of(s : String) -> String {
 }
 
 fn Plane::mesh_completed(self : Plane,w : World,d : host_shim::ShellDone,now : Int64,secs : Int64) -> Bool {
-  self.peer_completed(d,now,secs) || self.relay_sample_done(d,now) || self.relay_completed(d,now) || self.peer_relays_completed(d,secs) || self.member_completed(w,d,now,secs) || self.gate_completed(d,now,secs) || self.forward_completed(d,now,secs)
+  self.peer_completed(d,now,secs) || self.relay_sample_done(d,now,w_opt=Some(w)) || self.relay_completed(d,now) || self.peer_relays_completed(d,secs) || self.member_completed(w,d,now,secs) || self.gate_completed(d,now,secs) || self.forward_completed(d,now,secs)
 }
 
 fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs : Int64) -> Bool {
