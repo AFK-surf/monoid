@@ -56,12 +56,33 @@ test "pbt protocol: every JSON value stringified parses back equal" {
 }
 
 /// A `CoreEvent` of every kind but `Fatal` (`Ok`, `Err`, `Value`, `Delta`, `Waiting`, `Same`, `Unsubscribed`).
+/// A binary attachment a message carries beside its JSON: none, empty, or some bytes.
+fn pp_attachment(t : prop::Tape) -> Option[Bytes] {
+  match t.draw(3) {
+    0 => None
+    1 => Some(Bytes::new(0))
+    _ => Some(prop::bytes(t, 24))
+  }
+}
+
+fn pp_bytes_same(a : Option[Bytes], b : Option[Bytes]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => {
+      if x.length() != y.length() { return false }
+      for i in 0..<x.length() { if x[i] != y[i] { return false } }
+      true
+    }
+    _ => false
+  }
+}
+
 fn pp_event(t : prop::Tape) -> CoreEvent {
   let id = prop::pick(t, [0L, 1L, 7L, 4294967296L, 9007199254740991L])
   match t.draw(8) {
-    0 => CoreEvent::Ok(id, pp_json(t, 2), None)
+    0 => CoreEvent::Ok(id, pp_json(t, 2), pp_attachment(t))
     1 => CoreEvent::Err(id, CoreError::{ code: prop::pick(t, ["http_404", "auth_stale", "http_500", "x"]), message: prop::utf16_edge_string(t, 3) })
-    2 => CoreEvent::Value(id, pp_json(t, 2), None)
+    2 => CoreEvent::Value(id, pp_json(t, 2), pp_attachment(t))
     3 => CoreEvent::Delta(id, prop::array(t, 3, fn(t2 : prop::Tape) -> base_codec::Json { pp_json(t2, 1) }), if prop::bool(t) { Some(prop::pick(t, [2L, 9L])) } else { None }, prop::bool(t))
     4 => CoreEvent::Waiting(id)
     5 => CoreEvent::Same(id)
@@ -80,7 +101,11 @@ fn pp_field(j : base_codec::Json, k : String) -> base_codec::Json {
 
 /// What `encode_core_event` wrote read back as the client reads it: each field as it was given.
 fn pp_event_back(ev : CoreEvent) -> Option[prop::PropFailure] {
-  let (text, _) = encode_core_event(ev)
+  let (text, attached) = encode_core_event(ev)
+  let carried = match ev { CoreEvent::Ok(_, _, b) | CoreEvent::Value(_, _, b) => b; _ => None }
+  if !pp_bytes_same(attached, carried) {
+    return pp_fail("core_event_round_trip", "its attachment not carried as it was")
+  }
   let j = match base_codec::json_parse(text) {
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(e) => return pp_fail("core_event_round_trip", "unparsable: " + e)
@@ -105,6 +130,46 @@ test "pbt protocol: every CoreEvent encoded reads back field for field" {
   prop::check_tape("pbt core event", prop::config(300), pp_event, pp_event_back, pp_event_show)
 }
 
+/// A subscription's frame and the generation envelope it goes out under.
+fn pp_sub_frame(t : prop::Tape) -> (CoreEvent, WireOutGen) {
+  let id = prop::pick(t, [0L, 7L, 9007199254740991L])
+  let ev = match t.draw(5) {
+    0 => CoreEvent::Value(id, pp_json(t, 2), pp_attachment(t))
+    1 => CoreEvent::Delta(id, prop::array(t, 2, fn(t2 : prop::Tape) -> base_codec::Json { pp_json(t2, 1) }), if prop::bool(t) { Some(3L) } else { None }, prop::bool(t))
+    2 => CoreEvent::Same(id)
+    3 => CoreEvent::Waiting(id)
+    _ => CoreEvent::Unsubscribed(id, if prop::bool(t) { Some("tok") } else { None })
+  }
+  let gen = WireOutGen::{
+    conn: prop::pick(t, [0L, 1L, 4294967296L]),
+    auth_gen: if prop::bool(t) { Some(prop::int_range(t, 0, 2147483647)) } else { None },
+    vault_gen: if prop::bool(t) { Some(prop::int_range(t, 0, 2147483647)) } else { None },
+  }
+  (ev, gen)
+}
+
+test "pbt protocol: a subscription's frame carries its generations and attachment as they were" {
+  prop::check_tape("pbt sub frame", prop::config(300), pp_sub_frame, fn(p : (CoreEvent, WireOutGen)) -> Option[prop::PropFailure] {
+    let (ev, gen) = p
+    let (text, attached) = encode_sub_event_with_auth(ev, gen)
+    let j = match base_codec::json_parse(text) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => return pp_fail("sub_frame_round_trip", "unparsable: " + e)
+    }
+    let carried = match ev { CoreEvent::Value(_, _, b) => b; _ => None }
+    let opt_int = fn(k : String, v : Option[Int]) -> Bool {
+      match v { Some(n) => json_equal(pp_field(j, k), base_codec::json_int(n)); None => base_codec::json_get(j, k).is_none() }
+    }
+    if !json_equal(pp_field(j, "conn"), base_codec::json_int64(gen.conn)) || !opt_int("authGen", gen.auth_gen) || !opt_int("vaultGen", gen.vault_gen) {
+      return pp_fail("sub_frame_round_trip", "its generations read back as " + text)
+    }
+    if !pp_bytes_same(attached, carried) {
+      return pp_fail("sub_frame_round_trip", "its attachment not carried as it was")
+    }
+    None
+  }, fn(p : (CoreEvent, WireOutGen)) -> String { encode_sub_event_with_auth(p.0, p.1).0 })
+}
+
 /// A client message as `protocol.ts` writes one (a call, a subscription to a topic it knows, an unsubscribe, a
 /// cancel), as its JSON and the `CoreRequest` it must read as.
 fn pp_request(t : prop::Tape) -> (base_codec::Json, CoreRequest) {
@@ -113,7 +178,7 @@ fn pp_request(t : prop::Tape) -> (base_codec::Json, CoreRequest) {
     0 => {
       let name = prop::pick(t, ["chat.send", "chat.create", "vault.get", "x"])
       let params = pp_json(t, 2)
-      (base_codec::json_obj([("id", base_codec::json_int64(id)), ("call", base_codec::json_str(name)), ("params", params)]), CoreRequest::Call(id, name, params, None))
+      (base_codec::json_obj([("id", base_codec::json_int64(id)), ("call", base_codec::json_str(name)), ("params", params)]), CoreRequest::Call(id, name, params, pp_attachment(t)))
     }
     1 => {
       let sc = prop::pick(t, ["w1", "ws-\u{8d1f}", "w/x"])
@@ -124,7 +189,22 @@ fn pp_request(t : prop::Tape) -> (base_codec::Json, CoreRequest) {
       let fields : Array[(String, base_codec::Json)] = [("id", base_codec::json_int64(id)), ("subscribe", topic.to_json())]
       if keyed { fields.push(("keyed", base_codec::json_bool(true))) }
       match have { Some(h) => fields.push(("have", base_codec::json_str(h))); None => () }
-      (base_codec::json_obj(fields), CoreRequest::Subscribe(id, topic, keyed, None, have, SubGen::none()))
+      // (a subscription asked from another one: kept by a keyed one only, and only another's id)
+      let from_said = if prop::bool(t) { Some(prop::pick(t, [id, id + 1L, 0L, 77L])) } else { None }
+      match from_said { Some(f) => fields.push(("from", base_codec::json_int64(f))); None => () }
+      let from = match from_said { Some(f) if keyed && f != id => Some(f); _ => None }
+      // (the generations it says it was asked under, each a non-negative integer or not said)
+      let gen_of = fn(k : String) -> Option[GenSaid] {
+        if prop::bool(t) {
+          let v = prop::pick(t, [0L, 1L, 2147483647L, 9007199254740991L])
+          fields.push((k, base_codec::json_int64(v)))
+          Some(GenSaid::Val(v))
+        } else {
+          None
+        }
+      }
+      let gen = SubGen::{ conn: gen_of("conn"), auth_gen: gen_of("authGen"), vault_gen: gen_of("vaultGen") }
+      (base_codec::json_obj(fields), CoreRequest::Subscribe(id, topic, keyed, from, have, gen))
     }
     2 => {
       let keep = prop::bool(t)
@@ -136,10 +216,19 @@ fn pp_request(t : prop::Tape) -> (base_codec::Json, CoreRequest) {
   }
 }
 
+fn pp_gen_same(a : Option[GenSaid], b : Option[GenSaid]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => json_equal(gen_said_json(x), gen_said_json(y))
+    _ => false
+  }
+}
+
 fn pp_request_same(a : CoreRequest, b : CoreRequest) -> Bool {
   match (a, b) {
-    (CoreRequest::Call(i, n, p, _), CoreRequest::Call(j, m, q, _)) => i == j && n == m && json_equal(p, q)
-    (CoreRequest::Subscribe(i, t, k, f, h, _), CoreRequest::Subscribe(j, u, l, g, e, _)) => i == j && same_topic(t, u) && k == l && f == g && h == e
+    (CoreRequest::Call(i, n, p, x), CoreRequest::Call(j, m, q, y)) => i == j && n == m && json_equal(p, q) && pp_bytes_same(x, y)
+    (CoreRequest::Subscribe(i, t, k, f, h, x), CoreRequest::Subscribe(j, u, l, g, e, y)) => i == j && same_topic(t, u) && k == l && f == g && h == e &&
+    pp_gen_same(x.conn, y.conn) && pp_gen_same(x.auth_gen, y.auth_gen) && pp_gen_same(x.vault_gen, y.vault_gen)
     (CoreRequest::Unsubscribe(i, x, y), CoreRequest::Unsubscribe(j, z, w)) => i == j && x == z && y == w
     (CoreRequest::Cancel(i, x), CoreRequest::Cancel(j, y)) => i == j && x == y
     _ => false
@@ -148,7 +237,8 @@ fn pp_request_same(a : CoreRequest, b : CoreRequest) -> Bool {
 
 test "pbt protocol: every client message written reads as its CoreRequest" {
   prop::check_tape("pbt core request", prop::config(300), pp_request, fn(p : (base_codec::Json, CoreRequest)) -> Option[prop::PropFailure] {
-    match decode_client_message(base_codec::json_stringify(p.0)) {
+    let attached = match p.1 { CoreRequest::Call(_, _, _, b) => b; _ => None }
+    match decode_client_message(base_codec::json_stringify(p.0), bytes=attached) {
       ParseRequestResult::Ok(r) => if pp_request_same(r, p.1) { None } else { pp_fail("core_request_round_trip", "read as another request") }
       ParseRequestResult::Invalid(e) => pp_fail("core_request_round_trip", "refused: " + e)
     }
@@ -297,6 +387,11 @@ fn kv_topic(i : Int) -> Topic {
 /// Replayed on a fresh store: a value taken with the token it was kept under comes back as kept, once; a second take
 /// finds none; at most `KEPT_VALUE_MOST` kept.
 fn kv_run(cmds : Array[KvCmd]) -> Option[prop::PropFailure] {
+  kv_run_counting(cmds, [0])
+}
+
+/// `kv_run`, adding to `evicted[0]` each value the bound let go of.
+fn kv_run_counting(cmds : Array[KvCmd], evicted : Array[Int]) -> Option[prop::PropFailure] {
   let sh = shell::Shell::stood_in(effect::Runtime::new(), fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {}, fn(_ : String, _ : base_codec::Json) -> shell::AskResult {
     shell::AskResult::Ok(base_codec::json_null())
   }, fn(n : Int) -> Bytes { Bytes::new(n) })
@@ -319,7 +414,14 @@ fn kv_run(cmds : Array[KvCmd]) -> Option[prop::PropFailure] {
         drop(t % 200)
         model.set(t % 200, (tok, v))
         order.push(t % 200)
-        if order.length() > KEPT_VALUE_MOST { drop(order[0]) }
+        if order.length() > KEPT_VALUE_MOST {
+          // (the oldest let go of: taken with its token it must now be none)
+          let gone = order[0]
+          drop(gone)
+          evicted[0] += 1
+          let (had, _) = kv.take(kv_topic(gone), None, 0L, 0L, base_codec::json_null())
+          if had.is_some() { return Some(prop::failure("kept_values_bounded", "the oldest kept past the bound", step_index=i)) }
+        }
       }
       KvCmd::Take(t, with_token) => {
         let key = t % 200
@@ -350,8 +452,13 @@ fn kv_run(cmds : Array[KvCmd]) -> Option[prop::PropFailure] {
 }
 
 test "pbt protocol: a kept value is handed out once, by its token, and the store stays bounded" {
+  let evicted = [0]
   prop::check_commands("pbt kept values", prop::config(100), fn(rng : effect::Rng) -> Array[KvCmd] {
     let out : Array[KvCmd] = []
+    // (a third of the runs flood the store with one value of each of 150 topics first, past its bound of 96)
+    if rng.below(3) == 0 {
+      for t in 0..<150 { out.push(KvCmd::Remember(t + 4, rng.below(5))) }
+    }
     for _ in 0..<rng.between(20, 400) {
       let roll = rng.below(10)
       // (topics from few, to meet again, or many, past the bound)
@@ -359,5 +466,6 @@ test "pbt protocol: a kept value is handed out once, by its token, and the store
       out.push(if roll < 5 { KvCmd::Remember(t, rng.below(5)) } else if roll < 9 { KvCmd::Take(t, rng.chance(0.8)) } else { KvCmd::Forget(t) })
     }
     out
-  }, kv_run, kv_show)
+  }, fn(cmds : Array[KvCmd]) -> Option[prop::PropFailure] { kv_run_counting(cmds, evicted) }, kv_show)
+  if evicted[0] == 0 { panic("no run went past the bound of " + KEPT_VALUE_MOST.to_string()) }
 }

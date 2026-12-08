@@ -203,9 +203,34 @@ test "prop: tape draws replay as recorded and read 0 past their end" {
   let e = Tape::replay([])
   must(e.draw(10) == 0 && int_range(e, 5, 9) == 5 && !bool(e), "empty tape reads the simplest")
   let capped = Tape::fresh(effect::Rng::new(3), max_choices=2)
-  let _ = capped.draw(1000)
-  let _ = capped.draw(1000)
-  must(capped.draw(1000) == 0, "past max_choices reads 0")
+  let x = capped.draw(1000)
+  let y = capped.draw(1000)
+  for _ in 0..<50 {
+    must(capped.draw(1000) == 0, "past max_choices reads 0")
+  }
+  let kept = capped.used()
+  must(kept.length() <= 2 && kept == [x, y], "a tape past max_choices records nothing more: " + kept.length().to_string())
+  let again = Tape::replay(kept)
+  must(again.draw(1000) == x && again.draw(1000) == y && again.draw(1000) == 0 && again.used().length() == 2, "its replay reads the same")
+}
+
+test "prop: int_range over any range of Int, wide and across 0, its ends included" {
+  let ranges = [(0, 2147483647), (-2147483648, 2147483647), (-5, 5), (2147483646, 2147483647), (-2147483648, -2147483647), (7, 7)]
+  for r in ranges {
+    let (lo, hi) = r
+    for seed in 1..=200 {
+      let t = Tape::fresh(effect::Rng::new(seed))
+      let v = int_range(t, lo, hi)
+      must(v >= lo && v <= hi, "out of [" + lo.to_string() + ", " + hi.to_string() + "]: " + v.to_string())
+      let back = Tape::replay(t.used())
+      must(int_range(back, lo, hi) == v, "a wide draw replays")
+    }
+    // (the simplest tape is the low end, and choices at their most reach the high one)
+    must(int_range(Tape::replay([]), lo, hi) == lo, "an empty tape reads lo")
+  }
+  must(int_range(Tape::replay([1, 1073741823]), 0, 2147483647) == 2147483647, "the top of Int reached")
+  must(int_range(Tape::replay([3, 1073741823]), -2147483648, 2147483647) == 2147483647, "the top across 0 reached")
+  must(int_range(Tape::replay([2, 0]), -2147483648, 2147483647) == 0, "0 across 0")
 }
 
 test "prop: generators cover their kinds and stay in their bounds" {

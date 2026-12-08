@@ -21,6 +21,7 @@ struct HeStream {
 
 struct He {
   cx : Cx
+  sim : SimAccountDb
   ev : StationEvents
   streams : Array[HeStream]
   violations : Array[String]
@@ -48,7 +49,7 @@ fn He::new(seed : Int) -> He {
   ev.set_event_stream(Some(station.event_stream()))
   ev.hub_alive = Some(fn() -> Bool { station.hub_alive() })
   ev.start(cx.rt)
-  let he = He::{ cx, ev, streams: [], violations: [], broke: [], served: 0, prev_cursor: 0, p2p_seen: 0, wakes: 0 }
+  let he = He::{ cx, sim, ev, streams: [], violations: [], broke: [], served: 0, prev_cursor: 0, p2p_seen: 0, wakes: 0 }
   // (`he` holds `cx`, and this hook holds `he`: a cycle `He::dispose` breaks however a run ends)
   cx.on_delivered = fn(data : Bytes) -> Unit { he.frame_delivered(data) }
   he.pump()
@@ -73,12 +74,14 @@ fn He::take_hub_violations(self : He) -> Unit {
 }
 
 /// Everything a run made let go of, however it ended (a violation half way included): the events and the pool
-/// closed, what is left settled, and the delivery hook that holds `self` dropped, so no run keeps the last alive.
+/// closed, what is left settled, the delivery hook that holds `self` and the stood-in database's hold on itself
+/// dropped, so no run keeps the last alive.
 fn He::dispose(self : He) -> Unit {
   self.cx.on_delivered = fn(_ : Bytes) -> Unit {}
   self.ev.dispose()
   self.cx.pool.close()
   self.cx.settle_all(20)
+  self.sim.dispose()
 }
 
 /// Shell calls read, new `/events` streams taken up on either side, the Hub's other asks answered 404.
@@ -310,17 +313,23 @@ fn he_run_on(he : He, steps : Int) -> Option[String] {
 /// fed. Within 600 s the stream is carried by the Hub again (or stays on P2P where the Hub timed out on it) and caught
 /// up, with at most 4 streams opened meanwhile; none where it is.
 fn he_heal(he : He) -> Option[String] {
+  he_heal_by(he, fn(rounds : Int) -> Unit { he.cx.settle_all(rounds) }, fn(s : HeStream) -> Unit { he.write(s, 1) }, fn() -> Unit {})
+}
+
+/// `he_heal` with how what is pending is settled (`settle`, rounds), how the newest stream is fed one event (`feed`),
+/// and what is checked after each second (`each`, its violations ending the healing).
+fn he_heal_by(he : He, settle : (Int) -> Unit, feed : (HeStream) -> Unit, each : () -> Unit) -> Option[String] {
   for s in he.cx.live_socks() {
     s.queue.push((base_codec::json_obj([("text", base_codec::json_str("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"s\",\"status\":\"online\",\"at\":" + he.cx.rt.now().to_string() + "}"))]), None))
   }
   let opened_before = he.streams.length()
   let mut caught = false
   for _ in 0..<600 {
-    he.cx.settle_all(1)
+    settle(1)
     he.pump()
     match he.latest() {
       Some(s) => if !s.ended {
-        he.write(s, 1)
+        feed(s)
         // (a stream the Hub timed out on stays on the P2P link while the Hub keeps serving, as `hub-wire.ts`'s
         // `#preferHub` waits for a station newly online too: a gap both cores share, counted apart)
         let stays = match s.p2p { Some(p) => p.code == "hub_timeout"; None => false }
@@ -337,6 +346,7 @@ fn he_heal(he : He) -> Option[String] {
     he.pump()
     he.take_hub_violations()
     he.check("healing")
+    each()
     if he.violations.length() > 0 { return Some(he.violations.join(" | ") + "\n" + he_dump(he)) }
   }
   if !caught {

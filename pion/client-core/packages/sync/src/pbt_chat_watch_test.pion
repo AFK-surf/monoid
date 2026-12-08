@@ -7,6 +7,7 @@
 // `#chatWatch`).
 import "base_codec"
 import "effect"
+import "outbox"
 import "prop"
 import "protocol"
 import "sql"
@@ -74,13 +75,50 @@ fn cw_gen(rng : effect::Rng) -> Array[CwCmd] {
   out
 }
 
+/// The workspace's view as the cloud's read of it is committed (`commit_cloud_workspace`), the station on its roster or
+/// not, and what the runtime reads again after (`emit_refresh_for(CloudCommit)`: `cloud_committed_refresh`).
 fn cw_roster(core : ClientCore, on : Bool) -> Unit {
-  let stations = if on { "[{\"id\":\"st1\",\"name\":\"studio\",\"online\":true}]" } else { "[]" }
-  let _ = store::upsert_workspace(core.db, CH_WS, "{\"id\":\"" + CH_WS + "\",\"name\":\"W\",\"role\":\"owner\",\"stations\":" + stations + "}")
+  match core.commit_cloud_workspace(mt_make_ws(CH_WS, "W", "owner", if on { ["st1"] } else { [] }), req_seq=core.membership.next_cloud_seq()) {
+    Ok(_) => ()
+    Err(e) => panic("workspace commit refused: " + e)
+  }
+  for told in cloud_committed_refresh(CH_WS) {
+    core.refresh_topic_out(told.0, include=told.1)
+  }
+}
+
+/// A turn's frame told as the runtime's drain tells it (`core_runtime` `drain.pion`): its events tallied, and the
+/// topics they read again (`station_tally_refresh`, `touched_refresh`) told.
+fn cw_told(core : ClientCore) -> Unit {
+  let t = ChatTally::new()
+  let st = StationTally::new()
+  for ev in core.drain_frame() {
+    if core.tally_chat_event(t, ev) || core.tally_station_event(st, t, ev) { continue }
+  }
+  let chat_subs : Array[(Int64, protocol::Topic)] = []
+  for sub in core.router.active_subs_snapshot() {
+    if sub.1.name == "chat" { chat_subs.push(sub) }
+  }
+  for told in core.station_tally_refresh(st, t, chat_subs) {
+    match told {
+      ChatRefresh::Topic(name, only) => core.refresh_topic_out(name, include=only)
+      ChatRefresh::Made(sent) => {
+        for one in sent {
+          let (json, bytes) = core.encode_sub_event(one.0, one.1)
+          core.emit_wire_out(json, bytes=bytes)
+        }
+      }
+      // (a chat's page and the chats' list: no watch reads them)
+      _ => ()
+    }
+  }
+  for told in core.touched_refresh() {
+    core.refresh_topic_out(told.0, include=told.1)
+  }
 }
 
 /// A core with one station of three chats (`CW_CHATS`), no agents, listed.
-fn cw_rig(rt : effect::Runtime) -> (ClientCore, String) {
+fn cw_rig(rt : effect::Runtime) -> (ClientCore, String, SimAccountDb, ChStation) {
   let sim = SimAccountDb::new(rt)
   let db = match sql::Sql::open(sim.sh, "acct-chat-watch") {
     sql::SqlResult::Ok(d) => d
@@ -106,7 +144,7 @@ fn cw_rig(rt : effect::Runtime) -> (ClientCore, String) {
     })
   }
   sim.lists.set(station, true)
-  (core, station)
+  (core, station, sim, st)
 }
 
 fn cw_agent(a : Int, running : Bool) -> String {
@@ -140,7 +178,7 @@ fn cw_topic(station : String, ch : Int) -> String {
   "{\"topic\":\"chatWatch\",\"station\":\"" + station + "\",\"session\":\"" + CW_CHATS[ch].1 + "\"}"
 }
 
-fn cw_step(core : ClientCore, station : String, m : CwModel, c : CwCmd) -> Unit {
+fn cw_step(core : ClientCore, station : String, st : ChStation, m : CwModel, c : CwCmd) -> Unit {
   match c {
     CwCmd::Watch(slot, ch) => {
       if m.slots[slot] >= 0 { let _ = ch_wire(core, "{\"id\":" + (100 + slot).to_string() + ",\"unsubscribe\":true}") }
@@ -174,24 +212,27 @@ fn cw_step(core : ClientCore, station : String, m : CwModel, c : CwCmd) -> Unit 
     }
     CwCmd::Roster(on) => {
       cw_roster(core, on)
+      if on {
+        // (the station back on the roster is linked again, as the runtime's autodial links it)
+        core.attach_station_transport(station, st.transport())
+        core.note_station_link(station, ConnectionState::Connected)
+      }
       m.roster = on
+      if !on {
+        // (a station off the roster has its chats let go of: each is listed again only as the station tells it)
+        for ch in 0..<m.listed.length() { m.listed[ch] = false }
+      }
     }
   }
   let _ = core.rt.run_ready()
-  // (what the runtime does as what a topic is made of changes: its subscriptions told again; a watch begun or let go
-  // of changes nothing another is made of, so nothing is told again then)
-  match c {
-    CwCmd::Watch(_, _) | CwCmd::Unwatch(_) => ()
-    _ => {
-      core.refresh_topic_out("chatWatch")
-      let _ = core.rt.run_ready()
-    }
-  }
+  // (the turn's frame told as the runtime's drain tells it: no topic read again by hand)
+  cw_told(core)
+  let _ = core.rt.run_ready()
   let _ = core.drain_pending_wire_events()
 }
 
 /// The sources each watched topic follows, the station's union, checked against the model.
-fn cw_check(core : ClientCore, station : String, m : CwModel, i : Int) -> Option[prop::PropFailure] {
+fn cw_check(core : ClientCore, station : String, st : ChStation, m : CwModel, i : Int) -> Option[prop::PropFailure] {
   let fail = fn(id : String, what : String) -> Option[prop::PropFailure] {
     Some(prop::failure(id, what, step_index=i))
   }
@@ -222,6 +263,27 @@ fn cw_check(core : ClientCore, station : String, m : CwModel, i : Int) -> Option
   for k in union {
     if !open.contains(k) { return fail("chat_watch_union", "the station does not read " + k + " a watch follows") }
   }
+  // (what the transcripts read and the station's stream carries, as production reads them: the watched agents'
+  // sessions shown, each read from the station, the stream's `open=` the same)
+  let shown = core.transcripts_shown()
+  let carried = core.transcript_open_keys(station)
+  for k in union {
+    if !shown.contains(tk(station, k)) { return fail("chat_watch_union", "the transcripts do not show " + k + " a watch follows") }
+    if !carried.contains(k) { return fail("chat_watch_union", "the stream does not carry " + k + " a watch follows") }
+    let mut read = false
+    for a in st.asked {
+      if a.1.starts_with("/sessions/" + k + "/timeline") { read = true }
+    }
+    if !read { return fail("chat_watch_union", "the station was never asked for " + k + "'s timeline") }
+  }
+  for k in shown {
+    if k.starts_with(station + "\n") && !union.contains(k.slice(station.length() + 1, k.length())) {
+      return fail("chat_watch_released", "the transcripts still show " + k + " no watch follows")
+    }
+  }
+  if carried.length() != union.length() {
+    return fail("chat_watch_released", "the stream carries [" + carried.join(",") + "], the watches follow [" + union.join(",") + "]")
+  }
   // (what is no longer watched is let go of whole)
   let mut kept = 0
   for name in core.transcripts.watch_sources.keys() {
@@ -244,23 +306,45 @@ fn cw_json(text : String) -> base_codec::Json {
 
 fn cw_run(cmds : Array[CwCmd]) -> Option[prop::PropFailure] {
   let rt = effect::Runtime::new()
-  let (core, station) = cw_rig(rt)
+  let (core, station, sim, st) = cw_rig(rt)
   let m = CwModel::{ slots: [-1, -1, -1, -1], agents: [[], [], []], listed: [true, true, true], roster: true }
+  let out = cw_run_on(core, station, st, m, cmds)
+  cw_dispose(core, sim, st, m)
+  out
+}
+
+fn cw_run_on(core : ClientCore, station : String, st : ChStation, m : CwModel, cmds : Array[CwCmd]) -> Option[prop::PropFailure] {
   for i in 0..<cmds.length() {
-    cw_step(core, station, m, cmds[i])
-    match cw_check(core, station, m, i) { Some(f) => return Some(f); None => () }
+    cw_step(core, station, st, m, cmds[i])
+    match cw_check(core, station, st, m, i) { Some(f) => return Some(f); None => () }
   }
   None
+}
+
+/// Whatever a run's end (a property broken half way too): every watch let go of, the core stopped and its frame
+/// stamper dropped, the station's held replies and the stood-in database's hold on itself let go of, so no candidate
+/// of a shrink keeps the last one alive.
+fn cw_dispose(core : ClientCore, sim : SimAccountDb, st : ChStation, m : CwModel) -> Unit {
+  for slot in 0..<m.slots.length() {
+    if m.slots[slot] >= 0 { let _ = ch_wire(core, "{\"id\":" + (100 + slot).to_string() + ",\"unsubscribe\":true}") }
+  }
+  core.stop()
+  core.outbox.set_meta_fn(fn(_ : CoreEvent) -> outbox::OutboxMeta { outbox::OutboxMeta::{ ws: "", station: "", purge_gen: 0L } })
+  let _ = core.rt.run_ready()
+  let _ = core.drain_pending_wire_events()
+  st.asked.clear()
+  st.answered.clear()
+  sim.dispose()
 }
 
 test "pbt chatWatch: three running agents at most, a station's watches as their union, released as they end" {
   prop::check_commands("pbt chat watch", prop::config(60), cw_gen, cw_run, cw_show, simplify=Some(cw_simpler))
 }
 
-test "pbt chatWatch: a watch kept as another of the same chat ends, all let go once the station is gone" {
+test "pbt chatWatch: a watch kept as another of the same chat ends, let go as the station goes, back as it comes back" {
   prop::replay_commands("pbt chat watch fixed", [
     CwCmd::Agents(0, [(1, true), (2, true), (3, true), (4, true)]), CwCmd::Watch(0, 0), CwCmd::Watch(1, 0), CwCmd::Watch(2, 1),
     CwCmd::Agents(1, [(5, true)]), CwCmd::Unwatch(0), CwCmd::Agents(0, [(1, false), (2, true)]), CwCmd::Roster(false),
-    CwCmd::Roster(true), CwCmd::Remove(0), CwCmd::Unwatch(1), CwCmd::Unwatch(2),
+    CwCmd::Roster(true), CwCmd::Agents(0, [(1, true), (2, true)]), CwCmd::Remove(0), CwCmd::Unwatch(1), CwCmd::Unwatch(2),
   ], cw_run, cw_show)
 }

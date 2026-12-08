@@ -7,7 +7,8 @@
 
 import "effect"
 
-/// Where a tape's choices come from, and the choices made. A tape stops recording past `max_choices` (it reads 0).
+/// Where a tape's choices come from, and the choices made. Past `max_choices` (fresh) or past its end (replayed) a
+/// tape reads 0 and records nothing: it never grows past what it was given.
 pub struct Tape {
   rng : Option[effect::Rng]
   choices : Array[Int]
@@ -25,7 +26,8 @@ pub fn Tape::replay(choices : Array[Int]) -> Tape {
   Tape::{ rng: None, choices: choices.copy(), pos: 0, max_choices: choices.length() }
 }
 
-/// The choices read so far, as a tape that replays them.
+/// The choices read so far, as a tape that replays them (the 0s read past its end left out: replayed, they are read
+/// again as 0).
 pub fn Tape::used(self : Tape) -> Array[Int] {
   let out : Array[Int] = []
   let n = if self.pos < self.choices.length() { self.pos } else { self.choices.length() }
@@ -46,27 +48,37 @@ pub fn Tape::draw(self : Tape, bound : Int) -> Int {
     return if v < 0 { 0 } else if v < bound { v } else { v % bound }
   }
   match self.rng {
-    Some(r) if self.choices.length() < self.max_choices => {
+    Some(r) if self.pos == self.choices.length() && self.choices.length() < self.max_choices => {
       let v = r.below(bound)
       self.choices.push(v)
       self.pos += 1
       v
     }
-    _ => {
-      // (past the tape: the simplest choice, recorded so the tape replays it)
-      self.choices.push(0)
-      self.pos += 1
-      0
-    }
+    // (past the tape: the simplest choice, nothing recorded)
+    _ => 0
   }
 }
 
-/// In [lo, hi], shrinking toward `lo`.
+/// The span of 2^30 choices a wide range is drawn in pieces of.
+let TAPE_PIECE : Int64 = 1073741824L
+
+/// A choice in [0, width) for a width past `Int`'s: drawn in pieces of `TAPE_PIECE`, high first, each shrinking to 0.
+fn Tape::draw_wide(self : Tape, width : Int64) -> Int64 {
+  if width <= TAPE_PIECE {
+    return self.draw(width.to_int()).to_int64()
+  }
+  let high = self.draw(((width + TAPE_PIECE - 1L) / TAPE_PIECE).to_int()).to_int64()
+  let low = self.draw(TAPE_PIECE.to_int()).to_int64()
+  let v = high * TAPE_PIECE + low
+  if v < width { v } else { v % width }
+}
+
+/// In [lo, hi], shrinking toward `lo`; any range of `Int`, its width counted in `Int64`.
 pub fn int_range(t : Tape, lo : Int, hi : Int) -> Int {
   if hi <= lo {
     return lo
   }
-  lo + t.draw(hi - lo + 1)
+  (lo.to_int64() + t.draw_wide(hi.to_int64() - lo.to_int64() + 1L)).to_int()
 }
 
 /// Shrinks toward `false`.

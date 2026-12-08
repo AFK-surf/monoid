@@ -182,6 +182,8 @@ fn HeRun::run_cmd(self : HeRun, c : HeCmd) -> Unit {
   let he = self.he
   let cx = he.cx
   let watched = he.hub_unheaded()
+  // (the opens that had ended before this step: one its own step ends failed is counted against it)
+  let spans_before = self.spans.length()
   match c {
     HeCmd::AnswerOpen(i, ok) => cx.answer_open_at(i, ok)
     HeCmd::AckSend(i, ok) => cx.ack_send_at(i, ok)
@@ -221,7 +223,7 @@ fn HeRun::run_cmd(self : HeRun, c : HeCmd) -> Unit {
     _ =>
     match watched {
       Some(s) => match s.sock {
-        Some(sock) if (sock.ended || sock.told_close) && sock.reset.get(s.sid) != Some(true) => self.owed.push(HeOwed::{ stream: s, spans_then: self.spans.length() })
+        Some(sock) if (sock.ended || sock.told_close) && sock.reset.get(s.sid) != Some(true) => self.owed.push(HeOwed::{ stream: s, spans_then: spans_before })
         _ => ()
       }
       None => ()
@@ -231,8 +233,9 @@ fn HeRun::run_cmd(self : HeRun, c : HeCmd) -> Unit {
 }
 
 /// Every stream owed the P2P link goes there: the next stream opened after it is a P2P one from the same `since`.
-/// Until one opens, its open may not end failed (the Hub's loss handed to the core in its place); one the core let go
-/// of meanwhile (a later open, a wake) is owed nothing.
+/// Its open may never end failed (the Hub's loss handed to the core in its place), and the next stream may not be the
+/// Hub's again or ask from another `since`, unless the core let go of it first (an open of its ended interrupted, a
+/// wake). One still waiting (on a write of its lost socket the shell has not answered) stays owed.
 fn HeRun::check_owed(self : HeRun) -> Unit {
   let he = self.he
   let left : Array[HeOwed] = []
@@ -249,31 +252,71 @@ fn HeRun::check_owed(self : HeRun) -> Unit {
       if interrupted { let_go = true } else if f && !let_go { failed = true }
     }
     let what = "stream " + s.no.to_string() + " (since=" + s.since.to_string() + ", no head yet) lost with its Hub socket"
+    if failed {
+      he.violate(HE_HEAL, what + " failed the core's open instead of going on the P2P link")
+      continue
+    }
     match next {
-      Some(t) => if !t.hub && t.since == s.since {
-        ()
-      } else if failed {
-        he.violate(HE_HEAL, what + " failed the core's open, opened again as stream " + t.no.to_string() + " (" + (if t.hub { "hub" } else { "p2p" }) + ", since=" + t.since.to_string() + "), not carried on the P2P link")
+      Some(t) => if t.hub && !let_go {
+        he.violate(HE_HEAL, what + " was opened again on the Hub as stream " + t.no.to_string() + ", not carried on the P2P link")
+      } else if !t.hub && t.since != s.since && !let_go {
+        he.violate(HE_HEAL, what + " went on the P2P link as stream " + t.no.to_string() + " from since=" + t.since.to_string())
       }
-      None => if failed {
-        he.violate(HE_HEAL, what + " failed the core's open instead of going on the P2P link")
-      } else if !let_go {
-        left.push(o)
-      }
+      None => if !let_go { left.push(o) }
     }
   }
   self.owed.clear()
   for o in left { self.owed.push(o) }
 }
 
+/// Everything pending settled with no draw from the runtime's `rng`: the first pending open answered, then the first
+/// pending write, each stream answered in turn, every queued message handed over (`Cx::settle_all` in order).
+fn Cx::settle_all_fixed(self : Cx, rounds : Int) -> Unit {
+  for _ in 0..<rounds {
+    self.pump()
+    while self.pending_opens.length() > 0 { self.answer_open_at(0, true); self.pump() }
+    while self.pending_sends.length() > 0 { self.ack_send_at(0, true); self.pump() }
+    for s in self.live_socks() {
+      while s.opens.length() > 0 || s.partial.length() > 0 { self.respond(s, false) }
+      while self.deliver(s) { self.pump() }
+    }
+    if self.open_reqs().length() == 0 && self.pending_sends.length() == 0 { return }
+    self.rt.advance(1000)
+  }
+}
+
+/// The healing after the steps (`he_heal_by`) with no draw from the runtime's `rng` (`settle_all_fixed`, events fed
+/// with LF ends and no resumed head), every stream still owed the P2P link checked each second and at its end.
+fn HeRun::heal(self : HeRun) -> Option[String] {
+  let he = self.he
+  let healed = he_heal_by(he, fn(rounds : Int) -> Unit { he.cx.settle_all_fixed(rounds) }, fn(s : HeStream) -> Unit {
+    he.write_as(s, 1, fn() -> Bool { false }, fn() -> Bool { false })
+  }, fn() -> Unit { self.check_owed() })
+  match healed {
+    Some(text) => return Some(text)
+    None => ()
+  }
+  self.check_owed()
+  for o in self.owed {
+    he.violate(HE_HEAL, "stream " + o.stream.no.to_string() + " (since=" + o.stream.since.to_string() + ", no head yet) lost with its Hub socket never went on the P2P link while the Hub healed")
+  }
+  if he.violations.length() > 0 { Some(he.violations.join(" | ") + "\n" + he_dump(he)) } else { None }
+}
+
 /// `cmds` replayed on fresh state, then healed: the first property broken, at the step it broke (the healing's step
 /// is `cmds.length()`).
 fn he_replay(cmds : Array[HeCmd]) -> Option[prop::PropFailure] {
-  // (the runtime's own seed is fixed: nothing here draws from it, and nothing of a case depends on it)
-  let run = HeRun::new(He::new(1))
+  he_replay_seeded(cmds, 1).0
+}
+
+/// `he_replay` on a runtime of seed `seed`, and the run's state as it ended. Nothing of a run draws from the runtime's
+/// `rng`, so every seed answers the same.
+fn he_replay_seeded(cmds : Array[HeCmd], seed : Int) -> (Option[prop::PropFailure], String) {
+  let run = HeRun::new(He::new(seed))
   let out = he_replay_on(run, cmds)
+  let end = he_dump(run.he)
   run.he.dispose()
-  out
+  (out, end)
 }
 
 fn he_replay_on(run : HeRun, cmds : Array[HeCmd]) -> Option[prop::PropFailure] {
@@ -284,10 +327,14 @@ fn he_replay_on(run : HeRun, cmds : Array[HeCmd]) -> Option[prop::PropFailure] {
       return Some(prop::failure(he.broke[0], he.violations.join(" | ") + " :: " + he_dump(he), step_index=i))
     }
   }
-  match he_heal(he) {
+  match run.heal() {
     Some(text) => Some(prop::failure(if he.broke.length() > 0 { he.broke[0] } else { HE_HEAL }, text, step_index=cmds.length()))
     None => None
   }
+}
+
+fn he_outcome(r : (Option[prop::PropFailure], String)) -> String {
+  (match r.0 { Some(f) => f.property_id + " @" + f.step_index.to_string() + ": " + f.detail; None => "held" }) + " / " + r.1
 }
 
 test "pbt hub events: cursor monotonic, stale streams silent, a lost Hub stream on P2P, healed" {
@@ -304,16 +351,60 @@ test "pbt hub events: a fixed case replays with no generator, its Hub stream kic
     HeCmd::Kick(0), HeCmd::Deliver(0), HeCmd::Deliver(0), HeCmd::AckSend(0, true),
   ]
   prop::replay_commands("pbt hub events fixed", cmds, he_replay, he_cmd_show)
-  // (the same case on runtimes of other seeds: the same streams, the same state; it fell onto P2P)
   let a = HeRun::new(He::new(1))
-  let b = HeRun::new(He::new(99))
-  for c in cmds { a.run_cmd(c); b.run_cmd(c) }
-  let same = he_dump(a.he) == he_dump(b.he) && a.spans.length() == b.spans.length()
+  for c in cmds { a.run_cmd(c) }
   let n = a.he.streams.length()
   let fell = n == 2 && a.he.streams[0].hub && !a.he.streams[1].hub && a.he.streams[1].since == a.he.streams[0].since
   let dump = he_dump(a.he)
   a.he.dispose()
-  b.he.dispose()
-  if !same { panic("a replay depends on the runtime's seed") }
   if !fell { panic("the fixed case did not take its stream from the Hub onto P2P: " + dump) }
+}
+
+test "pbt hub events: a whole replay, healing too, answers the same on runtimes of any seed" {
+  // (the fixed case and generated ones replayed whole, the healing included, on runtimes of three seeds: the same
+  // outcome and the same end, as nothing a replay does draws from the runtime's `rng`)
+  let cases : Array[Array[HeCmd]] = [[
+    HeCmd::AnswerOpen(0, true), HeCmd::Deliver(0), HeCmd::AckSend(0, true), HeCmd::Deliver(0), HeCmd::AckSend(0, true),
+    HeCmd::Kick(0), HeCmd::Deliver(0), HeCmd::Deliver(0), HeCmd::AckSend(0, true),
+  ]]
+  for seed in 1..=6 {
+    cases.push(he_cmds(effect::Rng::new(seed), 200))
+  }
+  for cmds in cases {
+    let one = he_outcome(he_replay_seeded(cmds, 1))
+    for seed in [2, 99] {
+      let other = he_outcome(he_replay_seeded(cmds, seed))
+      if other != one { panic("a replay depends on the runtime's seed:\n  seed 1: " + one + "\n  seed " + seed.to_string() + ": " + other) }
+    }
+  }
+}
+
+/// A run whose newest stream is a Hub one with no head, its socket lost, owed the P2P link: what the oracle says of
+/// what comes next (`then`), checked with no Hub at all.
+fn he_owed_case(then : (HeRun, HeStream) -> Unit) -> Array[String] {
+  let run = HeRun::new(He::new(1))
+  let lost = HeStream::{ no: 0, hub: true, sock: None, sid: 1L, p2p: None, since: 5, next_id: 6, headed: false, ended: false }
+  run.he.streams.push(lost)
+  run.owed.push(HeOwed::{ stream: lost, spans_then: run.spans.length() })
+  then(run, lost)
+  run.check_owed()
+  let out = run.he.broke.copy()
+  run.he.dispose()
+  out
+}
+
+test "pbt hub events: the fallback oracle catches a failed open, a Hub reopen and a P2P stream from another cursor" {
+  let mk = fn(no : Int, hub : Bool, since : Int) -> HeStream {
+    HeStream::{ no, hub, sock: None, sid: 0L, p2p: None, since, next_id: since + 1, headed: false, ended: false }
+  }
+  // (its open ended failed in the very step it was lost)
+  if !he_owed_case(fn(r : HeRun, _s : HeStream) -> Unit { r.spans.push((true, false)) }).contains(HE_HEAL) { panic("a failed open not caught") }
+  // (opened again on the Hub, no failure seen)
+  if !he_owed_case(fn(r : HeRun, _s : HeStream) -> Unit { r.he.streams.push(mk(1, true, 5)) }).contains(HE_HEAL) { panic("a Hub reopen not caught") }
+  // (on P2P, but from another cursor)
+  if !he_owed_case(fn(r : HeRun, _s : HeStream) -> Unit { r.he.streams.push(mk(1, false, 0)) }).contains(HE_HEAL) { panic("a P2P stream from another since not caught") }
+  // (on P2P from the same cursor: owed nothing more)
+  if he_owed_case(fn(r : HeRun, _s : HeStream) -> Unit { r.he.streams.push(mk(1, false, 5)) }).length() != 0 { panic("a fallback taken as broken") }
+  // (let go of by the core first, then opened on the Hub: owed nothing)
+  if he_owed_case(fn(r : HeRun, _s : HeStream) -> Unit { r.spans.push((false, true)); r.he.streams.push(mk(1, true, 5)) }).length() != 0 { panic("a stream let go of taken as broken") }
 }
