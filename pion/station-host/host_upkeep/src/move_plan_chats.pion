@@ -250,6 +250,7 @@ fn chat_items(
   primary_by_session : Map[String, String],
   discovered_repos : Array[(String, String, String)],
   failed_err : (String) -> String,
+  name : (String) -> String = fn(id : String) -> String { id },
   sizes : Option[MoveSizes] = None,
 ) -> Result[Array[base_codec::Json], String] {
   let out : Array[base_codec::Json] = []
@@ -344,10 +345,24 @@ fn chat_items(
         fields.push(("state", base_codec::json_str("moving")))
       } else if station != "" {
         fields.push(("state", base_codec::json_str("there")))
-        if station != to { fields.push(("at", base_codec::json_str(station))) }
+        if station != to { fields.push(("at", base_codec::json_str(name(station)))) }
       } else if stopped_map.get(chat_id).is_some() {
         fields.push(("state", base_codec::json_str("stopped")))
-        match stopped_map.get(chat_id) { Some(s) => fields.push(("waitsFor", jget(s, "waitsFor"))); None => () }
+        match stopped_map.get(chat_id) {
+          Some(s) => {
+            let wf = jget(s, "waitsFor")
+            let wf_mod = jstr(wf, "module")
+            let wf_id = jstr(wf, "id")
+            if wf_mod != "" && wf_id != "" {
+              fields.push(("waitsFor", base_codec::json_str(wf_mod + " " + wf_id)))
+            }
+            let wf_at = jstr(wf, "at")
+            if wf_at != "" {
+              fields.push(("waitsAt", base_codec::json_str(name(wf_at))))
+            }
+          }
+          None => ()
+        }
       } else if chat_id == failed_key {
         fields.push(("state", base_codec::json_str("failed")))
         fields.push(("error", base_codec::json_str(failed_err(chat_id))))

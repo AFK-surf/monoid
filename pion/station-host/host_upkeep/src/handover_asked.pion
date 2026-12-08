@@ -75,6 +75,10 @@ fn put_usage(db : sql_db::Db, have : Array[String], r : Array[(String, base_code
       None => ()
     }
   }
+  if have.contains("compact_counted") {
+    cols.push("compact_counted")
+    vals.push(base_codec::json_int(1))
+  }
   let marks : Array[String] = []
   for i in 0..<cols.length() { marks.push("?" + (i + 1).to_string()) }
   vals.push(base_codec::json_str(id))
@@ -176,6 +180,12 @@ fn take_usage_with(data : String, db : sql_db::Db, home : String, peer : String,
       }
       match base_codec::json_obj_get(r, "profile") { Some(Str(p)) => match profiles.get(p) { Some(q) => base_codec::json_obj_set(r, "profile", base_codec::json_str(q)); None => () }; _ => () }
       if put_usage(t, usage_cols, r)? { added = added + 1 }
+    }
+    if added > 0 {
+      match station_store::rebuild_compact_context_in_tx(t, session) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
     }
     for f in files {
       let r = match f { Obj(fs) => fs.copy(); _ => continue }

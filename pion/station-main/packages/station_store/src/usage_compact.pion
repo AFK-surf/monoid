@@ -438,6 +438,85 @@ pub fn saved_compact_context(db : sql_db::Db, session : String) -> Result[Option
   }
 }
 
+/// Rebuild a session's bounded `compact_context` from its latest 5 main-thread calls in `usage`
+/// inside an active write transaction (used after `handover.usage` imports historical calls on a
+/// compact-usage store so `contextTokens` stays accurate instead of being invalidated).
+pub fn rebuild_compact_context_in_tx(t : sql_db::Db, session : String) -> Result[Unit, sql_db::SqlError] {
+  if !has_compact_usage(t)? {
+    return Ok(())
+  }
+  let s = base_codec::json_str(session)
+  let rows = t.all(
+    "SELECT id, turn, profile, runtime, model, context, context_window, at, fast, cache_write, cache_write_long FROM usage WHERE session = ?1 AND subagent = 0 ORDER BY at DESC, id DESC LIMIT 5",
+    [s],
+  )?
+  if rows.length() == 0 {
+    return Ok(())
+  }
+  let calls : Array[base_codec::Json] = []
+  let mut i = rows.length() - 1
+  while i >= 0 {
+    let r = rows[i]
+    let fast_b = row_i64(r, "fast", 0L) != 0L
+    calls.push(
+      base_codec::json_obj([
+        ("id", sql_db::row_val(r, "id")),
+        ("turn", sql_db::row_val(r, "turn")),
+        ("profile", sql_db::row_val(r, "profile")),
+        ("runtime", sql_db::row_val(r, "runtime")),
+        ("model", sql_db::row_val(r, "model")),
+        ("context", sql_db::row_val(r, "context")),
+        ("window", sql_db::row_val(r, "context_window")),
+        ("at", sql_db::row_val(r, "at")),
+        ("fast", base_codec::json_bool(fast_b)),
+        ("cacheWrite", sql_db::row_val(r, "cache_write")),
+        ("cacheWriteLong", sql_db::row_val(r, "cache_write_long")),
+      ]),
+    )
+    i = i - 1
+  }
+  let latest = rows[0]
+  let owner_rt = row_str(latest, "runtime", "")
+  let owner_model = row_str(latest, "model", "")
+  let owner_fast = if row_i64(latest, "fast", 0L) != 0L { 1L } else { 0L }
+  match t.first(
+    "SELECT context_runtime, context_model, context_fast FROM usage_minute_scope WHERE session = ?1",
+    [s],
+  )? {
+    Some(prev) => {
+      let prt = row_str_opt(prev, "context_runtime")
+      let pmod = row_str_opt(prev, "context_model")
+      let pfast = row_i64_opt(prev, "context_fast")
+      match (prt, pmod, pfast) {
+        (Some(rt0), Some(m0), Some(f0)) if rt0 != owner_rt || m0 != owner_model || f0 != owner_fast => {
+          let _ = t.run(
+            "UPDATE usage_totals SET compact_context = NULL WHERE session = ?1 AND runtime = ?2 AND model = ?3 AND fast = ?4",
+            [s, base_codec::json_str(rt0), base_codec::json_str(m0), base_codec::json_int64(f0)],
+          )?
+        }
+        _ => ()
+      }
+    }
+    None => ()
+  }
+  let state = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("calls", base_codec::json_arr(calls)),
+      ("turns", base_codec::json_arr([])),
+      ("uncertain", base_codec::json_bool(true)),
+    ]),
+  )
+  let _ = t.run(
+    "INSERT INTO usage_totals (session, runtime, model, fast, calls, input, cache_read, cache_write, cache_write_long, output, compact_context) VALUES (?1, ?2, ?3, ?4, 0, 0, 0, 0, 0, 0, ?5) ON CONFLICT (session, runtime, model, fast) DO UPDATE SET compact_context = excluded.compact_context",
+    [s, base_codec::json_str(owner_rt), base_codec::json_str(owner_model), base_codec::json_int64(owner_fast), base_codec::json_str(state)],
+  )?
+  let _ = t.run(
+    "INSERT INTO usage_minute_scope (session, ws, done, context_runtime, context_model, context_fast, context_uncertain, context_after) VALUES (?1, (SELECT ws FROM sessions WHERE key = ?1), 1, ?2, ?3, ?4, 0, NULL) ON CONFLICT (session) DO UPDATE SET context_runtime = excluded.context_runtime, context_model = excluded.context_model, context_fast = excluded.context_fast, context_uncertain = 0, context_after = NULL",
+    [s, base_codec::json_str(owner_rt), base_codec::json_str(owner_model), base_codec::json_int64(owner_fast)],
+  )?
+  Ok(())
+}
+
 let RETIRED_USAGE_TRIGGERS_WHERE : String = "(name GLOB 'usage_detail_*' OR name GLOB 'usage_daily_detail_*' OR name GLOB 'usage_main_calls_*' OR name = 'usage_compactions_add' OR name GLOB 'usage_minute_*' OR name GLOB 'usage_quarters_*' OR name GLOB 'usage_compact_*' OR name GLOB 'usage_summary_*' OR name GLOB 'usage_history_*')"
 
 fn replace_all_str(s : String, pat : String, rep : String) -> String {
