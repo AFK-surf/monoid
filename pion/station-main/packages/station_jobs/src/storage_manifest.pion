@@ -3,19 +3,19 @@
 
 import "station_common"
 
-enum StorageClass {
+pub enum StorageClass {
   Authoritative
   SessionBound
   BoundedEphemeral
 }
 
-struct StorageEntry {
-  name : String
-  class : StorageClass
-  what : String
-  max_bytes : Option[Int64]
-  max_age_ms : Option[Int64]
-  reclaim : Option[String]
+pub struct StorageEntry {
+  pub name : String
+  pub class : StorageClass
+  pub what : String
+  pub max_bytes : Option[Int64]
+  pub max_age_ms : Option[Int64]
+  pub reclaim : Option[String]
 }
 
 fn manifest_entry(
@@ -31,7 +31,7 @@ fn manifest_entry(
 
 /// Every top-level name the station keeps in `<data>`, with its storage class and bound.
 /// Mirrors `STORAGE_MANIFEST` in `station/src/ops/storage.ts`.
-fn storage_manifest() -> Array[StorageEntry] {
+pub fn storage_manifest() -> Array[StorageEntry] {
   [
     manifest_entry("stillfail.db", StorageClass::Authoritative, "everything lasting (store/store.ts)"),
     manifest_entry("stillfail.db-wal", StorageClass::BoundedEphemeral, "the database's log", max_bytes=Some(WAL_CAP), reclaim=Some("Upkeep walCheckpoint")),
@@ -103,6 +103,12 @@ fn storage_manifest() -> Array[StorageEntry] {
     manifest_entry("remote", StorageClass::SessionBound, "other stations' tasks here and tasks started from here", reclaim=Some("remote sweep, relieve, budget, expire")),
     manifest_entry("thumbs", StorageClass::BoundedEphemeral, "thumbnails of images", max_bytes=Some(THUMBS_CAP), reclaim=Some("Upkeep capByAge")),
     manifest_entry("transcript-marks", StorageClass::BoundedEphemeral, "where transcripts' entries are", reclaim=Some("Upkeep orphanMarks")),
+    manifest_entry("git-identities.json", StorageClass::Authoritative, "per-workspace per-person git commit identities (host_sessions/git_identities.pion)"),
+    manifest_entry("workspaces", StorageClass::Authoritative, "per-workspace plugin registry and KV store (host_plugins/disk.pion, kv.pion)"),
+    manifest_entry("connects", StorageClass::Authoritative, "per-connect persistent state such as WeChat bindings (host_connects/weixin_live.pion)"),
+    manifest_entry("profiles", StorageClass::Authoritative, "fallback default profile home (host_sessions/launch.pion)"),
+    manifest_entry("search.db", StorageClass::BoundedEphemeral, "legacy search database removed on startup (host_main/schema.pion)", reclaim=Some("unlinked on startup by host_main/schema.pion")),
+    manifest_entry(".repo-git-err-*", StorageClass::BoundedEphemeral, "ephemeral stderr scratch file for repo git commands (host_upkeep/reclaim_repos.pion)", reclaim=Some("unlinked immediately after git command in host_upkeep/reclaim_repos.pion")),
   ]
 }
 
@@ -139,7 +145,7 @@ fn glob_matches(pattern : String, name : String) -> Bool {
 }
 
 /// The manifest's entry for a top-level `<data>` name, if it has one.
-fn storage_entry(name : String) -> Option[StorageEntry] {
+pub fn storage_entry(name : String) -> Option[StorageEntry] {
   let all = storage_manifest()
   for i in 0..<all.length() {
     if glob_matches(all[i].name, name) {

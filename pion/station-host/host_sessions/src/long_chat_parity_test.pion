@@ -126,7 +126,7 @@ test "parity(long-chat): compacted mid-turn in long chat steers once; unsteerabl
   let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
   owner.active.set("chat:lc", Running::{
-    progress_post: false, pending: None, tried: [], profile: "p", prompt: "", steerable: true,
+    progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "p", prompt: "", steerable: true,
     input: steer, unread: false, held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "t1", thread_id: 5L, trigger_ts: "", opening: false,
   })
@@ -151,7 +151,7 @@ test "parity(long-chat): compacted mid-turn in long chat steers once; unsteerabl
   let steer2_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let steer2 = match steer2_r { Ok(m) => m; Err(e) => panic(e) }
   owner.active.set("chat:lc", Running::{
-    progress_post: false, pending: None, tried: [], profile: "p", prompt: "", steerable: false,
+    progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "p", prompt: "", steerable: false,
     input: steer2, unread: false, held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "t2", thread_id: 5L, trigger_ts: "", opening: false,
   })
@@ -174,7 +174,7 @@ test "parity(long-chat): compacted mid-turn in long chat steers once; unsteerabl
   let ssteer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let ssteer = match ssteer_r { Ok(m) => m; Err(e) => panic(e) }
   sowner.active.set("chat:lc", Running::{
-    progress_post: false, pending: None, tried: [], profile: "p", prompt: "", steerable: true,
+    progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "p", prompt: "", steerable: true,
     input: ssteer, unread: false, held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "t3", thread_id: 5L, trigger_ts: "", opening: false,
   })

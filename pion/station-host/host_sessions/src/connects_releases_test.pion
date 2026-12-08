@@ -337,8 +337,8 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   let in1 = match in1_r { Ok(m) => m; Err(e) => panic(e) }
   let in2_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let in2 = match in2_r { Ok(m) => m; Err(e) => panic(e) }
-  active.set("s-home", Running::{ progress_post: false, pending: None, tried: [], profile: "cc", prompt: "", steerable: false, input: in1, unread: false, held: Map::new(), next_held: 0, stop: stop_home, turn: "t1", thread_id: 0L, trigger_ts: "", opening: false})
-  active.set("s-b", Running::{ progress_post: false, pending: None, tried: [], profile: "cc", prompt: "", steerable: false, input: in2, unread: false, held: Map::new(), next_held: 0, stop: stop_b, turn: "t2", thread_id: 0L, trigger_ts: "", opening: false})
+  active.set("s-home", Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: false, input: in1, unread: false, held: Map::new(), next_held: 0, stop: stop_home, turn: "t1", thread_id: 0L, trigger_ts: "", opening: false})
+  active.set("s-b", Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: false, input: in2, unread: false, held: Map::new(), next_held: 0, stop: stop_b, turn: "t2", thread_id: 0L, trigger_ts: "", opening: false})
   let ev_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
   let ev_box = match ev_r { Ok(m) => m; Err(e) => panic(e) }
   let req_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)

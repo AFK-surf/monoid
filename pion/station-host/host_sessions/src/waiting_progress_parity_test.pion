@@ -20,7 +20,7 @@ test "parity(waiting-progress): mid-turn waiting timer steers open turn after ch
   let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
   let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
   owner.active.set(key, Running::{
-    progress_post: false, pending: None, tried: [], profile: "cc", prompt: "", steerable: true,
+    progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: true,
     input: steer, unread: false, held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "turn-wp", thread_id: 1L, trigger_ts: "", opening: false,
   })

@@ -778,9 +778,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   None => match res { Ok(fh) => { let _ = fh.unlock() }; Err(_) => () }
                 }
               }
-              Some(PostProgress(key, is_prog)) => {
-                match owner.active.get(key) { Some(run) => run.progress_post = is_prog; None => () }
-              }
+              Some(PostProgress(key, turn_id, is_prog)) => apply_post_progress(owner, key, turn_id, is_prog)
+              Some(StateWriteDone(key, turn_id, kind, wait_secs, is_watch, set_progress, decl_seq, progress_seq)) => apply_state_write_post_commit(owner, key, turn_id, kind, wait_secs, is_watch, owner.mono_ms(), set_progress, kind == "", decl_seq=decl_seq, progress_seq=progress_seq, db=Some(db))
               Some(PublishOverview) => {
                 // (config.json's profiles may have changed)
                 account_summary_due()

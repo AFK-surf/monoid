@@ -205,7 +205,7 @@ test "keep_usage attributes quota to active turn profile even after sessions.pro
   let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)
   let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
   owner.active.set("chat:u1", Running::{
-    progress_post: false,
+    progress_post: false, progress_seq: 0L,
     pending: None,
     tried: ["cc"],
     profile: "cc",

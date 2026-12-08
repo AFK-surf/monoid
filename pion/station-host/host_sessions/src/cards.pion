@@ -5,6 +5,60 @@ import "sql_db"
 import "station_drivers"
 import "station_store"
 
+fn guarded_post_async(
+  w : World,
+  stop : host_runtime::CancelToken,
+  waits : WaitPool,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  session : String,
+  id : base_codec::Json,
+  args : base_codec::Json,
+  done : host_http::Pending,
+) -> Option[base_codec::Json] {
+  let send = field(args,"send")
+  match owner.active.get(session) {
+    Some(run) => {
+      if run.unread {
+        if send != "" {
+          if !run.held.contains(send) { return Some(text_result("unknown held post",true)) }
+          return Some(text_result("Not posted: a new message arrived. Held as "+send+".",false))
+        }
+        if run.held.length() >= 8 { return Some(text_result("Not posted: read the new message before posting.",false)) }
+        run.next_held = run.next_held+1
+        let hid = "held-"+run.next_held.to_string()
+        run.held.set(hid,args)
+        return Some(text_result("Not posted: a new message arrived. Held as "+hid+".",false))
+      }
+      if send != "" {
+        let original = match run.held.get(send) { Some(a) => a; None => return Some(text_result("unknown held post",true)) }
+        if field(args,"to") != field(original,"to") { return Some(text_result("held post belongs to a different conversation",true)) }
+        let fields = match original { Obj(items) => items.copy(); _ => return Some(text_result("invalid held post",true)) }
+        match args { Obj(pairs) => { for pair in pairs {
+          let (name,value) = pair
+          match name {
+            "send" | "to" => ()
+            "kind" | "done" | "need" | "for" | "seconds" | "watch" | "about" => base_codec::json_obj_set(fields,name,value)
+            _ => return Some(text_result("send takes only the destination and state of the held post",true))
+          }
+        } }; _ => return Some(text_result("invalid held post",true)) }
+        match post_state_async(w, stop, waits, db, owner, session, id, base_codec::json_obj(fields), done, post=true) {
+          Some(posted) => {
+            if !(prop(posted,"isError") is Bool(true)) { let _ = run.held.remove(send) }
+            return Some(posted)
+          }
+          None => {
+            let _ = run.held.remove(send)
+            return None
+          }
+        }
+      }
+    }
+    None => if send != "" { return Some(text_result("unknown held post",true)) }
+  }
+  post_state_async(w, stop, waits, db, owner, session, id, args, done, post=true)
+}
+
 fn guarded_post(w : World, db : sql_db::Db, owner : TurnOwner, session : String, args : base_codec::Json) -> base_codec::Json {
   let send = field(args,"send")
   match owner.active.get(session) {

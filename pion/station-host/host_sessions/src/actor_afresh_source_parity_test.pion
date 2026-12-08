@@ -119,7 +119,7 @@ test "parity(actor-afresh-source): top-level failover switches profile/runtime_s
   let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
   let run = Running::{
-    progress_post: false,
+    progress_post: false, progress_seq: 0L,
     pending: None,
     tried: ["cc"],
     profile: "cc",

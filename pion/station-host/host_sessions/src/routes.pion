@@ -70,7 +70,8 @@ pub enum Request {
   GroupRpc(host_connects::GroupInboundRpc)
   TarLockAcquired(Int64, Result[station_sys::FlockHandle, String])
   CardPostsPrepared(Int64, Result[Unit, String])
-  PostProgress(String, Bool)
+  PostProgress(String, String, Bool)
+  StateWriteDone(String, String, String, Int64, Bool, Bool, Int64, Int64)
   PublishOverview
   CatalogRepriced(String)
   CatalogNewModels(String)

@@ -25,7 +25,7 @@ fn pe_mk_running(turn : String) -> Running {
   let inp_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)
   let inp = match inp_r { Ok(b) => b; Err(e) => panic(e) }
   Running::{
-    progress_post: false,
+    progress_post: false, progress_seq: 0L,
     opening: false,
     pending: None,
     tried: [],

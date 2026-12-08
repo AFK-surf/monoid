@@ -45,7 +45,7 @@ test "active_progress_live stays off by default and steers between tool calls wh
   let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
   owner.active.set("s1", Running::{
-    progress_post: false,
+    progress_post: false, progress_seq: 0L,
     pending: None,
     tried: [],
     profile: "p",
@@ -122,7 +122,7 @@ test "active_progress_live reads nothing for streamed text, idle sessions or arc
   let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
   owner.active.set("s1", Running::{
-    progress_post: false,
+    progress_post: false, progress_seq: 0L,
     pending: None,
     tried: [],
     profile: "p",

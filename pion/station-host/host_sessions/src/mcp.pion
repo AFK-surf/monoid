@@ -533,11 +533,17 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
           Ok(_) => match try_post_connect_async(w,stop,connect_pool,db,owner,session,workspace,id,coerced,done,plane=plane,stands=Some(remoting.connect_stands)) {
             Some(Some(res)) => res
             Some(None) => return None
-            None => guarded_post(w,db,owner,session,coerced)
+            None => match guarded_post_async(w,stop,waits,db,owner,session,id,coerced,done) {
+              Some(res) => res
+              None => return None
+            }
           }
         }
       }
-      "chat_state" => post_state(w,db,owner,session,coerced,false)
+      "chat_state" => match post_state_async(w,stop,waits,db,owner,session,id,coerced,done) {
+        Some(res) => res
+        None => return None
+      }
       "session_send" => match Letter::from_json_value(coerced) {
         Err(e) => text_result(e,true)
         Ok(letter) => {
