@@ -559,6 +559,7 @@ fn handle_ask_station_use_for_mcp(
   timeout_kind : String,
   timeout_secs : Int64,
   resolved : Option[(String, String, String, String)],
+  delegate : Option[DelegateTarget],
   reply : Channel[Result[String, String]],
 ) -> Unit {
   if workspace == "" || reason.trim() == "" {
@@ -585,9 +586,14 @@ fn handle_ask_station_use_for_mcp(
       let to = station_rig::Timeout::{ kind: tk, seconds: timeout_secs }
       let dev_id = match device { Some(d) if d != "" => Some(d); _ => None }
       let dev_t = match dev_id { Some(d) => Some(station_rig::DeviceTarget::{ id: d, name: d }); None => None }
+      let del_opt : Option[station_rig::DelegateAsk] = match delegate {
+        Some(d) => Some(station_rig::DelegateAsk::{ card_session: d.card_session, target_station: d.target_station, target_chat: d.target_chat, target_title: d.target_title, target_by: d.target_by })
+        None => None
+      }
+      let want_station = match delegate { Some(d) => d.target_station; None => None }
       // If a delivered Granted request exists locally, reconcile against live `rig.describe` so an
       // expired/ended grant on the rig never returns a dead grant instead of opening a fresh request.
-      let existing = rig_reqs.reqs.of(session, rid, dev_id)
+      let existing = rig_reqs.reqs.of(session, rid, dev_id, target_station=want_station)
       if existing.length() > 0 && (existing[0].status is station_rig::RequestStatus::Granted) && existing[0].delivered {
         let desc_rpc : Array[(String, base_codec::Json)] = [
           ("method", base_codec::json_str("rig.describe")),
@@ -600,7 +606,7 @@ fn handle_ask_station_use_for_mcp(
           Err(_) => ()
         }
       }
-      match rig_reqs.reqs.ask(session, target, workspace, reason.trim(), Some(to), dev_t) {
+      match rig_reqs.reqs.ask(session, target, workspace, reason.trim(), Some(to), dev_t, delegate=del_opt) {
         Ok(r) => {
           let _ = reply.send(Ok(base_codec::json_stringify(rig_req_host_json(r, rig_reqs.cards.get(r.id), store.station_id))))
         }

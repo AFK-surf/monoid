@@ -50,7 +50,7 @@ pub fn branded_products() -> Array[ProductZones] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 1243
+pub let CATALOG_COUNT : Int = 1244
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -959,6 +959,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "station.rig.card.hintOwner" => Some(LangEntries::{ zh: CatalogEntry::Plain("请它的所有者 {owner} 在 still.fail app 中批准。"), zh_tw: CatalogEntry::Plain("請它的所有者 {owner} 在 still.fail app 中核准。"), en: CatalogEntry::Plain("Its owner {owner} must approve it in the still.fail app."), ja: CatalogEntry::Plain("所有者の {owner} さんが still.fail アプリで承認してください。"), ko: CatalogEntry::Plain("소유자 {owner}님이 still.fail 앱에서 승인해야 합니다.") })
     "station.rig.card.titleDevice" => Some(LangEntries::{ zh: CatalogEntry::Plain("申请使用设备「{device}」（在 station「{rig}」上）：{reason}"), zh_tw: CatalogEntry::Plain("申請使用裝置「{device}」（在 station「{rig}」上）：{reason}"), en: CatalogEntry::Plain("Request to use device “{device}” (on station “{rig}”): {reason}"), ja: CatalogEntry::Plain("station「{rig}」上のデバイス「{device}」の使用を申請：{reason}"), ko: CatalogEntry::Plain("station “{rig}”의 기기 “{device}” 사용 요청: {reason}") })
     "station.rig.card.titleRig" => Some(LangEntries::{ zh: CatalogEntry::Plain("申请使用 station「{rig}」：{reason}"), zh_tw: CatalogEntry::Plain("申請使用 station「{rig}」：{reason}"), en: CatalogEntry::Plain("Request to use station “{rig}”: {reason}"), ja: CatalogEntry::Plain("station「{rig}」の使用を申請：{reason}"), ko: CatalogEntry::Plain("station “{rig}” 사용 요청: {reason}") })
+    "station.rig.card.titleRigForChild" => Some(LangEntries::{ zh: CatalogEntry::Plain("为子对话「{child}」申请使用 station「{rig}」：{reason}"), zh_tw: CatalogEntry::Plain("為子對話「{child}」申請使用 station「{rig}」：{reason}"), en: CatalogEntry::Plain("Request to use station “{rig}” for child chat “{child}”: {reason}"), ja: CatalogEntry::Plain("子チャット「{child}」のため station「{rig}」の使用を申請：{reason}"), ko: CatalogEntry::Plain("하위 채팅 “{child}”을 위해 station “{rig}” 사용 요청: {reason}") })
     "station.rig.ended.archived" => Some(LangEntries::{ zh: CatalogEntry::Plain("对话已归档"), zh_tw: CatalogEntry::Plain("對話已封存"), en: CatalogEntry::Plain("The chat was archived"), ja: CatalogEntry::Plain("チャットがアーカイブされました"), ko: CatalogEntry::Plain("대화가 보관되었습니다") })
     "station.rig.ended.closed" => Some(LangEntries::{ zh: CatalogEntry::Plain("所有者已关闭免批准"), zh_tw: CatalogEntry::Plain("所有者已關閉免核准"), en: CatalogEntry::Plain("The owner turned off no-approval access"), ja: CatalogEntry::Plain("所有者が承認不要の設定をオフにしました"), ko: CatalogEntry::Plain("소유자가 승인 면제를 껐습니다") })
     "station.rig.ended.expired" => Some(LangEntries::{ zh: CatalogEntry::Plain("授权已到期"), zh_tw: CatalogEntry::Plain("授權已到期"), en: CatalogEntry::Plain("The grant expired"), ja: CatalogEntry::Plain("承認の期限が切れました"), ko: CatalogEntry::Plain("승인이 만료되었습니다") })

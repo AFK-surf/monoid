@@ -386,3 +386,45 @@ test("rig requests from an external Comma thread post plain text there and an in
     store.close();
   }
 });
+
+test("delegated child chat request: same-station card on parent, cross-station targetStation & adopt", async () => {
+  const w = world();
+  w.rigAnswers({ until: w.secs() + 3600 });
+
+  // 1. Same-station child s2 requested by parent s1: card posted on s1, grant targets s2.
+  const same = await w.requests.ask("s2", RIG, WS, "build child", undefined, undefined, undefined, { cardSession: "s1" });
+  assert.equal(same.session, "s2");
+  assert.equal(same.cardSession, "s1");
+  assert.equal(same.targetStation, undefined);
+  assert.equal(w.cards.at(-1)!.card.rig.session, "s2");
+  assert.equal(w.cards.at(-1)!.card.rig.station, SELF);
+  assert.equal(w.cards.at(-1)!.card.rig.targetStation, undefined);
+  assert.equal(await w.requests.decide("pat", same.id, WS, w.grant(same), null), null);
+  assert.equal(w.requests.get(same.id)?.delivered, true);
+  assert.equal(w.requests.release("s2", RIG.id, undefined).length, 1);
+
+  // 2. Cross-station child on REMOTE requested by parent s1: card carries targetStation, decide checks b.station === REMOTE.
+  const REMOTE = "cc".repeat(32);
+  const cross = await w.requests.ask("s-remote", RIG, WS, "remote child build", undefined, undefined, undefined, {
+    cardSession: "s1",
+    targetStation: REMOTE,
+    targetInfo: { chat: "CHAT/remote", title: "Remote Child", by: "lee@example.com" },
+  });
+  assert.equal(cross.targetStation, REMOTE);
+  assert.equal(w.cards.at(-1)!.card.rig.station, REMOTE);
+  assert.equal(w.cards.at(-1)!.card.rig.targetStation, REMOTE);
+  assert.equal(await w.requests.decide("pat", cross.id, WS, w.grant(cross, cross.timeout, { station: SELF }), null), "signed for something else than this request");
+  const signedForRemote = w.grant(cross, cross.timeout, { station: REMOTE });
+  assert.equal(await w.requests.decide("pat", cross.id, WS, signedForRemote, null), null);
+  assert.equal(w.requests.get(cross.id)?.delivered, true);
+
+  // 3. Adopt on child station brings the signed grant and marks delivered.
+  const adopted = await w.requests.adopt({
+    id: "r-adopted", ws: WS, session: "s2", chat: "CHAT/2.0", rig: RIG.id, rigName: RIG.name,
+    owner: RIG.owner, ownerEmail: RIG.owner_email, reason: "remote child build", timeout: cross.timeout,
+    at: w.secs(), title: "Remote Child", by: "lee@example.com",
+    signed: w.grant({ ...cross, id: "r-adopted", session: "s2", chat: "CHAT/2.0" }, cross.timeout, { station: SELF }),
+  });
+  assert.equal(adopted.status, "granted");
+  assert.equal(adopted.delivered, true);
+});

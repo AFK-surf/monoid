@@ -214,6 +214,15 @@ test("what the rig's person signs here, the rig takes: a grant, 免批准, a gra
     assert.deepEqual(await rig.grant(ST1, wire.signed, wire.chain), { until: now + 7200 });
     assert.equal(await rig.refusal(WS, ST1, "sess"), null);
 
+    // Delegated child chat on ST2: card lives on ST1, signed body binds ST2 so ST2 brings it to the rig.
+    const askChild = { rig: RIG, name: "build-box", station: ST2, session: "child-sess", chat: "CHAT/2", title: "Child CI", by: "lee@example.com" };
+    await w.run(w.rigs.run(call("rig.decide", { station: `${WS}/${ST1}`, request: "r1-child", allow: true, timeoutKind: "fixed", timeoutSeconds: 3600, ask: askChild })));
+    const sentChild = w.asked.at(-1)!;
+    assert.deepEqual([sentChild.station, sentChild.path, sentChild.body.signed.body.station, sentChild.body.signed.body.session], [ST1, "/rigs/requests/r1-child/decide", ST2, "child-sess"]);
+    const wireChild = JSON.parse(JSON.stringify(sentChild.body));
+    assert.deepEqual(await rig.grant(ST2, wireChild.signed, wireChild.chain), { until: now + 3600 });
+    assert.equal(await rig.refusal(WS, ST2, "child-sess"), null);
+
     // Refused: nothing signed, the person not asked.
     const quiet = w.asks.n;
     await w.run(w.rigs.run(call("rig.decide", { station: `${WS}/${ST1}`, request: "r2", allow: false, ask })));

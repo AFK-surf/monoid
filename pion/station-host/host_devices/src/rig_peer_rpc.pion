@@ -678,7 +678,7 @@ pub fn DevicesService::ask_station_use_resolved_mcp_json(
   let dev = if dev_s == "" { None } else { Some(dev_s) }
   let (kind, secs) = parse_mcp_use_timeout(args)?
   let reply : Channel[Result[String, String]] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::AskStationUseForMcp(session, workspace, rig_id, dev, reason, kind, secs, Some((rig_id, rig_name, owner, owner_email)), reply)) {
+  if !self.mailbox.send(DeviceCommand::AskStationUseForMcp(session, workspace, rig_id, dev, reason, kind, secs, Some((rig_id, rig_name, owner, owner_email)), None, reply)) {
     return Err("devices actor stopped")
   }
   reply.recv().unwrap_or(Err("devices actor stopped"))
@@ -691,7 +691,7 @@ pub fn DevicesService::release_station_use_mcp_json(
   device_opt : Option[String],
 ) -> Result[String, String] {
   let reply : Channel[Result[String, String]] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::ReleaseStationUseMcp(session, rig_id_opt, device_opt, reply)) {
+  if !self.mailbox.send(DeviceCommand::ReleaseStationUseMcp(session, rig_id_opt, device_opt, None, reply)) {
     return Err("devices actor stopped")
   }
   reply.recv().unwrap_or(Err("devices actor stopped"))
