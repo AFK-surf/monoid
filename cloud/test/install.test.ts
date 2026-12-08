@@ -2334,10 +2334,16 @@ test("install.sh dl_size() stays numeric and silent when a segment vanishes mid-
   const segFile = join(dir, "seg.1");
   writeFileSync(segFile, "partial-segment");
 
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.BASH_ENV;
+  delete cleanEnv.ENV;
   const runShell = (shell: string, body: string, args: string[]) =>
     new Promise<{ code: number; stdout: string; stderr: string }>((resolve) =>
-      execFile(shell, ["-eu", "-c", body, "_", ...args], { env: { ...process.env, BASH_ENV: "", ENV: "" }, timeout: 10_000 }, (e, stdout, stderr) =>
-        resolve({ code: e ? ((e as { code?: number }).code ?? 1) : 0, stdout, stderr }),
+      execFile(
+        shell,
+        [...(shell === "bash" ? ["--noprofile", "--norc"] : []), "-c", `set -eu\n${body}`, "_", ...args],
+        { env: cleanEnv, timeout: 10_000 },
+        (e, stdout, stderr) => resolve({ code: e ? ((e as { code?: number }).code ?? 1) : 0, stdout, stderr }),
       ),
     );
 
