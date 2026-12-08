@@ -23,7 +23,7 @@ import { jobTools } from "../src/tools/jobs.ts";
 import { JOB_AT_PORT, Store } from "../src/store/store.ts";
 import { remoteRunsSince } from "./reference/store.ts";
 import { WINDOWS } from "../src/platform/index.ts";
-import { installJobCli, JOB_TRAMPOLINE } from "../src/platform/processes.ts";
+import { installJobCli, JOB_TRAMPOLINE, jobCliFound } from "../src/platform/processes.ts";
 
 const dirs: string[] = [];
 const all: Jobs[] = [];
@@ -328,10 +328,12 @@ describe("jobs", { concurrency: true }, () => {
   }
 
   test("stillfail-job screen: one job's command has the screen at a time; the next waits, and has it once it is given back", { skip: WINDOWS && "a fifo for the gate" }, async () => {
+    // (with none, `stillfail-job` is not found and the gate is waited on for ever: said at once instead)
+    assert.ok(jobCliFound() !== null, "STILLFAIL_CLI names the station's stillfail-cli (node scripts/native.ts run cli -- …)");
     const r = new Rig();
     sessionActive(r.store, "s1", 0);
     sessionActive(r.store, "s2", 0);
-    // The agents' door, as the station's: /jobs/screen to these jobs, asked by the real script and curl.
+    // The agents' door, as the station's: /jobs/screen to these jobs, asked by the real stillfail-cli.
     const door = await openAgentsDoor(
       { port: 0 }, new McpEndpoint(() => undefined, []), (auth, body) => notifyEndpoint(r.jobs, auth, body), () => null, () => [],
       (auth, body) => screenEndpoint(r.jobs, auth, body),
@@ -361,6 +363,8 @@ describe("jobs", { concurrency: true }, () => {
   });
 
   test("stillfail-job show: waits while another has the screen, then puts its window up holding nothing", { skip: WINDOWS && "a fifo for the gate" }, async () => {
+    // (with none, `stillfail-job` is not found and the gate is waited on for ever: said at once instead)
+    assert.ok(jobCliFound() !== null, "STILLFAIL_CLI names the station's stillfail-cli (node scripts/native.ts run cli -- …)");
     const r = new Rig();
     const door = await openAgentsDoor(
       { port: 0 }, new McpEndpoint(() => undefined, []), (auth, body) => notifyEndpoint(r.jobs, auth, body), () => null, () => [],

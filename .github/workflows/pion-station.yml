@@ -348,7 +348,7 @@ jobs:
             want+=("pion-reader:linux-x64")
           fi
           if [ "$PLAN_NEED_NATIVES" = "true" ]; then
-            want+=("mesh:linux-x64" "runner:linux-x64" "archive-rs:linux-x64")
+            want+=("mesh:linux-x64" "runner:linux-x64" "archive-rs:linux-x64" "cli:linux-x64")
           fi
           reader_missing="false"
           if [ "${#want[@]}" -gt 0 ]; then
@@ -358,7 +358,7 @@ jobs:
                   shell-station:linux-x64) shell_missing="true" ;;
                   pion-reader:linux-x64) reader_missing="true" ;;
                   mesh:linux-x64) mesh_missing="mesh:linux-x64" ;;
-                  runner:linux-x64|archive-rs:linux-x64) other_parts+=("$item") ;;
+                  runner:linux-x64|archive-rs:linux-x64|cli:linux-x64) other_parts+=("$item") ;;
                 esac
               done <<< "$missing"
             else
@@ -369,7 +369,7 @@ jobs:
               fi
               if [ "$PLAN_NEED_NATIVES" = "true" ]; then
                 mesh_missing="mesh:linux-x64"
-                other_parts=("runner:linux-x64" "archive-rs:linux-x64")
+                other_parts=("runner:linux-x64" "archive-rs:linux-x64" "cli:linux-x64")
               fi
             fi
           fi
@@ -543,6 +543,15 @@ jobs:
             ~/.cargo/git
           key: native-cargo-reg-v2-other-${{ hashFiles('station/native/*/Cargo.lock', 'station/test/archive-rs/Cargo.lock') }}
           restore-keys: native-cargo-reg-v2-other-
+
+      # (stillfail-cli is pure Pion: the pinned pionc, as pipeline.yml's natives-build keeps it)
+      - name: Restore the pinned Pion toolchain (cli)
+        if: contains(matrix.parts, 'cli:')
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+          restore-keys: pion-station-toolchain-linux-x64-v1-
 
       - name: Restore Zig cache (linux-x64)
         uses: actions/cache/restore@v4
@@ -1852,7 +1861,7 @@ jobs:
             grep -qE '^# todo 0$' <<<"$out"
           }
 
-          if ! OUT="$(node scripts/native.ts run mesh runner archive-rs -- env \
+          if ! OUT="$(node scripts/native.ts run mesh runner archive-rs cli -- env \
             STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_PION_SESSIONS=1 \
             node --import ./station/test/setup-env.mjs --test --test-reporter=tap \
             station/test/live-follow-order.test.ts \
