@@ -1459,7 +1459,7 @@ export class AgyDriver extends AcpDriver<AgySession> {
   }
 
   /// Opening attempts that still have `AGY_CATALOG_RETRY_MS` retries left for `AgyNoExperiments`: once retries run out
-  /// with a non-empty model catalog, `ready()` opens anyway and relies on `toolsLost` rather than hard-failing.
+  /// with a non-empty model catalog, `ready()` opens anyway and relies on `toolsUnheard` at turn end rather than hard-failing.
   readonly #retryExperiments = new WeakSet<OpenOptions>();
 
   /// One opening, opened again after `AGY_CATALOG_RETRY_MS` while its process offers no models (`AgyNoCatalog`) or a
@@ -1644,7 +1644,7 @@ export class AgyDriver extends AcpDriver<AgySession> {
     if (session.availableModels.length === 0) throw new AgyNoCatalog();
     // Consumer subscriptions: startup ListExperiments failed even though models recovered (`agy` omits MCP tools until
     // Mendel recovers ~60 s later). Retry through AGY_CATALOG_RETRY_MS; if retries exhaust with models loaded, open
-    // anyway and rely on the `toolsLost` fallback rather than hard-failing.
+    // anyway and rely on `toolsUnheard` at turn end rather than hard-failing.
     if (!probe && !options.textOnly && (await agyIsConsumerSubscription(options.profile)) && (await session.experimentsFailed())) {
       if (this.#retryExperiments.has(options)) throw new AgyNoExperiments();
       log.warn("agents::agy", "its process still reported ListExperiments failure after retries; opening anyway", { key: options.key });

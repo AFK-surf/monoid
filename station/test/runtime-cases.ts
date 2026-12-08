@@ -218,6 +218,9 @@ for (const [flavor, kept] of [["grok", false], ["agy", true], ["devin", true], [
     update(S, { sessionUpdate: "tool_call", toolCallId: "c1", title: "Run mcp_stillfail_chat_post", status: "pending", rawInput: { text: "hi" }, _meta: {} }),
     update(S, { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "in_progress" }),
     update(S, { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "failed", content: [{ type: "content", content: { type: "text", text: "fetch failed: ECONNREFUSED" } }, { text: 5 }, { text: "" }, { content: { text: null }, text: "outer" }, {}] }),
+    // Lazy-MCP runtimes (e.g. agy 1.5.26+ invoking stillfail tools via `call_mcp_tool`) reject direct
+    // `mcp_stillfail_<tool>` calls with `unknown tool: "mcp_stillfail_<tool>" — check spelling` even when
+    // the station's MCP server is healthy; none of these validation errors may emit `toolsLost`.
     update(S, { sessionUpdate: "tool_call", toolCallId: "c1b", title: "Run mcp_stillfail_job_list", status: "pending", rawInput: {}, _meta: {} }),
     update(S, { sessionUpdate: "tool_call_update", toolCallId: "c1b", status: "failed", content: [{ type: "content", content: { type: "text", text: 'Error invalid tool call: unknown tool: "mcp_stillfail_job_list" — check spelling' } }] }),
     update(S, { sessionUpdate: "tool_call", toolCallId: "c1c", title: "Run mcp_stillfail_station_tool", status: "pending", rawInput: { name: "bogus" }, _meta: {} }),
