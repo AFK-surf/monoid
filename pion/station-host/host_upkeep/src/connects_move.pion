@@ -485,7 +485,10 @@ fn has_profile(cfg : base_codec::Json, pid : String) -> Bool {
 // that workspace (`home`: the one a connect of none is of) and, where asked by it, by the same secret; `verified` says
 // it checked so (a station from before says `holds` alone, by the id).
 pub fn connect_holds(w : World, data : String, here : String, home : String, ws : String, request : base_codec::Json) -> Result[base_codec::Json,String] {
-  let id = local_of(jget(request,"connect"),here)
+  let known = jget(request,"connect")
+  // (a connect plugin's: none of config.json's, held as the directory says)
+  if jstr(known,"origin") == "plugin" { return Ok(base_codec::json_obj([("holds",base_codec::json_bool(plugin_connect_holder(data,ws,jstr(known,"id")) == here)),("verified",base_codec::json_bool(false))])) }
+  let id = local_of(known,here)
   if id == "" { return Err("no such connect") }
   let entry = entry_of(w,data,id)?
   let holds = match entry {

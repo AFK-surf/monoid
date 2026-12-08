@@ -277,6 +277,8 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
         _ => ()
       }
       if card_ts != "" {
+        // (in a connect plugin's thread its plugin is told the choice: plugin_connect_peer.pion)
+        match owner { Some(o) => plugin_card_answered(db, home_workspace(w, o.data).unwrap_or(""), tid_i64, n_i64, kept_label); None => () }
         match owner {
           Some(o) => group_notify_card_ended(o.group_bridge, db, home_workspace(w, o.data).unwrap_or(""), tid_i64, card_ts)
           None => ()

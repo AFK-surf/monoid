@@ -3,6 +3,8 @@
 // (station/test/x11-desktop.test.ts, x11-desktop-real.test.ts, x11-h264.test.ts).
 import "base_codec"
 import "host_runtime"
+import "host_upkeep"
+import "station_ops"
 
 test "parity(x11-desktop): Linux session discovery, display env isolation, and codec negotiation" {
   // 1. session_choices filters by uid and ignores leading-dash session IDs.
@@ -53,6 +55,37 @@ test "parity(x11-desktop): Linux session discovery, display env isolation, and c
   debug_assert(vid.config.contains("\"codec\":\"jpeg\"") && vid.config.contains("\"width\":640") && vid.config.contains("\"height\":400"), "jpeg video config")
   let pb = vid.payload.to_bytes()
   debug_assert(pb.length() == 13 && (pb[0].to_int() & 0xFF) == 1 && (pb[9].to_int() & 0xFF) == 0xFF && (pb[10].to_int() & 0xFF) == 0xD8, "jpeg payload header and SOI")
+}
+
+test "parity(x11-desktop): access().reason (linuxNoDisplay/linuxWayland/linuxTools) and localized open() refusal" {
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let env : Map[String, String] = Map::new()
+
+  // 1. Empty env -> linuxNoDisplay, open() refusal contains "no accessible desktop".
+  let a1 = linux_x11_access(env, false)
+  debug_assert(!a1.capture && !a1.control && a1.reason == Some("linuxNoDisplay"), "empty env => linuxNoDisplay")
+  let e1 = match linux_x11_open_error(env, false, words) { Some(e) => e; None => panic("expected linuxNoDisplay refusal") }
+  debug_assert(e1.contains("no accessible desktop"), "linuxNoDisplay en message: " + e1)
+
+  // 2. DISPLAY + WAYLAND_DISPLAY -> linuxWayland, open() refusal mentions Wayland.
+  env.set("DISPLAY", ":99")
+  env.set("WAYLAND_DISPLAY", "wayland-0")
+  let a2 = linux_x11_access(env, false)
+  debug_assert(a2.reason == Some("linuxWayland"), "WAYLAND_DISPLAY => linuxWayland")
+  let e2 = match linux_x11_open_error(env, false, words) { Some(e) => e; None => panic("expected linuxWayland refusal") }
+  debug_assert(e2.contains("Wayland"), "linuxWayland en message: " + e2)
+
+  // 3. DISPLAY only, missing tools -> linuxTools, open() refusal contains "ffmpeg with X11 support and xdotool".
+  let _ = env.remove("WAYLAND_DISPLAY")
+  let a3 = linux_x11_access(env, false)
+  debug_assert(a3.reason == Some("linuxTools"), "missing tools => linuxTools")
+  let e3 = match linux_x11_open_error(env, false, words) { Some(e) => e; None => panic("expected linuxTools refusal") }
+  debug_assert(e3.contains("ffmpeg with X11 support and xdotool"), "linuxTools open() refusal: " + e3)
+
+  // 4. DISPLAY + tools present -> capture=true, control=true, open() error None.
+  let a4 = linux_x11_access(env, true)
+  debug_assert(a4.capture && a4.control && a4.reason.is_none(), "healthy X11 display")
+  debug_assert(linux_x11_open_error(env, true, words).is_none(), "healthy open error is None")
 }
 
 test "parity(x11-desktop-real): screen wire metadata, oversized frame guard, error propagation, and screen_packet framing" {

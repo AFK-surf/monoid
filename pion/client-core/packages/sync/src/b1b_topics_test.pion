@@ -99,6 +99,26 @@ test "B1b stationMove: read as its page shows it, its modules in the page's orde
   ch_must(bt_told(core, 2).contains("\"error\""), "refused")
 }
 
+test "B1b stationMove targetsOnly: answers local targets immediately without GET /move, errors when source station is offline" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  ch_overview(core, "st2", "{\"move\":{\"offered\":true},\"disk\":{\"freeBytes\":2048}}")
+  ch_overview(core, "st3", "{}")
+  let v = ch_topic(core, 1, bt_move("", ",\"targetsOnly\":true"))
+  let s = bc_s(v)
+  ch_must(s != "\"waiting\"", "answers immediately without waiting for GET /move: " + s)
+  ch_must(s.index_of("\"name\":\"Elm\"") >= 0 && s.index_of("\"name\":\"Elm\"") < s.index_of("\"name\":\"Oak\"") && s.contains("\"free\":\"空闲 2.0 KB\""), "targets sorted locally: " + s)
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", "/move?to=") == 0, "targetsOnly sends no GET /move")
+  core.station_memory_told(ch_st("st1"), "move", base_codec::json_obj([]))
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", "/move?to=") == 0, "move event does not trigger GET /move for targetsOnly")
+  core.note_station_link(ch_st("st1"), ConnectionState::Disconnected("offline"))
+  let off = ch_topic(core, 2, bt_move("", ",\"targetsOnly\":true"))
+  ch_must(bc_s(off).contains("\"offline\""), "offline source station errors: " + bc_s(off))
+}
+
 test "B1b stationMove: a module's items read a page at a time from the last's more, as many as asked; a stopped one says what it waits for" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()

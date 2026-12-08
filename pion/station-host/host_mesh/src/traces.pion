@@ -278,7 +278,7 @@ fn Traces::arm(self : Traces) -> Unit {
   }
 }
 
-fn Traces::push_span(self : Traces, span : base_codec::Json) -> Unit {
+pub fn Traces::push_span(self : Traces, span : base_codec::Json) -> Unit {
   if !self.enabled { return }
   if self.spans.length() < TRACE_MAX_BUFFER {
     self.spans.push(span)

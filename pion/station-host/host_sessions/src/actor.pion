@@ -69,6 +69,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   match sched_policy_ensure(db) { Ok(_) => (); Err(e) => io_eprintln(w,"scheduling: " + e) }
   // (the store is ready here: the asks' table made and what no pending ask stages swept, before any agent can ask)
   match host_plugins::ensure_asks_schema(db) { Ok(_) => host_plugins::sweep_asks(db,data,clock_now_ms(w)); Err(e) => io_eprintln(w,"plugins: " + e) }
+  match station_store::ensure_plugin_identity_schema(db) { Ok(_) => (); Err(e) => io_eprintln(w,"plugins: " + e.message) }
   remoting.sched_stands_all()
   remoting.events.status_sink = status_events
   remoting.events.status_procs = status_procs
@@ -146,7 +147,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     if traces.enabled {
       traces.export_to(fn(batch : Array[base_codec::Json]) -> Result[Unit, String] {
         let spans_json = base_codec::json_stringify(base_codec::json_arr(batch))
-        if trace_tx.try_push(spans_json, clock_now_ms(w)) { Ok(()) } else { Err("trace export queue full") }
+        if trace_tx.try_push(spans_json, batch.length(), clock_now_ms(w)) { Ok(()) } else { Err("trace export queue full") }
       })
     }
     let mcp_trace_done = host_http::TraceObserver::new(cap=256)
@@ -223,27 +224,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
       connects_door.start_registrar(w,s)
       if traces.enabled {
-        spawn(s, fn() -> Unit {
-          while true {
-            match trace_tx.recv() {
-              None => break
-              Some((spans_json, ts_ms)) => {
-                if host_runtime::cancelled(stop) { continue }
-                match host_mesh::post_cloud_traces_json(data, spans_json, "", ts_ms) {
-                  Ok(_) => ()
-                  Err(e) => {
-                    if !e.contains("answered 4") && !host_runtime::cancelled(stop) {
-                      match host_mesh::post_cloud_traces_json(data, spans_json, "", clock_now_ms(w)) {
-                        Ok(_) => ()
-                        Err(e2) => io_eprintln(w, "WARN telemetry: traces export failed: " + e2)
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        })
+        spawn(s, fn() -> Unit { run_trace_export_loop(w, data, trace_tx, stop) })
       }
       spawn(s,fn() -> Unit { counter.serve(w,data,started,stop) })
       spawn(s,fn() -> Unit { run_usage_cache_fill(w,data + "/stillfail.db",stop,counter.cache_wake) })
@@ -379,9 +360,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         (Some(m), Some(p)) => spawn(s, fn() -> Unit {
           m.fence(w, s, data, p, box)
           if fenced_first && box.send(Request::ConnectsFenced) { wake() }
-          match plugins { Some(t) => serve_plugin_connects(w, data, t, p, connect_inbound); None => () }
+          match plugins { Some(t) => serve_plugin_connects(w, data, t, p, connect_inbound, box, vault=vault); None => () }
         })
-        (None, Some(p)) => match plugins { Some(t) => spawn(s, fn() -> Unit { serve_plugin_connects(w, data, t, p, connect_inbound) }); None => () }
+        (None, Some(p)) => match plugins { Some(t) => spawn(s, fn() -> Unit { serve_plugin_connects(w, data, t, p, connect_inbound, box, vault=vault) }); None => () }
         _ => ()
       }
       if !fenced_first || moves is None || plane is None { start_connects() }
@@ -700,6 +681,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(ConnectsPause(ids,reply)) => pause_connects(w,pausing,connects_reload,ids,reply)
               Some(ConnectsResume) => { let _ = connects_reload.send(host_connects::ConnectsCtl::Resume) }
               Some(ConnectsFenced) => start_connects()
+              Some(PluginClaimsChanged) => end_reverted_claims(w,db,owner,jobs)
               Some(JobFenceReady) => match fence_probe.ready_result() {
                 Ready(f) => {
                   remoting.set_job_fence(f)
@@ -1220,7 +1202,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       awake.release(w)
       jobs.detach_all_for_handover()
       drain_mcp_traces(traces, mcp_trace_done)
-      traces.flush()
       traces.close()
       trace_tx.close()
       owner.once.stopping(); schedule.stop_pending_replies(); unregister_session_counts_sink(data + "/stillfail.db"); unregister_workspace_activity_sink(data + "/stillfail.db"); profiles.pending_overviews.drain(overview_for, "station stopping")

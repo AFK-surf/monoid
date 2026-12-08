@@ -713,8 +713,10 @@ impl Inner {
                 .relay_mode(if relays.is_empty() { RelayMode::Disabled } else { RelayMode::Custom(relay_map.clone()) })
                 // Home on every relay at once, each path kept alive each second and given up after 3 s of silence: one
                 // connection to a station goes through every relay it is on, and on through another as one goes (the
-                // station's mesh addon: PATH_KEEP_ALIVE, PATH_IDLE).
+                // station's mesh addon: PATH_KEEP_ALIVE, PATH_IDLE). Every relay has its own home transport, so
+                // net_report's HTTPS `/ping` and captive-portal probes are redundant (matching `client/iroh-wasm`).
                 .home_on_every_relay()
+                .net_report_config(iroh::NetReportConfig::minimal())
                 .transport_config(transport(congestion)?);
             if let Some((keep_alive, idle)) = backup_timing {
                 builder = builder.backup_path_timing(keep_alive, idle);

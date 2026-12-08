@@ -94,7 +94,6 @@ HOST_ONLY_SHARED_PREFIXES = (
     "pion/plugin_sdk/examples/tool_linear_demo/manifest.json",
     "pion/sched/packages/sched_core/",
     "pion/sched/packages/sched_plugin/",
-    "pion/wasm_vm/packages/wasm_vm/",
 )
 
 SHELL_NATIVE_PREFIXES = (

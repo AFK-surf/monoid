@@ -204,3 +204,108 @@ fn edit_inbound_in_db(db : sql_db::Db, now : Int64, ev : host_connects::ConnectI
     }
   }
 }
+
+/// Brings in quoted context/files for a message first recorded without them while archived
+/// (`hub.ts` `acceptInTurn` late completion + `store.ts` `completeMessage`), preserving any
+/// platform edit recorded in the meantime via `entries_edits`.
+fn complete_existing_entry_in_tx(
+  t : sql_db::Db,
+  tid : Int64,
+  existing_n : Int64,
+  quoted : String,
+  quoted_text : String,
+  quoted_files_json : String,
+  now : Int64,
+) -> Result[String, sql_db::SqlError] {
+  if quoted == "" || (quoted_text == "" && quoted_files_json == "") {
+    return Ok("")
+  }
+  let tid_j = sql_db::int64_to_json(tid)
+  let n_j = sql_db::int64_to_json(existing_n)
+  let orig = match t.first(
+    "SELECT author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND n=?2 AND kind='message' LIMIT 1",
+    [tid_j, n_j],
+  )? {
+    Some(r) => r
+    None => return Ok("")
+  }
+  let latest = t.first(
+    "SELECT text, attachments, quotes FROM entries WHERE thread=?1 AND target=?2 AND n>?2 AND kind='edit' ORDER BY n DESC LIMIT 1",
+    [tid_j, n_j],
+  )?
+  let cur_quotes = match latest {
+    Some(lr) if text_column(lr, "quotes") != "" => text_column(lr, "quotes")
+    _ => text_column(orig, "quotes")
+  }
+  if cur_quotes != "" {
+    return Ok("")
+  }
+  let cur_text = match latest {
+    Some(lr) => text_column(lr, "text")
+    None => text_column(orig, "text")
+  }
+  let cur_att = match latest {
+    Some(lr) if !matches_null(sql_db::row_val(lr, "attachments")) => sql_db::row_val(lr, "attachments")
+    _ => sql_db::row_val(orig, "attachments")
+  }
+  let (completed_text, completed_files_json) = apply_quoted_context_in_tx(
+    t, tid, cur_text, "", quoted, quoted_text, quoted_files_json,
+  )?
+  if completed_text != cur_text || completed_files_json != "" {
+    let orig_kind = text_column(orig, "author_kind")
+    let orig_author = text_column(orig, "author")
+    let _ = insert_edit_entry_in_tx(
+      t,
+      tid,
+      existing_n,
+      if orig_kind != "" { orig_kind } else { "person" },
+      orig_author,
+      completed_text,
+      cur_att,
+      base_codec::json_str(quoted),
+      now,
+    )?
+  }
+  Ok(completed_files_json)
+}
+
+/// Inserts deferred file metadata for `(tid, entry_n)` without clobbering existing rows or `resolved_at`.
+fn record_deferred_files_in_tx(
+  t : sql_db::Db,
+  tid : Int64,
+  entry_n : Int64,
+  files_json : String,
+) -> Result[Unit, sql_db::SqlError] {
+  if files_json == "" { return Ok(()) }
+  let tid_j = sql_db::int64_to_json(tid)
+  let n_j = sql_db::int64_to_json(entry_n)
+  match base_codec::json_parse(files_json) {
+    Ok(Arr(fs)) => {
+      let mut next_ord = match t.first("SELECT COALESCE(MAX(ord), -1) + 1 AS next_ord FROM deferred_files WHERE thread=?1 AND n=?2", [tid_j, n_j])? {
+        Some(r) => station_store::json_i64(sql_db::row_val(r, "next_ord")).unwrap_or(0L).to_int()
+        None => 0
+      }
+      for f in fs {
+        let fid = field(f, "id")
+        let url = field(f, "url")
+        if fid == "" && url == "" { continue }
+        if fid != "" {
+          match t.first("SELECT 1 FROM deferred_files WHERE thread=?1 AND n=?2 AND file_id=?3 LIMIT 1", [tid_j, n_j, base_codec::json_str(fid)])? {
+            Some(_) => continue
+            None => ()
+          }
+        }
+        let name = optional(field(f, "name")).unwrap_or("file")
+        let size : Int64 = match prop(f, "size") { Num(n, _) => n.to_int64(); _ => 0L }
+        let thumb_url = optional(field(f, "thumbUrl")).unwrap_or(field(f, "thumb_url"))
+        let _ = t.run(
+          "INSERT OR REPLACE INTO deferred_files(thread,n,file_id,name,size,url,ord,thumb_url) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+          [tid_j, n_j, base_codec::json_str(fid), base_codec::json_str(name), sql_db::int64_to_json(size), base_codec::json_str(url), base_codec::json_int(next_ord), nullable_text(thumb_url)],
+        )?
+        next_ord = next_ord + 1
+      }
+    }
+    _ => ()
+  }
+  Ok(())
+}

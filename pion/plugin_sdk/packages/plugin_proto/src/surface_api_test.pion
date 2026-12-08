@@ -48,7 +48,7 @@ test "surface api: the nine points and what this build speaks, frozen" {
   let golden = [
     ("sched", "v2.0", "v1.0"), ("tools", "v1.0", "v1.0"), ("hooks", "v1.0", "v1.0"), ("views.sidebar_applet", "v1alpha1", "v1alpha1"),
     ("views.message_card", "", "v1alpha1"), ("views.settings_panel", "", "v1alpha1"), ("connect", "v1alpha1", "v1alpha1"),
-    ("provider.credentials", "", "v1alpha1"), ("provider.signal", "", "v1alpha1"),
+    ("provider.credentials", "v1alpha1", "v1alpha1"), ("provider.signal", "v1alpha1", "v1alpha1"),
   ]
   ck(api_points().length() == golden.length(), "nine points")
   for i, g in golden {

@@ -34,18 +34,21 @@ fn rdl_push_ev(id : Int64, out : RdlEv) -> Unit {
   })
 }
 
+// The event is taken out of its queue before the lock is let go of, so it no longer aliases the locked map
+// (`with_lock` may not return a non-`Send` value).
 fn rdl_pop_ev(id : Int64) -> Option[RdlEv] {
-  rdl_sys_queues.with_lock(fn(m : Map[Int64, Array[RdlEv]]) -> Option[RdlEv] {
-    match m.get(id) {
-      Some(q) if q.length() > 0 => {
-        let first = q[0]
-        for i in 1..<q.length() { q[i - 1] = q[i] }
-        let _ = q.pop()
-        Some(first)
-      }
-      _ => None
+  let m = rdl_sys_queues.lock()
+  let mut first : Option[RdlEv] = None
+  match m.get(id) {
+    Some(q) if q.length() > 0 => {
+      first = Some(q[0])
+      for i in 1..<q.length() { q[i - 1] = q[i] }
+      let _ = q.pop()
     }
-  })
+    _ => ()
+  }
+  rdl_sys_queues.unlock(m)
+  first
 }
 
 fn rdl_spawn_script_io(
@@ -207,6 +210,7 @@ fn rdl_base_spec(rt : station_drivers::RuntimeKind, setup_json : Option[String],
     opening_meta_json: meta_json,
     silent_subagents_enabled: false,
     pty_mode: false,
+    no_local_tools: false,
   }
 }
 
@@ -339,6 +343,7 @@ test "parity(dsh): live subprocess dsh_exchange handles open, streaming turn, st
     opening_meta_json: None,
     silent_subagents_enabled: false,
     pty_mode: false,
+    no_local_tools: false,
   }
   debug_assert(dsh_prepare_launch(dir, "k-dsh", spec).is_ok(), "dsh_prepare_launch writes patch yaml")
   let patch_path = station_drivers::dsh_patch_file_path(dir, "k-dsh", "/")

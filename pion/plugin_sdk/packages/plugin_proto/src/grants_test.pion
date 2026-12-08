@@ -1,0 +1,33 @@
+let TOOLS_MANIFEST : String = "{\"schema\":1,\"id\":\"monoid.example.tool-linear\",\"version\":\"0.1.0\",\"name\":\"Tracker\",\"summary\":\"s\",\"abi\":\"monoid-plugin-v1\"," +
+"\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"profile\":\"core1+bulk+signext\"}," +
+"\"contributes\":{\"views\":[{\"slot\":\"message_card\",\"title\":\"A\",\"mime\":\"application/x-card+json\"},{\"slot\":\"message_card\",\"title\":\"B\",\"mime\":\"application/x-card+json\"}],\"tools\":[{\"name\":\"get\",\"description\":\"d\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"put\",\"description\":\"d\",\"inputSchema\":{\"type\":\"object\"}}]}," +
+"\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/v1/*\"],\"allowPrivateIp\":true},\"kv\":{\"scope\":\"workspace\",\"maxBytes\":1024}," +
+"\"secrets\":[{\"key\":\"api_token\",\"label\":\"Key\",\"mode\":\"inject\",\"inject\":{\"hosts\":[\"api.example.com\"],\"header\":\"Authorization\",\"prefix\":\"Bearer \"}}]}}"
+
+test "grants: effective_manifest, only what was granted is left of the manifest" {
+  let m = match parse_manifest(TOOLS_MANIFEST) {
+    Ok(m) => m
+    Err(_) => panic("manifest")
+  }
+  let all = match granted_keys(full_grants(m)) {
+    Ok(k) => k
+    Err(_) => panic("keys")
+  }
+  ck(all.contains("tool:get") && all.contains("tool:put") && all.contains("net.http") && all.contains("net.private_ip") && all.contains("kv") && all.contains("secret.inject:api_token"), "every grant keyed")
+  let full = effective_manifest(m, all)
+  ck(full.contributes.tools.length() == 2 && full.capabilities.http.allow_private_ip && full.capabilities.kv.is_some(), "all granted: all kept")
+  let cut = effective_manifest(m, ["tool:put"])
+  ck(cut.contributes.tools.length() == 1 && cut.contributes.tools[0].name == "put", "one tool")
+  ck(cut.capabilities.http.outbound.length() == 0 && !cut.capabilities.http.allow_private_ip, "no network, no private addresses")
+  ck(cut.capabilities.kv.is_none() && cut.capabilities.secrets.length() == 0, "no KV, no secret")
+  let net_only = effective_manifest(m, ["net.http"])
+  ck(net_only.capabilities.http.outbound.length() == 1 && !net_only.capabilities.http.allow_private_ip, "public network only")
+  let one_view = effective_manifest(m, ["ui.view:message_card:B"]).contributes.views
+  ck(one_view.length() == 1 && one_view[0].title == "B" && all.contains("ui.view:message_card:A"), "a view by its slot and title alone")
+  let twins = match parse_manifest(TOOLS_MANIFEST.replace("\"title\":\"B\"", "\"title\":\"A\"")) {
+    Ok(t) => t
+    Err(_) => panic("twins")
+  }
+  ck(effective_manifest(twins, ["ui.view:message_card:A"]).contributes.views.length() == 0, "two views of one slot and title: neither")
+  ck(granted_keys("{}") is Err(_), "a granted_caps that is no array is refused")
+}

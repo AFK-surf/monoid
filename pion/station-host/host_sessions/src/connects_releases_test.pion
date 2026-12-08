@@ -381,7 +381,7 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   let warm_box_r : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(4)
   let warm_box = match warm_box_r { Ok(m) => m; Err(e) => panic(e) }
   let warm_map : Map[String, WarmRunner] = Map::new()
-  warm_map.set("s-home", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-home"), stamp: "st1", signature: "sig", box: warm_box, stop: warm_stop, leave: warm_leave, joined: warm_joined, told: Channel::new(1), idle_at: 0L })
+  warm_map.set("s-home", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-home"), stamp: "st1", signature: "sig", box: warm_box, stop: warm_stop, leave: warm_leave, joined: warm_joined, told: Channel::new(1), idle_at: 0L, no_local_tools: false })
 
   let owner = TurnOwner::{signin_values:Map::new(),memory:None,moves:None,mcp:None,
     opener: None,

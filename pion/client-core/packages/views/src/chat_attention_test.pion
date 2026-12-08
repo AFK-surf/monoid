@@ -50,10 +50,15 @@ test "unread lights a chat the viewer takes part in alone (decisions.ts attentio
   ca_must(ca_stood_tone("{\"mine\":true,\"agents\":" + ca_agents("final") + "}", true) == Some("done"), "list row: theirs unread")
 }
 
-test "an agent asking with nothing named for anyone is at work, never waiting on the viewer" {
+test "an agent asking with nothing named for anyone shows neither waiting nor running" {
   let lin = ca_lin()
-  ca_must(attention(ca_json("{\"mine\":true,\"unread\":true}"), lin, Some("block"), true) == Some("busy"), "orphan block: busy")
-  ca_must(ca_stood_tone("{\"mine\":true,\"agents\":" + ca_agents("need_help") + "}", true) == Some("busy"), "list row: orphan block")
+  ca_must(attention(ca_json("{\"mine\":true,\"unread\":true}"), lin, Some("block"), true).is_none(), "orphan block: none")
+  ca_must(ca_stood_tone("{\"mine\":true,\"agents\":" + ca_agents("need_help") + "}", true).is_none(), "list row: orphan block")
+  // A colleague's card or a led sub-chat's card under block still shows busy.
+  let colleague_block = "{\"mine\":true,\"card\":" + ca_card("ana@example.com") + ",\"agents\":" + ca_agents("need_help") + "}"
+  ca_must(attention(ca_json(colleague_block), lin, Some("block"), true) == Some("busy"), "colleague block: busy")
+  let led_block = "{\"mine\":true,\"opener\":{\"led\":true},\"card\":" + ca_card("lin@example.com") + ",\"agents\":" + ca_agents("need_help") + "}"
+  ca_must(attention(ca_json(led_block), lin, Some("block"), true) == Some("busy"), "led subchat block: busy")
   // Let go by the viewer: nothing asks them, nor is it unread under an agent still asking.
   let let_go = "{\"mine\":true,\"creator\":{\"email\":\"lin@example.com\"},\"card\":" + ca_card("lin@example.com", dismissed=true) + ",\"agents\":" + ca_agents("need_help") + "}"
   ca_must(attention(ca_json(let_go), lin, Some("block"), true).is_none(), "let go: none")

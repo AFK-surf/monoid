@@ -39,11 +39,11 @@ fn install_tools(data : String, manifest : String, wasm : Bytes, keep : (String)
   }
   let kept : Array[proto::Permission] = []
   for p in proto::permissions(m) {
-    if keep(reg::grant_key(p.key, p.params)) {
+    if keep(proto::grant_key(p.key, p.params)) {
       kept.push(p)
     }
   }
-  let card = must(reg::build_approval_request(WS, manifest, wasm, granted_caps=reg::grants_text(kept)), "card")
+  let card = must(reg::build_approval_request(WS, manifest, wasm, granted_caps=proto::grants_text(kept)), "card")
   let e = reg::entry_of_request(card, "sub_member", Some(must(reg::sign_install_ed25519(seed(1), sub_of(1), card), "sign")))
   must(write_blob(data, WS, e.wasm_sha256, wasm), "blob")
   let r = must(reg::install_entry(must(load_registry(data, WS), "load"), e), "install")

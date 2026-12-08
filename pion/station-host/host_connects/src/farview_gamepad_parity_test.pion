@@ -1,6 +1,7 @@
 import "base_codec"
 import "crypto"
 import "host_runtime"
+import "host_shim"
 import "station_sys"
 
 // Parity tests for Wave4-N1 & Wave4-N2:
@@ -108,6 +109,85 @@ test "parity(farview-release): manifest rev/sha256, gh repo validation, and arch
   debug_assert(how.contains("`upload:<selector>=<file>[,<file>...]`"), "how-to documents upload step")
   debug_assert(how.contains("`downloads/`"), "how-to documents downloads/ directory")
   debug_assert(how.contains("the step `downloads` lists each file saved there"), "how-to documents downloads listing step")
+}
+
+test "parity(farview-release): single-flight download deduplication shares Ok/Err, respects waiter cancel, and retries on leader cancel" {
+  let root = make_temp_dir("farview-sf-parity")
+  let sf_dir = root + "/cache/farview/sf-unit-test"
+  // 1. Shared Err broadcast + retry after failure.
+  debug_assert(farview_flight_begin(sf_dir).is_none(), "first caller becomes leader")
+  let w1 = match farview_flight_begin(sf_dir) { Some(ch) => ch; None => panic("second caller must wait") }
+  let w2 = match farview_flight_begin(sf_dir) { Some(ch) => ch; None => panic("third caller must wait") }
+  // Cancelled waiter exits immediately via its own CancelToken without blocking or affecting other waiters.
+  let cancelled_stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(cancelled_stop)
+  debug_assert(farview_wait_flight(w1, cancelled_stop) == Err("the station's browser is stopping"), "cancelled waiter exits immediately")
+  farview_flight_finish(sf_dir, Err("network down"))
+  let live_stop = host_runtime::CancelToken::new()
+  debug_assert(farview_wait_flight(w2, live_stop) == Err("network down"), "waiter 2 gets shared error")
+
+  // 2. Leader cancellation sends Ok(false) so live waiters retry instead of inheriting leader's cancel.
+  debug_assert(farview_flight_begin(sf_dir).is_none(), "retry after failure starts new flight")
+  let w3 = match farview_flight_begin(sf_dir) { Some(ch) => ch; None => panic("waiter on retry") }
+  farview_flight_finish(sf_dir, Ok(false))
+  debug_assert(farview_wait_flight(w3, live_stop) == Ok(false), "leader cancel wakes waiter to retry")
+
+  // 3. Successful flight broadcasts Ok(true).
+  debug_assert(farview_flight_begin(sf_dir).is_none(), "fresh leader after retry")
+  let w4 = match farview_flight_begin(sf_dir) { Some(ch) => ch; None => panic("waiter on ok flight") }
+  farview_flight_finish(sf_dir, Ok(true))
+  debug_assert(farview_wait_flight(w4, live_stop) == Ok(true), "waiter 4 gets shared Ok(true)")
+
+  // 4. Real tar -czf + real tar -xzf unpack & atomic publish through install_farview_release_with (POSIX).
+  if station_sys::os_name() != "win32" {
+    let tar_root = make_temp_dir("farview-tar-parity")
+    let src_bin = tar_root + "/src/farview-linux-x64/bin"
+    debug_assert(station_sys::mkdir_p(src_bin), "mkdir src_bin")
+    debug_assert(write_atomic_bytes(src_bin + "/host.exe", "#!/bin/sh\necho host\n".to_bytes()), "write host.exe")
+    debug_assert(write_atomic_bytes(src_bin + "/agent.exe", "#!/bin/sh\necho agent\n".to_bytes()), "write agent.exe")
+    let tgz = tar_root + "/release.tar.gz"
+    let run_tar = fn(args : Array[String], ev_id : Int64) -> Result[Unit, String] {
+      let cp = station_sys::proc_spawn(ev_id, station_sys::SpawnOptions::{
+        program: "tar", args: args, cwd: tar_root, env: None,
+        new_pgid: false, strip_malloc_space_efficient: false,
+        pipe_stdin: false, pipe_stdout: false, pipe_stderr: false,
+      })?
+      let mut code = -1
+      let deadline = host_shim::now_ms() + 10000L
+      while host_shim::now_ms() < deadline {
+        match host_shim::wait(25L) {
+          Some(host_shim::HostEvent::Sys(id, payload)) if id == ev_id => {
+            match station_sys::decode_sys_event(payload) {
+              Some(station_sys::SysEvent::ProcExit(st)) => { code = st.code; break }
+              _ => ()
+            }
+          }
+          _ => ()
+        }
+      }
+      let _ = cp.close()
+      if code == 0 { Ok(()) } else { Err("tar exited " + code.to_string()) }
+    }
+    debug_assert(run_tar(["-czf", tgz, "-C", tar_root + "/src", "farview-linux-x64"], 987651L).is_ok(), "tar -czf ok")
+    let tgz_bytes = match station_sys::read_file_strict(tgz) { Ok(b) => b; Err(_) => panic("read tgz") }
+    let d = crypto::Sha256::new()
+    d.update(tgz_bytes)
+    let rel = FarviewRelease::{ target: "linux-x64", sha256: d.finalize_hex() }
+    let pub_dir = tar_root + "/cache/farview/" + FARVIEW_REV + "-linux-x64"
+    debug_assert(station_sys::mkdir_p(tar_root + "/cache/farview"), "mkdir cache")
+    let stage = tar_root + "/stage"
+    debug_assert(station_sys::mkdir_p(stage), "mkdir stage")
+    let inst = FarviewInstall::{ ..FarviewInstall::from_dir(pub_dir), release: Some(rel) }
+    let ok = install_farview_release_with(
+      live_stop, rel, stage, inst, ["https://tar.test"],
+      fn(_s : String, dir : String, name : String) -> Bool { write_atomic_bytes(dir + "/" + name, tgz_bytes) },
+      fn(archive : String, out : String) -> Result[Unit, String] { run_tar(["-xzf", archive, "-C", out], 987652L) },
+      fn(p : String) -> Unit { let _ = station_sys::unlink(p) },
+      fn(p : String) -> Bool { station_sys::stat_raw(p).is_some() },
+    )
+    debug_assert(ok.is_ok(), "real tar -xzf unpack and publish succeeded")
+    debug_assert(station_sys::stat_raw(inst.host).is_some() && station_sys::stat_raw(inst.agent).is_some(), "host.exe and agent.exe published")
+  }
 }
 
 test "parity(gamepad-desktop): dead-zone curve, parse_pad validation, DesktopPads routing, gamepadMode, and release" {

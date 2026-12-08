@@ -19,8 +19,8 @@ stations keep their registries level with. Clients and stations both link it; it
 - The registry holds only what the workspace decides. What one station sees of a plugin as it runs (traps, a
   quarantine) is `local.pion`'s, never synced and never an epoch: one station's environment must never switch a
   plugin off for the whole workspace or race a concurrent install.
-- What an installed plugin may do is its manifest cut to its grants (`effective_manifest`); a host checks effects
-  against that alone.
+- What an installed plugin may do is its manifest cut to its grants (`plugin_proto`'s `effective_manifest`, beside
+  `grants_within`, so a client cuts by them without linking this package); a host checks effects against that alone.
 - Copies settle by `(epoch, body_sha256)` alone; a lower epoch is a rollback and refused. Never decide by a clock.
 - Signed payloads are NUL-separated fields under a tag (`INSTALL_TAG`, `REGISTRY_TAG`; as `host_mesh`'s
   `lock_crypto.pion` tags lock entries). Every field must stay NUL-free by construction; a new field is a new tag.

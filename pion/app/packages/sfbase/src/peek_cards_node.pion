@@ -330,10 +330,14 @@ pub fn peek_copy_node(parent : view::View, value : () -> String, idle : String, 
   })
   sf::panel_button_node(parent, fn() { sf::t(if copied.get() { "common.copied" } else { idle }) }, fn() {
     let v = signals::untracked(value)
-    ui::clipboard_set(v)
-    let at = parent.cause_at()
-    copied_at.set(v, at)
-    said_from(at)
+    copy_then(v, fn() {
+      let at = parent.cause_at()
+      copied_at.set(v, at)
+      // (said here only while this card is of what was copied still)
+      if signals::untracked(value) == v {
+        said_from(at)
+      }
+    })
   }, tone=sf::PanelTone::Quiet, loc="src/sfbase/peek_cards_node.pion@stillfail")
   |> ignore
   parent.owns(fn() { (off.v)() }) |> ignore

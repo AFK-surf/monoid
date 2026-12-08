@@ -8,8 +8,11 @@ import "station_sys"
 
 extern "C" fn host_pid_rss(pid : Int) -> Int64
 extern "C" fn sth_malloc_trim() -> Unit
+extern "C" fn pion_rt_trim() -> Unit
 
 fn trim_exporter_idle(exporter : ExporterHandle) -> (Int64, Array[json::JsonValue]) {
+  // Pion's slab pages first: exiting threads hand theirs to a shared pool and only a trim gives them back.
+  pion_rt_trim()
   sth_malloc_trim()
   if exporter.enabled.load() == 0 {
     return (0L, [])

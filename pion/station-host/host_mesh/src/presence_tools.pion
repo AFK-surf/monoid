@@ -690,7 +690,7 @@ fn PresenceTools::handle(
   req_j : base_codec::Json,
   inbox : Option[PlaneInbox] = None,
   has_sessions : Bool = false,
-  station_id : String = "",
+  station_id : String = "", remote_id : Option[String] = None,
 ) -> base_codec::Json {
   let cfg_raw = pt_read_config_json(self.data_dir, self.env_override)
   let (has_cloud, home_ws, gws) = match cloud.state {
@@ -704,7 +704,7 @@ fn PresenceTools::handle(
     gws,
     cfg_raw,
     req_j,
-    None,
+    remote_id,
   ) {
     Ok(v) => v
     Err(err_j) => return err_j
@@ -754,7 +754,7 @@ pub fn PresenceTools::handle_async(
   ws_gen : Int64,
   inbox : PlaneInbox,
   has_sessions : Bool,
-  station_id : String,
+  station_id : String, remote_id : Option[String] = None,
 ) -> Option[base_codec::Json] {
   let cfg_raw = read_tools_config_json(w, self.data_dir)
   let (has_cloud, home_ws, gws) = match cloud.state {
@@ -768,7 +768,7 @@ pub fn PresenceTools::handle_async(
     gws,
     cfg_raw,
     req_j,
-    None,
+    remote_id,
   ) {
     Ok(v) => v
     Err(err_j) => return Some(err_j)

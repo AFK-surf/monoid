@@ -1966,7 +1966,7 @@ test("R4 Astra P1-2: colleague-assigned pending card keeps askingCount 1->1->1 b
 test("a_blue_mark_is_one_rule_for_the_row_its_group_its_project_and_the_bell", async () => {
   // The sidebar's rows, their groups' and projects' counts (a folded group's blue dot: `unreadCount`) and the bell's
   // 待处理 say one thing: unread lights only a chat the viewer takes part in, and an agent asking with nothing its
-  // station names for anyone to answer (an orphan `block`) is at work, never waiting on the viewer.
+  // station names for anyone to answer (an orphan `block`) shows neither waiting nor running.
   const t = setup({ all: true });
   try {
     const st = "ws/s1";
@@ -1991,7 +1991,7 @@ test("a_blue_mark_is_one_rule_for_the_row_its_group_its_project_and_the_bell", a
     await t.read(list, 1);
     const group = (list.value.groups as J[]).find((g) => g.key === "project:alpha");
     const tones = Object.fromEntries((group.items as J[]).map((r) => [r.id, r.tone ?? null]));
-    assert.deepEqual(tones, { mine: "done", theirs: null, orphan: "busy", broke: null });
+    assert.deepEqual(tones, { mine: "done", theirs: null, orphan: null, broke: null });
     assert.equal(group.unreadCount, 1, "only the chat of theirs lights the folded group");
     assert.equal(group.alertCount, 0, "another's failure lights no folded group red");
     assert.equal(group.askingCount ?? 0, 0);

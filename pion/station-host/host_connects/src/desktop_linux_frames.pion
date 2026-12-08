@@ -2,12 +2,46 @@ import "base_codec"
 import "host_runtime"
 import "host_upkeep"
 import "proc"
+import "station_common"
+import "station_ops"
 
-fn[T] with_linux_frames(w : World, stop : host_runtime::CancelToken, assets : String, options : DesktopVideoOptions, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
+/// X11 desktop access classification (mirrors `station/src/screens/x11-desktop.ts` `X11Desktop.access()`).
+struct LinuxDesktopAccess {
+  capture : Bool
+  control : Bool
+  reason : Option[String]
+}
+
+fn linux_x11_access(env : Map[String,String], has_tools : Bool) -> LinuxDesktopAccess {
+  let session_type = station_common::ascii_lower(env.get("XDG_SESSION_TYPE").unwrap_or(""))
+  let wayland_display = env.get("WAYLAND_DISPLAY").unwrap_or("")
+  if session_type == "wayland" || wayland_display != "" {
+    return LinuxDesktopAccess::{ capture: false, control: false, reason: Some("linuxWayland") }
+  }
+  if env.get("DISPLAY").unwrap_or("") == "" {
+    return LinuxDesktopAccess::{ capture: false, control: false, reason: Some("linuxNoDisplay") }
+  }
+  if !has_tools {
+    return LinuxDesktopAccess::{ capture: false, control: false, reason: Some("linuxTools") }
+  }
+  LinuxDesktopAccess::{ capture: true, control: true, reason: None }
+}
+
+fn linux_x11_open_error(env : Map[String,String], has_tools : Bool, words : host_upkeep::Words) -> Option[String] {
+  match linux_x11_access(env, has_tools).reason {
+    Some(r) => Some(words.tr("station.screen." + r, []))
+    None => None
+  }
+}
+
+fn[T] with_linux_frames(w : World, stop : host_runtime::CancelToken, data : String, assets : String, options : DesktopVideoOptions, use : (DesktopFrames) -> Result[T,String]) -> Result[T,String] {
   let env = linux_display_environment(w,stop)
   let display = env.get("DISPLAY").unwrap_or("")
   let wayland = env.get("WAYLAND_DISPLAY").unwrap_or("") != "" || env.get("XDG_SESSION_TYPE").unwrap_or("") == "wayland"
-  if !wayland && display == "" { return Err("This Linux station has no desktop display to open.") }
+  let words = if data != "" { host_upkeep::config_lang(w, data) } else { host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() } }
+  if !wayland && display == "" {
+    return Err(linux_x11_open_error(env, false, words).unwrap_or("This Linux station has no accessible desktop. Run the station in the desktop user's session."))
+  }
   let binary = env_get(w,"STILLFAIL_SCREEN_LINUX").unwrap_or(assets+"/stillfail-screen-linux")
   if fs_exists(w,binary) {
     let status = host_upkeep::command(w,stop,linux_desktop_command(env,[binary,"status"]),3000).unwrap_or("")
@@ -21,7 +55,7 @@ fn[T] with_linux_frames(w : World, stop : host_runtime::CancelToken, assets : St
   let name = if wayland { "linux-portal.py" } else { "linux-x11.py" }
   let path = assets+"/"+name
   if !fs_exists(w,path) {
-    return Err(if wayland { "The Wayland desktop portal is not available on this station." } else { "The X11 desktop helper is not available on this station." })
+    return Err(linux_x11_open_error(env, false, words).unwrap_or("Linux desktop sharing requires ffmpeg with X11 support and xdotool."))
   }
   let codec = options.choose(["jpeg"])?
   run_linux_frames(w,stop,["/usr/bin/python3","-u",path],env,LinuxPortal,options,codec,assets,use)
@@ -51,9 +85,9 @@ fn[T] run_linux_frames(w : World, stop : host_runtime::CancelToken, args : Array
     }
     if kind is LinuxNative { write(base_codec::json_stringify(base_codec::json_obj(options.fields(codec)))+"\n")? }
     let frames = linux_desktop_pads(w,assets,env,desktop_pipe(stop,kind,options,codec,read,write))
+    frames.on_close = Some(fn() -> Unit { proc::child_close_stdin(w,child) })
     answer = use(frames)
-    if let Some(pads) = frames.pads { pads.release(write) }
-    proc::child_close_stdin(w,child)
+    frames.close()
     Ok(())
   })
   match run { Ok(_) => answer; Err(e) => Err(e) }

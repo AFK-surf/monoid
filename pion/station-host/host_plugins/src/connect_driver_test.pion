@@ -46,10 +46,10 @@ fn token_of(_k : String, _h : String) -> Result[Secret, proto::PolicyError] {
   Ok(Secret::{ value: BOT, active: fn() { true } })
 }
 
-fn FakeWire::wire(self : FakeWire) -> Wire {
+fn FakeWire::wire(self : FakeWire, secret~ : (String, String) -> Result[Secret, proto::PolicyError] = token_of) -> Wire {
   Wire::{
     open: fn(m, url, secret_ref, given, _deadline) {
-      let t = ws_target(m, url, secret_ref, fn(h, _ms) { self.resolved.push(h); Ok(self.dns.get(h).unwrap_or(["93.184.216.34"])) }, token_of, given)?
+      let t = ws_target(m, url, secret_ref, fn(h, _ms) { self.resolved.push(h); Ok(self.dns.get(h).unwrap_or(["93.184.216.34"])) }, secret, given)?
       if self.refuse {
         return Err(proto::policy_err("network", "refused"))
       }
@@ -317,7 +317,7 @@ test "connect: a socket asking for a secret this station has none of is dialed a
   let env = CallEnv::{ secret: fn(_p, _k, _h) { Err(proto::policy_err("secret_unavailable", "")) }, net: FakeNet::new().net(), stop: host_runtime::CancelToken::new(), now_ms: 1L, clock: fn() { c.now } }
   let wire = Wire::{
     open: fn(m, url, secret_ref, given, _d) {
-      let _ = ws_target(m, url, secret_ref, fn(_h, _ms) { Ok(["93.184.216.34"]) }, connect_secret, given)?
+      let _ = ws_target(m, url, secret_ref, fn(_h, _ms) { Ok(["93.184.216.34"]) }, fn(_k, _h) { Err(proto::policy_err("secret_unavailable", "none here")) }, given)?
       Ok(1L)
     },
     send: fn(_c, _t) { Ok(()) },

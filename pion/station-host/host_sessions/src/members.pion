@@ -118,6 +118,7 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   match chat_mark(w,db,remoting.events,owner.data,owner.names,ask.viewer,ask.method,path.split("/"),ask.body,ask.headers) { Some(r) => return Some(r); None => () }
   match remoting.settings_route(w,owner,pool,ask,path) { SettingsAnswered(r) => return Some(r); SettingsLater => return None; SettingsNot => () }
   match remoting.scheduling_route(w,owner,pool,ask,path) { SettingsAnswered(r) => return Some(r); SettingsLater => return None; SettingsNot => () }
+  match plugin_identity_route(w,db,owner,jobs,ask,path) { Some(r) => return Some(r); None => () }
   match remoting.plugins_route(ask,path) { SettingsAnswered(r) => return Some(r); SettingsLater => return None; SettingsNot => () }
   if (path == "/board/files" && (ask.method == "GET" || ask.method == "POST")) || (path == "/board/stage" && ask.method == "POST") { return remoting.board_route(pool,ask,path,query) }
   // (moving, for the viewer's own workspace: its owners and admins move, every member reads; move/routes.ts)
@@ -260,7 +261,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
   }
   let author = if viewer.email != "" { viewer.email } else { viewer.sub }
   match (ask.method,n) {
-    ("POST",2) if parts[1] == "sessions" => open_local(w,db,owner,ask.body,author,Some(viewer.workspace),lang=ask_lang(ask),plane=plane)
+    ("POST",2) if parts[1] == "sessions" => open_local(w,db,owner,ask.body,author,Some(viewer.workspace),lang=ask_lang(ask),plane=plane,creator_sub=viewer.sub,events=Some(events))
     ("GET",4) if key != "" && parts[3] == "transcript" => answer_read(w,db,owner.data,owner.names,ask_lang(ask),"transcriptFile",[("key",base_codec::json_str(key)),("lang",base_codec::json_str(ask_lang(ask)))])
     ("GET",4) if key != "" && parts[3] == "widget-state" => {
       let fs : Array[(String,base_codec::Json)] = [("key",base_codec::json_str(key)),("lang",base_codec::json_str(ask_lang(ask)))]
@@ -346,6 +347,7 @@ fn post_member_message_with_cc(
   if resp.status == 200 {
     match sql_db::parse_int64_strict(thread) {
       Some(tid) if tid > 0L => {
+        plugin_card_replied(db, home_workspace(w, owner.data).unwrap_or(""), tid)
         let files_json : Option[String] = match base_codec::json_parse(resp.body) {
           Ok(rj) => match prop(rj, "n") {
             Num(nv, _) => match db.first("SELECT attachments FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [sql_db::int64_to_json(tid), sql_db::int64_to_json(nv.to_int64())]) {

@@ -356,3 +356,16 @@ test "parity(traces): next_flush_delay_ms tracks armed 3s deadline and returns -
   tr.close()
   debug_assert(tr.next_flush_delay_ms() == -1L, "closed returns -1")
 }
+
+test "parity(traces): Traces close drops pending spans without flushing when stopped" {
+  let clk = TestClockNs::{ ns: 1000L }
+  let tr = Traces::new(true, mono_ns=fn() -> Int64 { clk.ns })
+  let mut calls = 0
+  tr.export_to(fn(_b : Array[base_codec::Json]) -> Result[Unit, String] { calls = calls + 1; Ok(()) })
+  let sp = match tr.start_root() { Some(s) => s; None => panic("expected root") }
+  tr.end_internal(sp, "mcp.tool", [], false)
+  debug_assert(tr.spans.length() == 1 && tr.next_flush_delay_ms() == 3000L, "armed before close")
+  tr.close()
+  clk.ns = clk.ns + TRACE_EXPORT_NS
+  debug_assert(!tr.flush_if_due() && calls == 0, "closed traces does not flush waiting batch")
+}

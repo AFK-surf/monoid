@@ -17,6 +17,39 @@
   // ---- Words this script writes into the page: from #i18n-js, translated with the rest of the page ----
   const say = (id) => $("#i18n-js")?.content.querySelector(`[data-js="${id}"]`)?.innerHTML ?? "";
 
+  // ---- A referral code this page was opened with (`?ref=CODE`, as the cloud's links name it) goes on to the app ----
+  // It is read as the cloud reads it (directory/referrals.ts `normalizeReferral`), taken off the address (a link copied
+  // from here is not the referrer's) and kept a while (a language or a later visit keeps it), then put on every link that
+  // opens the web app, which claims it as the account that signs in there (web/src/mbui/referral.ts). One the cloud
+  // would refuse is left alone.
+  {
+    const KEY = "monoid.ref", KEPT_MS = 30 * 24 * 60 * 60 * 1000;
+    const normal = (v) => {
+      const code = typeof v === "string" ? v.toUpperCase().replace(/[\s-]+/g, "") : "";
+      return /^[A-HJ-NP-Z2-9]{8}$/.test(code) ? code : null;
+    };
+    const params = new URLSearchParams(location.search);
+    let code = null;
+    if (params.has("ref")) {
+      code = normal(params.get("ref"));
+      if (code) store.set(KEY, JSON.stringify({ code, at: Date.now() }));
+      params.delete("ref");
+      const search = params.toString();
+      try { history.replaceState(history.state, "", location.pathname + (search ? `?${search}` : "") + location.hash); } catch { /* refused */ }
+    }
+    if (!code) {
+      try {
+        const kept = JSON.parse(store.get(KEY) || "null");
+        if (kept && Date.now() - kept.at < KEPT_MS) code = normal(kept.code);
+      } catch { /* none kept */ }
+    }
+    if (code) {
+      for (const a of $$("a[data-app]")) {
+        try { const u = new URL(a.href); u.searchParams.set("ref", code); a.href = u.href; } catch { /* not a link */ }
+      }
+    }
+  }
+
   // ---- Language: one page per language, chosen in the footer's menu ----
   // A choice is remembered (the head script sends the reader back to it next time) and the reader taken to that page,
   // at the same place (hash). The menu is a popover (light dismiss, Escape); arrows, Home and End move between the

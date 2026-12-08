@@ -267,8 +267,10 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     // (its stations' use followed while it is shown: `resourcesWatch`, a fiber of the topic's)
     self.resources_tune()
   } else if topic.name == "stationMove" {
-    // (read as its page shows it: `moveShown`)
-    self.move_read(topic)
+    // (read as its page shows it: `moveShown`; `targetsOnly` reads local workspace stations without GET /move)
+    if !move_targets_only(topic) {
+      self.move_read(topic)
+    }
   } else if topic.name == "memberships" {
     self.memberships_shown(topic)
   } else if topic.name == "workspaceWays" {
@@ -387,14 +389,22 @@ fn ClientCore::station_stream_opened(
       }
     }
   }
+  // (a vault whose keying anew no station took while it was away keyed anew now, whatever the read came to: `vault.ts`
+  // `rekeyOn`)
   if resumed && (store::get_workspace_pref(self.db, ws, "vault") is sql::SqlResult::Ok(Some(_))) {
     self.vault_backfill_asks(st, [])
     self.vault_backfill_joins(st, None)
     self.vault.opening_read.set(st, open_seq)
+    self.vault_rekey_gone_soon(ws)
     read_personal()
   } else {
     self.vault.opening_read.set(st, open_seq)
-    self.vault_read_station_k(st, false, read_personal)
+    self.vault_read_station_k(st, false, fn() -> Unit {
+      if self.account_epoch == open_epoch {
+        self.vault_rekey_gone_soon(ws)
+      }
+      read_personal()
+    })
   }
   self.passwords_station_opened(st, resumed=resumed)
   self.ws_settings_opened(st)

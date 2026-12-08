@@ -4789,3 +4789,96 @@ fn iroh_relay_token_rides_every_relay_config() {
     assert_eq!(taken(&bare_endpoint, r2).auth_token, None);
     call(97_209, "iroh.close", json!({ "id": bare_ep, "forget": true }), None);
 }
+
+#[test]
+fn minimal_net_report_omits_http_ping_and_captive_portal_probes() {
+    use iroh::Watcher as _;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    shell.runtime.block_on(async move {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let relay_seen = Arc::new(tokio::sync::Notify::new());
+        let seen_srv = seen.clone();
+        let notify_srv = relay_seen.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let seen_conn = seen_srv.clone();
+                let notify_conn = notify_srv.clone();
+                tokio::spawn(async move {
+                    let mut reader = BufReader::new(stream);
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).await.is_ok() && !line.is_empty() {
+                        let req = line.trim().to_string();
+                        let is_relay = req.contains(" /relay ");
+                        seen_conn.lock().unwrap().push(req);
+                        if is_relay {
+                            notify_conn.notify_waiters();
+                        }
+                    }
+                    let mut stream = reader.into_inner();
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                });
+            }
+        });
+
+        let relay = format!("http://{addr}/");
+        let bound = inner
+            .run(
+                "iroh.bind",
+                json!({ "relayUrls": [relay], "alpns": [], "lookup": false, "relayOnly": true }),
+                Some(vec![77; 32]),
+            )
+            .await
+            .unwrap()
+            .json;
+        let ep = bound["id"].as_u64().unwrap();
+        let endpoint = match inner.handles.lock().unwrap().get(&ep) {
+            Some(Handle::Endpoint(endpoint, _)) => endpoint.clone(),
+            _ => panic!("expected endpoint handle"),
+        };
+
+        // Wait deterministically for the initial net_report to finish and for RelayActor to dial `/relay`.
+        // With `NetReportConfig::minimal()` the report completes without issuing HTTPS `/ping` or `/generate_204` probes.
+        let report = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            endpoint.net_report().initialized(),
+        )
+        .await
+        .expect("expected initial net_report to complete");
+        assert!(
+            report.preferred_relay.is_none(),
+            "minimal net_report must not probe relay latency: {report:?}"
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                let notified = relay_seen.notified();
+                if seen.lock().unwrap().iter().any(|l| l.contains(" /relay ")) {
+                    break;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .expect("expected endpoint to dial /relay on local mock relay");
+
+        let _ = inner.run("iroh.close", json!({ "id": ep, "forget": true }), None).await;
+        server.abort();
+
+        let lines = seen.lock().unwrap().clone();
+        assert!(
+            lines.iter().any(|l| l.contains(" /relay ")),
+            "expected endpoint to dial /relay on local mock relay, saw {lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|l| l.contains(" /ping ") || l.contains(" /generate_204 ")),
+            "NetReportConfig::minimal() must suppress HTTP /ping and /generate_204 probes, saw {lines:?}"
+        );
+    });
+}
