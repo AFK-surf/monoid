@@ -3,11 +3,14 @@
 // Used by `pion/client-core/test/sfreplay-core-traces.test.mjs` to replay real
 // `apps/mbui/e2e/traces/*.trace` flows through the compiled native engine.
 //
-//   core_runtime_stdio [--mt] <data_dir> <cloud_origin>
+//   core_runtime_stdio [--mt | --st] <data_dir> <cloud_origin>
 //
 // `--mt` (or `PION_CORE_MT=1`) puts the Pion runtime in its multi-threaded mode before anything of the core is made,
 // as the Android app's host does (`pion/app/packages/stillfail_host/native/stillfail_host_android.c`): atomic
-// reference counts and the shared slab, what the shipped core runs on. Without it the runtime stays single-threaded.
+// reference counts and the shared slab, what the shipped core runs on. `--st` (or `PION_CORE_MT=0`, or neither) keeps
+// it single-threaded; a flag says over the environment, the last flag over the ones before. The mode the runtime is
+// in once started is said on stderr (`core_runtime_stdio: runtime MT|ST`, read from the runtime's own flag), so a
+// caller can check it got the one it asked for.
 
 #include <pthread.h>
 #include <stdint.h>
@@ -19,6 +22,7 @@
 
 extern void mb_core_attach_pion_runtime(void);
 extern void pion_enter_mt(void);
+extern uint32_t pion_mt_flag;
 
 static pthread_mutex_t g_out_mu = PTHREAD_MUTEX_INITIALIZER;
 
@@ -46,6 +50,8 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--mt") == 0) {
             mt = 1;
+        } else if (strcmp(argv[i], "--st") == 0) {
+            mt = 0;
         } else if (npos < 2) {
             pos[npos++] = argv[i];
         } else {
@@ -53,13 +59,14 @@ int main(int argc, char **argv) {
         }
     }
     if (npos != 2) {
-        fprintf(stderr, "usage: %s [--mt] <data_dir> <cloud_origin>\n", argv[0]);
+        fprintf(stderr, "usage: %s [--mt | --st] <data_dir> <cloud_origin>\n", argv[0]);
         return 2;
     }
     if (mt) {
         /* (before any object is made, as the Android host enters it) */
         pion_enter_mt();
     }
+    fprintf(stderr, "core_runtime_stdio: runtime %s\n", pion_mt_flag ? "MT" : "ST");
     mb_core_attach_pion_runtime();
     int beta = 1;
     const char *beta_env = getenv("STILLFAIL_E2E_BETA");

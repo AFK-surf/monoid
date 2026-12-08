@@ -102,12 +102,21 @@ function buildPion(dir) {
 
 const now = () => performance.now();
 
+/// How a core is started: its program, arguments and environment. The Pion core is told its runtime's mode both ways
+/// (`--mt` / `--st` and `PION_CORE_MT`), so a `PION_CORE_MT` this bench was started under never changes it.
+function spawnOf(kind, dir, origin, pion, base = process.env) {
+  const env = { ...base, LD_LIBRARY_PATH: `${pion?.libDir ?? ""}:${base.LD_LIBRARY_PATH ?? ""}`, DYLD_LIBRARY_PATH: `${pion?.libDir ?? ""}:${base.DYLD_LIBRARY_PATH ?? ""}` };
+  if (kind !== "pion") return { cmd: process.execPath, args: [path.join(repoRoot, "pion/client-core/scripts/core-perf-ts-host.mjs"), dir, origin], env };
+  return { cmd: pion.bin, args: [pion.mt ? "--mt" : "--st", dir, origin], env: { ...env, PION_CORE_MT: pion.mt ? "1" : "0" } };
+}
+
 class CoreProc {
   constructor(kind, dir, origin, pion) {
     this.kind = kind;
     this.dir = dir;
-    const env = { ...process.env, LD_LIBRARY_PATH: `${pion?.libDir ?? ""}:${process.env.LD_LIBRARY_PATH ?? ""}`, DYLD_LIBRARY_PATH: `${pion?.libDir ?? ""}:${process.env.DYLD_LIBRARY_PATH ?? ""}` };
-    const [cmd, args] = kind === "pion" ? [pion.bin, [...(pion.mt ? ["--mt"] : []), dir, origin]] : [process.execPath, [path.join(repoRoot, "pion/client-core/scripts/core-perf-ts-host.mjs"), dir, origin]];
+    const { cmd, args, env } = spawnOf(kind, dir, origin, pion);
+    /// The mode the Pion runtime said it runs in (`core_runtime_stdio: runtime MT|ST` on stderr), none before it said.
+    this.runtimeMode = null;
     this.t0 = now();
     this.proc = spawn(cmd, args, { stdio: ["pipe", "pipe", "pipe"], env });
     this.messages = [];
@@ -121,7 +130,10 @@ class CoreProc {
     /// What came that could not be read: lines that are not JSON, deltas that do not apply.
     this.unreadable = [];
     let buf = "";
-    this.proc.stderr.on("data", (d) => (this.stderr = (this.stderr + d).slice(-4000)));
+    this.proc.stderr.on("data", (d) => {
+      this.stderr = (this.stderr + d).slice(-4000);
+      this.runtimeMode ??= /core_runtime_stdio: runtime (MT|ST)/.exec(this.stderr)?.[1] ?? null;
+    });
     // (a core that dies or cannot start fails every wait on it, now and later, with its exit and what it said)
     const die = (why) => {
       if (this.dead || this.closing) return;
@@ -161,14 +173,19 @@ class CoreProc {
     });
   }
 
-  /// Once nothing came for `ms` since the later of the last message and this call (at most `most`): when the last
-  /// message came.
-  async quiet(ms = 400, most = 30_000) {
+  /// Once nothing came for `ms` since the later of the last message and this call: when the last message came. Where
+  /// messages still came after `most`, it is no quiet: `what` is noted in `timedOut` (a failure of the run) and NaN
+  /// is answered, never the time of a message that was not the last.
+  async quiet(ms = 400, most = 30_000, what = "quiet") {
     const start = now();
     for (;;) {
       await sleep(Math.min(100, ms / 4));
       if (this.dead) throw this.dead;
-      if (now() - Math.max(this.lastAt, start) >= ms || now() - start > most) return this.lastAt;
+      if (now() - Math.max(this.lastAt, start) >= ms) return this.lastAt;
+      if (now() - start > most) {
+        (this.timedOut ??= []).push(`${what}: still not quiet after ${most} ms`);
+        return NaN;
+      }
     }
   }
 
@@ -235,6 +252,9 @@ function ingest(core, line, at) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const rowsOf = (v) => (v?.days ?? []).reduce((n, d) => n + (d.items?.length ?? 0), 0);
 const msgsOf = (v) => (Array.isArray(v?.messages) ? v.messages.length : 0);
+/// Whether a chat's value, as applied, holds a message whose text has `said` (a delta that was sent but does not apply
+/// to the value held brings nothing).
+const holdsText = (v, said) => Array.isArray(v?.messages) && v.messages.some((x) => typeof x?.text === "string" && x.text.includes(said));
 
 // How each core names the workspace and its station: the TypeScript core's host wire reaches them as the cloud lists
 // them (`ws1/st1`); the Pion core's `station.connect` over its loopback link keeps the station as `st-local` in its
@@ -313,10 +333,14 @@ async function seed(kind, data, pion, root) {
   // the station asked nothing for 3 s and the core said nothing: the history it reads in the background is in
   let asked = -1;
   let still = 0;
+  let settled = false;
   while (now() - t0 < 300_000) {
     await sleep(500);
     if (lb.station.asked.length === asked && now() - core.lastAt > 3000) {
-      if (++still >= 6) break;
+      if (++still >= 6) {
+        settled = true;
+        break;
+      }
     } else still = 0;
     asked = lb.station.asked.length;
   }
@@ -337,6 +361,7 @@ async function seed(kind, data, pion, root) {
   const disk = diskOf(dir);
   const failures = core.unreadable.map((u) => `unreadable: ${u}`);
   if (!(allRows > 0)) failures.push("cold sync showed no chats rows");
+  if (!settled) failures.push("cold sync never settled in 300 s");
   return { dir, syncedMs, allRows, mem, sentKb: sent / 1024, byKind, asked: lb.station.asked.length, stationKb: lb.station.sentBytes / 1024, disk, failures };
 }
 
@@ -370,7 +395,7 @@ async function run(kind, template_data, pion, root, template, r) {
   out.firstPageMs = first ? first.at - spawnAt : NaN;
   out.firstPageFromSubMs = first ? first.at - subAt : NaN;
   out.firstPageFromBootMs = first && firstOut ? first.at - firstOut.at : NaN;
-  await core.quiet(500, 15_000);
+  await core.quiet(500, 15_000, "after the first page");
   out.memFirst = core.memory();
   out.chatsBytes = Buffer.byteLength(JSON.stringify(core.state.get(1) ?? null));
 
@@ -391,7 +416,7 @@ async function run(kind, template_data, pion, root, template, r) {
   out.coldOpenMs = bigOpen.ms;
   out.coldOpenKb = bigOpen.bytes / 1024;
   out.coldOpenMessages = bigOpen.messages;
-  await core.quiet(300, 10_000);
+  await core.quiet(300, 10_000, "after the cold open");
   close(bigOpen.id);
   // ── chat.open: ten others, then back ──
   const hot = [];
@@ -403,12 +428,15 @@ async function run(kind, template_data, pion, root, template, r) {
   const back = await openChat(BIG, 15_000);
   out.hotSwitchMs = hot;
   out.backToBigMs = back.ms;
-  // (twenty opened in all with the next ten, for RSS)
+  // (twenty opened in all with the next ten, for RSS: each must open, or the RSS is not of twenty)
+  const more = [];
   for (let t = 12; t <= 21; t++) {
     const o = await openChat(t, 15_000);
+    more.push(o.ms);
     close(o.id);
   }
-  await core.quiet(300, 10_000);
+  out.moreOpenMs = more;
+  await core.quiet(300, 10_000, "after twenty opened");
   out.memOpened = core.memory();
   close(back.id);
 
@@ -427,7 +455,7 @@ async function run(kind, template_data, pion, root, template, r) {
     else burstBytes += st.event("read", { viewer: "alice@x.test", thread: t.id, n: t.entries.length });
   }
   const burstOpen = await openChat(burstChat, 30_000);
-  const quietAt = await core.quiet(500, 30_000);
+  const quietAt = await core.quiet(500, 30_000, "the SSE burst");
   out.burstOpenMs = burstOpen.ms;
   out.burstDigestMs = quietAt - burstAt;
   out.burstStationKb = burstBytes / 1024;
@@ -457,18 +485,20 @@ async function run(kind, template_data, pion, root, template, r) {
   close(histId);
   close(liveId);
   const open = await openChat(BIG, 15_000);
-  await core.quiet(300, 10_000);
+  out.replyOpenMs = open.ms;
+  await core.quiet(300, 10_000, "before the replies");
   const replies = [];
   for (let i = 0; i < 30; i++) {
     const text = `bench reply ${r}-${i} ${"增量 ".repeat(20)}`;
     const t0 = now();
-    const got = core.waitFor((m) => m.m.id === open.id && JSON.stringify(m.m).includes(`bench reply ${r}-${i} `), 10_000);
+    // (a reply is there once the chat's value, its deltas applied, holds it: never a frame that only names it)
+    const got = core.waitFor((m, c) => m.m.id === open.id && holdsText(c.state.get(open.id), `bench reply ${r}-${i} `), 10_000);
     st.say(BIG, text);
     const g = await got;
     replies.push(g ? g.at - t0 : NaN);
   }
   out.replyMs = replies;
-  await core.quiet(300, 10_000);
+  await core.quiet(300, 10_000, "after the replies");
   out.memAfter = core.memory();
 
   // ── storm: an unchanged overview-patch and a host reading, 20 times ──
@@ -481,7 +511,7 @@ async function run(kind, template_data, pion, root, template, r) {
     st.event("overview-patch", { set: { counts: ov.counts } });
     st.event("host", { os: "linux", cpu: 0.21, mem: 0.4, load: [0.1, 0.1, 0.1], at: 1790000000000 });
   }
-  const stormQuiet = await core.quiet(500, 15_000);
+  const stormQuiet = await core.quiet(500, 15_000, "the storm");
   // (nothing at all came of the storm: no time to digest it, `—`, not 0 ms)
   out.stormMs = core.messages.length > stormFrom ? Math.max(0, stormQuiet - stormAt) : NaN;
   out.stormUiMessages = core.messages.slice(stormFrom).filter((x) => typeof x.m.id === "number" && x.m.id > 0).length;
@@ -491,6 +521,9 @@ async function run(kind, template_data, pion, root, template, r) {
   out.stationAsked = st.asked.length;
   out.memEnd = core.memory();
   out.unreadable = core.unreadable.slice();
+  out.timedOut = (core.timedOut ?? []).slice();
+  if (kind === "pion") out.runtimeMode = core.runtimeMode;
+  out.runtimeAsked = kind === "pion" ? (pion.mt ? "MT" : "ST") : undefined;
   await core.stop();
   await lb.close();
   if (!KEEP) fs.rmSync(dir, { recursive: true, force: true });
@@ -509,7 +542,7 @@ function failuresOf(out, platform = process.platform) {
   const samples = {
     bootMs: out.bootMs, firstPageMs: out.firstPageMs, firstPageFromSubMs: out.firstPageFromSubMs, firstPageFromBootMs: out.firstPageFromBootMs,
     coldOpenMs: out.coldOpenMs, coldOpenKb: out.coldOpenKb, coldOpenMessages: out.coldOpenMessages, hotSwitchMs: out.hotSwitchMs,
-    backToBigMs: out.backToBigMs, burstOpenMs: out.burstOpenMs, burstDigestMs: out.burstDigestMs, historyMs: out.historyMs,
+    backToBigMs: out.backToBigMs, moreOpenMs: out.moreOpenMs, replyOpenMs: out.replyOpenMs, burstOpenMs: out.burstOpenMs, burstDigestMs: out.burstDigestMs, historyMs: out.historyMs,
     historyKb: out.historyKb, liveMs: out.liveMs, replyMs: out.replyMs, stormWalKb: out.stormWalKb, chatsBytes: out.chatsBytes,
     ...(memory ? { rssFirstMb: out.memFirst?.rssMb, rssOpenedMb: out.memOpened?.rssMb, rssAfterMb: out.memAfter?.rssMb, hwmEndMb: out.memEnd?.hwmMb } : {}),
   };
@@ -522,6 +555,8 @@ function failuresOf(out, platform = process.platform) {
   if (out.liveError) fails.push(`live answered error ${out.liveError}`);
   if (Number.isFinite(out.coldOpenMessages) && out.coldOpenMessages <= 0) fails.push("chat.open cold showed no messages");
   for (const u of out.unreadable ?? []) fails.push(`unreadable: ${u}`);
+  for (const t of out.timedOut ?? []) fails.push(`timed out: ${t}`);
+  if (out.runtimeAsked && out.runtimeMode !== out.runtimeAsked) fails.push(`the Pion runtime ran ${out.runtimeMode ?? "in a mode it never said"}, asked ${out.runtimeAsked}`);
   return fails;
 }
 
@@ -700,16 +735,18 @@ async function main() {
   }
 }
 
-/// The bench's own checks, with no core run: a sample that is not a number, an error frame, an unreadable line and a
-/// delta that does not apply each fail a run, and a run with all of its figures does not.
-function selfTest() {
+/// The bench's own checks, with no core run: a sample that is not a number, an error frame, an unreadable line, a
+/// delta that does not apply, a reply that only a frame names, a wait for quiet that ran out and a runtime in another
+/// mode than asked each fail a run, and a run with all of its figures does not.
+async function selfTest() {
   const assert = (ok, what) => {
     if (!ok) throw new Error(`self-test: ${what}`);
   };
   const good = {
     run: 1, bootMs: 30, firstPageMs: 40, firstPageFromSubMs: 40, firstPageFromBootMs: 6, coldOpenMs: 6, coldOpenKb: 45, coldOpenMessages: 46,
-    hotSwitchMs: [4, 4, 5], backToBigMs: 4, burstOpenMs: 4, burstDigestMs: 4, historyMs: 10, historyKb: 64, liveMs: 0.3, replyMs: [3, 4],
-    stormMs: NaN, stormWalKb: 0, chatsBytes: 22000, historyError: null, liveError: null, unreadable: [],
+    hotSwitchMs: [4, 4, 5], backToBigMs: 4, moreOpenMs: [4, 5], replyOpenMs: 4, burstOpenMs: 4, burstDigestMs: 4, historyMs: 10, historyKb: 64, liveMs: 0.3, replyMs: [3, 4],
+    stormMs: NaN, stormWalKb: 0, chatsBytes: 22000, historyError: null, liveError: null, unreadable: [], timedOut: [],
+    runtimeAsked: "ST", runtimeMode: "ST",
     memFirst: { rssMb: 50, hwmMb: 50 }, memOpened: { rssMb: 55, hwmMb: 55 }, memAfter: { rssMb: 57, hwmMb: 57 }, memEnd: { rssMb: 57, hwmMb: 57 },
   };
   assert(failuresOf(good, "linux").length === 0, `a whole run fails: ${failuresOf(good, "linux")}`);
@@ -737,9 +774,35 @@ function selfTest() {
   assert(failuresOf({ ...good, unreadable: core.unreadable }, "linux").length === 3, "unreadable lines pass");
   const report = { ts: { runs: [good] }, pion: { seed: { failures: ["cold sync showed no chats rows"] }, runs: [{ ...good, liveMs: NaN }] } };
   assert(reportFailures(report).length === 2, `report failures: ${reportFailures(report)}`);
+  assert(failuresOf({ ...good, moreOpenMs: [4, NaN] }, "linux").length === 1, "one of the twenty not opened passes");
+  // (a delta naming the reply whose path the value has not: applied, it brings nothing, so the reply has not come)
+  let replied = null;
+  const said = "bench reply 1-0 ";
+  core.waiters.push({ pred: (m, c) => m.m.id === 11 && holdsText(c.state.get(11), said), resolve: (r) => (replied = r), timer: null });
+  ingest(core, '{"id":11,"value":{"messages":[]}}', 10);
+  ingest(core, JSON.stringify({ id: 11, delta: [{ path: ["absent"], append: [{ text: `${said}x` }] }] }), 11);
+  assert(replied === null && msgsOf(core.state.get(11)) === 0, "a reply only a frame names has come");
+  ingest(core, JSON.stringify({ id: 11, delta: [{ path: ["messages"], append: [{ seq: 1, text: `${said}x` }] }] }), 12);
+  assert(replied !== null, "a reply the value holds has not come");
+  // (a core that keeps saying something is never quiet: the wait runs out, is noted, and its time is no number)
+  const busy = { lastAt: now(), dead: null };
+  const tick = setInterval(() => (busy.lastAt = now()), 5);
+  const q = await CoreProc.prototype.quiet.call(busy, 60, 200, "busy");
+  clearInterval(tick);
+  assert(Number.isNaN(q) && busy.timedOut?.length === 1, `a wait for quiet that ran out answered ${q}`);
+  assert(failuresOf({ ...good, timedOut: busy.timedOut }, "linux").length === 1, "a wait for quiet that ran out passes");
+  const calm = { lastAt: now() - 1000, dead: null };
+  assert(Number.isFinite(await CoreProc.prototype.quiet.call(calm, 30, 1000, "calm")) && !calm.timedOut, "a quiet core is not quiet");
+  // (the Pion runtime's mode: asked both ways whatever the environment says, and one it did not say fails the run)
+  const st = spawnOf("pion", "d", "o", { bin: "b", mt: false, libDir: "l" }, { PION_CORE_MT: "1" });
+  assert(st.args[0] === "--st" && st.env.PION_CORE_MT === "0", `--st under PION_CORE_MT=1: ${st.args} ${st.env.PION_CORE_MT}`);
+  const mt = spawnOf("pion", "d", "o", { bin: "b", mt: true, libDir: "l" }, {});
+  assert(mt.args[0] === "--mt" && mt.env.PION_CORE_MT === "1", "--mt not asked");
+  assert(failuresOf({ ...good, runtimeMode: "MT" }, "linux").length === 1, "a runtime in another mode passes");
+  assert(failuresOf({ ...good, runtimeMode: null }, "linux").length === 1, "a runtime that never said its mode passes");
   log("core-perf-bench self-test: ok");
 }
 
-if (arg("self-test", false) === true) selfTest();
+if (arg("self-test", false) === true) await selfTest();
 else await main();
 process.exit(process.exitCode ?? 0);

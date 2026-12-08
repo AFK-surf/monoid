@@ -72,12 +72,20 @@ export function totalsOf(raw) {
   let bytes = 0;
   let rc = 0;
   let backing = null;
+  // (each TAG line whole, its 13 figures, and each figure read a whole count: never a cut line's NaN, which no
+  // budget's comparison would see)
+  const whole = (x, line) => {
+    const n = Number(x);
+    if (!/^\d+$/.test(x ?? "") || !Number.isSafeInteger(n)) throw new Error(`not a whole PIONPROF 1 profile: a TAG line cut or spoilt: ${line}`);
+    return n;
+  };
   for (const line of raw.split("\n")) {
     const f = line.split(" ");
     if (f[0] === "TAG") {
-      count += Number(f[2]);
-      bytes += Number(f[3]);
-      rc += Number(f[8]) + Number(f[9]) + Number(f[10]) + Number(f[11]);
+      if (f.length < 14) throw new Error(`not a whole PIONPROF 1 profile: a TAG line cut or spoilt: ${line}`);
+      count += whole(f[2], line);
+      bytes += whole(f[3], line);
+      rc += whole(f[8], line) + whole(f[9], line) + whole(f[10], line) + whole(f[11], line);
     } else if (f[0] === "META") {
       const m = /\bbacking_alloc_bytes=(\d+)/.exec(line);
       if (m) backing = Number(m[1]);
@@ -143,6 +151,7 @@ test("the core's hot steps over the real-size workspace's pages allocate no more
   for (const [work, got] of Object.entries(seen)) {
     for (const k of ["count", "bytes", "backing", "rc"]) {
       const most = ALLOC_BUDGET[work][k];
+      assert.ok(Number.isSafeInteger(got[k]) && got[k] >= 0, `${work} ${k} is no count: ${got[k]}`);
       if (got[k] > most) faults.push(`${work} ${k}: ${got[k]} over its budget ${most} (+${(((got[k] - most) / Math.max(most, 1)) * 100).toFixed(2)}%)`);
       else if (got[k] < most * (1 - SLACK)) faults.push(`${work} ${k}: ${got[k]}, its budget ${most} can fall to it`);
     }
@@ -170,4 +179,10 @@ test("a profile's totals are its TAG lines' and its backing bytes, and a cut pro
   ].join("\n");
   assert.deepEqual(totalsOf(raw), { count: 12, bytes: 464, backing: 300, rc: 18 });
   assert.throws(() => totalsOf("PIONPROF 1\nTAG 1 1 1 0 0 0 0 0 0 0 0 0 0\n"), /not a whole/);
+  // (a TAG line cut short, or with a figure that is no count, is refused, never summed as NaN)
+  const backed = "PIONPROF 1\nMETA backing_alloc_bytes=300\n";
+  assert.throws(() => totalsOf(`${backed}TAG 1 10 400 9 300 1 100 5 7\n`), /TAG line cut/);
+  assert.throws(() => totalsOf(`${backed}TAG 1 10 400 9 300 1 100 5 7 1 2\n`), /TAG line cut/);
+  assert.throws(() => totalsOf(`${backed}TAG 1 10 400 9 300 1 100 5 7 1 x 9 0\n`), /TAG line cut/);
+  assert.throws(() => totalsOf(`${backed}TAG 1 -1 400 9 300 1 100 5 7 1 2 9 0\n`), /TAG line cut/);
 });
