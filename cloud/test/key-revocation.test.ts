@@ -214,7 +214,7 @@ test("provisioning keys made at once stop at PROVISION_KEYS_MAX, on the members'
     assert.equal(listed.filter((k) => k.revoked_at === null).length, 20);
 
     // Room for two again, asked at once by the admin API.
-    const adminKey = (await (await aliceAdmin("POST", "/v1/admin/keys", { name: "Ops" })).json()) as { key: string };
+    const adminKey = (await (await aliceAdmin("POST", "/v1/admin/keys", { name: "Ops", scopes: ["workspaces:provision"] })).json()) as { key: string };
     for (const k of listed.slice(0, 2)) assert.equal((await alice("DELETE", `${path}/${k.id}`)).status, 200);
     const viaKey = await Promise.all(Array.from({ length: 6 }, (_, i) => withKey(h, adminKey.key, "POST", `/v1/admin/workspaces/${ws}/provision-keys`, { name: `api ${i}` })));
     assert.deepEqual(viaKey.map((a) => a.status).sort(), [200, 200, 409, 409, 409, 409]);
@@ -238,7 +238,7 @@ test("the admin API notes a provisioning key made and revoked by its id, name an
     const alice = h.as(aliceTokens);
     const aliceAdmin = h.as(aliceTokens, "admin");
     const ws = ((await (await alice("POST", "/v1/workspaces", { name: "Home" })).json()) as { id: string }).id;
-    const adminKey = (await (await aliceAdmin("POST", "/v1/admin/keys", { name: "Ops" })).json()) as { id: string; key: string; prefix: string };
+    const adminKey = (await (await aliceAdmin("POST", "/v1/admin/keys", { name: "Ops", scopes: ["workspaces:provision"] })).json()) as { id: string; key: string; prefix: string };
     const path = `/v1/admin/workspaces/${ws}/provision-keys`;
 
     const made = (await (await withKey(h, adminKey.key, "POST", path, { name: "  Elastic   Group ", days: 30 })).json()) as { id: string; key: string; prefix: string; name: string };
@@ -333,7 +333,7 @@ test("revoking an admin or provisioning key rolls back if audit fails so retry c
     const alice = h.as(aliceTokens);
     const aliceAdmin = h.as(aliceTokens, "admin");
     const ws = ((await (await alice("POST", "/v1/workspaces", { name: "AtomicWs" })).json()) as { id: string }).id;
-    const opsKey = (await (await aliceAdmin("POST", "/v1/admin/keys", { name: "Ops" })).json()) as { id: string; key: string; prefix: string };
+    const opsKey = (await (await aliceAdmin("POST", "/v1/admin/keys", { name: "Ops", scopes: ["workspaces:provision"] })).json()) as { id: string; key: string; prefix: string };
     const victimKey = (await (await aliceAdmin("POST", "/v1/admin/keys", { name: "Victim" })).json()) as { id: string; key: string; prefix: string };
     const provKey = (await (await withKey(h, opsKey.key, "POST", `/v1/admin/workspaces/${ws}/provision-keys`, { name: "Elastic" })).json()) as { id: string; key: string; prefix: string };
     const directory = await h.object("DIRECTORY", "primary");

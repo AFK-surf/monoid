@@ -145,6 +145,7 @@ const SAID = [
   ["station/src/api/routes/events.ts", eventRoutesTs, [
     'const running = param(r, "running") === "1";',
     'const overviewPatch = param(r, "overviewPatch") === "1";',
+    'const profilePatch = overviewPatch && param(r, "profilePatch") === "1";',
     'langOf(param(r, "lang") ?? r.lang)',
   ]],
   ["client/core-ts/src/station/requests.ts", stationRequestsTs, [
@@ -153,7 +154,7 @@ const SAID = [
     'h.push(["stillfail-profile-services", "1"]);',
   ]],
   ["client/core-ts/src/station/link.ts", stationLinkTs, [
-    'const query: string[] = ["running=1", "views=1", "rows=1", "shared=1", "overviewPatch=1"];',
+    'const query: string[] = ["running=1", "views=1", "rows=1", "shared=1", "overviewPatch=1", "profilePatch=1"];',
   ]],
   ["station/src/mesh/serve.ts", markRoutes, ['route === "/station-marks" || route === "/station-mark"', 'method === "GET" ? [200, { marks:', 'if (method !== "PUT")', 'marks.change({ name: said.name, emoji: said.emoji, icon: said.icon }']],
 

@@ -89,6 +89,9 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
       base_codec::json_get(params, "failsGone").is_some() {
         self.push_topic_changes("workspaceMarks")
       }
+      if base_codec::json_get(params, "jobsSeen").is_some() || base_codec::json_get(params, "badgeKinds").is_some() {
+        self.push_topic_changes("longJobs")
+      }
       if base_codec::json_get(params, "stationUpdatesDismissed").is_some() {
         self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "stationUpdates" })
       }

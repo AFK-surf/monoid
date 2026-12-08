@@ -409,3 +409,79 @@ test "parity(fb44-accounts-revoked): ProfileDoor::apply_quota_checked enforces 3
   db.close()
   lrm_rm_dir(dir)
 }
+
+test "parity(quota-dedup): background apply_quota_checked suppresses changed=true when only checkedAt changes" {
+  let dir = station_sys::tmpdir() + "/sf-quota-dedup-" + station_sys::random_hex(6).unwrap_or("test")
+  debug_assert(station_sys::mkdir_p(dir + "/profiles/dedup-1"), "mkdir tmp profile dir")
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  let prof = match base_codec::json_parse("{\"id\":\"dedup-1\",\"name\":\"Claude A\",\"runtime\":\"claude\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"}}") { Ok(v) => v; Err(e) => panic(e) }
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::product_of("") }
+  let pool = WaitPool::new(1, 16)
+  let req_box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let req_box = match req_box_res { Ok(b) => b; Err(e) => panic(e) }
+  let door = ProfileDoor::{
+    data: dir,
+    stop: host_runtime::CancelToken::new(),
+    box: req_box,
+    pool: pool,
+    share: None,
+    logins: open_profile_logins(dir),
+    machine: open_logins(dir),
+    tokens: TokenQuotas::new(),
+    login_cooldown: ProfileLoginCooldown::new(),
+    asks: Map::new(),
+    pending_overviews: PendingOverviews::new(),
+    next: 0L,
+    next_round: 0L,
+    next_kimi_renew: 0L,
+    kimi_scan_in_flight: false,
+    kimi_backoff: Map::new(),
+  }
+  debug_assert(door.submit_quota("dedup-1", prof, None), "submit_quota")
+  let q_jobs = ajq_drain_pool_jobs(pool)
+  let mut t1 : Int64 = 0L
+  let mut g1 : Int64 = 0L
+  match q_jobs[0].work { QuotaAny(_, _, t, g) => { t1 = t; g1 = g }; _ => panic("expected QuotaAny") }
+
+  let q1 = "{\"state\":\"ok\",\"checkedAt\":1000,\"windows\":[{\"key\":\"5h\",\"used\":20}]}"
+  let q2_same = "{\"state\":\"ok\",\"checkedAt\":2000,\"windows\":[{\"key\":\"5h\",\"used\":20}]}"
+  let q3_diff = "{\"state\":\"ok\",\"checkedAt\":3000,\"windows\":[{\"key\":\"5h\",\"used\":35}]}"
+
+  // 1. Baseline background check -> changed = true.
+  let (ch1, _, _) = door.apply_quota_checked(db, "dedup-1", q1, 1000L, t1, g1, Some(prof), None, words)
+  debug_assert(ch1, "first quota write must report changed=true")
+
+  // 2. Background poll (stands=true) with identical content and newer checkedAt -> changed = false, stored checkedAt updated.
+  let (ch2, _, _) = door.apply_quota_checked(db, "dedup-1", q2_same, 2000L, t1, g1, Some(prof), None, words)
+  debug_assert(!ch2, "unchanged background quota poll must report changed=false")
+  let (_, stored2) = status_of(db, "dedup-1")
+  debug_assert(
+    match prop(stored2.unwrap_or(base_codec::json_null()), "checkedAt") { Num(n, _) => n.to_int64() == 2000L; _ => false },
+    "stored quota checkedAt updated to 2000",
+  )
+
+  // 3. Background poll with changed used -> changed = true.
+  let (ch3, _, _) = door.apply_quota_checked(db, "dedup-1", q3_diff, 3000L, t1, g1, Some(prof), None, words)
+  debug_assert(ch3, "changed quota content must report changed=true")
+
+  // 4. Plan precedence flip: check=Pro@4000, quota=Max@3000 -> quota=Max@5000 reports changed=true; @6000 reports changed=false.
+  ajq_seed_status(db, "dedup-1", "{\"state\":\"ok\",\"plan\":\"Pro\",\"checkedAt\":4000}", "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":3000,\"windows\":[{\"key\":\"5h\",\"used\":35}]}")
+  let q_flip = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":5000,\"windows\":[{\"key\":\"5h\",\"used\":35}]}"
+  let q_after_flip = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":6000,\"windows\":[{\"key\":\"5h\",\"used\":35}]}"
+  let (ch4, _, _) = door.apply_quota_checked(db, "dedup-1", q_flip, 5000L, t1, g1, Some(prof), None, words)
+  debug_assert(ch4, "crossing quota.checkedAt > check.checkedAt must report changed=true")
+  let (ch5, _, _) = door.apply_quota_checked(db, "dedup-1", q_after_flip, 6000L, t1, g1, Some(prof), None, words)
+  debug_assert(!ch5, "subsequent tick with unchanged precedence must report changed=false")
+
+  // 5. Hour-boundary crossing reports changed=true once, next same-hour tick reports changed=false.
+  let q_next_hour = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":3601000,\"windows\":[{\"key\":\"5h\",\"used\":35}]}"
+  let q_same_new_hour = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":3605000,\"windows\":[{\"key\":\"5h\",\"used\":35}]}"
+  let (ch6, _, _) = door.apply_quota_checked(db, "dedup-1", q_next_hour, 3601000L, t1, g1, Some(prof), None, words)
+  debug_assert(ch6, "hour-boundary crossing must report changed=true")
+  let (ch7, _, _) = door.apply_quota_checked(db, "dedup-1", q_same_new_hour, 3605000L, t1, g1, Some(prof), None, words)
+  debug_assert(!ch7, "subsequent tick in new hour must report changed=false")
+
+  db.close()
+  lrm_rm_dir(dir)
+}

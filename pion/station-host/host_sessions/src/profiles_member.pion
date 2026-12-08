@@ -1003,6 +1003,30 @@ fn ProfileDoor::apply_quota_reset_done(
   notify_share
 }
 
+fn same_profile_quota(before : Option[base_codec::Json], after : base_codec::Json, prev_check : Option[base_codec::Json]) -> Bool {
+  match before {
+    None => false
+    Some(prev) => {
+      let prev_at = match prop(prev, "checkedAt") { Num(n, _) => n.to_int64(); _ => 0L }
+      if prev_at <= 0L { return false }
+      let after_at = match prop(after, "checkedAt") { Num(n, _) => n.to_int64(); _ => 0L }
+      if prev_at / 3600000L != after_at / 3600000L { return false }
+      match prev_check {
+        Some(chk) => match prop(chk, "checkedAt") {
+          Num(cn, _) => {
+            let check_at = cn.to_int64()
+            if (prev_at > check_at) != (after_at > check_at) { return false }
+          }
+          _ => ()
+        }
+        None => ()
+      }
+      base_codec::json_stringify(without_key(prev, "checkedAt")) ==
+      base_codec::json_stringify(without_key(after, "checkedAt"))
+    }
+  }
+}
+
 fn ProfileDoor::apply_quota_checked(
   self : ProfileDoor,
   db : sql_db::Db,
@@ -1028,6 +1052,7 @@ fn ProfileDoor::apply_quota_checked(
   let signed_out = prop(quota, "signedOut") is Bool(true)
   let clean_quota = strip_quota_internal(quota)
   let keep_standing = quota_keep_standing(stored, signed_out, unanswered, now)
+  let quota_unchanged = stands && same_profile_quota(stored, clean_quota, prev_check)
   let mut notify_err : Option[String] = None
   if signed_out {
     let prev_state = match prev_check { Some(c) => field(c, "state"); None => "" }
@@ -1058,7 +1083,7 @@ fn ProfileDoor::apply_quota_checked(
   }
   self.sync_auth_revoked_on_quota(id, clean_quota, unanswered, signed_out)
   let out = if keep_standing { stored.unwrap_or(clean_quota) } else { clean_quota }
-  (!keep_standing || signed_out, out, notify_err)
+  ((!keep_standing && !quota_unchanged) || signed_out, out, notify_err)
 }
 
 // A probe ended (accounts/index.ts `#tokenQuota` after its probe): what it told kept where nothing newer came meanwhile.

@@ -154,6 +154,15 @@ function sameProfileCheck(before: ProfileCheck | undefined, next: ProfileCheck):
   return JSON.stringify({ ...before, checkedAt: 0 }) === JSON.stringify({ ...next, checkedAt: 0 });
 }
 
+/// Whether two profile quota readings carry identical content apart from their `checkedAt` stamp (and `before` was
+/// already stamped and kept), and do not flip `quota.checkedAt > check.checkedAt` plan precedence (`present.ts`).
+function sameProfileQuota(before: ProfileQuota | undefined, next: ProfileQuota, checkAt?: number): boolean {
+  if (before === undefined || before.checkedAt <= 0) return false;
+  if (Math.floor(before.checkedAt / 3_600_000) !== Math.floor(next.checkedAt / 3_600_000)) return false;
+  if (typeof checkAt === "number" && (before.checkedAt > checkAt) !== (next.checkedAt > checkAt)) return false;
+  return JSON.stringify({ ...before, checkedAt: 0 }) === JSON.stringify({ ...next, checkedAt: 0 });
+}
+
 /// How many `share.status` asks go to one host at once: a round over a large pool asked every borrowed account at once,
 /// and on a slow relay the host's answers ran past the mesh's 30 s deadline, marking the whole host unreachable.
 const BORROWED_ASKS_PER_HOST = 4;
@@ -1195,11 +1204,11 @@ export class Accounts {
   }
 
   /// An allowance read kept, and as its hour's (store.ts setProfileQuota / setProfileStatuses).
-  #keepQuota(id: string, quota: Json, immediate = true): void {
+  #keepQuota(id: string, quota: Json, immediate = true, notifyHub = true): void {
     const written = profileQuotaHour(id, quota);
     if (written !== null) this.#applyQuotaMutation({ kind: "upsert", row: written });
     this.#queueStatusWrite(id, { quota, quotaHour: written }, immediate);
-    this.deps.hub?.quotaUpdated?.(id);
+    if (notifyHub) this.deps.hub?.quotaUpdated?.(id);
   }
 
   /// DELETE /profiles/:id. Its home stays. Taken even while sessions or connects use it (the pages say so first): its
@@ -2494,10 +2503,12 @@ export class Accounts {
       // Keep a local provider-restriction block across background checks against an older host that still reports ok.
       const locallyRestricted = stands && mine?.state === "blocked" && mine?.restricted === true && !hostBlocked;
       if (isObject(got.quota) && !local?.codexRevoked && !completeHere && !same && !locallyRestricted && (hostBlocked || !(mine !== undefined && Number(got.quota.checkedAt ?? 0) < mine.checkedAt))) {
-        this.quotas.set(profile.id, got.quota as ProfileQuota);
-        this.#keepQuota(profile.id, got.quota, false);
-        quotaUpdated = true;
-        if (mine?.state === "blocked" && got.quota.state === "ok") this.deps.loginBack?.(profile.id);
+        const nextQuota = got.quota as ProfileQuota;
+        const quotaUnchanged = stands && sameProfileQuota(mine, nextQuota, local?.checkedAt);
+        this.quotas.set(profile.id, nextQuota);
+        this.#keepQuota(profile.id, nextQuota, false, !quotaUnchanged);
+        if (!quotaUnchanged) quotaUpdated = true;
+        if (mine?.state === "blocked" && nextQuota.state === "ok") this.deps.loginBack?.(profile.id);
       }
       this.refreshMissingBorrowedResetDetails(profile);
     } catch (e) {
@@ -2754,23 +2765,27 @@ export class Accounts {
         }
       }
       if (own?.state === "ok") {
+        const before = this.quotas.get(id);
         const { signedOut: _, ...asked } = own;
         const read = { ...asked, checkedAt: now };
+        const unchanged = stands && !manual && sameProfileQuota(before, read, this.checks.get(id)?.checkedAt);
         this.quotas.set(id, read);
-        this.#keepQuota(id, read, !stands);
+        this.#keepQuota(id, read, !stands, !unchanged);
         if (profile.runtime === "codex") this.codexLogin(id, false);
-        this.changed();
+        if (!unchanged) this.changed();
         // A plan its lent login reads otherwise: its host's check is asked again for the tier's models.
         if (this.tierStale(id, read.plan)) this.checkTier(profile);
         return read;
       }
       if (own?.signedOut) {
+        const before = this.quotas.get(id);
         const { signedOut: _, ...asked } = own;
         const read = { ...asked, checkedAt: this.background.now() };
+        const unchanged = stands && !manual && sameProfileQuota(before, read, this.checks.get(id)?.checkedAt);
         this.quotas.set(id, read);
-        this.#keepQuota(id, read, !stands);
+        this.#keepQuota(id, read, !stands, !unchanged);
         this.codexLogin(id, true);
-        this.changed();
+        if (!unchanged) this.changed();
         return read;
       }
       await this.checkBorrowed(profile, stationLang(), stands).catch(() => {});
@@ -2817,13 +2832,14 @@ export class Accounts {
       }
     }
     const read = { ...current, checkedAt: this.background.now() };
+    const unchanged = stands && !manual && sameProfileQuota(before, read, this.checks.get(id)?.checkedAt);
     this.quotas.set(id, read);
-    this.#keepQuota(id, read, !stands);
+    this.#keepQuota(id, read, !stands, !unchanged);
     if ((read.state === "unavailable" || read.state === "blocked") && (before?.state !== read.state || before?.detail !== read.detail)) {
       log.warn("accounts", "allowance read failed", { profile: id, runtime: profile.runtime, state: read.state, detail: read.detail ?? "" });
     }
     if (before?.state === "blocked" && read.state === "ok") this.deps.loginBack?.(id);
-    this.changed();
+    if (!unchanged) this.changed();
     // A subscription's plan said otherwise (Pro to Free, say): its tier's models are checked again, so the hub stops
     // picking it for a model config.json names that the new tier does not run (sessions/config.ts `hubConfig`). Asked
     // again on each allowance read until such a check answers.

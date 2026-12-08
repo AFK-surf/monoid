@@ -21,15 +21,15 @@ let MIN_ITEM_TEXT_BYTES : Int = 64
 let MAX_PAGE_SNAPSHOTS : Int = 16
 let MAX_PAGE_SNAPSHOT_BUCKETS : Int = 32
 
-/// `projectSummary` by `chat_ord` (not `chat_listed`, which holds no `running`): one station's chats not archived, by
-/// its `(station, archived)` prefix. A row whose `state` the TypeScript core has not derived yet counts as running by
-/// its `running` column.
+/// `projectSummary` by `chat_group` covering index (excludes `archived = 1` and `led = 1`, no temp B-tree):
+/// one station's chats not archived, by its `(station, archived, project)` prefix. A row whose `state` the
+/// TypeScript core has not derived yet counts as running by its `running` column.
 pub fn sql_project_summary() -> String {
   "SELECT c.project, count(*), sum(CASE WHEN c.state IS NOT NULL THEN c.state IS 'run' ELSE c.running = 1 END), max(c.last_active),\n" +
   "        sum(c.tone IS 'alert'),\n" +
   "        sum(c.asks = 1),\n" +
   "        sum(c.tone IS 'done')\n" +
-  "      FROM chat AS c INDEXED BY chat_ord\n" +
+  "      FROM chat AS c INDEXED BY chat_group\n" +
   "      WHERE c.station = ?1 AND c.archived = 0 AND coalesce(c.hidden, 0) = 0 AND coalesce(c.led, 0) = 0\n" +
   "      GROUP BY c.project"
 }
