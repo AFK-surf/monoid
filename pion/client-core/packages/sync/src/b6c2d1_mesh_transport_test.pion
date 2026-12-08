@@ -184,3 +184,56 @@ test "bulk transport keeps an on-demand link through the response body and reope
   let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.close_k(k) })
   net.settle()
 }
+
+test "bulk transport request_k selects fastest bulk link for BULK_HEADER uploads and strips routing marks" {
+  let slow = "https://slow.example.test/"
+  let fast = "https://fast.example.test/"
+  let (net, ctrl, m, _link) = bulk_fixture([slow, fast])
+  let tr = ctrl.transport()
+  // First send an ordinary non-bulk request to observe the primary link's connection ID.
+  let probe_got : Array[effect::Exit[HttpReply]] = []
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (tr.request_k)("GET", "/overview", [], Bytes::new(0),
+      fn(ex : effect::Exit[HttpReply]) -> Unit { probe_got.push(ex); k(effect::Exit::Succeeded(())) })
+  })
+  net.settle()
+  let mut probe_req : Option[LfReq] = None
+  for req in net.reqs {
+    if req.path == "/admin/api/overview" { probe_req = Some(req) }
+  }
+  let p_req = match probe_req { Some(r) => r; None => panic("probe did not reach mesh") }
+  let primary_conn = net.conn_of.get(p_req.sid)
+  net.answer(p_req, 200, "{}")
+  net.settle()
+  // Now mark the primary relay slow and the alternate relay fast so bulk_link_at switches links.
+  let primary_key = match ctrl.link() {
+    Some(l) => match l.speed_key() { Some(k) => k; None => slow }
+    None => slow
+  }
+  let fast_key = if primary_key == slow { fast } else { slow }
+  m.note_speed(LF_B, primary_key, 131072, 1000)
+  m.note_speed(LF_B, fast_key, 4194304, 200)
+  let got : Array[effect::Exit[HttpReply]] = []
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (tr.request_k)("POST", "/uploads/parts?id=u1&name=clip.mp4&size=64&offset=0",
+      [("content-type", "application/octet-stream"), (BULK_HEADER, "1")], Bytes::new(64),
+      fn(ex : effect::Exit[HttpReply]) -> Unit { got.push(ex); k(effect::Exit::Succeeded(())) })
+  })
+  net.settle()
+  let mut found : Option[LfReq] = None
+  for req in net.reqs {
+    if req.path.starts_with("/admin/api/uploads/parts?") {
+      found = Some(req)
+    }
+  }
+  let req = match found { Some(r) => r; None => panic("upload request did not reach mesh") }
+  let bulk_conn = net.conn_of.get(req.sid)
+  lf_must(primary_conn.is_some() && bulk_conn.is_some() && bulk_conn != primary_conn,
+    "BULK_HEADER upload must switch from slow primary link to faster bulk link")
+  lf_must(!se_ascii_lower(req.head).contains(BULK_HEADER), "BULK_HEADER stripped before station wire")
+  net.answer(req, 200, "{\"file\":{\"path\":\"/up/clip.mp4\",\"size\":64}}")
+  net.settle()
+  lf_must(got.length() == 1 && got[0] is effect::Exit::Succeeded(_), "bulk upload request_k succeeded over mesh")
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.close_k(k) })
+  net.settle()
+}

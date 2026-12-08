@@ -271,6 +271,17 @@ pub fn upload_source_of(bytes : Bytes) -> UploadSource {
 /// how far it has gone as each part is taken, `k` once how it came out (a part `src` could not read: failed, status 0).
 /// `stands`: whether what it was asked under still stands, looked at again in each request's own task right before it
 /// is sent (what was read of the file meanwhile sent nowhere: failed, `auth_stale`).
+/// The minimum whole-file upload body size routed as bulk traffic (`requests.ts` `SPEED_MIN_BYTES`).
+let UPLOAD_BULK_MIN : Int = 65536
+
+fn upload_headers(bulk : Bool) -> Array[(String, String)] {
+  if bulk {
+    [("content-type", "application/octet-stream"), (BULK_HEADER, "1")]
+  } else {
+    [("content-type", "application/octet-stream")]
+  }
+}
+
 fn station_upload_k(
   rt : effect::Runtime,
   transport : StationTransport,
@@ -283,7 +294,7 @@ fn station_upload_k(
   stands~ : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   let size = src.size
-  let headers = [("content-type", "application/octet-stream")]
+  let headers = upload_headers(false)
   let answer = fn(ex : effect::Exit[HttpReply], ok : (HttpReply) -> Unit) -> Unit {
     match station_http_outcome(ex) {
       effect::Exit::Succeeded(r) =>
@@ -321,7 +332,7 @@ fn station_upload_k(
           k(UploadOut::Failed(0, "auth_stale".to_bytes()))
           return
         }
-        (transport.request_k)("POST", "/uploads?name=" + encode_uri_component(name), headers, bytes, fn(ex : effect::Exit[HttpReply]) -> Unit {
+        (transport.request_k)("POST", "/uploads?name=" + encode_uri_component(name), upload_headers(bytes.length() >= UPLOAD_BULK_MIN), bytes, fn(ex : effect::Exit[HttpReply]) -> Unit {
           fk(effect::Exit::Succeeded(()))
           answer(ex, fn(r : HttpReply) -> Unit {
             match base_codec::json_parse(bytes_to_str(r.body)) {
@@ -432,7 +443,7 @@ fn upload_part_send(u : UploadParts, have : Int, part : Bytes) -> Unit {
       k(UploadOut::Failed(0, "auth_stale".to_bytes()))
       return
     }
-    (u.transport.request_k)("POST", path, u.headers, part, fn(ex : effect::Exit[HttpReply]) -> Unit {
+    (u.transport.request_k)("POST", path, upload_headers(part.length() > 0), part, fn(ex : effect::Exit[HttpReply]) -> Unit {
       fk(effect::Exit::Succeeded(()))
       match station_http_outcome(ex) {
         effect::Exit::Succeeded(r) => if r.status == 404 || r.status == 405 {

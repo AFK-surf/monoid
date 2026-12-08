@@ -270,7 +270,7 @@ fn picked_into(key : String, files : Array[hostapi::Picked]) -> Unit {
 /// The system's file picker for draft `w`: what is picked wakes its composer as the host's event tells it (`picked_into`).
 pub fn pick_files(w : sfbase::Writing) -> Unit {
   let key = w.key
-  ui::pick(.Files, on_got=fn(files) { picked_into(key, files) }) |> ignore
+  ui::pick(.Files, hold=true, on_got=fn(files) { picked_into(key, files) }) |> ignore
 }
 
 ///|
