@@ -106,7 +106,7 @@ fn chart_lines(words : String, size : Double, room : Double) -> Int {
     return 0
   }
   let w = chart_w(words, size)
-  if room <= 0.0 || w <= room { 1 } else { (w / room).ceil().to_int() }
+  if room <= 0.0 || w <= room + 0.5 { 1 } else { (w / room).ceil().to_int() }
 }
 
 ///|
@@ -447,23 +447,36 @@ fn chart_entry(z : ChartSize, kind : String) -> ChartNode {
 /// The chart across: what is checked over a column of questions joined down by 否, each rule's tiers to its right
 /// joined by 是, the result under the tier taken; none where its nodes would be too narrow.
 fn chart_across(z : ChartSize, input : ChartIn, rules : Array[codec::Json], w : Double) -> Option[Chart] {
-  // (as far in from the canvas's edges as its corner is round, so no node stands in one)
-  let margin = 28.0 * z.s
+  // (tight horizontal stroke margin so the flowchart aligns flush with the section heading and capsules above)
+  let margin_x = 2.0 * z.s
+  let margin_top = 8.0 * z.s
+  let margin_bot = 8.0 * z.s
   let nodes : Array[ChartNode] = []
   let edges : Array[Array[Double]] = []
   let hot : Array[Array[Double]] = []
   let matched = chart_matched(input, rules)
   let tried = chart_tried(input.got)
-  // (the questions' column: as wide as its widest words, within bounds)
-  let ask_w = collections::arr_fold(rules, chart_entry(z, input.kind).w, fn(a, r) { collections::cmp_maximum(a, chart_w(chart_ask_words(Some(r), input.kind, false, input.named), z.ui, bold=true) + 2.0 * 16.0 * z.s + 30.0 * z.s) })
+  // (the questions' column: as wide as its widest words across both weights so single-line titles never wrap to 2 lines)
+  let ask_w = collections::arr_fold(rules, chart_entry(z, input.kind).w, fn(a, r) {
+    let text = chart_ask_words(Some(r), input.kind, false, input.named)
+    let tw = collections::cmp_maximum(chart_w(text, z.ui, bold=true), chart_w(text, z.ui, bold=false))
+    collections::cmp_maximum(a, tw + 2.0 * 16.0 * z.s + 30.0 * z.s + 4.0 * z.s)
+  })
   let dw = collections::cmp_minimum(collections::cmp_maximum(ask_w, 136.0 * z.s), 240.0 * z.s)
   // (each column's arrows as wide as the widest words on them, so the tiers of every rule stand in columns)
   let col_gaps : Array[Double] = []
   for r in rules {
+    let rest = sched_rule_conds(Some(r)).is_empty()
     let joint = sched_joint_words(Some(r))
     for k, _ in settings::items(Some(r), "tiers") {
-      let words = if k == 0 { sf::t("web-pages.stations.scheduling.chart.yes") } else if joint == "" { sf::t("web-pages.stations.scheduling.chart.noneLeft") } else { joint }
-      let g = collections::cmp_maximum(z.gap, chart_w(words, z.meta) + 38.0 * z.s)
+      let words = if k == 0 {
+        if rest { "" } else { sf::t("web-pages.stations.scheduling.chart.yes") }
+      } else if joint == "" {
+        sf::t("web-pages.stations.scheduling.chart.noneLeft")
+      } else {
+        joint
+      }
+      let g = if words == "" { 36.0 * z.s } else { collections::cmp_maximum(68.0 * z.s, chart_w(words, z.meta) + 48.0 * z.s) }
       if k < col_gaps.length() {
         col_gaps[k] = collections::cmp_maximum(col_gaps[k], g)
       } else {
@@ -486,10 +499,11 @@ fn chart_across(z : ChartSize, input : ChartIn, rules : Array[codec::Json], w : 
     }
   }
   let entry = chart_entry(z, input.kind)
-  let ex = margin + (dw - entry.w) / 2.0
-  nodes.push(ChartNode::{ ..entry, x: ex, y: margin })
-  let mut y = margin + entry.h + 34.0 * z.s
-  let mut from = (margin + dw / 2.0, margin + entry.h)
+  let ex = margin_x + (dw - entry.w) / 2.0
+  nodes.push(ChartNode::{ ..entry, x: ex, y: margin_top })
+  let mut y = margin_top + entry.h + 34.0 * z.s
+  let mut from = (margin_x + dw / 2.0, margin_top + entry.h)
+  let mut pending_no : Option[Int] = Option::None
   let mut on_hot = matched is Some(_)
   let lead : Array[Array[Double]] = []
   // (where it could place nothing, its way to the rule that matched is in no tone: the rule matched as it should)
@@ -525,13 +539,19 @@ fn chart_across(z : ChartSize, input : ChartIn, rules : Array[codec::Json], w : 
           (ChartNode::{ ..n, kind: "branch" }, (if whole <= 0.0 { "0" } else { sched_percent(sched_weight(Some(b)), whole) }) + "%")
         }))
       }
-      joints.push(if k == 0 { sf::t("web-pages.stations.scheduling.chart.yes") } else if joint == "" { sf::t("web-pages.stations.scheduling.chart.noneLeft") } else { joint })
+      joints.push(if k == 0 {
+        if rest { "" } else { sf::t("web-pages.stations.scheduling.chart.yes") }
+      } else if joint == "" {
+        sf::t("web-pages.stations.scheduling.chart.noneLeft")
+      } else {
+        joint
+      })
     }
     // (each tier's slot as wide as the room leaves it, the arrows into them as wide as their words)
     let gaps = collections::arr_mapi(joints, fn(k, _) { col_gaps[k] })
     let split_extra = collections::arr_fold(splits, 0.0, fn(a, sp) { if sp.is_empty() { a } else { a + 56.0 * z.s + 64.0 * z.s } })
     let n = collections::cmp_maximum(1, tiers.length())
-    let avail = w - 2.0 * margin - dw - collections::arr_fold(gaps, 0.0, fn(a, g) { a + g }) - split_extra
+    let avail = w - 2.0 * margin_x - dw - collections::arr_fold(gaps, 0.0, fn(a, g) { a + g }) - split_extra
     // (each column its least, and an even share of what is left, to a card's width; too narrow for them, the chart
     // goes down instead)
     let leasts = collections::arr_mapi(joints, fn(k, _) { col_least[k] })
@@ -557,10 +577,18 @@ fn chart_across(z : ChartSize, input : ChartIn, rules : Array[codec::Json], w : 
     }
     let cy = y + up
     // (the question, or the rest of the kind)
-    let dx = margin
-    let ask = ChartNode::{ ..chart_node("ask\{i}", if rest { "rest" } else { "ask" }, title=words, icon=chart_ask_icon(rule, input.kind), ring=if hit_here && placed { chart_ring(input, "hit") } else { "" }), x: dx, y: cy - dh / 2.0, w: dw, h: dh }
+    let dx = margin_x
+    let top = cy - dh / 2.0
+    match pending_no {
+      Some(prev_i) => {
+        nodes.push(chart_label(z, "no\{prev_i}", sf::t("web-pages.stations.scheduling.chart.no"), dx + dw / 2.0, (from.1 + top) / 2.0))
+        pending_no = Option::None
+      }
+      Option::None => ()
+    }
+    let ask = ChartNode::{ ..chart_node("ask\{i}", if rest { "rest" } else { "ask" }, title=words, icon=chart_ask_icon(rule, input.kind), ring=if hit_here && placed { chart_ring(input, "hit") } else { "" }), x: dx, y: top, w: dw, h: dh }
     nodes.push(ask)
-    let into = [from.0, from.1, dx + dw / 2.0, cy - dh / 2.0]
+    let into = [from.0, from.1, dx + dw / 2.0, top]
     edges.push(into)
     if on_hot {
       (if neutral { lead } else { hot }).push(into)
@@ -586,7 +614,9 @@ fn chart_across(z : ChartSize, input : ChartIn, rules : Array[codec::Json], w : 
         if tried_here {
           (if neutral && k == 0 { lead } else { hot }).push(e)
         }
-        nodes.push(chart_label(z, "j\{i}-\{k}", joints[k], lx, cy))
+        if joints[k] != "" {
+          nodes.push(chart_label(z, "j\{i}-\{k}", joints[k], lx, cy))
+        }
         let bx = px + pw + 64.0 * z.s
         let sp = splits[k]
         let bh = collections::arr_fold(sp, 0.0, fn(a, b) { collections::cmp_maximum(a, chart_node_h(z, b.0, tw)) })
@@ -618,7 +648,9 @@ fn chart_across(z : ChartSize, input : ChartIn, rules : Array[codec::Json], w : 
         nodes.push(node)
         let e = [prev.0, prev.1, tx, cy]
         edges.push(e)
-        nodes.push(chart_label(z, "j\{i}-\{k}", joints[k], lx, cy))
+        if joints[k] != "" {
+          nodes.push(chart_label(z, "j\{i}-\{k}", joints[k], lx, cy))
+        }
         if hot_on && tried.contains(settings::text(Some(tiers[k]), "name")) {
           (if neutral && k == 0 { lead } else { hot }).push(e)
           last_hot = Some((tx, cy - h / 2.0, tw, h))
@@ -633,7 +665,7 @@ fn chart_across(z : ChartSize, input : ChartIn, rules : Array[codec::Json], w : 
     // (what the check chose, under the tier it took; or that it could not, under the last it tried)
     if hit_here {
       let (rx, ry, rw0, rh0) = match last_hot { Some(b) => b; Option::None => (dx, cy - dh / 2.0, dw, dh) }
-      let rw = collections::cmp_minimum(collections::cmp_maximum(rw0, 240.0 * z.s), w - margin - rx)
+      let rw = collections::cmp_minimum(collections::cmp_maximum(rw0, 240.0 * z.s), w - margin_x - rx)
       let res = chart_rows_fit(z, input, chart_result_node(input, placed), rw)
       let rh = chart_node_h(z, res, rw)
       // (under everything of the row, so it crosses none of its nodes, a split's branches beside its tier included)
@@ -644,11 +676,11 @@ fn chart_across(z : ChartSize, input : ChartIn, rules : Array[codec::Json], w : 
       hot.push(e)
       down = collections::cmp_maximum(down, top + rh - cy)
     }
-    // (否, down to the next question)
+    // (否, centered vertically between this question's bottom and the next question's top)
     from = (dx + dw / 2.0, cy + dh / 2.0)
     on_hot = on_hot && !hit_here
     if !rest && i < rules.length() - 1 {
-      nodes.push(chart_label(z, "no\{i}", sf::t("web-pages.stations.scheduling.chart.no"), dx + dw / 2.0, cy + dh / 2.0 + 16.0 * z.s))
+      pending_no = Some(i)
     }
     y = cy + down + 34.0 * z.s
   }
@@ -656,15 +688,15 @@ fn chart_across(z : ChartSize, input : ChartIn, rules : Array[codec::Json], w : 
   if rules.is_empty() || !sched_rule_conds(Some(rules[rules.length() - 1])).is_empty() {
     let words = sf::t("web-pages.stations.scheduling.chart.else")
     let eh = z.line + 2.0 * z.pad
-    let rest = ChartNode::{ ..chart_node("else", "else", title=words), x: margin, y, w: dw, h: eh }
+    let rest = ChartNode::{ ..chart_node("else", "else", title=words), x: margin_x, y, w: dw, h: eh }
     nodes.push(rest)
     if !rules.is_empty() {
-      nodes.push(chart_label(z, "no-last", sf::t("web-pages.stations.scheduling.chart.no"), margin + dw / 2.0, y - 17.0 * z.s))
+      nodes.push(chart_label(z, "no-last", sf::t("web-pages.stations.scheduling.chart.no"), margin_x + dw / 2.0, (from.1 + y) / 2.0))
     }
-    edges.push([from.0, from.1, margin + dw / 2.0, y])
+    edges.push([from.0, from.1, margin_x + dw / 2.0, y])
     y = y + eh + 34.0 * z.s
   }
-  Some(Chart::{ h: y - 34.0 * z.s + margin, nodes, edges, hot, lead, tone: chart_tone(input, rules) })
+  Some(Chart::{ h: y - 34.0 * z.s + margin_bot, nodes, edges, hot, lead, tone: chart_tone(input, rules) })
 }
 
 ///|
@@ -682,11 +714,14 @@ fn chart_tone(input : ChartIn, rules : Array[codec::Json]) -> String {
 /// The chart down: what is checked at the top; each rule a question, 是 down into its tiers one under another (a
 /// split's branches side by side), 否 out to the right and down to the next; the result under the rule's last tier.
 fn chart_down(z : ChartSize, input : ChartIn, rules : Array[codec::Json], w : Double) -> Chart {
-  let margin = 28.0 * z.s
-  let gutter = 28.0 * z.s
+  let margin_x = 2.0 * z.s
+  let margin_top = 8.0 * z.s
+  let margin_bot = 8.0 * z.s
+  let no_w = chart_w(sf::t("web-pages.stations.scheduling.chart.no"), z.meta) + 22.0 * z.s
+  let gutter = collections::cmp_maximum(32.0 * z.s, no_w + 4.0 * z.s)
   // (a column no wider than a card reads well, centred with its gutter where the room is wider)
-  let cw = collections::cmp_maximum(1.0, collections::cmp_minimum(w - 2.0 * margin - gutter, 520.0 * z.s))
-  let x0 = collections::cmp_maximum(margin, (w - cw - gutter) / 2.0)
+  let cw = collections::cmp_maximum(1.0, collections::cmp_minimum(w - 2.0 * margin_x - gutter, 520.0 * z.s))
+  let x0 = collections::cmp_maximum(margin_x, (w - cw - gutter) / 2.0)
   let nodes : Array[ChartNode] = []
   let edges : Array[Array[Double]] = []
   let hot : Array[Array[Double]] = []
@@ -694,9 +729,9 @@ fn chart_down(z : ChartSize, input : ChartIn, rules : Array[codec::Json], w : Do
   let tried = chart_tried(input.got)
   let entry = chart_entry(z, input.kind)
   let cx = x0 + cw / 2.0
-  nodes.push(ChartNode::{ ..entry, x: cx - entry.w / 2.0, y: margin })
-  let mut y = margin + entry.h + 30.0 * z.s
-  let mut from : Array[Double] = [cx, margin + entry.h]
+  nodes.push(ChartNode::{ ..entry, x: cx - entry.w / 2.0, y: margin_top })
+  let mut y = margin_top + entry.h + 30.0 * z.s
+  let mut from : Array[Double] = [cx, margin_top + entry.h]
   let mut on_hot = matched is Some(_)
   let lead : Array[Array[Double]] = []
   let neutral = chart_tone(input, rules) == "miss"
@@ -718,17 +753,26 @@ fn chart_down(z : ChartSize, input : ChartIn, rules : Array[codec::Json], w : Do
       (if neutral { lead } else { hot }).push(into)
     }
     let mut prev = (cx, y + dh)
-    y = y + dh + vgap
+    let gap0 = if rest { 28.0 * z.s } else { vgap }
+    y = y + dh + gap0
     let joint = sched_joint_words(rule)
     let mut hot_on = hit_here
     let mut last_hot : Option[(Double, Double, Double, Double)] = Option::None
-    let mut last_box = (x0, y - vgap - dh, cw, dh)
+    let mut last_box = (x0, y - gap0 - dh, cw, dh)
     for k, t in settings::items(rule, "tiers") {
       let tier = Some(t)
       let ring = if hit_here { chart_ring(input, sched_tier_ring(input.got, rule, tier)) } else { "" }
-      let jw = if k == 0 { sf::t("web-pages.stations.scheduling.chart.yes") } else if joint == "" { sf::t("web-pages.stations.scheduling.chart.noneLeft") } else { joint }
+      let jw = if k == 0 {
+        if rest { "" } else { sf::t("web-pages.stations.scheduling.chart.yes") }
+      } else if joint == "" {
+        sf::t("web-pages.stations.scheduling.chart.noneLeft")
+      } else {
+        joint
+      }
       let split = settings::items(tier, "split")
-      nodes.push(chart_label(z, "j\{i}-\{k}", jw, prev.0, y - vgap / 2.0))
+      if jw != "" {
+        nodes.push(chart_label(z, "j\{i}-\{k}", jw, prev.0, y - (if k == 0 { gap0 } else { vgap }) / 2.0))
+      }
       if split.is_empty() {
         let n = chart_rows_fit(z, input, chart_tier_node("t\{i}-\{k}", input, rule, k, settings::text(tier, "pool"), ring), cw)
         let h = chart_node_h(z, n, cw)
@@ -832,7 +876,7 @@ fn chart_down(z : ChartSize, input : ChartIn, rules : Array[codec::Json], w : Do
     edges.push(into)
     y = y + eh + vgap
   }
-  Chart::{ h: y - vgap + margin, nodes, edges, hot, lead, tone: chart_tone(input, rules) }
+  Chart::{ h: y - vgap + margin_bot, nodes, edges, hot, lead, tone: chart_tone(input, rules) }
 }
 
 ///|
@@ -974,7 +1018,10 @@ fn chart_node_view(x : view::View, core : settings::Core, here : () -> settings:
       x.show(fn() { kind == "result" }, fn(p) {
         p.box(fn(pr) {
           sf::style_node(pr, fn() { sc_chart_station() }, loc="src/sfpages/scheduling_chart.pion@stillfail")
-          let ink = fn() { ui::tree_theme().color(chart_ring_color(n.get().ring)) }
+          let ink = fn() {
+            let r = n.get().ring
+            ui::tree_theme().color(if r == "wait" { ui::Color::WarnInk } else { chart_ring_color(r) })
+          }
           pr.box(fn(m) {
             sf::style_node(m, fn() { sl_mark_box() }, in_row=true, loc="src/sfpages/scheduling_chart.pion@stillfail")
             sf::icon_node(m, n.untracked().icon, sfbase::station_mark_side(sfbase::StationMarkAt::Row), name_now=fn() { n.get().icon }, .By(ink), loc="src/sfpages/scheduling_chart.pion@stillfail") |> ignore
@@ -1066,7 +1113,7 @@ fn chart_capsule_ground() -> Int64 {
 ///|
 /// An arrow's head at the end of `pts` (its last line's way), `len` long: its outline, and where the line stops short of
 /// its tip so it ends under the head.
-fn chart_head(pts : Array[Double], len : Double) -> (Array[Double], Array[Double]) {
+fn chart_head(pts : Array[Double], len : Double, s : Double) -> (Array[Double], Array[Double]) {
   let n = pts.length()
   if n < 4 {
     return ([], pts)
@@ -1087,23 +1134,20 @@ fn chart_head(pts : Array[Double], len : Double) -> (Array[Double], Array[Double
   let half = len * 0.6
   let head = [tx, ty, bx - uy * half, by + ux * half, bx + uy * half, by - ux * half]
   let line = collections::arr_mapi(pts, fn(i, v) { if i == n - 2 { bx + ux * 1.0 } else if i == n - 1 { by + uy * 1.0 } else { v } })
+  // (a small breath at the start of the line too, scaled with font_scale so connectors stay balanced at 1.3x)
+  let (sx1, sy1, sx2, sy2) = (line[0], line[1], line[2], line[3])
+  let sdx = sx2 - sx1
+  let sdy = sy2 - sy1
+  let sd = (sdx * sdx + sdy * sdy).sqrt()
+  if sd > 4.0 * s {
+    line[0] = sx1 + (sdx / sd) * (1.5 * s)
+    line[1] = sy1 + (sdy / sd) * (1.5 * s)
+  }
   (head, line)
 }
 
 ///|
-/// A small round anchor at (x, y), `r` across its half.
-fn chart_anchor(x : Double, y : Double, r : Double) -> Array[Double] {
-  let pts : Array[Double] = []
-  for k in 0..<12 {
-    let a = k.to_double() * 3.141592653589793 / 6.0
-    pts.push(x + r * a.cos())
-    pts.push(y + r * a.sin())
-  }
-  pts
-}
-
-///|
-/// The chart's vectors: each edge a soft line from a small anchor to a small head, and over them the live check's line,
+/// The chart's vectors: each edge a soft line to a small arrow head, and over them the live check's line,
 /// a little stronger, soft green where it placed the request and soft red where it could not.
 fn chart_shapes(c : Chart) -> Array[paint::Shape] {
   let p = sf::theme().p
@@ -1113,11 +1157,8 @@ fn chart_shapes(c : Chart) -> Array[paint::Shape] {
   let ink = sf::mix(p.muted, 0.5, p.line_strong)
   let len = 5.5 * s
   for e in c.edges {
-    let (head, line) = chart_head(e, len)
+    let (head, line) = chart_head(e, len, s)
     shapes.push(paint::shape_of([(line, false)], stroke=ink, width=1.5))
-    if e.length() >= 2 {
-      shapes.push(paint::shape_of([(chart_anchor(e[0], e[1], 2.5), true)], fill=ink))
-    }
     if !head.is_empty() {
       shapes.push(paint::shape_of([(head, true)], fill=ink))
     }
@@ -1125,11 +1166,8 @@ fn chart_shapes(c : Chart) -> Array[paint::Shape] {
   // (the way to a rule that matched where nothing could be placed: the muted words' ink, in no tone)
   let led = p.muted
   for e in c.lead {
-    let (head, line) = chart_head(e, len + 0.5)
+    let (head, line) = chart_head(e, len + 0.5, s)
     shapes.push(paint::shape_of([(line, false)], stroke=led, width=2.0))
-    if e.length() >= 2 {
-      shapes.push(paint::shape_of([(chart_anchor(e[0], e[1], 2.75), true)], fill=led))
-    }
     if !head.is_empty() {
       shapes.push(paint::shape_of([(head, true)], fill=led))
     }
@@ -1137,11 +1175,8 @@ fn chart_shapes(c : Chart) -> Array[paint::Shape] {
   if c.tone != "" && !c.hot.is_empty() {
     let hot = sf::alpha(ui::tree_theme().color(chart_ring_color(c.tone)), 0.85)
     for e in c.hot {
-      let (head, line) = chart_head(e, len + 0.5)
+      let (head, line) = chart_head(e, len + 0.5, s)
       shapes.push(paint::shape_of([(line, false)], stroke=hot, width=2.0))
-      if e.length() >= 2 {
-        shapes.push(paint::shape_of([(chart_anchor(e[0], e[1], 2.75), true)], fill=hot))
-      }
       if !head.is_empty() {
         shapes.push(paint::shape_of([(head, true)], fill=hot))
       }
