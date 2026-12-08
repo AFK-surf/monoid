@@ -2786,6 +2786,7 @@ test "vault page unkeyed personal vault with pending save shows noKey note witho
   t_ws.run_for(ui::move_most_ms)
   if !(sfbase::app.nav.depth() == ws_depth) { panic("tapping 开启密钥库 on Vault page must not push Route::Vault") }
   if !(t_ws.find("确认开启") is Some(_)) { panic("tapping 开启密钥库 on Vault page must open setup confirmation dialog") }
+}
 
 ///|
 test "the recovery words as a person wrote them down: counted, a line each of either kind, commas of either width, an ideographic space" {

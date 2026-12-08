@@ -106,15 +106,29 @@ fn xshare_done(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Double
   let copies = to.length() > 0 && link != ""
   // (on the clipboard in the press, as a browser needs it, but 已复制 said only once its station took the sharing: a
   // sharing refused said nothing was copied, and the link it would have named led those it was for nowhere)
-  // (a browser alone needs it written in the press, `ui::platform() == 4`: there it is written unsaid now and said
-  // once taken; an app writes it only once taken, so a sharing refused leaves nothing on the clipboard at all)
+  // (已复制 is said only of a link that is on the clipboard and whose sharing its station took. A browser lets the
+  // clipboard be written only in the press, `ui::platform() == 4`: there it is written now, and said once both the
+  // system took it (copy_then) and the station took the sharing, whichever comes last. An app writes it only once
+  // the station took it (copy_chat_link says it as the system takes it), so a sharing refused leaves nothing copied)
   let web = ui::platform() == 4
+  let copied : signals::Ref[Bool] = signals::ref_new(false)
+  let taken : signals::Ref[Bool] = signals::ref_new(false)
+  let said = fn() {
+    if copied.v && taken.v {
+      sfbase::toast_later(sf::t("web-main.chat.linkCopied"))
+    }
+  }
   if copies && web {
-    sfbase::copy_chat_link_unsaid(r.title, link)
+    sfbase::copy_then(sfbase::chat_link_text(r.title, link), fn() {
+      copied.v = true
+      ui::haptic(.KeyboardTap)
+      said()
+    })
   }
   sfbase::act(src, sf::t("web-pages.chat.xshare.verb"), xshare_key(r.station, session), "chat.xshare", codec::Json::Object(p), ok=fn(_) {
     if copies && web {
-      sfbase::toast_later(sf::t("web-main.chat.linkCopied"))
+      taken.v = true
+      said()
     } else if copies {
       sfbase::copy_chat_link(r.title, link)
     }
