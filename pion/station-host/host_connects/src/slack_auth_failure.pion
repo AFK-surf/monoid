@@ -5,6 +5,21 @@ import "connects_proto"
 // Kept in a small dedicated file so `live_connects.pion` stays concise and fatal auth
 // failures immediately wake overview subscribers before the worker exits.
 
+let SLACK_BOT_IDS : Mutex[Map[String, String]] = Mutex::new(Map::new())
+
+fn slack_set_bot_id(connect_id : String, bot_id : String) -> Unit {
+  let m = SLACK_BOT_IDS.lock()
+  m.set(connect_id, bot_id)
+  SLACK_BOT_IDS.unlock()
+}
+
+fn slack_bot_id_of(connect_id : String) -> String {
+  let m = SLACK_BOT_IDS.lock()
+  let v = m.get(connect_id).unwrap_or("")
+  SLACK_BOT_IDS.unlock()
+  v
+}
+
 fn slack_auth_test_failure_event(body : String) -> (SocketEvent, Bool) {
   match base_codec::json_parse(body) {
     Ok(j) => {
@@ -59,8 +74,10 @@ fn slack_auth_test_loop(
       Ok((st, body, resp_headers)) if st >= 200 && st < 300 => {
         let _ = slack_record_date_header(connect_id, resp_headers, now_ms())
         match base_codec::json_parse(body) {
-          Ok(j) if j_bool(j, "ok", false) =>
-          return Some((j_str(j, "team_id"), j_str(j, "team"), j_str(j, "user_id"), j_str(j, "user"), backoff))
+          Ok(j) if j_bool(j, "ok", false) => {
+            slack_set_bot_id(connect_id, j_str(j, "bot_id"))
+            return Some((j_str(j, "team_id"), j_str(j, "team"), j_str(j, "user_id"), j_str(j, "user"), backoff))
+          }
           _ => {
             if slack_apply_auth_failure(apply, body, on_change) { return None }
             sleep_fn(backoff)

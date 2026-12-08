@@ -802,7 +802,7 @@ fn group_notify_live(
       let connect_id = text_column(r, "connect")
       let eff_ws = text_column(r, "eff_ws")
       if space != "" && connect_id != "" {
-        if data != "" && (remote_connect_of(data, connect_id).is_some() || surface.starts_with("feishu:") || surface == "feishu") {
+        if data != "" && (remote_connect_of(data, connect_id).is_some() || surface.starts_with("feishu:") || surface == "feishu" || surface.starts_with("slack:")) {
           let page_url = session_page_for(data, db, session_key, (host_shim::wall_ms() / 1000L).to_double())
           match remote_live { Some(f) => f(connect_id, eff_ws, space, thread_ts, status_text, trigger_ts, page_url); None => () }
         } else if surface.starts_with("group:") {

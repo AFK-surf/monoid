@@ -323,7 +323,7 @@ fn cc_send_one_via(
         let file_arr : Array[(String, String, Int64)] = []
         for f in job.files { file_arr.push(f) }
         let uploaded = if file_arr.length() > 0 {
-          match host_connects::slack_upload_external(world, job.data, dest.connect, job.want_ws, job.home_ws, file_arr) {
+          match host_connects::slack_upload_external(world, job.data, dest.connect, job.want_ws, job.home_ws, file_arr, channel=dest.channel) {
             Ok(u) => u
             Err(e) => return CcTargetOutcome::Failed(place, e)
           }

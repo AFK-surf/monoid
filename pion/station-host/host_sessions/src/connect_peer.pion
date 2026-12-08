@@ -378,9 +378,9 @@ fn execute_connect_call(
       for k in kept { kept_paths.push(k.0) }
       let res = match (w_opt, entry.kind) {
         (Some(w), "slack") => match slack_call_post(w, data, local, workspace, home_str, channel, thread_ts, text, kept, card_opt) {
-          Ok((first, last_ts, last_text)) => {
+          Ok((first, last_ts, last_text, card_ts)) => {
             slack_heard_mine(stands, local, channel, thread_ts, last_ts, last_text)
-            Ok(first)
+            Ok(if card_ts != "" { card_ts } else { first })
           }
           Err(e) => Err(e)
         }
@@ -415,9 +415,9 @@ fn execute_connect_call(
       for k in kept { kept_paths.push(k.0) }
       let res = match (w_opt, entry.kind) {
         (Some(w), "slack") => match slack_call_post(w, data, local, workspace, home_str, target, "", text, kept, card_opt) {
-          Ok((ts, last_ts, last_text)) => {
+          Ok((ts, last_ts, last_text, card_ts)) => {
             slack_heard_mine(stands, local, target, ts, last_ts, last_text)
-            Ok((target, ts, ts, false))
+            Ok((target, ts, if card_ts != "" { card_ts } else { ts }, false))
           }
           Err(e) => Err(e)
         }
@@ -663,7 +663,6 @@ fn execute_connect_call(
               mts,
               status_text,
               stands_get(stands, skey),
-              on_not_authorized=Some(fn() -> Bool { slack_try_upgrade_connect_stop(w, data, local) }),
             ),
           )
           // (it works again: where it stood is no longer so)
