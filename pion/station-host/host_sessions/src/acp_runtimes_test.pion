@@ -5,7 +5,7 @@ import "station_drivers"
 import "station_sys"
 
 fn acp_run_for(runtime : String, home : String, asked : String, effort : String, instructions : String) -> AcpRun {
-  AcpRun::{runtime:runtime,label:runtime,home:home,asked:asked,effort:effort,instructions:instructions,meta:None,opening:[],header:[],keeps:runtime != "grok",secrets:["tok-secret","wk-secret"],agy_log:None,agy_consumer:false,agy_retry_experiments:false,devin_key:None,options:base_codec::json_null(),model:asked,context:[0,0],calls:0,last_call:"",windows:Map::new()}
+  AcpRun::{runtime:runtime,label:runtime,home:home,asked:asked,effort:effort,instructions:instructions,meta:None,opening:[],header:[],keeps:runtime != "grok",secrets:["tok-secret","wk-secret"],agy_log:None,agy_consumer:false,agy_retry_experiments:false,devin_key:None,options:base_codec::json_null(),model:asked,context:[0,0],devin_run:"",calls:0,last_call:"",windows:Map::new()}
 }
 
 fn launch_of(kind : station_drivers::RuntimeKind, env : Array[(String,String)]) -> station_drivers::DriverLaunchSpec {
@@ -542,4 +542,45 @@ test "Antigravity retry loop ends a no-catalog opening at once when the probe sa
   debug_assert(res3 is Ok(()), "experiments failure retried")
   debug_assert(probes3.length() == 0, "probe never asked for experiments or a later attempt: " + probes3.length().to_string())
   debug_assert(waits3.length() == 2, "both failures waited and retried")
+}
+
+test "agy_catalog_retry_ms parses STILLFAIL_TEST_AGY_RETRY_MS and preserves 3-retry shape" {
+  let d = agy_catalog_retry_ms(None)
+  debug_assert(d == [1000, 2000, 4000], "unset uses production AGY_CATALOG_RETRY_MS")
+  debug_assert(agy_catalog_retry_ms(Some("1,2,3")) == [1, 2, 3], "parses 3 comma-separated waits")
+  debug_assert(agy_catalog_retry_ms(Some(" 0 , 0 , 0 ")) == [0, 0, 0], "allows zero waits with whitespace")
+  for bad in ["", "1,2", "1,2,3,4", "-1,0,0", "1,abc,3", "1,10001,3", "18446744073709551616,1,1"] {
+    debug_assert(agy_catalog_retry_ms(Some(bad)) == [1000, 2000, 4000], "invalid value falls back: " + bad)
+  }
+
+  let waits : Array[Int] = []
+  let attempts : Array[Int] = []
+  let data = scratch("acp-agy-retry-env")
+  let spec = station_drivers::DriverLaunchSpec::{
+    ..launch_of(station_drivers::RuntimeKind::Agy, [("STILLFAIL_AGY_STATE_DIR", data + "/r0")]),
+    args: ["acp", "--log-file", data + "/r0/acp.log"],
+  }
+  let mut seq = 0
+  let (res, _, _) = run_agy_spawn_retries(
+    spec, data, "s1",
+    warm_turn_for_test(data, "s1", "t-retry-env", false),
+    fn() -> Bool { false },
+    fn() -> Bool { false },
+    fn() -> String { seq = seq + 1; "r" + seq.to_string() },
+    fn(ms : Int) -> Bool { waits.push(ms); true },
+    fn(_attempt : Int, _e : String, _wait_ms : Int, _attempt_spec : station_drivers::DriverLaunchSpec, _ex : Bool) -> Unit { () },
+    fn(attempt : Int, turn : WarmTurn, _attempt_spec : station_drivers::DriverLaunchSpec, _can_retry : Bool) -> (WarmSessionResult, Bool) {
+      attempts.push(attempt)
+      (WarmSessionResult::RetryOpen(AGY_NO_CATALOG_ERR, turn), true)
+    },
+    fn() -> Option[String] { None },
+    sep="/",
+    retry_ms=agy_catalog_retry_ms(Some("1,2,3")),
+  )
+  match res {
+    Err(e) => debug_assert(e == AGY_NO_CATALOG_ERR, "exhausted retries surface AGY_NO_CATALOG_ERR: " + e)
+    Ok(_) => debug_assert(false, "exhausted retries must fail")
+  }
+  debug_assert(attempts.length() == 4, "all 4 attempts run: " + attempts.length().to_string())
+  debug_assert(waits == [1, 2, 3], "override waits applied in order")
 }

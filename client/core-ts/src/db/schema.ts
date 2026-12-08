@@ -133,6 +133,12 @@ const UPSERT = `ON CONFLICT (station, thread, seq) DO UPDATE SET
   n = max(said.n, excluded.n),
   at = coalesce(excluded.at, said.at)`;
 
+/// Covering partial index over people's messages in `entry` so `chatOutline` reads `(n, at, author, fromBot)` without table lookups.
+const ENTRY_PERSON_INDEX =
+  "CREATE INDEX IF NOT EXISTS entry_person ON entry (station, thread, n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot'), json_extract(json, '$.kind'), json_extract(json, '$.authorKind')) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'";
+const ENTRY_PERSON_SQL =
+  "CREATE INDEX entry_person ON entry (station, thread, n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot'), json_extract(json, '$.kind'), json_extract(json, '$.authorKind')) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'";
+
 /// What was said in the threads, for finding messages by their words (`said`): each message's latest text (an edit's
 /// replaces it), kept by triggers on `entry`, so whatever writes entries keeps it, a core that knows nothing of it too.
 /// Searched by scanning it (a few MB of words: no index, as a workspace's search builds none). Not a migration (a
@@ -146,30 +152,53 @@ export function ensureSaid(sql: Sql, snapshot?: SchemaSnapshot): void {
     snap.triggers.has("said_index_put") ||
     snap.triggers.has("said_index_drop") ||
     snap.triggers.has("said_index_set");
-  if (
+  const personWas = snap.indexes.get("entry_person");
+  const personOk = personWas !== undefined && spaced(personWas) === spaced(ENTRY_PERSON_SQL);
+  const hasStationAt = snap.indexes.has("said_station_at");
+  const coreReady =
     hasSaid &&
     !hasLegacy &&
     snap.indexes.has("entry_edit") &&
-    snap.indexes.has("entry_person") &&
     snap.triggers.has("said_put") &&
-    snap.triggers.has("said_drop")
-  ) {
+    snap.triggers.has("said_drop");
+  if (coreReady && personOk && hasStationAt) {
+    return;
+  }
+  // When `said` is already present and usable, ensure `entry_person` and `said_station_at` in a
+  // best-effort transaction so a full disk leaves full-text `said` search working.
+  if (coreReady && (!personOk || !hasStationAt)) {
+    try {
+      sql.exec("BEGIN IMMEDIATE");
+      if (!personOk) {
+        if (personWas !== undefined) sql.exec("DROP INDEX entry_person;");
+        sql.exec(`${ENTRY_PERSON_INDEX};`);
+      }
+      if (!hasStationAt) sql.exec("CREATE INDEX IF NOT EXISTS said_station_at ON said (station, at DESC, seq DESC);");
+      sql.exec("COMMIT");
+    } catch {
+      try {
+        sql.exec("ROLLBACK");
+      } catch {
+        // Rolled back already or never begun.
+      }
+    }
     return;
   }
   const had = hasSaid;
   sql.exec("BEGIN IMMEDIATE");
   try {
+    if (personWas !== undefined && !personOk) sql.exec("DROP INDEX entry_person");
     sql.exec(`
       CREATE TABLE IF NOT EXISTS said (
         id INTEGER PRIMARY KEY, station TEXT NOT NULL, thread INTEGER NOT NULL, seq INTEGER NOT NULL,
         n INTEGER NOT NULL, at INTEGER, text TEXT NOT NULL,
         UNIQUE (station, thread, seq)
       );
+      CREATE INDEX IF NOT EXISTS said_station_at ON said (station, at DESC, seq DESC);
       -- A message's edits, by the message (for when the entry its words came from goes).
       CREATE INDEX IF NOT EXISTS entry_edit ON entry (station, thread, json_extract(json, '$.target')) WHERE json_extract(json, '$.kind') = 'edit';
-      -- What people said in a chat, by number (account.ts peopleEntries: a chat's outline reads those alone, not its
-      -- agents' replies).
-      CREATE INDEX IF NOT EXISTS entry_person ON entry (station, thread, n) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person';
+      -- What people said in a chat, by number, covering time & author so chatOutline never reads entry.json.
+      ${ENTRY_PERSON_INDEX};
       CREATE TRIGGER IF NOT EXISTS said_put AFTER INSERT ON entry WHEN ${SAYS("new")}
       BEGIN
         INSERT INTO said (station, thread, seq, n, at, text) VALUES (new.station, new.thread, ${SEQ("new")}, new.n, ${AT("new")}, ${TEXT("new")})
@@ -663,7 +692,7 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
   const archiveSql = snap.indexes.get("chat_archive");
   const unmadeSql = snap.indexes.get("chat_unmade");
   const sessionSql = snap.indexes.get("chat_session");
-  const requiredIndexes = ["chat_named_id", "chat_project", "chat_unread", "chat_watched", "chat_hidden", "chat_archived_at", "chat_station_archive", "chat_marks", "chat_client", "chat_origin_thread", "chat_agent_row", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row"];
+  const requiredIndexes = ["chat_named_id", "chat_project", "chat_mine", "chat_group", "chat_unread", "chat_watched", "chat_hidden", "chat_archived_at", "chat_station_archive", "chat_marks", "chat_client", "chat_origin_thread", "chat_agent_row", "chat_tag_window", "chat_tag_unread", "chat_tag_station", "chat_tag_row"];
   const legacyIndexes = ["chat_made", "chat_marked", "chat_running", "chat_desk"];
   const triggers = chatTriggers();
   if (
@@ -750,6 +779,8 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
     sql.exec(`
       CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;
       CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;
+      CREATE INDEX IF NOT EXISTS chat_mine ON chat (archived, mine, pinned_at DESC, last_active DESC, station, ord, id, hidden, led, watched, thread, session, project, state) WHERE archived = 0 AND mine = 1 AND coalesce(led, 0) = 0;
+      CREATE INDEX IF NOT EXISTS chat_group ON chat (station, archived, project, last_active DESC, mine, hidden, watched, state, running, tone, asks, unread, thread, session, led) WHERE archived = 0 AND coalesce(led, 0) = 0;
       CREATE INDEX IF NOT EXISTS chat_unread ON chat (archived, unread, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1;
       CREATE INDEX IF NOT EXISTS chat_watched ON chat (archived, watched, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, thread, session, project, state) WHERE archived = 0 AND watched = 1;
       CREATE INDEX IF NOT EXISTS chat_hidden ON chat (archived, hidden, pinned_at DESC, last_active DESC, station, ord, id, mine, led, watched, thread, session, project, state) WHERE archived = 0 AND hidden = 1;
@@ -1072,9 +1103,28 @@ export function ensureMdKept(sql: Sql): void {
 /// beyond the transcript's items (let go for room, they are still shown in their chats). Made where missing at every
 /// open, as `said`; answers whether it was made now (to be filled from the transcripts held).
 export function ensureSlackSaid(sql: Sql, snapshot?: SchemaSnapshot): boolean {
+  const ensureAtIndex = () => {
+    if (snapshot !== undefined && snapshot.indexes.has("slack_said_at")) return;
+    if (snapshot === undefined && sql.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'slack_said_at'").length > 0) return;
+    try {
+      sql.exec("CREATE INDEX IF NOT EXISTS slack_said_at ON slack_said (station, session, at, dest)");
+    } catch {
+      // No room to make the index: range reads still fall back cleanly to the primary key.
+    }
+  };
   const had = snapshot ? snapshot.tables.has("slack_said") : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'slack_said'").length > 0;
   const cols = had ? new Set(sql.all("PRAGMA table_info(slack_said)").map((c) => String(c[1]))) : null;
-  if (cols !== null && cols.has("refused") && cols.has("agent_identity")) return false;
+  if (cols !== null && cols.has("refused") && cols.has("agent_identity") && cols.has("bot")) {
+    ensureAtIndex();
+    return false;
+  }
+  // Upgrading an existing table that lacks `bot`: add the column and return true so cached transcripts are re-derived
+  // with `bot` flags and newly supported surfaces (`group`, `comma`).
+  if (cols !== null && cols.has("refused") && cols.has("agent_identity") && !cols.has("bot")) {
+    sql.exec("ALTER TABLE slack_said ADD COLUMN bot INTEGER NOT NULL DEFAULT 0");
+    ensureAtIndex();
+    return true;
+  }
   // Upgrading an existing table that only lacks `agent_identity`: backfill outgoing rows in one atomic SQL statement
   // via primary-key lookup on `transcript(station, session, i)` instead of scanning and JSON-parsing the entire
   // `transcript` table (which can hold 256 MB–1 GB of unrelated tool outputs and blocked cold start for 10+ s).
@@ -1083,6 +1133,7 @@ export function ensureSlackSaid(sql: Sql, snapshot?: SchemaSnapshot): boolean {
     sql.exec("BEGIN IMMEDIATE");
     try {
       sql.exec("ALTER TABLE slack_said ADD COLUMN agent_identity TEXT");
+      if (!cols.has("bot")) sql.exec("ALTER TABLE slack_said ADD COLUMN bot INTEGER NOT NULL DEFAULT 0");
       sql.exec(`UPDATE slack_said
         SET agent_identity = (
           SELECT CASE WHEN json_valid(t.json)
@@ -1103,19 +1154,24 @@ export function ensureSlackSaid(sql: Sql, snapshot?: SchemaSnapshot): boolean {
       }
       throw e;
     }
+    ensureAtIndex();
     return false;
   }
   sql.exec(`CREATE TABLE IF NOT EXISTS slack_said (
     station TEXT NOT NULL, session TEXT NOT NULL, i INTEGER NOT NULL, k INTEGER NOT NULL, out INTEGER NOT NULL, call TEXT,
     user TEXT, who TEXT, at INTEGER NOT NULL, dest TEXT NOT NULL, text TEXT NOT NULL, failed INTEGER NOT NULL DEFAULT 0,
-    refused INTEGER NOT NULL DEFAULT 0, agent_identity TEXT, PRIMARY KEY (station, session, i, k)
+    refused INTEGER NOT NULL DEFAULT 0, agent_identity TEXT, bot INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (station, session, i, k)
   )`);
   // `refused`: the tool itself refused the call (its result an error, not Slack's answer), so nothing left the station.
   // `agent_identity`: the model/effort/runtime of the running agent process when it sent an external post.
+  // `bot`: 1 when the inbound external message was tagged `bot` (another platform agent/bot, not a human user).
   const addedRefused = cols !== null && !cols.has("refused");
   if (addedRefused) sql.exec("ALTER TABLE slack_said ADD COLUMN refused INTEGER NOT NULL DEFAULT 0");
   const addedIdentity = cols !== null && !cols.has("agent_identity");
   if (addedIdentity) sql.exec("ALTER TABLE slack_said ADD COLUMN agent_identity TEXT");
+  const addedBot = cols !== null && !cols.has("bot");
+  if (addedBot) sql.exec("ALTER TABLE slack_said ADD COLUMN bot INTEGER NOT NULL DEFAULT 0");
+  ensureAtIndex();
   return !had || addedRefused;
 }
 

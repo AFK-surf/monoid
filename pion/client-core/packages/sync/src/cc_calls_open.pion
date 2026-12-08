@@ -158,6 +158,11 @@ fn ClientCore::open_call_stale(self : ClientCore, c : OpenCall) -> Unit {
   self.open_call_answer(c, protocol::CoreEvent::Err(c.id, protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") }))
 }
 
+/// Whether `id` is currently an active open call (e.g. `terminal.view`, `screen.view`, `preview.open`).
+pub fn ClientCore::has_open_call(self : ClientCore, id : Int64) -> Bool {
+  self.open_calls.calls.contains(id)
+}
+
 /// `{id, cancel}` (`core.ts` `case "cancel"`): a call that holds something open lets go of it and answers `cancelled`;
 /// any other is not stopped.
 fn ClientCore::call_cancel(self : ClientCore, id : Int64) -> Unit {

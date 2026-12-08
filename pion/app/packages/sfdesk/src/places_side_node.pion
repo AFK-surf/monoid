@@ -379,7 +379,7 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       let made_as = profiles_line_shape(signals::untracked(key))
       if made_as == 0 {
         // (what it says of all of them, told on only as that comes out otherwise: a quota changed tells it nothing)
-        let summed = signals::computed(fn(_) { sfpages::profiles_side_summary(list()) }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        let summed = signals::computed(fn(_) { sfpages::profiles_side_summary(list(), (src.now)()) }, loc="src/sfdesk/places_side_node.pion@stillfail")
         let summary = fn() { summed.get() }
         sf::nav_item_node(line, list_at, fn() { lit("ov") }, profiles_overview_label, fn(_) {
           sfbase::place_pick.put(sfbase::place_key(w.id, "profiles"), settings::Route::ProfilesOverview)

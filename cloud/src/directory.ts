@@ -23,7 +23,7 @@ import type { MeshRelay } from "./mesh-relay-registry";
 import type { Shows } from "./noticeText";
 import type { QuarantineChange, RelayListed, RelayQuarantineRow, RelayTokenInput } from "./relay-registry";
 import type { Listed, Relays, relays } from "./relays";
-import type { AccountEvent, AdminAuditEntry, AdminFeedback, AdminHubConfig, AdminKeyView, AdminPending, AdminUser, AdminWorkspace, DeviceView, FeedbackStatus, HubPublicKeyEntry, InviteCodeView, LockHead, LockRequestView, MeView, PendingInvitation, ProvisionKeyView, Role, StationEvent, WorkspaceFeedback, WorkspaceSummary, WorkspaceView } from "./types";
+import type { AccountEvent, AdminAuditEntry, AdminFeedback, AdminHubConfig, AdminKeyScope, AdminKeyView, AdminPending, AdminUser, AdminWorkspace, DeviceView, FeedbackStatus, HubPublicKeyEntry, InviteCodeView, LockHead, LockRequestView, MeView, PendingInvitation, ProvisionKeyView, Role, StationEvent, WorkspaceFeedback, WorkspaceSummary, WorkspaceView } from "./types";
 import { DirectoryAdmin } from "./directory/admin";
 import { DirectoryDb, type DirectoryHost } from "./directory/db";
 import { DirectoryFeedback } from "./directory/feedback";
@@ -85,6 +85,9 @@ export class Directory extends DurableObject<Env> {
       authorizePersonLockAsks: (station, raw) => this.#sockets.authorizePersonLockAsks(station, raw),
       wakePersonLocks: (stations, subs) => this.#sockets.wakePersonLocks(stations, subs),
       adminChanged: (...lists) => this.#admin.adminChanged(...lists),
+      recordAuditRow: (actor, action, target, detail) => this.#admin.recordAuditRow(actor, action, target, detail),
+      emitAudit: (actor, action, target, detail, at) => this.#admin.emitAudit(actor, action, target, detail, at),
+      revokeAdminKeysOf: (sub) => this.#admin.revokeAdminKeysOf(sub),
       adminSubs: () => this.#admin.adminSubs(),
       betaTold: (sub) => this.#admin.betaTold(sub),
       setBeta: (sub, on) => this.setBeta(sub, on),
@@ -104,6 +107,8 @@ export class Directory extends DurableObject<Env> {
       rigCap: (workspace) => this.#workspaces.rigCap(workspace),
       seats: (workspace, invited) => this.#workspaces.seats(workspace, invited),
       addEmails: (by, workspace, role, wanted) => this.#members.addEmails(by, workspace, role, wanted),
+      addEmailsTx: (by, workspace, role, wanted) => this.#members.addEmailsTx(by, workspace, role, wanted),
+      notifyEmailsAdded: (workspace, role, joined, joinedSubs) => this.#members.notifyEmailsAdded(workspace, role, joined, joinedSubs),
       toMail: (by, workspace, joined, added, already, reportsSent) => this.#members.toMail(by, workspace, joined, added, already, reportsSent),
       forgetMailRetry: (workspace, email) => this.#members.forgetMailRetry(workspace, email),
       enrollment: (sub, workspace, name, rig) => this.#stations.enrollment(sub, workspace, name, rig),
@@ -426,16 +431,16 @@ export class Directory extends DurableObject<Env> {
     return this.#stations.createRigEnrollment(sub, workspace, name);
   }
 
-  provisionKeys(sub: string, workspace: string): ProvisionKeyView[] {
-    return this.#stations.provisionKeys(sub, workspace);
+  provisionKeys(sub: string, workspace: string, revealWorkspace = false): ProvisionKeyView[] {
+    return this.#stations.provisionKeys(sub, workspace, revealWorkspace);
   }
 
-  createProvisionKey(sub: string, workspace: string, name: unknown, days?: unknown): Promise<ProvisionKeyView & { key: string }> {
-    return this.#stations.createProvisionKey(sub, workspace, name, days);
+  createProvisionKey(sub: string, workspace: string, name: unknown, days?: unknown, revealWorkspace = false): Promise<ProvisionKeyView & { key: string }> {
+    return this.#stations.createProvisionKey(sub, workspace, name, days, revealWorkspace);
   }
 
-  revokeProvisionKey(sub: string, workspace: string, keyId: unknown): { id: string; name: string; prefix: string; ok: true } {
-    return this.#stations.revokeProvisionKey(sub, workspace, keyId);
+  revokeProvisionKey(sub: string, workspace: string, keyId: unknown, revealWorkspace = false, auditBy?: string): { id: string; name: string; prefix: string; revoked: boolean } {
+    return this.#stations.revokeProvisionKey(sub, workspace, keyId, revealWorkspace, auditBy);
   }
 
   verifyProvisionKey(keyHash: string): { key_id: string; name: string; prefix: string; workspace: string; workspace_name: string; expires_at: number | null } | null {
@@ -618,7 +623,7 @@ export class Directory extends DurableObject<Env> {
     return this.#admin.setPending(by, email, beta, mayCreate);
   }
 
-  removePending(email: unknown): { ok: true } {
+  removePending(email: unknown): { ok: true; removed: boolean } {
     return this.#admin.removePending(email);
   }
 
@@ -682,15 +687,20 @@ export class Directory extends DurableObject<Env> {
     return this.#admin.adminKeys();
   }
 
-  createAdminKey(sub: string, email: string, name: unknown, days?: unknown): Promise<AdminKeyView & { key: string }> {
-    return this.#admin.createAdminKey(sub, email, name, days);
+  createAdminKey(sub: string, email: string, name: unknown, days?: unknown, scopes?: unknown): Promise<AdminKeyView & { key: string }> {
+    return this.#admin.createAdminKey(sub, email, name, days, scopes);
   }
 
-  revokeAdminKey(id: unknown): { id: string; name: string; prefix: string; ok: true } {
-    return this.#admin.revokeAdminKey(id);
+  /** Scoped admin API key creation RPC: absent on older Directory DOs so callers fail closed before writing under version skew. */
+  createScopedAdminKey(sub: string, email: string, name: unknown, days: unknown, scopes: readonly AdminKeyScope[]): Promise<AdminKeyView & { key: string }> {
+    return this.#admin.createAdminKey(sub, email, name, days, scopes);
   }
 
-  verifyAdminKey(keyHash: string): { id: string; name: string; prefix: string; created_by: string; created_by_email: string } | null {
+  revokeAdminKey(id: unknown, auditBy?: string): { id: string; name: string; prefix: string; revoked: boolean } {
+    return this.#admin.revokeAdminKey(id, auditBy);
+  }
+
+  verifyAdminKey(keyHash: string): { id: string; name: string; prefix: string; scopes: AdminKeyScope[]; created_by: string; created_by_email: string } | null {
     return this.#admin.verifyAdminKey(keyHash);
   }
 
@@ -708,8 +718,8 @@ export class Directory extends DurableObject<Env> {
     return this.#hub.setConfig(by, input, this.env.PUBLIC_ORIGIN.startsWith("http://"), this.env.PUBLIC_ORIGIN);
   }
 
-  adminRotateHubKey(by: string): AdminHubConfig {
-    return this.#hub.rotateKey(by, this.env.PUBLIC_ORIGIN);
+  adminRotateHubKey(by: string, force = false): AdminHubConfig {
+    return this.#hub.rotateKey(by, this.env.PUBLIC_ORIGIN, force);
   }
 
   workspaceL4es(sub: string, workspace: string) {

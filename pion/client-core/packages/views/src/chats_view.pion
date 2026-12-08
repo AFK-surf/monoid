@@ -848,9 +848,9 @@ pub fn project_chats(
   }
   let totals : Map[String, GroupCounts] = Map::new()
   if filter.group_by_project {
-    match store::query_chat_group_sums(db, wq, store_filter) {
+    match list.group_totals(db, wq, store_filter, totals) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(sums) => group_totals_add_sums(totals, sums)
+      sql::SqlResult::Ok(_) => ()
     }
   }
 

@@ -36,6 +36,7 @@ import "view"
 #derive(Eq)
 struct OutlineItem {
   seq : Double
+  ext_key : String
   mine : Bool
   author : String
   name : String
@@ -46,14 +47,18 @@ struct OutlineItem {
   system : Bool
   words : String
   clock : String
+  place_name : String
+  place_surface : String
 }
 
 ///|
 fn outline_item(j : codec::Json, found : Bool) -> OutlineItem {
   let v = Some(j)
   let by = settings::field(v, "by")
+  let pl = settings::field(v, "place")
   OutlineItem::{
     seq: settings::number(v, "seq"),
+    ext_key: settings::text(v, "key"),
     mine: settings::flag(v, "mine"),
     author: settings::text(v, "author"),
     name: settings::text(by, "name"),
@@ -64,6 +69,8 @@ fn outline_item(j : codec::Json, found : Bool) -> OutlineItem {
     system: settings::flag(v, "system"),
     words: settings::text(v, if found { "snippet" } else { "words" }),
     clock: settings::text(v, "clock"),
+    place_name: settings::text(pl, "name"),
+    place_surface: settings::text(pl, "surface"),
   }
 }
 
@@ -148,12 +155,28 @@ fn said_in_view(v : sfbase::ChatView) -> Array[Double] {
 }
 
 ///|
-/// What a row of the outline's list is: a day's heading, a message said, one found.
+/// The external non-bot message keys in an outline (`value`, the core's `chatOutline`: its days' `elsewhere` keys), oldest first.
+fn outline_ext_keys(value : Option[codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  for d in settings::items(value, "days") {
+    for e in settings::items(Some(d), "elsewhere") {
+      let k = settings::text(Some(e), "key")
+      if k != "" {
+        out.push(k)
+      }
+    }
+  }
+  out
+}
+
+///|
+/// What a row of the outline's list is: a day's heading, a native message said, an external message said, or one found.
 
 #derive(Eq)
 enum OutlineRow {
   RowDay(String)
   RowSaid(Double)
+  RowExt(String, Double)
   RowFound(OutlineItem)
 }
 
@@ -161,8 +184,8 @@ enum OutlineRow {
 /// An outline open: its field, what is looked for (its words as last asked, "" nothing: the outline itself), what the
 /// core found for them, whether it reads the rest of the chat for them, how many were asked (an answer to one asked
 /// before let be), the row the keys are at (its key, "" none), the message the reader is at as it opened; the rows'
-/// words and who the core gave (`chat.outline.rows`), by seq; the chunks asked for whose answer has not come, and the
-/// seqs asked for the core left out (not on the device: not asked again while it is open).
+/// words and who the core gave (`chat.outline.rows`), by seq and by external key; the chunks asked for whose answer has
+/// not come, and the seqs/keys asked for the core left out (not on the device: not asked again while it is open).
 struct OutlineAt {
   field : ui::Field
   query : signals::Signal[String]
@@ -174,6 +197,9 @@ struct OutlineAt {
   held : signals::Signal[collections::OrderedMap[Double, OutlineItem]]
   asking : collections::OrderedMap[Int, Bool]
   absent : collections::OrderedMap[Double, Bool]
+  held_ext : signals::Signal[collections::OrderedMap[String, OutlineItem]]
+  asking_ext : collections::OrderedMap[Int, Bool]
+  absent_ext : collections::OrderedMap[String, Bool]
 }
 
 ///|
@@ -203,6 +229,9 @@ pub fn open_outline(src : sfbase::Source, r : sfbase::ChatRef, thread : Double, 
     held: signals::signal(if (src.swr_views)() { outline_rows_of(outline_rows_key(r, thread)) } else { collections::ordered_map_new() }),
     asking: collections::ordered_map_new(),
     absent: collections::ordered_map_new(),
+    held_ext: signals::signal(collections::ordered_map_new()),
+    asking_ext: collections::ordered_map_new(),
+    absent_ext: collections::ordered_map_new(),
   }
   // (words in its field as it opens, looked for at once: a screen's fixture)
   at.field.set(typed)
@@ -229,6 +258,9 @@ fn open_outline_hover_body(v : view::View, src : sfbase::Source, r : sfbase::Cha
     held: signals::signal(if (src.swr_views)() { outline_rows_of(outline_rows_key(r, thread)) } else { collections::ordered_map_new() }),
     asking: collections::ordered_map_new(),
     absent: collections::ordered_map_new(),
+    held_ext: signals::signal(collections::ordered_map_new()),
+    asking_ext: collections::ordered_map_new(),
+    absent_ext: collections::ordered_map_new(),
   }
   if !src.read_only {
     (src.call)("chat.bring", codec::Json::Object(outline_params(r, thread)), sfbase::answer_unread)
@@ -382,13 +414,42 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
       if found {
         for it in settings::items(Some(d), "items") {
           let item = outline_item(it, true)
-          put("found/" + item.seq.to_int().to_string(), .RowFound(item))
+          let fk = if item.ext_key != "" { "found-ext/" + item.ext_key } else { "found/" + item.seq.to_int().to_string() }
+          put(fk, .RowFound(item))
         }
       } else {
+        let day_seqs : Array[Double] = []
         for q in settings::items(Some(d), "seqs") {
           match q {
-            codec::Json::Number(seq, _) => put("said/" + seq.to_int().to_string(), OutlineRow::RowSaid(seq))
+            codec::Json::Number(seq, _) => day_seqs.push(seq)
             _ => ()
+          }
+        }
+        let day_ext : Array[(String, Double)] = []
+        for e in settings::items(Some(d), "elsewhere") {
+          let ek = settings::text(Some(e), "key")
+          if ek != "" {
+            day_ext.push((ek, settings::number(Some(e), "after")))
+          }
+        }
+        if day_ext.is_empty() {
+          for seq in day_seqs {
+            put("said/" + seq.to_int().to_string(), OutlineRow::RowSaid(seq))
+          }
+        } else {
+          let mut ei = 0
+          for seq in day_seqs {
+            while ei < day_ext.length() && day_ext[ei].1 < seq {
+              let (ek, after) = day_ext[ei]
+              put("ext/" + ek, OutlineRow::RowExt(ek, after))
+              ei += 1
+            }
+            put("said/" + seq.to_int().to_string(), OutlineRow::RowSaid(seq))
+          }
+          while ei < day_ext.length() {
+            let (ek, after) = day_ext[ei]
+            put("ext/" + ek, OutlineRow::RowExt(ek, after))
+            ei += 1
           }
         }
       }
@@ -398,11 +459,13 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
   // (the rows the keys go along: those of messages whose words have come, in order)
   let goes = fn() {
     let held = at.held.get()
+    let held_ext = at.held_ext.get()
     let (keys, rows) = table.get()
     collections::arr_filter(keys, fn(k) {
       match collections::ordered_map_get_mapkey(rows, k) {
         Some(.RowFound(_)) => true
         Some(OutlineRow::RowSaid(seq)) => collections::ordered_map_contains_mapkey(held, seq)
+        Some(OutlineRow::RowExt(ek, _)) => collections::ordered_map_contains_mapkey(held_ext, ek)
         _ => false
       }
     })
@@ -460,23 +523,77 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
       Option::None => -1
     }
   }
-  let go = fn(seq : Double) {
+  let ask_ext_chunk = fn(i : Int) {
+    let ekeys = outline_ext_keys(signals::untracked(value))
+    let from = i * outline_chunk
+    guard from < ekeys.length() && !collections::ordered_map_contains_mapkey(at.asking_ext, i) && !src.read_only else { return }
+    let to = if from + outline_chunk < ekeys.length() { from + outline_chunk } else { ekeys.length() }
+    let chunk = collections::array_slice_clamp(ekeys, from, to)
+    let held = at.held_ext.untracked()
+    let mut wanted = false
+    for ek in chunk {
+      if !collections::ordered_map_contains_mapkey(held, ek) && !collections::ordered_map_contains_mapkey(at.absent_ext, ek) {
+        wanted = true
+        break
+      }
+    }
+    guard wanted else { return }
+    at.asking_ext.set(i, true)
+    let asked = params.copy()
+    asked.set("keys", codec::Json::Array(collections::arr_map(chunk, fn(ek) { codec::Json::String(ek) })))
+    (src.call)("chat.outline.rows", codec::Json::Object(asked), fn(res) {
+      at.asking_ext.remove(i) |> ignore
+      match res {
+        Ok(j) => {
+          let now = at.held_ext.untracked().copy()
+          for row in settings::items(Some(j), "rows") {
+            let item = outline_item(row, false)
+            if item.ext_key != "" {
+              now.set(item.ext_key, item)
+            }
+          }
+          for ek in chunk {
+            if !collections::ordered_map_contains_mapkey(now, ek) {
+              at.absent_ext.set(ek, true)
+            }
+          }
+          at.held_ext.set(now)
+        }
+        Err(_) => ()
+      }
+    })
+  }
+  let ext_chunk_of = fn(ek : String) {
+    match collections::arr_search(outline_ext_keys(signals::untracked(value)), ek) {
+      Option::Some(i) => (i / outline_chunk)
+      Option::None => -1
+    }
+  }
+  let go = fn(seq : Double, ext_key : String) {
     let words = match at.found.get() {
       Some(f) if searching() => found_words(f)
       _ => []
     }
     close()
+    let chat_k = r.station + "\u{1}" + r.session
     // (one found: the words marked in it, as a search's are, nothing flashing; said before the go-to, which a page
     // made as nodes takes as it is said)
     if words.length() > 0 {
-      sfbase::go_to_words.set(r.station + "\u{1}" + r.session, words)
+      sfbase::go_to_words.set(chat_k, words)
     }
-    sfbase::go_to(r, seq)
+    if ext_key != "" {
+      sfbase::go_to_elsewhere.set(chat_k, ext_key)
+      sfbase::go_to(r, if seq > 0.0 { seq } else { 1.0 })
+    } else {
+      sfbase::go_to_elsewhere.remove(chat_k)
+      sfbase::go_to(r, seq)
+    }
   }
   let go_key = fn(k : String) {
     match signals::untracked(fn() { collections::ordered_map_get_mapkey(table.get().1, k) }) {
-      Some(OutlineRow::RowSaid(seq)) if collections::ordered_map_contains_mapkey(at.held.untracked(), seq) => go(seq)
-      Some(.RowFound(item)) => go(item.seq)
+      Some(OutlineRow::RowSaid(seq)) if collections::ordered_map_contains_mapkey(at.held.untracked(), seq) => go(seq, "")
+      Some(OutlineRow::RowExt(ek, after)) if collections::ordered_map_contains_mapkey(at.held_ext.untracked(), ek) => go(after, ek)
+      Some(.RowFound(item)) => go(item.seq, item.ext_key)
       _ => ()
     }
   }
@@ -620,28 +737,54 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
     ask(first)
   }
   sf::panel_list_node(v, fn() { table.get().0 }, fn(row, k) {
+    let lead = fn(face : (view::View, Double) -> Unit) -> Option[(view::View, Double) -> Unit] {
+      if signals::untracked(others) {
+        Some(face)
+      } else {
+        Option::None
+      }
+    }
     match signals::untracked(fn() { collections::ordered_map_get_mapkey(table.get().1, k) }) {
       Some(OutlineRow::RowDay(day)) => sf::panel_heading_node(row, fn() { day }, loc="src/sfpages/outline.pion@stillfail")
       Some(OutlineRow::RowSaid(seq)) => {
-        let lead = fn(face : (view::View, Double) -> Unit) -> Option[(view::View, Double) -> Unit] {
-          if signals::untracked(others) {
-            Some(face)
-          } else {
-            Option::None
-          }
-        }
         // (its words as the core gave them; till then the bones of such a row, as tall, taking no press, its chunk
         // asked for as it is made, at that moment, not as it is built)
         row.pick(fn() { collections::ordered_map_contains_mapkey(at.held.get(), seq) }, fn(b, filled) {
           match signals::untracked(fn() { collections::ordered_map_get_mapkey(at.held.get(), seq) }) {
             Some(item) if filled =>
-            sf::panel_said_row_node(b, fn() { [text::span(item.words)] }, fn() { go(item.seq) }, fn() { item.words + " " + item.clock }, lead?=lead(fn(col, size) { if !item.mine { outline_face(col, src, item, size, stint) } }), end=fn() { item.clock }, chosen=fn() { item.seq == at.current }, lit=fn() { at.lit.get() == k }, point=fn() { at.lit.set(k) }, loc="src/sfpages/outline.pion@stillfail")
+            sf::panel_said_row_node(b, fn() { [text::span(item.words)] }, fn() { go(item.seq, "") }, fn() { item.words + " " + item.clock }, lead?=lead(fn(col, size) { if !item.mine { outline_face(col, src, item, size, stint) } }), end=fn() { item.clock }, chosen=fn() { item.seq == at.current }, lit=fn() { at.lit.get() == k }, point=fn() { at.lit.set(k) }, loc="src/sfpages/outline.pion@stillfail")
             _ => {
               sf::waiting_node(b, fn(s) {
                 let words = sf::sample_words(outline_sample_words)
                 sf::panel_said_row_node(s, fn() { [text::span(words)] }, fn() { }, fn() { words }, lead?=lead(fn(_, _) { }), end=fn() { outline_sample_clock }, loc="src/sfpages/outline.pion@stillfail")
               }, loc="src/sfpages/outline.pion@stillfail")
               b.at_moment(b.cause_at(), fn() { ask_chunk(chunk_of(seq)) }, loc="src/sfpages/outline.pion@stillfail") |> ignore
+            }
+          }
+        }, loc="src/sfpages/outline.pion@stillfail")
+      }
+      Some(OutlineRow::RowExt(ek, after)) => {
+        row.pick(fn() { collections::ordered_map_contains_mapkey(at.held_ext.get(), ek) }, fn(b, filled) {
+          match signals::untracked(fn() { collections::ordered_map_get_mapkey(at.held_ext.get(), ek) }) {
+            Some(item) if filled => {
+              let plat = match item.place_surface {
+                "slack" => "Slack"
+                "feishu" => "飞书"
+                "weixin" => "微信"
+                "group" => "群聊"
+                "comma" => "Comma"
+                _ => ""
+              }
+              let place_tag = if plat != "" && item.place_name != "" { plat + " " + item.place_name } else if item.place_name != "" { item.place_name } else { plat }
+              let end_label = collections::arr_filter([place_tag, item.clock], fn(s) { s != "" }).join(" · ")
+              sf::panel_said_row_node(b, fn() { [text::span(item.words)] }, fn() { go(after, ek) }, fn() { item.words + " " + end_label }, lead?=lead(fn(col, size) { if !item.mine { outline_face(col, src, item, size, stint) } }), end=fn() { end_label }, chosen=fn() { false }, lit=fn() { at.lit.get() == k }, point=fn() { at.lit.set(k) }, loc="src/sfpages/outline.pion@stillfail")
+            }
+            _ => {
+              sf::waiting_node(b, fn(s) {
+                let words = sf::sample_words(outline_sample_words)
+                sf::panel_said_row_node(s, fn() { [text::span(words)] }, fn() { }, fn() { words }, lead?=lead(fn(_, _) { }), end=fn() { outline_sample_clock }, loc="src/sfpages/outline.pion@stillfail")
+              }, loc="src/sfpages/outline.pion@stillfail")
+              b.at_moment(b.cause_at(), fn() { ask_ext_chunk(ext_chunk_of(ek)) }, loc="src/sfpages/outline.pion@stillfail") |> ignore
             }
           }
         }, loc="src/sfpages/outline.pion@stillfail")
@@ -653,8 +796,17 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
             Option::None => []
           }
         }
-        let who = collections::arr_filter([item.name, item.clock], fn(s) { s != "" }).join(" · ")
-        sf::panel_said_row_node(row, fn() { sf::found_weight([text::span(item.words)], words()) }, fn() { go(item.seq) }, fn() { who + " " + item.words }, who=(fn() { who }, fn(f, size) { outline_face(f, src, item, size, stint) }), lit=fn() { at.lit.get() == k }, point=fn() { at.lit.set(k) }, loc="src/sfpages/outline.pion@stillfail")
+        let plat = match item.place_surface {
+          "slack" => "Slack"
+          "feishu" => "飞书"
+          "weixin" => "微信"
+          "group" => "群聊"
+          "comma" => "Comma"
+          _ => ""
+        }
+        let place_tag = if plat != "" && item.place_name != "" { plat + " " + item.place_name } else if item.place_name != "" { item.place_name } else { plat }
+        let who = collections::arr_filter([item.name, place_tag, item.clock], fn(s) { s != "" }).join(" · ")
+        sf::panel_said_row_node(row, fn() { sf::found_weight([text::span(item.words)], words()) }, fn() { go(item.seq, item.ext_key) }, fn() { who + " " + item.words }, who=(fn() { who }, fn(f, size) { outline_face(f, src, item, size, stint) }), lit=fn() { at.lit.get() == k }, point=fn() { at.lit.set(k) }, loc="src/sfpages/outline.pion@stillfail")
       }
       Option::None => ()
     }

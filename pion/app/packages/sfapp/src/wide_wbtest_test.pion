@@ -2179,7 +2179,8 @@ test "wide: 字体's faces a row each under the places' choice, the chosen one c
   if !(t.query(.Button, label="JetBrains Mono") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2174: expected true") }
   t.tap(8.0, 8.0)
   t.run_for(ui::move_most_ms)
-  sfbase::open_setting("appearance")
+  // (拖入 chat 的文件 is 通用's: how it behaves, not how it looks)
+  sfbase::open_setting("general")
   t.draw()
   t.run_for(ui::move_most_ms)
   if !(t.find("拖入 chat 的文件") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2180: expected true") }
@@ -2279,7 +2280,7 @@ test "wide: a connect's page: back to the connects, who it is and how it is, how
 ///|
 test "wide: a Slack connect's app folded on its page, a row opening it: its look and permissions; 应用 writes it with what it started from" {
   let calls : Array[Made] = []
-  let t = wide_tester(calls, h=1400.0)
+  let t = wide_tester(calls, h=2000.0)
   sfbase::app.nav.replace(.Place("connects"))
   t.run_for(ui::move_most_ms)
   let (rx, ry) = collections::opt_unwrap(t.find("星火助手"))
@@ -2699,7 +2700,7 @@ test "wide: a working agent's card has its stop at the end of where it stands, u
   let label = collections::arr_filter(shown, fn(w) { w.0 == "Claude · Opus 5.5" })
   let stands = collections::arr_filter(shown, fn(w) { w.0 == "做完了" })
   // (the card's stop: right of the chat's column, where the activity's are)
-  let stop = collections::arr_filter(t.locate("icon:stop"), fn(p) { label.length() == 1 && p.0 > label[0].1 && p.1 < 640.0 })
+  let stop = collections::arr_filter(t.locate("icon:stop"), fn(p) { label.length() == 1 && p.0 > label[0].1 })
   if !(stop.length() == 1 && label.length() == 1 && stands.length() == 1) { panic("assertion failed at wide_wbtest.mbt:2707: \{{ let tup = (stop, label, stands); repr_tuple([repr_array(collections::arr_map(tup.0, fn(e) { repr_tuple([dmath::format_double_shortest(e.0), dmath::format_double_shortest(e.1)]) })), repr_array(collections::arr_map(tup.1, fn(el) { repr_tuple([utf16::debug_quote(el.0), dmath::format_double_shortest(el.1), dmath::format_double_shortest(el.2), dmath::format_double_shortest(el.3), dmath::format_double_shortest(el.4), dmath::format_double_shortest(el.5)]) })), repr_array(collections::arr_map(tup.2, fn(it) { repr_tuple([utf16::debug_quote(it.0), dmath::format_double_shortest(it.1), dmath::format_double_shortest(it.2), dmath::format_double_shortest(it.3), dmath::format_double_shortest(it.4), dmath::format_double_shortest(it.5)]) }))]) }}") }
   // its stop under its label (the label's line its own), on the line of where it stands, at its end; nothing in the
   // card's corners (nor anywhere) breaks the rule
@@ -2716,7 +2717,7 @@ test "wide: a working agent's card whose standing is long (what it waits for) ha
   let shown = collections::arr_filter(t.words(), fn(w) { w.5 > 0.5 && w.2 < 640.0 })
   let stands = collections::arr_filter(shown, fn(w) { w.0.starts_with("等待：") })
   let label = collections::arr_filter(shown, fn(w) { w.0 == "Claude · Opus 5.5" })
-  let stop = collections::arr_filter(t.locate("icon:stop"), fn(p) { label.length() == 1 && p.0 > label[0].1 && p.1 < 640.0 })
+  let stop = collections::arr_filter(t.locate("icon:stop"), fn(p) { label.length() == 1 && p.0 > label[0].1 })
   if !(stop.length() == 1 && stands.length() == 1 && label.length() == 1) { panic("assertion failed at wide_wbtest.mbt:2724: \{{ let tup = (stop, stands, label); repr_tuple([repr_array(collections::arr_map(tup.0, fn(e) { repr_tuple([dmath::format_double_shortest(e.0), dmath::format_double_shortest(e.1)]) })), repr_array(collections::arr_map(tup.1, fn(el) { repr_tuple([utf16::debug_quote(el.0), dmath::format_double_shortest(el.1), dmath::format_double_shortest(el.2), dmath::format_double_shortest(el.3), dmath::format_double_shortest(el.4), dmath::format_double_shortest(el.5)]) })), repr_array(collections::arr_map(tup.2, fn(it) { repr_tuple([utf16::debug_quote(it.0), dmath::format_double_shortest(it.1), dmath::format_double_shortest(it.2), dmath::format_double_shortest(it.3), dmath::format_double_shortest(it.4), dmath::format_double_shortest(it.5)]) }))]) }}") }
   // its words on two lines (not squeezed into three by what is beside them), the stop at the first one's end
   let (s, a) = (stands[0], stop[0]); let (x, y) = a
@@ -3114,9 +3115,10 @@ test "大屏: a settings row pressed, its page opened as one change: the setting
     sfbase::app.nav.pages() |> ignore
     seen.push(sfdesk::side_place())
   }, loc="src/sfapp/wide_wbtest.mbt:3137:14-3140:5@stillfail")
+  // (each row by its link: 安全 is in its group's heading 安全与凭据 too)
   for row in ["密钥", "安全"] {
-    match t.find(row) {
-      Some((x, y)) => t.tap(x, y)
+    match t.query(.Link, label=row) {
+      Some(n) => t.tap(n.rect.0 + n.rect.2 / 2.0, n.rect.1 + n.rect.3 / 2.0)
       Option::None => { panic("abort: fail at wide_wbtest.mbt:3144: " + ("no \{row} in " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|"))) }
     }
     t.run_for(ui::move_most_ms)

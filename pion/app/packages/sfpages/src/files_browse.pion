@@ -31,7 +31,9 @@ pub struct BrowseDoes {
 /// A place as it is held here: its own name to the core (what is chosen is each place's: two sides of the files' page
 /// are two), where it last told the core it is, what the core last said of it (kept while another folder is read, as
 /// columns keep the choice that opened it), the row whose name is being changed (`folder\nname`) and its field, the row
-/// to bring into view (told as it is asked, taken once by the list that shows it).
+/// to bring into view (told as it is asked, taken once by the list that shows it), what its folder is filtered by and
+/// the folder it was typed in (`filter_at`: let go as another folder is shown), whether its field is out (`filter_open`:
+/// the folder's 搜索 pressed) and whether it is to take the keys as it comes (`filter_focus`).
 struct BrowsePlace {
   name : String
   mut told : String
@@ -40,6 +42,10 @@ struct BrowsePlace {
   renaming : signals::Signal[Option[String]]
   mut field : ui::Field
   show : signals::Signal[Option[String]]
+  filter : signals::Signal[String]
+  mut filter_at : String
+  filter_open : signals::Signal[Bool]
+  mut filter_focus : Bool
 }
 
 ///|
@@ -61,6 +67,10 @@ fn browse_place(key : String) -> BrowsePlace {
         renaming: signals::signal(Option::None),
         field: ui::Field::new(),
         show: signals::signal(Option::None),
+        filter: signals::signal(""),
+        filter_at: "",
+        filter_open: signals::signal(false),
+        filter_focus: false,
       }
       browse_places.set(key, p)
       p
@@ -93,10 +103,84 @@ pub fn row_key(folder : String, name : String) -> String {
 }
 
 ///|
-/// Where the place is, as its topic and its calls say it.
+/// Where the place is, as its topic and its calls say it (what its folder is filtered by among it).
 fn Browse::where_(self : Browse) -> collections::OrderedMap[String, codec::Json] {
   let at = (self.at)()
-  sfbase::browse_where(self.owner, browse_place(self.key).name, (self.view)(), at.station, at.root.unwrap_or(""), at.path, write=(self.write)())
+  sfbase::browse_where(self.owner, browse_place(self.key).name, (self.view)(), at.station, at.root.unwrap_or(""), at.path, write=(self.write)(), filter=self.filter_words())
+}
+
+///|
+/// What the folder shown is filtered by as the core has answered it (its rows of that filter come with it), read as it
+/// changes: None while that filter is not answered yet (the rows shown are of the one before).
+pub fn Browse::filter_answered(self : Browse, src : sfbase::Source) -> Option[String] {
+  match sfbase::browse_topic(src, self.where_()) {
+    Some(_) => Some(self.filter_words())
+    Option::None => Option::None
+  }
+}
+
+///|
+/// The folder a place shows, as what it is filtered by is kept for it.
+fn filter_folder(at : sfbase::DriveAt) -> String {
+  at.station + "\n" + at.root.unwrap_or("") + "\n" + at.path
+}
+
+///|
+/// What is typed in the filter of the folder shown, as typed (folder_head_node's field: one for each of its trees,
+/// a place's two kept the same by it).
+pub fn Browse::filter_typed(self : Browse) -> String {
+  browse_place(self.key).filter.get()
+}
+
+///|
+/// Whether the filter of the folder shown is out (its field under the folder's head), read as it changes.
+pub fn Browse::filter_shown(self : Browse) -> Bool {
+  browse_place(self.key).filter_open.get()
+}
+
+///|
+/// The filter of the folder shown put out, its field taking the keys as it comes; or put away, emptied.
+pub fn Browse::show_filter(self : Browse, on : Bool) -> Unit {
+  let p = browse_place(self.key)
+  if on {
+    p.filter_focus = true
+  } else {
+    p.filter_focus = false
+    if p.filter.untracked() != "" {
+      p.filter.set("")
+    }
+  }
+  if p.filter_open.untracked() != on {
+    p.filter_open.set(on)
+  }
+}
+
+///|
+/// Whether the filter's field is to take the keys as it comes, taken once (the field just put out).
+pub fn Browse::filter_focus_taken(self : Browse) -> Bool {
+  let p = browse_place(self.key)
+  let was = p.filter_focus
+  p.filter_focus = false
+  was
+}
+
+///|
+/// The filter of the folder shown typed (or emptied: "").
+pub fn Browse::set_filter(self : Browse, words : String) -> Unit {
+  let p = browse_place(self.key)
+  if p.filter.untracked() != words {
+    p.filter.set(words)
+  }
+}
+
+///|
+/// What the folder shown is filtered by, trimmed, read as it changes: "" where nothing is, or it was typed in another
+/// folder of the place's.
+pub fn Browse::filter_words(self : Browse) -> String {
+  let p = browse_place(self.key)
+  // (the core trims as JavaScript does: here only what is nothing but blanks is none)
+  let words = utf16::trim(p.filter.get(), chars=" \t\n\r\u{3000}\u{a0}")
+  if words != "" && p.filter_at == filter_folder((self.at)()) { words } else { "" }
 }
 
 ///|
@@ -138,6 +222,18 @@ pub fn Browse::follow(self : Browse, v : view::View, src : sfbase::Source) -> Un
   // (what the core says of the place read from the place's first moment, as it shows: asked before it is told where it
   // is, whatever of it the page comes to read after, as the old view's place asked it as it was built)
   v.reacts(fn() { self.shown(src) is Some(_) }, fn(_) { }) |> ignore
+  // (what a folder is filtered by is that folder's: another folder shown, emptied)
+  v.reacts(fn() { filter_folder((self.at)()) }, fn(here) {
+    if p.filter_at != here {
+      let had = p.filter_at != ""
+      p.filter_at = here
+      if had {
+        p.filter.set("")
+        p.filter_open.set(false)
+      }
+    }
+  })
+  |> ignore
   v.reacts(fn() {
     let held = collections::ordered_map_contains_mapkey(browse_held.get(), self.owner) || collections::ordered_map_contains_mapkey(browse_held.get(), self.key)
     (browse_here((self.view)(), (self.at)()), held)
@@ -209,7 +305,9 @@ pub fn browse_switch(src : sfbase::Source, sides : Array[(Browse, BrowseTo)], ho
       ("drive", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(to.at.station)), ("root", codec::Json::String(to.at.root.unwrap_or(""))), ("path", codec::Json::String(path))]; collections::ordered_map_from_array(pairs) }))
     }
     let where_of = fn(b : Browse, to : BrowseTo) {
-      sfbase::browse_where(b.owner, browse_place(b.key).name, to.view, to.at.station, to.at.root.unwrap_or(""), to.at.path, write=(b.write)())
+      // (another way of the same folder keeps what it is filtered by; another folder is not)
+      let filter = if filter_folder(to.at) == browse_place(b.key).filter_at { b.filter_words() } else { "" }
+      sfbase::browse_where(b.owner, browse_place(b.key).name, to.view, to.at.station, to.at.root.unwrap_or(""), to.at.path, write=(b.write)(), filter=filter)
     }
     let asks : Array[(String, collections::OrderedMap[String, codec::Json])] = []
     for side in sides {

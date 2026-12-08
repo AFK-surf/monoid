@@ -60,6 +60,8 @@ pub struct ArchiveCadence {
   mut left_after_id : String
   busy_retries : Map[String, BusyRetryEntry]
   room_index : ColdRoomIndex
+  in_use_cache : station_store::InUseSessionPathsCache
+  mut last_in_use_gen : Int64
   pack_control : ColdPackControl
   not_carried : Map[String, Bool]
   not_carried_order : Array[String]
@@ -74,6 +76,8 @@ pub fn ArchiveCadence::new(started : Int64, pack_control : Option[ColdPackContro
     left_after_id: "",
     busy_retries: Map::new(),
     room_index: ColdRoomIndex::new(),
+    in_use_cache: station_store::InUseSessionPathsCache::new(),
+    last_in_use_gen: -1L,
     pack_control: match pack_control { Some(c) => c; None => ColdPackControl::new() },
     not_carried: Map::new(),
     not_carried_order: [],
@@ -96,6 +100,8 @@ pub fn ArchiveCadence::from_cursor(
     left_after_id: left_after_id,
     busy_retries: Map::new(),
     room_index: ColdRoomIndex::new(),
+    in_use_cache: station_store::InUseSessionPathsCache::new(),
+    last_in_use_gen: -1L,
     pack_control: match pack_control { Some(c) => c; None => ColdPackControl::new() },
     not_carried: Map::new(),
     not_carried_order: [],
@@ -266,13 +272,15 @@ pub fn ArchiveCadence::pack_unfinished_archived_limit(
     Ok(rows) => rows; Err(e) => return Err(e.message)
   }
   let in_use : Array[InUseSession] = []
-  match db.all("SELECT key, workspace, cwd FROM sessions WHERE archived_at IS NULL", []) {
+  match self.in_use_cache.read(db) {
     Ok(live_rows) => {
       for lr in live_rows {
-        let lk = match lr.get("key") { Some(Str(s)) => s; _ => continue }
-        let lws = match lr.get("workspace") { Some(Str(s)) => s; _ => continue }
-        let lcwd = match lr.get("cwd") { Some(Str(s)) if s != "" => Some(s); _ => None }
-        in_use.push(InUseSession::{ key: lk, workspace: lws, cwd: lcwd })
+        in_use.push(InUseSession::{ key: lr.key, workspace: lr.workspace, cwd: lr.cwd })
+      }
+      let cur_gen = self.in_use_cache.generation()
+      if cur_gen != self.last_in_use_gen {
+        self.last_in_use_gen = cur_gen
+        self.room_index.bump_rows()
       }
     }
     Err(_) => ()
@@ -288,7 +296,6 @@ pub fn ArchiveCadence::pack_unfinished_archived_limit(
     }
     Err(_) => ()
   }
-  self.room_index.bump_rows()
   self.room_index.follow_in_use(in_use, active_jobs, now, fn(p : String) -> Result[Option[String], String] {
     match station_sys::realpath_err(p) {
       Ok(rp) => Ok(Some(rp))

@@ -323,3 +323,132 @@ test "parity(packed-stream): 4 MiB single-frame early stop returns bounded prefi
   let _ = station_sys::unlink(corrupt_path)
   let _ = station_sys::rmdir(dir)
 }
+
+// Mirrors `station/test/packed-stream.test.ts:12-41` for exact 128 KiB-multiple single frames
+// (128 KiB, 256 KiB, 4 MiB random) and high-compression-ratio 4 MiB all-zero single frames
+// (~147 B compressed) through real `transcript_io::packed_read_segments` -> `libstillfail_shell.a`.
+test "parity(packed-stream): exact 128 KiB multiples and 4 MiB high-ratio pause-and-drain stream cleanly" {
+  let dir = station_sys::tmpdir() + "/packed-stream-128k-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let client = builders_core::ShellClient::new()
+
+  // 1a. Exact 128 KiB compressible single frame (fits in one 64 KiB read -> one zstd.push call
+  //     producing exactly 128 KiB = Unzstd's internal decode buffer, < 256 KiB chunk limit):
+  //     directly exercises the Unzstd::take exact-128KiB-multiple `whole=true` invariant.
+  let exact_128k_zeros = Bytes::new(131072)
+  let exact_128k_packed = unarchive_zstd_compress(client, exact_128k_zeros)
+  debug_assert(exact_128k_packed.length() < 65536, "128 KiB zeros must fit in one 64 KiB read")
+  let exact_128k_path = dir + "/exact-128k-zeros.zst"
+  let exact_128k_archive = unarchive_concat([
+    exact_128k_packed,
+    unarchive_seek_table([(exact_128k_packed.length().to_int64(), 131072L)]),
+  ])
+  debug_assert(station_sys::write_file_atomic(exact_128k_path, exact_128k_archive, 384), "write exact-128k-zeros.zst")
+  let mut exact_128k_bytes = 0
+  let exact_128k_res = transcript_io::packed_read_segments(client, exact_128k_path, 0L, None, true, fn(chunk : Bytes) -> Result[Bool, String] {
+    exact_128k_bytes += chunk.length()
+    Ok(true)
+  })
+  match exact_128k_res {
+    Ok(true) => debug_assert(exact_128k_bytes == 131072, "exact 128 KiB zeros byte count mismatch: " + exact_128k_bytes.to_string())
+    Ok(false) => panic("seek table must be used for exact-128k-zeros.zst")
+    Err(e) => panic("exact 128 KiB compressible frame failed: " + e)
+  }
+  let _ = station_sys::unlink(exact_128k_path)
+
+  // 1b. Exact 128 KiB-multiple single frames (128 KiB, 256 KiB, 4 MiB incompressible) must complete
+  //     with `whole=true` (no spurious "frame ended early") and match original byte-for-byte.
+  for orig_len in [131072, 262144, 4194304] {
+    let original = Bytes::new(orig_len)
+    let mut state = 0xD1B54A32D192ED03L ^ orig_len.to_int64()
+    for i in 0..<orig_len {
+      state = state ^ (state << 13L)
+      state = state ^ ((state >> 7L) & 0x01FFFFFFFFFFFFFFL)
+      state = state ^ (state << 17L)
+      original[i] = (state & 0xFFL).to_int() as Byte
+    }
+    let packed = unarchive_zstd_compress(client, original)
+    let path = dir + "/exact-" + orig_len.to_string() + ".zst"
+    let archive = unarchive_concat([packed, unarchive_seek_table([(packed.length().to_int64(), orig_len.to_int64())])])
+    debug_assert(station_sys::write_file_atomic(path, archive, 384), "write exact archive")
+    let chunks : Array[Bytes] = []
+    let mut max_chunk = 0
+    let res = transcript_io::packed_read_segments(client, path, 0L, None, true, fn(chunk : Bytes) -> Result[Bool, String] {
+      if chunk.length() > max_chunk { max_chunk = chunk.length() }
+      chunks.push(chunk)
+      Ok(true)
+    })
+    match res {
+      Ok(true) => ()
+      Ok(false) => panic("seek table must be used for orig_len=" + orig_len.to_string())
+      Err(e) => panic("exact 128 KiB-multiple frame failed for orig_len=" + orig_len.to_string() + ": " + e)
+    }
+    debug_assert(max_chunk > 0 && max_chunk <= 262144, "chunk size must be bounded <= 256 KiB, got " + max_chunk.to_string())
+    let got = unarchive_concat(chunks)
+    debug_assert(got == original, "reassembled bytes mismatch for orig_len=" + orig_len.to_string())
+    let _ = station_sys::unlink(path)
+  }
+
+  // 2. High-compression-ratio 4 MiB all-zero single frame (~147 B compressed):
+  //    early stop returns a single bounded 256 KiB (<= 1 MiB) prefix via pause-and-drain,
+  //    and full read drains >= 16 bounded chunks to exact 4 MiB with zero handle leaks.
+  let zero_len = 4194304
+  let zeros = Bytes::new(zero_len)
+  let zero_packed = unarchive_zstd_compress(client, zeros)
+  debug_assert(zero_packed.length() < 1024, "4 MiB zeros must compress to < 1 KiB, got " + zero_packed.length().to_string())
+  let zero_path = dir + "/zeros-4m.zst"
+  let zero_archive = unarchive_concat([zero_packed, unarchive_seek_table([(zero_packed.length().to_int64(), zero_len.to_int64())])])
+  debug_assert(station_sys::write_file_atomic(zero_path, zero_archive, 384), "write zeros-4m.zst")
+
+  let mut early_pieces = 0
+  let mut early_first : Option[Bytes] = None
+  let early_res = transcript_io::packed_read_segments(client, zero_path, 0L, None, true, fn(chunk : Bytes) -> Result[Bool, String] {
+    early_pieces += 1
+    early_first = Some(chunk)
+    Ok(false)
+  })
+  debug_assert(early_res is Ok(true) && early_pieces == 1, "high-ratio early stop must stop after first piece")
+  match early_first {
+    Some(b) => {
+      debug_assert(b.length() == 262144, "high-ratio first piece must be paused at 256 KiB, got " + b.length().to_string())
+      debug_assert(b == zeros.slice(0, b.length()), "high-ratio first piece must match original zeros")
+    }
+    None => panic("high-ratio early stop must yield a piece")
+  }
+
+  let mut full_pieces = 0
+  let mut full_bytes = 0
+  let mut full_max_piece = 0
+  let full_res = transcript_io::packed_read_segments(client, zero_path, 0L, None, true, fn(chunk : Bytes) -> Result[Bool, String] {
+    full_pieces += 1
+    full_bytes += chunk.length()
+    if chunk.length() > full_max_piece { full_max_piece = chunk.length() }
+    for i in 0..<chunk.length() {
+      if chunk[i].to_int() != 0 {
+        return Err("non-zero byte in all-zero frame")
+      }
+    }
+    Ok(true)
+  })
+  match full_res {
+    Ok(true) => ()
+    Ok(false) => panic("seek table must be used for zeros-4m.zst")
+    Err(e) => panic("full read of 4 MiB zeros failed: " + e)
+  }
+  debug_assert(full_bytes == zero_len, "full read byte count mismatch: " + full_bytes.to_string())
+  debug_assert(full_pieces >= 16, "4 MiB zeros must drain in >= 16 bounded chunks, got " + full_pieces.to_string())
+  debug_assert(full_max_piece <= 262144, "every drained chunk must be <= 256 KiB, got " + full_max_piece.to_string())
+
+  // 3. Mid-frame offset + end slice across paused chunks (3 MiB .. 3.25 MiB).
+  let mut slice_bytes = 0
+  let slice_res = transcript_io::packed_read_segments(client, zero_path, 3145728L, Some(3407872L), true, fn(chunk : Bytes) -> Result[Bool, String] {
+    slice_bytes += chunk.length()
+    Ok(true)
+  })
+  debug_assert(slice_res is Ok(true) && slice_bytes == 262144, "mid-frame range slice must return exact 256 KiB, got " + slice_bytes.to_string())
+
+  let _ = station_sys::unlink(zero_path)
+  host_native::release_shell()
+  let _ = station_sys::rmdir(dir)
+}

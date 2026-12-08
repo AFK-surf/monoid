@@ -46,3 +46,14 @@ test "search opens files relative to their folder, pinned folder, or complete di
     search_open_file([("path", base_codec::json_str(root)), ("dir", base_codec::json_bool(true))], root, "", None)
   }
 }
+
+test "excerpt selects and highlights lines using Unicode case folding (CAFÉ and Kelvin sign)" {
+  let (line1, marks1) = excerpt("intro\nCAFÉ MENU", ["café"])
+  if line1 != "CAFÉ MENU" || marks1.length() != 1 || marks1[0] != (0, 4) {
+    panic("expected CAFÉ MENU [(0,4)], got " + line1 + " marks=" + marks1.length().to_string())
+  }
+  let (line2, marks2) = excerpt("intro\nCAFÉ \u{212A}elvin", ["kelvin"])
+  if line2 != "CAFÉ \u{212A}elvin" || marks2.length() != 1 || marks2[0] != (5, 11) {
+    panic("expected CAFÉ Kelvin [(5,11)], got " + line2 + " marks=" + marks2.length().to_string())
+  }
+}

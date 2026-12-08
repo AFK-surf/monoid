@@ -373,78 +373,101 @@ fn ov_needs_fix(e : Option[codec::Json]) -> Bool {
 }
 
 ///|
-fn ov_is_main_week(mk : String, sc : String, lbl : String) -> Bool {
-  if sc != "" {
+/// Whether a window is its account's week (or month) itself, not a model's of it: what its station says it is (`kind`),
+/// else (a station from before `kind`) its mark, as the core marks a week or a month in every language.
+fn ov_is_main_week(w : Option[codec::Json]) -> Bool {
+  if settings::text(w, "scope") != "" {
     return false
   }
-  if mk == "W" || mk == "M" {
-    return true
+  match settings::text(w, "kind") {
+    "weekly" | "monthly" => true
+    "" => {
+      let mk = settings::text(w, "mark")
+      mk == "W" || mk == "M"
+    }
+    _ => false
   }
-  !lbl.contains("·") &&
-  (lbl.contains("每周") || lbl.contains("每月") || lbl.contains("Weekly") || lbl.contains("Monthly"))
 }
 
 ///|
-fn ov_refill_minutes(s : String) -> Int {
-  if s == "" {
-    return 999999
+/// The minutes from `now` until a window refills, as its `resetsAt` says (999999: it does not say).
+fn ov_refill_minutes(w : Option[codec::Json], now : Double) -> Int {
+  match settings::field(w, "resetsAt") {
+    Some(codec::Json::Number(at, _)) => {
+      let mins = ((at - now) / 60000.0).ceil().to_int()
+      collections::cmp_maximum(1, mins)
+    }
+    _ => 999999
   }
-  let len = utf16::len(s)
-  let mut i = 0
-  let mut total = 0
-  let mut matched = false
-  let c0 = '0'.to_int()
-  let c9 = '9'.to_int()
-  let c_space = ' '.to_int()
-  let c_day_zh = '天'.to_int()
-  let c_hour_zh = '小'.to_int()
-  let c_min_zh = '分'.to_int()
-  let c_d = 'd'.to_int()
-  let c_D = 'D'.to_int()
-  let c_h = 'h'.to_int()
-  let c_H = 'H'.to_int()
-  let c_m = 'm'.to_int()
-  let c_M = 'M'.to_int()
-  while i < len {
-    let ch = utf16::code_unit_at(s, i).to_int()
-    if ch >= c0 && ch <= c9 {
-      let mut n = 0
-      while i < len {
-        let d = utf16::code_unit_at(s, i).to_int()
-        if d >= c0 && d <= c9 {
-          n = n * 10 + (d - c0)
-          i += 1
-        } else {
-          break
+}
+
+///|
+/// What the station's account pool (station sessions/pool.ts) does with an account now, as its row in the workspace's
+/// list says it (`e`): `(words, tone)`, tone 1 amber, 0 muted; `("", 0)` where its row says how it is already (its
+/// `state`: away, signed out, a key gone), or where it is not the pool's (a local model's). A key is billed per use:
+/// the pool runs it only when no subscription of its own runtime can (`subscriptions`: the runtimes the workspace has
+/// a usable one of; the pool never moves a session from one runtime's subscription to another's key). Of a
+/// subscription: one with a window used up waits for its refill (the core's words for when); one whose short window
+/// (five hours) is 80% used or more goes last; the rest share new sessions.
+pub fn profile_pool_role(e : Option[codec::Json], subscriptions : Array[String]) -> (String, Int) {
+  if !settings::flag(e, "usable") || settings::text(settings::field(e, "state"), "text") != "" {
+    return ("", 0)
+  }
+  match settings::text(e, "group") {
+    "local" => ("", 0)
+    "key" => if subscriptions.contains(profile_pool_runtime(e)) { (sf::t("web-pages.profiles.pool.fallback"), 0) } else { (sf::t("web-pages.profiles.pool.primary"), 0) }
+    _ => {
+      let q = settings::field(settings::field(e, "profile"), "quota")
+      if settings::text(q, "state") != "ok" {
+        return ("", 0)
+      }
+      let mut crowded = false
+      for w in settings::items(q, "windows") {
+        let wv = Some(w)
+        if settings::text(wv, "scope") != "" {
+          continue
+        }
+        let left = sfbase::count(wv, "left")
+        if left <= 0 {
+          let refills = settings::text(wv, "refills")
+          return (if refills == "" { sf::t("web-pages.profiles.pool.coolingNoTime") } else { sf::t("web-pages.profiles.pool.cooling", args=[("refills", refills)]) }, 1)
+        }
+        let short = match settings::text(wv, "kind") {
+          "rolling" => true
+          "" => settings::text(wv, "mark") == "5H"
+          _ => false
+        }
+        if short && left <= 100 - ov_crowded_percent {
+          crowded = true
         }
       }
-      while i < len && utf16::code_unit_at(s, i).to_int() == c_space {
-        i += 1
-      }
-      if i < len {
-        let u = utf16::code_unit_at(s, i).to_int()
-        if u == c_day_zh || u == c_d || u == c_D {
-          total += n * 1440
-          matched = true
-        } else if u == c_hour_zh || u == c_h || u == c_H {
-          total += n * 60
-          matched = true
-        } else if u == c_min_zh || u == c_m || u == c_M {
-          total += n
-          matched = true
-        }
-      }
-    } else {
-      i += 1
+      if crowded { (sf::t("web-pages.profiles.pool.crowded"), 1) } else { (sf::t("web-pages.profiles.pool.primary"), 0) }
     }
   }
-  if matched {
-    collections::cmp_maximum(1, total)
-  } else if s.contains("即将") || s.contains("now") || s.contains("soon") {
-    1
-  } else {
-    999999
+}
+
+///|
+/// The runtime an account of the list (`e`) runs under (its profile's).
+fn profile_pool_runtime(e : Option[codec::Json]) -> String {
+  settings::text(settings::field(e, "profile"), "runtime")
+}
+
+///|
+/// The runtimes a workspace's list (`list`) has a subscription of that the pool can run now: their keys are then
+/// their fallback.
+pub fn profile_pool_subscription_runtimes(list : Array[codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  for e in list {
+    let ev = Some(e)
+    match settings::text(ev, "group") {
+      "key" | "local" => ()
+      _ => if settings::flag(ev, "usable") && settings::text(settings::field(ev, "state"), "text") == "" {
+        let rt = profile_pool_runtime(ev)
+        if !out.contains(rt) { out.push(rt) }
+      }
+    }
   }
+  out
 }
 
 ///|
@@ -479,7 +502,7 @@ fn ov_issue_short(e : Option[codec::Json]) -> String {
     st
   } else {
     let ck = settings::text(p, "checkText")
-    if ck != "" && ck != "可用" {
+    if ck != "" && settings::text(p, "checkTone") != "green" {
       ck
     } else {
       ov_pick("需处理", "需處理", "Needs attention", "要対応", "조치 필요")
@@ -490,16 +513,14 @@ fn ov_issue_short(e : Option[codec::Json]) -> String {
 ///|
 fn ov_issue_action_label(e : Option[codec::Json]) -> String {
   let p = settings::field(e, "profile")
-  let st = settings::text(settings::field(e, "state"), "text")
   let open_word = fn() { ov_pick("查看", "檢視", "Open", "開く", "열기") }
-  if !settings::flag(e, "usable") && (st.contains("离线") || st.contains("離線") || utf16::to_lower(st).contains("offline") || st.contains("オフライン") || st.contains("오프라인")) {
-    open_word()
-  } else if settings::text(e, "group") == "local" {
+  // (nobody can use it now: its station is away, a page to look at, not a sign-in; a local model's, its server's page)
+  if !settings::flag(e, "usable") || settings::text(e, "group") == "local" {
     open_word()
   } else if settings::text(e, "group") == "key" || settings::text(settings::field(p, "access"), "kind") != "subscription" {
     ov_pick("更换 key", "更換 key", "Update key", "キーを更新", "키 변경")
-  } else if settings::text(p, "kindText") != "终端里的登录" &&
-  (settings::text(p, "checkTone") != "green" || st.contains("登录") || st.contains("登入") || utf16::to_lower(st).contains("sign") || st.contains("サインイン") || st.contains("로그인")) {
+  } else if !settings::flag(e, "machine") && settings::text(p, "checkTone") != "green" {
+    // (a subscription whose check is not fine signs in again; the machine's own login is signed in in its terminal)
     sf::t("web-pages.signIn.again")
   } else {
     open_word()
@@ -507,7 +528,7 @@ fn ov_issue_action_label(e : Option[codec::Json]) -> String {
 }
 
 ///|
-fn ov_expiring_waste(e : Option[codec::Json]) -> Option[(Int, String)] {
+fn ov_expiring_waste(e : Option[codec::Json], now : Double) -> Option[(Int, String)] {
   if ov_needs_fix(e) || settings::text(e, "group") == "key" {
     return Option::None
   }
@@ -517,13 +538,9 @@ fn ov_expiring_waste(e : Option[codec::Json]) -> Option[(Int, String)] {
   }
   for w in settings::items(q, "windows") {
     let wv = Some(w)
-    let mk = settings::text(wv, "mark")
-    let sc = settings::text(wv, "scope")
-    let lbl = settings::text(wv, "label")
-    if ov_is_main_week(mk, sc, lbl) {
+    if ov_is_main_week(wv) {
       let left = sfbase::count(wv, "left")
-      let rf = settings::text(wv, "refills")
-      let mins = ov_refill_minutes(rf)
+      let mins = ov_refill_minutes(wv, now)
       if mins <= 2160 && left >= 50 {
         return Some((left, ov_hours_short((mins + 30) / 60)))
       }
@@ -565,14 +582,14 @@ fn ov_balance_keys(list : Array[codec::Json]) -> Array[(codec::Json, String)] {
 }
 
 ///|
-pub fn profiles_side_summary(list : Array[codec::Json]) -> (String, String) {
+pub fn profiles_side_summary(list : Array[codec::Json], now : Double) -> (String, String) {
   let mut broken = 0
   let mut waste = 0
   for e in list {
     let ev = Some(e)
     if ov_needs_fix(ev) {
       broken += 1
-    } else if ov_expiring_waste(ev) is Some(_) {
+    } else if ov_expiring_waste(ev, now) is Some(_) {
       waste += 1
     }
   }
@@ -1474,7 +1491,7 @@ pub fn profiles_overview_node(v : view::View, core : settings::Core, here : () -
   let waste_now = signals::computed(fn(_) {
     let out : Array[(codec::Json, Int, String)] = []
     for e in list() {
-      match ov_expiring_waste(Some(e)) {
+      match ov_expiring_waste(Some(e), (core.now)()) {
         Some((left, dur)) => out.push((e, left, dur))
         Option::None => ()
       }

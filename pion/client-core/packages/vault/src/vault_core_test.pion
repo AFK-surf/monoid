@@ -624,12 +624,15 @@ test "what is kept on the device is read fail-closed and written back as the Typ
     "box at keys",
   )
   vc_must(
-    is_storage_key_too_long("File name too long (os error 36)") &&
-    is_storage_key_too_long("The filename or extension is too long. (os error 206)") &&
-    is_storage_key_too_long("ENAMETOOLONG") &&
-    is_storage_key_too_long("os error 63") &&
-    !is_storage_key_too_long("os error 360") &&
-    !is_storage_key_too_long("EIO: disk read error"),
+    is_storage_key_too_long("File name too long (os error 36)", "k") &&
+    is_storage_key_too_long("The filename or extension is too long. (os error 206)", "k") &&
+    is_storage_key_too_long("ENAMETOOLONG", "k") &&
+    is_storage_key_too_long("os error 63", "k") &&
+    !is_storage_key_too_long("os error 360", "k") &&
+    !is_storage_key_too_long("EIO: disk read error", "k") &&
+    is_storage_key_too_long("文件名、目录名或卷标语法不正确。 (os error 123)", rep("k", 256)) &&
+    !is_storage_key_too_long("文件名、目录名或卷标语法不正确。 (os error 1234)", rep("k", 256)) &&
+    !is_storage_key_too_long("No medium found (os error 123)", rep("k", 255)),
     "too-long error matcher",
   )
   vc_must(prereg_at_key("s") == "vault-prereg-at-73", "prereg key")

@@ -45,7 +45,7 @@ fn rcp_drain_batch_stream(inbox : host_mesh::PlaneInbox) -> (Int, String, Array[
   let mut keep = true
   while keep {
     match inbox.input.try_recv() {
-      Ok(Some(Streamed(_, st, h, _))) => {
+      Ok(Some(Streamed(_, st, h, _, _))) => {
         status = st
         hdrs = h
       }

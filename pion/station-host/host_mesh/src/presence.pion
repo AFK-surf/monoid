@@ -15,8 +15,8 @@ pub enum PlaneMessage {
   Completion(Int64,String,String,Option[String])
   List(Option[String],String,Reply)
   Ask(Option[String],String,String,Option[String],Bool,Reply)
-  // An ask with a file's bytes after its head (peer_stream.pion `ask_file`): its read-only handle and size.
-  AskFile(Option[String],String,String,Int64,Int64,Reply)
+  // An ask with a file's bytes after its head (peer_stream.pion `ask_file`): handle, size, allow_rig, keep_on_no_bytes.
+  AskFile(Option[String],String,String,Int64,Int64,Bool,Bool,Reply)
   // Methods, `describe`, the queue and its wake; those of the methods whose bytes are written into a file, where, and
   // the gate saying which requests' bytes are.
   Serve(String,String,PeerQueue,Int64,String,String,Option[SpoolGate])
@@ -45,7 +45,7 @@ pub enum PlaneMessage {
   DuplexClosed(Int64)
   Told(Int64,Int,String,String)
   // A member's answer told as it goes: its head and first part; then more of it, the last ending it.
-  Streamed(Int64,Int,String,String)
+  Streamed(Int64,Int,String,String,Option[AtomicInt])
   More(Int64,String,Bool)
   MoreMany(String,String)
   ReadyForMore(Int64)
@@ -61,6 +61,7 @@ pub enum PlaneMessage {
   PersistRigPending(String, String, String, String, String, Int64, Channel[Result[Unit, (Int, String)]])
   VerifyRigAdd(String, String, Channel[Option[Bool]])
   TakeRigAdd(String, String, String, String, Option[String], Channel[Result[Option[String], (Int, String)]])
+  RigAddRecovery(RigAddRecoveryOp)
   ReloadCloud(Channel[Unit])
   // config.json's congestion controller changed (api/routes/network.ts): the endpoint's connections from now on take it
   // (mesh.ts `applyNetwork`).
@@ -241,8 +242,8 @@ pub fn PlaneInbox::ask_reply(self : PlaneInbox, ws : Option[String], peer : Stri
   let _ = self.ask_to(ws, peer, request, bytes, Reply::{ queue: queue, token: 0L, wake: 0L }, allow_rig=allow_rig)
   match queue.recv_timeout(75000L) {
     Ok(Some(r)) => r
-    Ok(None) => PeerReply::{ token: 0L, result: Err("station mesh stopped"), unreached: false, stopped: false }
-    Err(_) => PeerReply::{ token: 0L, result: Err("peer request timed out"), unreached: false, stopped: false }
+    Ok(None) => PeerReply::{ token: 0L, result: Err("station mesh stopped"), unreached: true, stopped: true, stopping: false, no_bytes: false }
+    Err(_) => PeerReply::{ token: 0L, result: Err("peer request timed out"), unreached: false, stopped: false, stopping: false, no_bytes: false }
   }
 }
 
@@ -257,7 +258,7 @@ pub fn is_rig_retryable_method(method : String) -> Bool {
 }
 
 // Bounded [50, 150, 300] ms handover retry for idempotent rig reads and owner-signed statements (`station/src/rigs/module.ts` `askRig`).
-// Retries strictly on typed `PeerReply.stopped == true` (connected peer closed without answering, never dial failure/timeout/busy or text matching);
+// Retries strictly on typed `PeerReply.stopping == true` (explicit handover `PeerStopped`, never ordinary timeout/dial failure/busy);
 // never retries `rig.full`, `rig.join`, or `remote.start`.
 pub fn ask_rig_with_retry(
   method : String,
@@ -271,7 +272,7 @@ pub fn ask_rig_with_retry(
     match rep.result {
       Ok(v) => return Ok(v)
       Err(e) => {
-        if !retryable || !rep.stopped || attempt >= RIG_HANDOVER_BACKOFF_MS.length() {
+        if !retryable || !rep.stopping || attempt >= RIG_HANDOVER_BACKOFF_MS.length() {
           return Err(e)
         }
         sleep_ms(RIG_HANDOVER_BACKOFF_MS[attempt])
@@ -435,6 +436,32 @@ fn Plane::ask_new_kept_person_locks(self : Plane, secs : Int64) -> Unit {
   }
 }
 
+// presence.ts `planeTeller.tell`: what this station took of its locks since it last told the plane, told now.
+fn Plane::tell_plane_locks(self : Plane, secs : Int64) -> Unit {
+  match self.client.ws_handle {
+    Some(id) => {
+      let frames = station_cloud::plane_tell(self.client.store, secs.to_double())
+      for f in frames { self.queued.push(base_codec::json_stringify(f)) }
+      if frames.length() > 0 { self.send_next(id) }
+    }
+    None => ()
+  }
+}
+
+// A pinned chain that did not move binds a member by a log not kept here: asked of the plane whole, once a socket
+// (person-sync.ts `personLockAsksNeeded`, presence.ts `neededWord`), as no station brings another such a log.
+fn Plane::ask_needed_person_locks(self : Plane, secs : Int64) -> Unit {
+  if !station_cloud::provider_eq(self.client.store.provider(), station_cloud::Provider::Stillfail) { return }
+  match self.client.ws_handle {
+    Some(id) => {
+      let asks = station_cloud::person_lock_asks_for_needed(self.client.store, self.synced_person_roots, secs.to_double())
+      for f in asks { self.queued.push(base_codec::json_stringify(f)) }
+      if asks.length() > 0 { self.send_next(id) }
+    }
+    None => ()
+  }
+}
+
 fn Plane::rosters_changed(self : Plane) -> Unit {
   for l in self.roster_latches { l.notify() }
   for to in self.watchers { to.tell(Ok(PeerAnswer::of(base_codec::json_obj([("changed",base_codec::json_bool(true))]),None))) }
@@ -553,8 +580,11 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
         // (each workspace's record told anew on each socket, presence.ts `waysTeller`)
         self.ways_sync.told=Map::new(); self.tell_ways_cloud(secs)
         self.synced_person_roots=Map::new(); self.person_lock_retries.clear()
+        // (what each workspace's chain is as the socket opens: told from here on, `plane_tell`)
+        self.client.store.plane_told=Map::new(); let _ = station_cloud::plane_tell(self.client.store, secs.to_double())
         if station_cloud::provider_eq(self.client.store.provider(), station_cloud::Provider::Stillfail) {
           for kv in self.client.store.person_chains { self.synced_person_roots.set(kv.0, true) }
+          for n in self.client.store.bound_needed(secs.to_double()) { self.synced_person_roots.set(n.1, true) }
           let asks = station_cloud::person_lock_asks_all(self.client.store, secs.to_double())
           for f in asks { self.queued.push(base_codec::json_stringify(f)) }
           if asks.length() > 0 { self.send_next(id) }
@@ -661,7 +691,7 @@ fn Plane::take_tool_result(self : Plane, call_id : String, req_ws_gen : Int64, r
 
 fn Plane::dispatch_endpoint_done(self : Plane, d : host_shim::ShellDone, now : Int64, secs : Int64) -> Bool {
   self.mesh_op_completed(d) || self.leaf_attach_completed(d, secs) || self.enroll_completed(d, now) || self.rescue_completed(d, now) || self.peer_completed(d, now, secs) ||
-  self.relay_sample_done(d, now) || self.relay_completed(d, now) || self.peer_relays_completed(d, secs) || self.storms_completed(d, now) || self.peer_rtt_completed(d) || self.gate_completed(d, now, secs) ||
+  self.relay_sample_done(d, now) || self.relay_completed(d, now) || self.peer_relays_completed(d, secs, now=now) || self.storms_completed(d, now) || self.peer_rtt_completed(d) || self.gate_completed(d, now, secs) ||
   self.forward_completed(d, now, secs)
 }
 
@@ -692,6 +722,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:"",said:[],watchers:[],roster_latches:[],said_watchers:[],synced_person_roots:Map::new(),person_lock_retries:station_cloud::PersonLockRetries::new(),lock_sync:LockSyncState::new(),ways:ways,ways_sync:WaysSyncState::new(),tools:PresenceTools::new(data,proc_scope=Some(proc_scope)),cloud_entry:CloudEntryWatch::new(config_path(w,data),app=app),hub:hub,mesh_ops:MeshOps::new(),mesh_watch:None,rescue:RescueSide::new()}
   match (fs.read_text)(data + "/mesh/cloud.json") { Ok(Some(s)) => update_rig_ips_from_json(p.net.rig_ips, decoded(s)); _ => () }
   p.net.data=spool_root(data)
+  p.members.allow_moved=env_get(w,"STILLFAIL_ALLOW_MOVED_FOR_TESTS")==Some("1")
   p.ways_sync.relay.load(data,clock_now_ms(w))
   let path=station_cloud::presence_status_path(data)
   let _=(fs.remove_file)(path)
@@ -744,7 +775,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       }
       Ok(Some(List(ws,name,reply))) => p.lookup(ws,name,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
       Ok(Some(Ask(ws,peer,request,bytes,allow_rig,reply))) => p.ask(ws,peer,decoded(request),match bytes { Some(b) => Some(b.to_bytes()); None => None },None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,allow_rig=allow_rig)
-      Ok(Some(AskFile(ws,peer,request,handle,size,reply))) => p.ask(ws,peer,decoded(request),None,None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,source=Some(station_sys::ReadOnlyFile::{handle:handle,size:size}))
+      Ok(Some(AskFile(ws,peer,request,handle,size,allow_rig,keep_nb,reply))) => p.ask(ws,peer,decoded(request),None,None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,source=Some(station_sys::ReadOnlyFile::{handle:handle,size:size}),allow_rig=allow_rig,keep_on_no_bytes=keep_nb)
       Ok(Some(Serve(methods,describe,queue,wake,spooled,dir,gate))) => p.serve(methods.split(","),decoded(describe),queue,wake,if spooled=="" { [] } else { spooled.split(",") },dir,gate)
       Ok(Some(Answered(token,result,chat))) => p.answered(token,result,chat)
       Ok(Some(OutsideChat(token,chat))) => p.outside_chat(token,chat)
@@ -766,7 +797,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       Ok(Some(DuplexReadAck(token))) => p.duplex_read_ack(token)
       Ok(Some(DuplexClosed(token))) => p.duplex_closed_from_app(token)
       Ok(Some(Told(token,status,kind,body))) => p.member_told(token,status,kind,body)
-      Ok(Some(Streamed(token,status,kind,first))) => p.stream_open(token,status,kind,first)
+      Ok(Some(Streamed(token,status,kind,first,gone))) => p.stream_open(token,status,kind,first,gone=gone)
       Ok(Some(More(token,text,end))) => p.stream_more(token,text,end)
       Ok(Some(MoreMany(tokens,text))) => p.hub_many(tokens,text)
       Ok(Some(ReadyForMore(token))) => p.member_ready_when_drained(token)
@@ -784,19 +815,16 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
         let _ = reply.send(res)
       }
       Ok(Some(PersistRigFullPending(ws, at_s, reply))) => {
-        let res = persist_rig_full_pending_in_store(store, ws, at_s)
-        if res.is_ok() { p.members_changed(secs); p.rosters_changed() }
-        let _ = reply.send(res)
+        p.handle_persist_rig_full_pending(store, ws, at_s, secs, reply)
       }
       Ok(Some(PersistRigPending(ws, owner, email, name, person, at_s, reply))) => p.rig_pending_asked(store, ws, station_cloud::RigSelf::{ owner: owner, owner_email: email, owner_name: name, person: person }, at_s, secs, reply)
       Ok(Some(VerifyRigAdd(ws, signed_json, reply))) => {
         let _ = reply.send(verify_rig_add_in_store(store, ws, signed_json, clock_now_ms(w) / 1000L))
       }
       Ok(Some(TakeRigAdd(ws, rig_id, rig_owner, signed_json, pin_json, reply))) => {
-        let res = take_rig_add_in_store(store, ws, rig_id, rig_owner, signed_json, pin_json, clock_now_ms(w) / 1000L)
-        if res.is_ok() { p.members_changed(secs); p.rosters_changed() }
-        let _ = reply.send(res)
+        p.handle_take_rig_add(store, ws, rig_id, rig_owner, signed_json, pin_json, clock_now_ms(w) / 1000L, reply)
       }
+      Ok(Some(RigAddRecovery(op))) => p.handle_rig_add_recovery(store, op, clock_now_ms(w) / 1000L)
       Ok(Some(NetworkChanged)) => p.apply_congestion()
       Ok(Some(Fanout(ws,request,ms,reply))) => p.hub_fanout(ws,decoded(request),ms,reply,now,secs)
       Ok(Some(ConnectorRetry(token,why))) => p.hub_connector_retry(token,why,now,secs)
@@ -839,6 +867,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
                 inbox: p.inbox,
                 once: None,
                 cancel: host_runtime::CancelToken::new(),
+                gone: AtomicInt::new(0),
               }
               if queue.put(MemberNote::Asked(ask)) {
                 if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
@@ -864,7 +893,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
         q.cancel_reason = "station stopping"
         host_runtime::cancel(q.cancel)
         p.remove_active(q)
-        p.end_exchange(q, Err("station stopping"))
+        p.end_unreached(q, "station stopping", 0L, stopped=!(q.stage is Connect || q.stage is Open))
       }
       None => ()
     }
@@ -875,7 +904,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
         q.cancel_reason = "station stopping"
         host_runtime::cancel(q.cancel)
         match q.req_cancelled { Some(c) => c.store(1); None => () }
-        p.end_exchange(q, Err("station stopping"))
+        p.end_unreached(q, "station stopping", 0L, stopped=!(q.stage is Connect || q.stage is Open))
       }
       None => ()
     }
@@ -898,7 +927,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     }
   }
   p.members.tool_asks.clear()
-  p.net.bus.fail_all_pending("station mesh stopped"); for local in p.forwards.by_local.keys() { p.shut(local) }
+  p.net.bus.fail_all_pending("station mesh stopped"); p.pool_close_all("station stopping"); for local in p.forwards.by_local.keys() { p.shut(local) }
   let closing=if p.net.endpoint>=0L { p.issue(mesh_door::direct_iroh_close(p.net.endpoint)) } else { 0L }
   p.cancel_cloud_dials()
   match p.client.ws_handle { Some(id) => { let _=p.call("ws.close",socket_arg(id)) }; None => () }

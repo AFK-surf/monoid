@@ -1222,6 +1222,9 @@ export type MeshEnv = {
   /// Whether that lookup is in the DHT too, read as the main endpoint is bound (none: it is); what it says changed is
   /// taken by `relook`.
   dht?: () => boolean;
+  /// DSCP (1 to 63) to mark the process's iroh packets with, or null to clear; read as the main endpoint is bound and
+  /// re-applied on `relook`. Omitted on hosts that do not support socket DSCP marking.
+  dscp?: () => number | null;
   /// Through relays alone: the main endpoint has no IP transports (and looks nothing up), and no peer is dialled at
   /// the addresses it said (its LAN's, its tailnet's).
   relayOnly?: boolean;
@@ -1499,7 +1502,7 @@ export class Mesh {
     relayToken?: string,
   ): Effect.Effect<IrohEndpoint, CoreError> {
     const lookupActive = env.lookup === true && env.relayOnly !== true && relays.length > 0;
-    return Mesh.#bind(env.iroh, secret, relays, env.relayOnly === true, env.lookup === true, env.takes, relayEntries, lookupActive ? relayAllowlist : undefined, lookupActive, env.dht?.() ?? true, relayToken, resolveBackupTiming(env));
+    return Mesh.#bind(env.iroh, secret, relays, env.relayOnly === true, env.lookup === true, env.takes, relayEntries, lookupActive ? relayAllowlist : undefined, lookupActive, env.dht?.() ?? true, relayToken, resolveBackupTiming(env), env.dscp ? env.dscp() : undefined);
   }
 
   /// An endpoint: one at an address or on one relay alone looks nothing up (`lookup` only with a relay, and IP
@@ -1517,6 +1520,7 @@ export class Mesh {
     dht = true,
     relayToken?: string,
     backupTiming?: BackupTiming,
+    dscp?: number | null,
   ): Effect.Effect<IrohEndpoint, CoreError> {
     return Effect.mapError(
       iroh.bind({
@@ -1524,6 +1528,7 @@ export class Mesh {
         relayUrls: relays,
         lookup: lookup && !relayOnly && relays.length > 0,
         ...(dht ? {} : { dht: false }),
+        ...(dscp !== undefined ? { dscp } : {}),
         relayOnly,
         ...(alpns.length > 0 ? { alpns } : {}),
         ...(relayEntries.length > 0 ? { relayEntries } : {}),

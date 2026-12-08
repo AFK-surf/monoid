@@ -93,6 +93,20 @@ test "a terminal typed into here: deck has Backspace, keyboard dismiss resets kb
 }
 
 ///|
+test "a terminal that could not be reached says so in its head as on its card, never 已结束" {
+  for win in terminal_windows {
+    let tf = sfapptest::screen_in("terminal-failed", win, "zh", loc="src/sfapp_pages_test/terminal_test.pion:failed")
+    let failed = sfbase::tr("web-pages.terminal.over.failed")
+    let twice = match (tf.find(failed), tf.find_last(failed)) {
+      (Some(a), Some(b)) => a != b
+      _ => false
+    }
+    if !twice { panic("\{win.0}: the head and the card both say 连接终端失败") }
+    if tf.find(sfbase::tr("web-pages.terminal.ended")) is Some(_) { panic("\{win.0}: 已结束 said of a terminal that failed") }
+  }
+}
+
+///|
 test "小屏: a terminal's 控制中心, running (结束终端 its last) and ended (复制当前目录 its last): every corner true, at rest and every row lit" {
   for mode in ["terminal", "terminal-ended"] {
     let t = sfapptest::screen_in(mode, terminal_windows[0], "zh", loc="src/sfapp_pages_test/terminal_test.pion:last-rows")

@@ -153,7 +153,7 @@ fn ClientCore::call_cloud_op(self : ClientCore, id : Int64, call_name : String, 
           let slash = rest.index_of("/")
           if slash > 0 {
             match views::decode_uri_component(rest.slice(0, slash)) {
-              Some(w) => self.feedback_changed(w)
+              Some(w) => self.feedback_changed(w, force=true)
               None => ()
             }
           }
@@ -255,6 +255,24 @@ pub fn station_http_error(lang : String, status : Int, body : Bytes, origin~ : S
   }
   let eff_code = if status == 409 && base_codec::json_get(data, "moved").is_some() { "moved" } else { code }
   protocol::CoreError::{ code: eff_code, message: said }
+}
+
+/// Whether a station's refusal says one of `keys`, as the TypeScript core's `e.coded.key` checks do: `e` came from
+/// `station_http_error`, which says a valid code as `i18n::code_said`, so its message equals that for the key. Only for
+/// keys with no arguments (the words are then the same for every refusal of the key); `lang` and `origin` are those
+/// `e` was said in.
+pub fn said_in(lang : String, origin : String, e : protocol::CoreError, keys : Array[String]) -> Bool {
+  for key in keys {
+    if e.message == i18n::code_said(base_codec::json_obj([("key", base_codec::json_str(key))]), lang, origin) {
+      return true
+    }
+  }
+  false
+}
+
+/// `said_in` in this core's language and cloud.
+fn ClientCore::said_as(self : ClientCore, e : protocol::CoreError, keys : Array[String]) -> Bool {
+  said_in(self.lang, self.cloud_origin, e, keys)
 }
 
 /// A refusal's body as JSON (an empty object where it is none).

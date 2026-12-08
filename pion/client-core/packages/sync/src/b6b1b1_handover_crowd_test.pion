@@ -823,7 +823,7 @@ fn hc_setup(
   core.personal_loaded_k(core.personal_fence(), fn() -> Unit { () })
   let _ = rt.run_ready()
   if !early {
-    ho_advance(rt, HAND_OVER_FROM + 30.0 * 86400.0)
+    ho_advance(rt, HO_LEGACY_FROM + 30.0 * 86400.0)
   }
   hc_read(rt, core)
   CrowdWorld::{ rt, core, host, cloud, a: st_a, b: st_b, c: st_c_opt, g_me, a_sign: k.a1_sign, bob, xena, crowd, chain }

@@ -384,6 +384,11 @@ fn entry_json(r : Map[String, base_codec::Json], letter_log : Bool) -> Array[(St
       Some(p) => v.push(("proposal", p))
       None => ()
     }
+    match readops_core::field(r, "from_bot") {
+      base_codec::Json::Num(n, _) if n != 0.0 => v.push(("fromBot", base_codec::json_bool(true)))
+      base_codec::Json::Bool(true) => v.push(("fromBot", base_codec::json_bool(true)))
+      _ => ()
+    }
   }
   v
 }

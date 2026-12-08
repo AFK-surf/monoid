@@ -60,7 +60,16 @@ fn usable_colab_profiles(data : String, cfg : base_codec::Json) -> Array[(base_c
   usable
 }
 
-fn colab_advertisements(data : String, cfg : base_codec::Json, cloud : base_codec::Json) -> base_codec::Json {
+// A profile's allowance as last read, null where none is kept.
+fn quota_kept(db : sql_db::Db, id : String) -> base_codec::Json {
+  match db.first("SELECT quota_json FROM profile_status WHERE profile=?",[base_codec::json_str(id)]) {
+    Ok(Some(r)) => match base_codec::json_parse(text_column(r,"quota_json")) { Ok(q) => q; Err(_) => base_codec::json_null() }
+    _ => base_codec::json_null()
+  }
+}
+
+// `quota_of`: a profile's allowance as last read (`quota_kept`); nothing is asked of Google here.
+fn colab_advertisements(data : String, cfg : base_codec::Json, cloud : base_codec::Json, quota_of : (String) -> base_codec::Json) -> base_codec::Json {
   let profiles = usable_colab_profiles(data,cfg)
   let configured = configured_sandboxes(cfg)
   let home = field(cloud,"workspace")
@@ -68,13 +77,19 @@ fn colab_advertisements(data : String, cfg : base_codec::Json, cloud : base_code
   match prop(cloud,"joined") { Arr(items) => { for j in items { let ws = field(j,"workspace"); if ws != "" { workspaces.push(ws) } } }; _ => () }
   let all : Array[(String,base_codec::Json)] = []
   for ws in workspaces {
-    let mut count = 0
-    for item in profiles { if profile_serves_ws(item.0,optional(ws),optional(home)) { count += 1 } }
+    let quotas : Array[base_codec::Json] = []
+    for item in profiles { if profile_serves_ws(item.0,optional(ws),optional(home)) { quotas.push(quota_of(field(item.0,"id"))) } }
+    let count = quotas.length()
     if count == 0 { continue }
+    let units = colab_units_of(quotas)
     let ads : Array[base_codec::Json] = []
     for sandbox in station_drivers::effective_sandboxes(configured,count) {
       match sandbox.kind {
-        Colab(gpu) => ads.push(base_codec::json_obj([("name",base_codec::json_str(sandbox.name)),("kind",base_codec::json_str("colab")),("gpu",base_codec::json_str(gpu)),("accounts",base_codec::json_int(count))]))
+        Colab(gpu) => {
+          let ad = [("name",base_codec::json_str(sandbox.name)),("kind",base_codec::json_str("colab")),("gpu",base_codec::json_str(gpu)),("accounts",base_codec::json_int(count))]
+          if units is Obj(_) { ad.push(("computeUnits",units)) }
+          ads.push(base_codec::json_obj(ad))
+        }
         _ => ()
       }
     }
@@ -168,7 +183,7 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
       }
     }
     let accepts = prop(cfg,"acceptAutoChats") is Bool(true)
-    let boxes = colab_advertisements(data,cfg,cloud)
+    let boxes = colab_advertisements(data,cfg,cloud,fn(id : String) -> base_codec::Json { match db { Some(d) => quota_kept(d,id); None => base_codec::json_null() } })
     let scheduling = host_upkeep::station_scheduling_of(cfg)
     let models = if plane.has_hub_connectors() {
       let statuses = match db { Some(d) => statuses_kept(d); None => Map::new() }

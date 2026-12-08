@@ -461,7 +461,7 @@ fn handle_comma_put(
       let seq = json_i64_or(m, "seq", -1L)
       if seq < 0L { continue }
       let author_obj = match base_codec::json_get(m, "author") { Some(v) => v; None => base_codec::json_null() }
-      if field(author_obj, "session").trim() != "" { continue }
+      if comma_handle_self_session_msg(t, tid, connect_id, key, seq, author_obj, m, now)? { continue }
       if seq <= answered { continue }
       let text = field(m, "text")
       let files_arr = match base_codec::json_get(m, "files") { Some(Arr(xs)) => xs; _ => [] }

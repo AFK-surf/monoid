@@ -1651,9 +1651,10 @@ fn vault_words_node(b : view::View, core : settings::Core, ws : () -> String) ->
       sf::button_node(f, fn() { sf::t("web-pages.vault.words.copy") }, fn() {
         let list = signals::untracked(words)
         if !list.is_empty() {
-          ui::clipboard_secret(list.join(" "), clear_ms=sf::secret_copied_life)
-          ui::haptic(.KeyboardTap)
-          (core.say)(sf::t("android-settings.vault.copied"))
+          sfbase::copy_secret_then(list.join(" "), clear_ms=sf::secret_copied_life, fn() {
+            ui::haptic(.KeyboardTap)
+            (core.say)(sf::t("android-settings.vault.copied"))
+          })
         }
       }, tone=.Plain, icon="copy", loc="src/sfpages/vault.pion@stillfail")
       |> ignore

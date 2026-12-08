@@ -1186,14 +1186,15 @@ pub fn format_message_ts(at_ms : Int64, seq : Int64) -> String {
   sb.to_string()
 }
 
-let ENTRY_INSERT_SQL : String = "INSERT INTO entries (thread, n, kind, ts, author_kind, author, agent_identity, text, attachments, quotes, declared, at, client, options, card, proposal, profile, runtime, change, notice)" +
-" VALUES (?1, ?2, 'message', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)"
+let ENTRY_INSERT_SQL : String = "INSERT INTO entries (thread, n, kind, ts, author_kind, author, agent_identity, text, attachments, quotes, declared, at, client, options, card, proposal, profile, runtime, change, notice, from_bot)" +
+" VALUES (?1, ?2, 'message', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"
 
 pub fn insert_message_in_tx(
   t : sql_db::Db,
   msg : NewMessage,
   deliver_to : Array[String] = [],
   notice : Option[EntryNotice] = None,
+  from_bot : Bool = false,
 ) -> Result[(Int64, Bool), sql_db::SqlError] {
   let tid_j = sql_db::int64_to_json(msg.thread)
   let explicit_ts : Option[String] = msg.ts
@@ -1259,6 +1260,7 @@ pub fn insert_message_in_tx(
       opt_str_to_json(n_runtime),
       opt_str_to_json(n_change),
       opt_str_to_json(n_code),
+      if from_bot { base_codec::json_int(1) } else { base_codec::json_null() },
     ],
   ) {
     Ok(_) => ()
@@ -1285,6 +1287,7 @@ pub fn Store::insert_message(
   msg : NewMessage,
   deliver_to : Array[String] = [],
   notice : Option[EntryNotice] = None,
+  from_bot : Bool = false,
 ) -> Result[(Int64, Bool), sql_db::SqlError] {
   // Read-only fast path before acquiring the write lock (matches Node Store.insertMessage):
   // an already-recorded message ts returns immediately even while another writer holds BEGIN IMMEDIATE.
@@ -1299,7 +1302,7 @@ pub fn Store::insert_message(
     None => ()
   }
   with_write_tx(self.db, "st_insert_message", fn(t : sql_db::Db) -> Result[(Int64, Bool), sql_db::SqlError] {
-    insert_message_in_tx(t, msg, deliver_to=deliver_to, notice=notice)
+    insert_message_in_tx(t, msg, deliver_to=deliver_to, notice=notice, from_bot=from_bot)
   })
 }
 

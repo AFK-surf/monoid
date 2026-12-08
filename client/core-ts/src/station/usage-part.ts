@@ -40,6 +40,19 @@ export function sameDetailCoverage(held: unknown, part: unknown): boolean {
   return (get(held, "detailSince") ?? null) === (get(part, "detailSince") ?? null);
 }
 
+/// A station upgraded to emit `owners` cannot splice its first partial refresh into a pre-upgrade held read
+/// that still carries earlier unowned automated rows: read whole once so those days get their owners too.
+export function sameOwnersCoverage(held: unknown, part: unknown, day: string): boolean {
+  if (isObject(get(held, "owners")) || !isObject(get(part, "owners"))) return true;
+  for (const r of arr(get(held, "rows"))) {
+    if (String(get(r, "day")) >= day) continue;
+    if (get(r, "person") !== "system:auto") continue;
+    const session = get(r, "session");
+    if (typeof session === "string" && session !== "" && !session.startsWith("channel:")) return false;
+  }
+  return true;
+}
+
 /// What is held, with the days from `day` on (the part's, read from `since`, ms) as `part` has them: its rows and the
 /// tasks run here from then on in place of those held, the threads, people and prices it names added, the profiles as
 /// it says them; and the history's days from then on changed as the rows changed (the tokens read and written, the

@@ -361,6 +361,7 @@ fn Plane::storms_completed(self : Plane, d : host_shim::ShellDone, now : Int64) 
     Some(counts) => {
       let paths = format_storm_paths(body)
       if st.record_sample(conn, counts, paths, now, self.said) {
+        self.release_accepted_conn(conn)
         let _ = self.issue(mesh_door::direct_conn_close(conn, STORM_CODE, "storm"))
       }
       if st.calls.length() == 0 { let _ = st.roll_minute(now, self.said) }

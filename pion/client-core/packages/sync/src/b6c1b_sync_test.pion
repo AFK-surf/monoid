@@ -582,21 +582,20 @@ test "b6c1b workspaces: a personal lock refuses an unfollowed workspace and prio
     let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(row), base_codec::json_int64(1000L)])
     let _ = ch_call(core, 21, "prefs.set", "{\"otherWorkspaces\":\"off\"}")
     let _ = ch_call(core, 22, "client.focus", "{\"visible\":true,\"focused\":true,\"workspace\":\"" + LW_WS + "\"}")
-    let status = if linked_failed { 503 } else { 200 }
-    w.s1.routes.set("GET /lock/person", (status, pr_chains([])))
-    w.s2.routes.set("GET /lock/person", (status, pr_chains([])))
+    w.s1.routes.set("GET /lock/person", (200, pr_chains([])))
+    w.s2.routes.set("GET /lock/person", (if linked_failed { 503 } else { 200 }, pr_chains([])))
     pt_call(core, 23, "adb.personalOpen", "{\"sub\":\"u-alice\"}")
     let _ = w.rt.run_ready()
     if w.cloud.waiting() == 0 {
       w.rt.advance(LOCK_OTHERS_MS)
     }
     if w.cloud.waiting() > 0 {
-      w.cloud.reply(200, shape_parse("{\"entries\":[]}"))
+      w.cloud.reply(503, shape_parse("{\"error\":\"down\"}"))
     }
     let reply = pt_answer(core, 23)
     let err = b6b_wire_value(reply, "error")
     let expected = if linked_failed {
-      i18n::tr("zh", "core-misc.personal.unknown")
+      i18n::tr("zh", "core-misc.personal.unknownStations", [("stations", "W (Two)")])
     } else {
       i18n::tr("zh", "core-misc.personal.unreached", [("workspaces", "Beta")])
     }
@@ -605,6 +604,31 @@ test "b6c1b workspaces: a personal lock refuses an unfollowed workspace and prio
     ch_must(core.station_transport_of(CH_WS + "/offscreen").is_none(), "the offscreen workspace was not dialled")
     core.stop()
   }
+  // When Cloud confirms `entries: []`, `adb.personalOpen` succeeds via Cloud CAS without dialling the offscreen workspace.
+  let w_ok = pr_world("b6c1b-personal-in-view-cloud-ok", lw_seed(402), true)
+  w_ok.core.set_row_language("zh")
+  w_ok.core.membership.set_role(CH_WS, "owner")
+  let me_ok = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\"},{\"id\":\"" + CH_WS + "\",\"name\":\"Beta\",\"role\":\"owner\"}]}"
+  let _ = w_ok.core.db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me_ok), base_codec::json_int64(1000L)])
+  let row_ok = "{\"id\":\"" + CH_WS + "\",\"name\":\"Beta\",\"role\":\"owner\",\"stations\":[{\"id\":\"offscreen\",\"last_seen\":0}]}"
+  let _ = w_ok.core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(row_ok), base_codec::json_int64(1000L)])
+  let _ = ch_call(w_ok.core, 24, "prefs.set", "{\"otherWorkspaces\":\"off\"}")
+  let _ = ch_call(w_ok.core, 25, "client.focus", "{\"visible\":true,\"focused\":true,\"workspace\":\"" + LW_WS + "\"}")
+  w_ok.s1.routes.set("GET /lock/person", (200, pr_chains([])))
+  w_ok.s2.routes.set("GET /lock/person", (200, pr_chains([])))
+  w_ok.s1.routes.set("POST /lock/person", (200, "{}"))
+  w_ok.s2.routes.set("POST /lock/person", (200, "{}"))
+  pt_call(w_ok.core, 26, "adb.personalOpen", "{\"sub\":\"u-alice\"}")
+  let _ = w_ok.rt.run_ready()
+  ch_must(w_ok.cloud.waiting() == 1 && w_ok.cloud.asked[0].1 == "GET", "foreground personalOpen corroborates with Cloud GET")
+  w_ok.cloud.reply(200, shape_parse("{\"entries\":[]}"))
+  let _ = w_ok.rt.run_ready()
+  ch_must(w_ok.cloud.waiting() == 1 && w_ok.cloud.asked[1].1 == "POST", "confirmed empty Cloud proceeds to linear CAS POST")
+  w_ok.cloud.reply(200, shape_parse("{\"entries\":[]}"))
+  let _ = w_ok.rt.run_ready()
+  ch_must(pt_ok(pt_answer(w_ok.core, 26)) && w_ok.core.personal_standing() == "member", "begun via Cloud CAS without dialling Beta")
+  ch_must(w_ok.core.station_transport_of(CH_WS + "/offscreen").is_none(), "offscreen workspace remained undialled")
+  w_ok.core.stop()
 }
 
 test "b6c1b files: a Windows Markdown chip sends its marked path to peek and open" {

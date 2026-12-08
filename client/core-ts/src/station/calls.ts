@@ -296,7 +296,7 @@ export function install(): void {
   };
   handlers.chatOutlineRows = (inner, call) => {
     const c = call as Extract<Call, { kind: "chatOutlineRows" }>;
-    return Effect.andThen(parse(c.station), Effect.sync(() => inner.views.outlineRows(c.station, c.thread, c.seqs)));
+    return Effect.andThen(parse(c.station), Effect.sync(() => inner.views.outlineRows(c.station, c.thread, c.seqs, c.keys)));
   };
   handlers.chatSaidMine = (inner, call) => {
     const c = call as Extract<Call, { kind: "chatSaidMine" }>;
@@ -773,12 +773,29 @@ export function install(): void {
   handlers.driveUploadPart = (inner, call, _p, _a, ctx) => {
     const c = call as Extract<Call, { kind: "driveUploadPart" }>;
     const readGen = inner.store.authGen.workspaceAuthGen(ofAddress(c.station));
+    // (a part of a file the app's host holds: read of it there first, `length` from `offset`, as a composer's is)
+    const b = c.bytes;
+    const part: Effect.Effect<Uint8Array, CoreError> = b instanceof Uint8Array ? Effect.succeed(b)
+      : Effect.tryPromise({
+        try: () => b.from.slice(c.offset, c.offset + b.length).arrayBuffer().then((x) => new Uint8Array(x)),
+        catch: () => new CoreError("upload_failed", t("core-misc.composer.upload_failed")),
+      });
     return Effect.flatMap(parse(c.station), (addr) =>
-      Effect.tap(inner.stations.requests.driveUploadPart(addr, c, c.bytes, ctx), (got) =>
-        // Whole: the folder it went into, as it is now, before the call answers.
-        got.entry !== null ? inner.stations.afterWrite(c.station, { kind: "drive", root: c.root, paths: [folderOf(c.path)] }, got, readGen) : Effect.void,
+      Effect.flatMap(part, (bytes) =>
+        Effect.tap(inner.stations.requests.driveUploadPart(addr, c, bytes, ctx), (got) =>
+          // Whole: the folder it went into, as it is now, before the call answers.
+          got.entry !== null ? inner.stations.afterWrite(c.station, { kind: "drive", root: c.root, paths: [folderOf(c.path)] }, got, readGen) : Effect.void,
+        ),
       ),
     );
+  };
+  // A file the app's host holds let go of there (its upload's parts all read, or the upload let go of).
+  handlers.driveUploadRelease = (_inner, call) => {
+    const c = call as Extract<Call, { kind: "driveUploadRelease" }>;
+    return Effect.sync(() => {
+      c.held?.close();
+      return null;
+    });
   };
   handlers.driveRefresh = (inner, call) => {
     const c = call as Extract<Call, { kind: "driveRefresh" }>;

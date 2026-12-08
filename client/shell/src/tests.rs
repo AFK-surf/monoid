@@ -356,6 +356,12 @@ fn a_dscp_out_of_range_fails_the_bind() {
         let (_, error, _) = answer(id);
         assert!(error.contains("must be 1 to 63"), "{dscp}: {error}");
     }
+    // Explicit null clears DSCP and succeeds on every platform (used when turning off the app's DSCP pref).
+    shell.call(96_006, "iroh.bind".into(), serde_json::to_vec(&json!({ "relayUrls": [], "alpns": [], "dscp": Value::Null })).unwrap().as_slice(), Some(vec![3; 32]));
+    let (bound, error, _) = answer(96_006);
+    assert_eq!(error, "", "dscp: null should clear and bind cleanly");
+    shell.call(96_007, "iroh.close".into(), serde_json::to_vec(&json!({ "id": serde_json::from_str::<Value>(&bound).unwrap()["id"] })).unwrap().as_slice(), None);
+    assert_eq!(answer(96_007).1, "");
 }
 
 /// `backupKeepAliveMs` and `backupIdleMs` bind an endpoint together and are refused apart or malformed, never taken for off.
@@ -595,6 +601,195 @@ fn takes_zstd_apart_a_piece_at_a_time() {
         shell.call(call + 2, "zstd.close".into(), format!(r#"{{"id":{id}}}"#).as_bytes(), None);
         assert_eq!(answer(call + 2).1, "");
     }
+}
+
+#[test]
+fn unzstd_exact_128k_multiples_and_pause_and_drain() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let mut seq = 9500u64;
+    let mut next_call = || {
+        let c = seq;
+        seq += 1;
+        c
+    };
+
+    let compress_with_checksum = |raw: &[u8]| -> Vec<u8> {
+        let mut enc = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
+        enc.include_checksum(true).unwrap();
+        std::io::Write::write_all(&mut enc, raw).unwrap();
+        enc.finish().unwrap()
+    };
+
+    // 1. Exact 128 KiB multiples (128 KiB, 256 KiB, 4 MiB) and non-multiples (0, 128 KiB - 1, 128 KiB + 1)
+    //    must all report `whole: true` once the full frame is pushed (both unbounded and with exact `most`).
+    for size in [0usize, 128 * 1024 - 1, 128 * 1024, 128 * 1024 + 1, 256 * 1024, 4 * 1024 * 1024] {
+        let raw: Vec<u8> = (0..size).map(|i| ((i * 31 + 7) & 0xff) as u8).collect();
+        let packed = compress_with_checksum(&raw);
+        for with_most in [false, true] {
+            let c_open = next_call();
+            shell.call(c_open, "zstd.open".into(), b"{}", None);
+            let id = serde_json::from_str::<Value>(&answer(c_open).0).unwrap()["id"].as_u64().unwrap();
+            let c_push = next_call();
+            let args = if with_most {
+                format!(r#"{{"id":{id},"most":{size}}}"#)
+            } else {
+                format!(r#"{{"id":{id}}}"#)
+            };
+            shell.call(c_push, "zstd.push".into(), args.as_bytes(), Some(packed.clone()));
+            let (json, error, bytes) = answer(c_push);
+            assert_eq!(error, "", "size={size} with_most={with_most}");
+            assert_eq!(bytes.unwrap_or_default(), raw, "bytes mismatch for size={size}");
+            let meta: Value = serde_json::from_str(&json).unwrap();
+            assert_eq!(meta["whole"], json!(true), "whole must be true for size={size} with_most={with_most}");
+            assert!(meta.get("more").is_none(), "more omitted when chunk is not requested");
+            let c_close = next_call();
+            shell.call(c_close, "zstd.close".into(), format!(r#"{{"id":{id}}}"#).as_bytes(), None);
+            assert_eq!(answer(c_close).1, "");
+        }
+    }
+
+    // 2. High-compression-ratio 4 MiB all-zero single frame (~147 B compressed) with `chunk: 262144`:
+    //    pauses after 256 KiB (`more: true`, `whole: false`), drains in bounded <= 256 KiB steps,
+    //    and ends with `more: false, whole: true` and exact 4 MiB output.
+    let zeros_len = 4 * 1024 * 1024;
+    let zeros = vec![0u8; zeros_len];
+    let zeros_packed = compress_with_checksum(&zeros);
+    assert!(zeros_packed.len() < 1024, "4 MiB zeros should compress to < 1 KiB, got {}", zeros_packed.len());
+    let c_open = next_call();
+    shell.call(c_open, "zstd.open".into(), b"{}", None);
+    let id = serde_json::from_str::<Value>(&answer(c_open).0).unwrap()["id"].as_u64().unwrap();
+    let mut assembled = Vec::new();
+    let mut steps = 0usize;
+    let mut next_in = zeros_packed.clone();
+    let mut last_whole;
+    loop {
+        let remaining = zeros_len - assembled.len();
+        let c_push = next_call();
+        shell.call(
+            c_push,
+            "zstd.push".into(),
+            format!(r#"{{"id":{id},"most":{remaining},"chunk":262144}}"#).as_bytes(),
+            Some(std::mem::take(&mut next_in)),
+        );
+        let (json, error, bytes) = answer(c_push);
+        assert_eq!(error, "", "drain step {steps} failed");
+        let piece = bytes.unwrap_or_default();
+        assert!(piece.len() <= 262_144, "step {steps} exceeded chunk limit: {}", piece.len());
+        let meta: Value = serde_json::from_str(&json).unwrap();
+        last_whole = meta["whole"] == json!(true);
+        let more = meta["more"] == json!(true);
+        if steps == 0 {
+            assert_eq!(piece.len(), 262_144, "first paused piece must be bounded at 256 KiB");
+            assert!(more, "first piece of 4 MiB zeros must report more=true");
+            assert!(!last_whole, "first piece of 4 MiB zeros must not report whole=true");
+        }
+        assembled.extend_from_slice(&piece);
+        steps += 1;
+        if !more {
+            break;
+        }
+    }
+    assert!(steps >= 16, "4 MiB in 256 KiB chunks takes at least 16 steps, got {steps}");
+    assert!(last_whole, "final drained step of exact 4 MiB frame must report whole=true");
+    assert_eq!(assembled, zeros);
+    let c_close = next_call();
+    shell.call(c_close, "zstd.close".into(), format!(r#"{{"id":{id}}}"#).as_bytes(), None);
+    assert_eq!(answer(c_close).1, "");
+
+    // 3. Multi-frame pause-and-drain (frame 1 exact chunk boundary + frame 2 tail):
+    //    preserves unconsumed pending input across drain calls and ends whole=true, more=false.
+    let frame1 = vec![0x41u8; 4096];
+    let frame2 = vec![0x42u8; 1500];
+    let mut multi_packed = compress_with_checksum(&frame1);
+    multi_packed.extend(compress_with_checksum(&frame2));
+    let c_open = next_call();
+    shell.call(c_open, "zstd.open".into(), b"{}", None);
+    let id = serde_json::from_str::<Value>(&answer(c_open).0).unwrap()["id"].as_u64().unwrap();
+    let mut multi_out = Vec::new();
+    let mut pending_in = multi_packed;
+    let mut multi_steps = 0usize;
+    let mut multi_whole;
+    loop {
+        let c_push = next_call();
+        shell.call(
+            c_push,
+            "zstd.push".into(),
+            format!(r#"{{"id":{id},"chunk":4096}}"#).as_bytes(),
+            Some(std::mem::take(&mut pending_in)),
+        );
+        let (json, error, bytes) = answer(c_push);
+        assert_eq!(error, "");
+        let piece = bytes.unwrap_or_default();
+        assert!(piece.len() <= 4096);
+        let meta: Value = serde_json::from_str(&json).unwrap();
+        multi_whole = meta["whole"] == json!(true);
+        let more = meta["more"] == json!(true);
+        multi_out.extend_from_slice(&piece);
+        multi_steps += 1;
+        if !more {
+            break;
+        }
+    }
+    assert_eq!(multi_steps, 2, "4096 + 1500 in 4096 chunks takes 2 steps");
+    assert!(multi_whole);
+    let mut expected_multi = frame1;
+    expected_multi.extend(frame2);
+    assert_eq!(multi_out, expected_multi);
+    let c_close = next_call();
+    shell.call(c_close, "zstd.close".into(), format!(r#"{{"id":{id}}}"#).as_bytes(), None);
+    assert_eq!(answer(c_close).1, "");
+
+    // 4. Error inputs fail-closed: chunk=0, non-u64 chunk, under-declared `most` with `chunk`,
+    //    truncated checksum on exact 128 KiB frame, and invalid zstd bytes.
+    let c_open = next_call();
+    shell.call(c_open, "zstd.open".into(), b"{}", None);
+    let id = serde_json::from_str::<Value>(&answer(c_open).0).unwrap()["id"].as_u64().unwrap();
+    for bad_args in [format!(r#"{{"id":{id},"chunk":0}}"#), format!(r#"{{"id":{id},"chunk":"nope"}}"#)] {
+        let c_bad = next_call();
+        shell.call(c_bad, "zstd.push".into(), bad_args.as_bytes(), Some(Vec::new()));
+        assert_eq!(answer(c_bad).1, "invalid zstd chunk size");
+    }
+    let c_over = next_call();
+    shell.call(
+        c_over,
+        "zstd.push".into(),
+        format!(r#"{{"id":{id},"most":100,"chunk":262144}}"#).as_bytes(),
+        Some(zeros_packed),
+    );
+    assert_eq!(answer(c_over).1, "more than 100 bytes unpacked");
+    let c_close = next_call();
+    shell.call(c_close, "zstd.close".into(), format!(r#"{{"id":{id}}}"#).as_bytes(), None);
+    assert_eq!(answer(c_close).1, "");
+
+    let raw_128k: Vec<u8> = (0..(128 * 1024)).map(|i| (i & 0xff) as u8).collect();
+    let packed_128k = compress_with_checksum(&raw_128k);
+    let cut_128k = packed_128k[..packed_128k.len() - 1].to_vec();
+    let c_open = next_call();
+    shell.call(c_open, "zstd.open".into(), b"{}", None);
+    let id = serde_json::from_str::<Value>(&answer(c_open).0).unwrap()["id"].as_u64().unwrap();
+    let mut cut_in = cut_128k;
+    let mut cut_whole;
+    loop {
+        let c_push = next_call();
+        shell.call(
+            c_push,
+            "zstd.push".into(),
+            format!(r#"{{"id":{id},"chunk":65536}}"#).as_bytes(),
+            Some(std::mem::take(&mut cut_in)),
+        );
+        let (json, error, _) = answer(c_push);
+        assert_eq!(error, "");
+        let meta: Value = serde_json::from_str(&json).unwrap();
+        cut_whole = meta["whole"] == json!(true);
+        if meta["more"] != json!(true) {
+            break;
+        }
+    }
+    assert!(!cut_whole, "128 KiB frame missing last checksum byte must report whole=false");
+    let c_close = next_call();
+    shell.call(c_close, "zstd.close".into(), format!(r#"{{"id":{id}}}"#).as_bytes(), None);
+    assert_eq!(answer(c_close).1, "");
 }
 
 #[test]

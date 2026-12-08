@@ -281,7 +281,7 @@ jobs:
           beta=pion/app/scripts/beta.sh; [ -f "$beta" ] || beta=apps/mbui/scripts/beta.sh
           MBUI_CACHE="$mbui_cache" bash "$beta" tools mac
           MBUI_CACHE="$mbui_cache" MBUI_TOOLS="$mbui_cache/tools" MBUI_VARIANT=stable \
-            UNSIGNED=1 MAC_SIGN_IDENTITY=- RELEASE_DIR="$RUNNER_TEMP/unsigned" \
+            UNSIGNED=1 MAC_SIGN_IDENTITY=- MBUI_SKIP_DMG=1 RELEASE_DIR="$RUNNER_TEMP/unsigned" \
             bash "$beta" mac
           # Remove the warm tree's ad-hoc zip copy now that beta.sh copied it into $RUNNER_TEMP/unsigned.
           rm -f "$mbui_cache/tree/apps/mbui/out/mac/stillfail-$build-arm64-mac.zip" "pion/app/out/mac/stillfail-$build-arm64-mac.zip"

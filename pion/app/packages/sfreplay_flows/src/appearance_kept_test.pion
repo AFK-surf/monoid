@@ -1,4 +1,5 @@
 import "sf"
+import "sfbase"
 import "sfreplay"
 import "ui"
 
@@ -10,13 +11,15 @@ import "ui"
 test "34-appearance-kept" {
   sfreplay::orders(fn(seed) {
     let f = sfreplay::Flow::start(sfreplay::trace("appearance-kept"), seed=seed, loc="src/sfreplay/flows/appearance_kept_test.mbt:8:13-8:77@stillfail")
+    // (recorded on Android before the app had a browser of its own: its settings without 通用, as the run had them)
+    sfbase::web_browser_held_off.v = true
     f.see("端到端测试", loc="src/sfreplay/flows/appearance_kept_test.mbt:9:5-9:19@stillfail")
     f.check(sf::theme().dark, "the theme kept dark")
     f.tap("icon:settings", loc="src/sfreplay/flows/appearance_kept_test.mbt:11:5-11:27@stillfail")
     f.run_for(ui::move_most_ms)
     f.see("=设置", loc="src/sfreplay/flows/appearance_kept_test.mbt:13:5-13:17@stillfail")
     // (此设备's rows under the fold: what the page holds scrolled to them, the wheel over the window's middle)
-    f.wheel(300.0)
+    f.wheel(800.0)
     f.see("外观", loc="src/sfreplay/flows/appearance_kept_test.mbt:16:5-16:16@stillfail")
     f.tap("外观", loc="src/sfreplay/flows/appearance_kept_test.mbt:17:5-17:16@stillfail")
     f.run_for(ui::move_most_ms)

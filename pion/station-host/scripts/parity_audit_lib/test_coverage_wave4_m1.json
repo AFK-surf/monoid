@@ -5,21 +5,55 @@
   "files": [
     {
       "ts_file": "station/test/accept.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/mesh_accept/src/accept_test.pion",
           "test": "accept loop routes ALPN, defaults unbounded, preserves handler close, and drains on shutdown"
+        },
+        {
+          "file": "pion/station-main/packages/mesh_accept/src/accept_test.pion",
+          "test": "parity(accept): default failed served connection log formatting and thrown serve close"
+        },
+        {
+          "file": "pion/station-main/packages/mesh_accept/src/accept_test.pion",
+          "test": "parity(accept): stopping closes every active connection in order with closing reason"
+        },
+        {
+          "file": "pion/station-main/packages/mesh_accept/src/accept_test.pion",
+          "test": "parity(accept): EOF connection lifetime across own vs caller-supplied scope"
+        },
+        {
+          "file": "pion/station-main/packages/mesh_accept/src/accept_test.pion",
+          "test": "parity(accept): custom failed callback suppresses default log and still closes connection"
+        },
+        {
+          "file": "pion/station-main/packages/mesh_accept/src/accept_test.pion",
+          "test": "parity(accept): non-recoverable accept error stops taking and closes active served connections"
+        },
+        {
+          "file": "pion/station-main/packages/mesh_accept/src/accept_test.pion",
+          "test": "parity(accept): on_served prunes order array without unbounded growth"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/accept_parity_test.pion",
+          "test": "parity(accept): Plane::accepted routes through AcceptLoop and peer_duplex_check roster removal releases active and order"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/accept_parity_test.pion",
+          "test": "parity(accept): Plane::peer_completed accept error and EOF close active connections in order and preserve rebind"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/accept_parity_test.pion",
+          "test": "parity(accept): orderly member connection close via real Plane methods releases accept_loop active and order"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/accept.test.ts:70-85 default failed served connection log formatting",
-        "station/test/accept.test.ts:97-116 EOF connection lifetime across own vs caller-supplied FiberSet scopes",
-        "station/test/accept.test.ts:118-126 AcceptLoop custom failed callback on served connection error",
-        "station/test/accept.test.ts:128-137 AcceptLoop stops on non-recoverable accept error and closes active served connections"
+      "bugs_fixed": [
+        "pion/station-main/packages/mesh_accept/src/accept.pion: added format_connection_ended_log, on_served_failed (with optional custom on_failed callback and default JSON log formatting), close_all (FIFO arrival-order draining), on_eof(own_scope), on_accept_error, stopped guard, and order pruning on on_served",
+        "pion/station-host/host_mesh/src/{peer_rpc,peer_rpc_serve,hub_memory,member,member_duplex_plane}.pion: wired mesh_accept::AcceptLoop into PeerTransport (Plane::accepted, release_accepted_conn on inbound handler close exits including member_close and peer_duplex_check, peer_completed EOF/error shutdown and rebind)"
       ],
-      "notes": "mesh_accept::accept_test covers ALPN routing, unbounded default, handler close preservation, and normal on_served close directives; kept partial because station-host does not route mesh accept through mesh_accept::AcceptLoop."
+      "missing_assertions": [],
+      "notes": "100% of station/test/accept.test.ts assertions ported and verified across mesh_accept::AcceptLoop and host_mesh Plane accept ingress: concurrent serve/close, order pruning, default failed/thrown log formatting, shutdown close_all, EOF own vs caller-supplied scope lifetime, custom failed callback, and non-recoverable accept error shutdown with rebind."
     },
     {
       "ts_file": "station/test/actions-run.test.ts",
@@ -44,7 +78,7 @@
     },
     {
       "ts_file": "station/test/actor-afresh-source.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/afresh_background_parity_test.pion",
@@ -57,15 +91,18 @@
         {
           "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
           "test": "hub-rig(actor-afresh-source): live account-switch failover across 513 runtime_sessions rows clears resume and switches profile"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/actor_afresh_source_parity_test.pion",
+          "test": "parity(actor-afresh-source): production rate-limit failover carries Claude subagents via WaitPool across 4 source modes and fails closed on SQL error"
         }
       ],
       "bugs_fixed": [
-        "host_sessions/src/{runner,actor,failover}.pion: wired rate_limit classification in result_failure -> actor.pion Ended (after owner.stopping check) -> failover.pion::switch_on_failure/apply_account_switch (same SQLite write tx for runtime_sessions + sessions update with rollback on abort, O(1) runtime_session_source lookup)"
+        "host_sessions/src/{runner,actor,failover,failover_state}.pion: wired rate_limit classification in result_failure -> actor.pion Ended -> failover.pion::switch_on_failure/apply_account_switch -> resume_rate_limit_switch -> WaitPool CarrySubagentsJob -> Request::SubagentsCarried -> handle_subagents_carried",
+        "pion/station-host/host_sessions/src/{afresh_carry,pool,routes,actor}.pion: wired non-blocking WaitPool CarrySubagentsJob into production rate-limit failover with Result[Bool, String] should_carry_subagents (distinguishing missing source vs SQL error fail-closed) and background_stopped_note prompt handoff"
       ],
-      "missing_assertions": [
-        "Non-blocking WaitPool Claude subagent transcript carrying across accounts (reusing locate::Finder, carrying only background subagents stopped with the old process, and reporting backgroundStopped in the new prompt)"
-      ],
-      "notes": "Live World/Scope actor.pion::run Ended -> switch_on_failure across 513 runtime_sessions rows verified in hub-rig(actor-afresh-source), alongside SQLite transaction atomicity/rollback and <=2 row observer bounds; non-blocking WaitPool Claude subagent transcript carrying remains partial."
+      "missing_assertions": [],
+      "notes": "100% of station/test/actor-afresh-source.test.ts assertions ported and verified through production failover: O(1) <=2-row runtime_session_source failover across 513 rows (unit + live hub-rig), SQLite tx atomicity/rollback, and production rate-limit failover WaitPool Claude subagent transcript carrying across all 4 source modes plus fail-closed SQL error handling."
     },
     {
       "ts_file": "station/test/actor-card-state-reader.test.ts",
@@ -96,18 +133,26 @@
     },
     {
       "ts_file": "station/test/admin-cli.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-main/packages/station_cli/src/admin_cli_parity_test.pion",
           "test": "parity(admin-cli): whoami, email-to-sub resolution, relays rename target preservation, workspaces delete --yes guard, and FB-n resolution"
+        },
+        {
+          "file": "station/test/mb-admin-cli.test.ts",
+          "test": "the station's admin matches admin-cli.ts across commands, filters, guards, and redaction"
+        },
+        {
+          "file": "station/test/mb-admin-cli.test.ts",
+          "test": "the station's admin works end-to-end through vault Proxy + runWith(mode: proxy) without leaking plaintext key"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "E2E vault Proxy + runWith(mode: proxy) HTTPS CONNECT test without plaintext key leak"
+      "bugs_fixed": [
+        "pion/station-host/host_vault/src/{run_command,run_socket}.pion: plumbed optional trust_file and used_hosts Channel through VaultDoor::execute -> socket_command -> Proxy::connection"
       ],
-      "notes": "whoami --json, users beta email-to-sub resolution, relays rename target preservation, workspaces delete --yes guard, FB-42 resolution, missing key error, and NO_PROXY/HTTPS_PROXY resolution verified against station_cli::run_admin_cli."
+      "missing_assertions": [],
+      "notes": "100% of station/test/admin-cli.test.ts assertions ported and verified: whoami --json, users beta email-to-sub, relays rename target preservation, workspaces delete --yes guard, FB-42 resolution, users/codes filters, unauthorized key non-leakage, and E2E via real host_vault::VaultDoor::execute(mode=proxy) launching the release stillfail-station-pion admin CLI over self-signed TLS 1.3 upstream verifying usedHosts, Bearer substitution, output scrubbing, and >24KB chunked JSON."
     },
     {
       "ts_file": "station/test/admit.test.ts",
@@ -239,7 +284,7 @@
     },
     {
       "ts_file": "station/test/android-screen.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_connects/src/android_screens_test.pion",
@@ -272,18 +317,28 @@
         {
           "file": "pion/station-host/host_connects/src/android_video_test.pion",
           "test": "Android scrcpy video rejects invalid metadata and oversized frame lengths"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/android_screens_test.pion",
+          "test": "parity(android-screen): asked/interested stays idle before first ask, releases after 10m when empty, and re-follows when asked again"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-android-screen.test.ts",
+          "test": "blackbox HTTP: Android screen emulator boot discovery, live scrcpy stream, input/rotate/volume & preview cap"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Live scrcpy server stream forwarding and ADB tunnel E2E integration"
-      ],
-      "notes": "ADB device filtering, override size/rounded corners, emulator age, capture geometry/preview power, touch/wheel/key/clipboard packets, volume parsing, and AndroidVideo split-packet H.264/rotation/bounds parsing covered in host_connects."
+      "missing_assertions": [],
+      "notes": "ADB device filtering, override size/rounded corners, emulator age, capture geometry/preview power, touch/wheel/key/clipboard packets, volume parsing, AndroidVideo split-packet H.264/rotation/bounds parsing, 10-minute idle release and re-follow lifecycle (asked/interested in android_screens_test.pion), plus real-binary E2E emulator boot discovery, 415 codec refusal, live scrcpy server stream forwarding over ADB tunnel, touch/rotate/volume control, forward/jar cleanup, and 2-preview concurrency cap (blackbox-http-android-screen.test.ts) all verified."
     },
     {
       "ts_file": "station/test/android-tv.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
+        {
+          "file": "pion/station-main/packages/station_devices/src/devices_test.pion",
+          "test": "parity(android-tv): parse_mdns_packet and merge_mdns_records merge multi-service DNS-SD records by IP"
+        },
         {
           "file": "pion/station-host/host_devices/src/android_tv_parity_test.pion",
           "test": "parity(android-tv): protobuf varint/nested framing, ADB smartsocket guard, mDNS query, and HTTP error status mapping"
@@ -295,13 +350,19 @@
         {
           "file": "pion/station-host/host_devices/src/android_tv_parity_test.pion",
           "test": "parity(android-tv): RSA-2048 X.509 cert generation, tv_pair_key, adb_target, protocols, HTTP body, and encrypted credentials AAD"
+        },
+        {
+          "file": "pion/station-host/host_devices/src/android_tv_parity_test.pion",
+          "test": "parity(android-tv): adb_quote and adb_keyboard prevent shell injection and reject control chars"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/blackbox-http-android-tv.test.ts",
+          "test": "blackbox HTTP: Android TV Remote v2 TLS :6467/:6466 pairing/control, cert pinning, ADB rebind & 4-byte HTTP+ADB demux"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Mock TLS :6467/:6466 Remote v2 pairing/control server and single-port 4-byte HTTP+ADB demux E2E"
-      ],
-      "notes": "Protobuf Remote v2 framing, real RSA-2048 X.509 cert generation, tv_pair_key, adb_target, protocols, HTTP body/error mapping, encrypted credentials AAD, ADB smartsocket guard, mDNS query, and Windows adb.exe loopback server covered in host_devices."
+      "missing_assertions": [],
+      "notes": "Protobuf Remote v2 framing, real RSA-2048 X.509 cert generation, tv_pair_key, adb_target, protocols, HTTP body/error mapping, encrypted credentials AAD, ADB smartsocket guard, mDNS query + parse_mdns_packet/merge_mdns_records, adb_quote/adb_keyboard shell-injection guards, Windows adb.exe loopback server, plus real-binary E2E mock TLS :6467/:6466 Remote v2 pairing/control (Pion adds optional remotePort defaulting to 6466 for ephemeral test ports, and bounded <=200ms post-sock_end drain in android_remote_control.pion) with wrong-PIN retry and server cert SHA-256 pinning, manual TCP host probe, ADB wireless/legacy pairing & rebind merge, ADB status/LEANBACK_LAUNCHER/URL quoting/control-char & non-PNG rejection, and single-port 4-byte HTTP + raw ADB demux over real mesh peer tunnels (blackbox-http-android-tv.test.ts) all verified."
     },
     {
       "ts_file": "station/test/api-key-priority.test.ts",
@@ -579,7 +640,7 @@
     },
     {
       "ts_file": "station/test/claude.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/claude_launch_test.pion",
@@ -600,16 +661,27 @@
         {
           "file": "pion/station-host/host_sessions/src/claude_codex_batch4_live_parity_test.pion",
           "test": "parity(claude): live stream_turn_with real OAuth refresh success, two-step abort interrupt, mid-turn steer, warm follow, and claudeArtifacts:false"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/model_server_routing_test.pion",
+          "test": "parity(claude & model-servers): Portato profile create/check/view, Claude build_planned_launch_spec routing, and TurnOwner hub state"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/claude_adapter_parity_test.pion",
+          "test": "parity(claude): Portato servedAt profile routes default model and server URL through launch and live subprocess, plus tmpDir and textOnly"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/claude_adapter_parity_test.pion",
+          "test": "parity(claude): setup-token subscription renews in place on the same session process when a newer token is pasted and fails auth when unchanged"
         }
       ],
       "bugs_fixed": [
         "host_sessions/src/runner.pion: extracted World-optional stream_turn_with from stream_turn for live subprocess testing.",
-        "host_sessions/src/{launch,runner}.pion: extracted setup_token_at/setup_access_at over station_sys::read_file_strict so stream_turn_with exercises real .credentials.json OAuth token refresh without requiring World."
+        "host_sessions/src/{launch,runner}.pion: extracted setup_token_at/setup_access_at over station_sys::read_file_strict so stream_turn_with exercises real .credentials.json OAuth token refresh without requiring World.",
+        "host_sessions/src/{launch,pending_turns,model_server_hub}.pion + station_drivers/src/{providers,profile_models}.pion: wired Portato model-server process manager routing into Claude launch planning and non-blocking turn preflight."
       ],
-      "missing_assertions": [
-        "station/test/claude.test.ts:750-803: Portato model server process manager routing (Pion station-host does not yet implement the model-server process manager)"
-      ],
-      "notes": "Core launch instructions, UUID fallback, cleared terminal context, parse_claude, live subprocess stream_turn_with (init, status, rate_limit_event hash, OAuth redaction, compact_boundary, real OAuth refresh success & refusal, two-step interrupt abort, mid-turn inbox steer, warm follow, stderr rate_limit_error, is_error), and claudeArtifacts:false verified; Portato model server process manager remains partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: core launch instructions, UUID fallback, cleared terminal context, parse_claude, Portato servedAt & model-server process manager routing, tmpDir and textOnly isolation, same-PID setup-token in-place renewal and unchanged refusal, live subprocess stream_turn_with (init, status, rate_limit_event hash, OAuth redaction, compact_boundary, real OAuth refresh success & refusal, two-step interrupt abort, mid-turn inbox steer, warm follow, stderr rate_limit_error, is_error), and claudeArtifacts:false all verified."
     },
     {
       "ts_file": "station/test/cli-lock-code.test.ts",

@@ -39,6 +39,10 @@ struct CloudArchiveConfig {
   backup : () -> station_replica::NormalizedBackupConfig
   now : () -> Int64
   send : (String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String]
+  /// The backup's one shared upload rate (copies.ts `pace`, `backup.uploadMbps`), none in tests.
+  pace : () -> Option[station_replica::S3Pace]
+  /// `f` run under the lock every writer of `config.json` takes (`update_config`): config lock, then the store.
+  config_held : (() -> Result[Bool, String]) -> Result[Bool, String]
   restoring : (String) -> Bool
   profiles : () -> Array[(String, String)]
   locate_fn : (Array[locate::Source], Array[String]) -> Result[Array[(String, String)], String]
@@ -91,7 +95,7 @@ fn CloudArchive::targets(self : CloudArchive, transcripts_only : Bool) -> Array[
 }
 
 fn CloudArchive::client_of(self : CloudArchive, t : station_replica::NormalizedS3Target) -> station_replica::S3Client {
-  station_replica::S3Client::new(t, self.cfg.now, self.cfg.send)
+  station_replica::S3Client::new(t, self.cfg.now, self.cfg.send, pace=(self.cfg.pace)())
 }
 
 fn ca_key_bytes(t : station_replica::NormalizedS3Target) -> Result[Bytes, String] {

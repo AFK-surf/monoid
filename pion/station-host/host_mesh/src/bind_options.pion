@@ -9,12 +9,9 @@ pub fn station_alpns() -> Array[String] {
   [station_mesh::ALPN, station_mesh::PEER_HTTP_ALPN, station_mesh::PEER_BYTES_ALPN, station_mesh::PEER_ALPN, station_mesh::TOOLS_ALPN, station_mesh::ENROLLMENT_ALPN]
 }
 
-// Whether an accepted connection's protocol (as the shell or the front says it: hex, or as it is) is one of
-// `station_alpns` this host does not serve: the station transport from before its bytes (`stillfail/station/1`).
-pub fn unserved_alpn(alpn : String) -> Bool {
-  for p in [station_mesh::PEER_ALPN] {
-    if alpn == p || alpn == base_codec::hex_encode(p.to_bytes()) { return true }
-  }
+// Whether an accepted connection's protocol is one of `station_alpns` this host does not serve.
+// All six `station_alpns` (including legacy `stillfail/station/1`) are now served by this host.
+pub fn unserved_alpn(_alpn : String) -> Bool {
   false
 }
 

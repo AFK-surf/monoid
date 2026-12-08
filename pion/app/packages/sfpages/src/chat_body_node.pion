@@ -1362,7 +1362,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   // which only adds one)
   let taken_over = signals::computed(fn(_) {
     // (what was sent from here is taken over as the rows are worked out: chat_body_rows and chat_body_keyed write it)
-    (list.taken)() |> ignore
+    (listed.taken)() |> ignore
     kept.sent_as.length()
   }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
   // (as its page is put by at rest, and once as it is let go: what nothing follows of what the list worked out, read
@@ -1423,6 +1423,24 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     if collections::ordered_map_get_mapkey(sfbase::rows_sent_as, chat_key) is Some(f) && physical_equal(f, sent_as) {
       sfbase::rows_sent_as.remove(chat_key)
     }
+    (rest_body.v)()
+    rest_body.v = fn() { }
+    rest_sight.v = fn() { }
+    on_reopened.v = fn(_) { }
+    by_key_made.v = Option::None
+    msgs_given.v = Option::None
+    made_last.v = Option::None
+    raw_cache.v = Option::None
+    cancel_sent_check()
+    match due_cancel.v {
+      Some(stop) => {
+        due_cancel.v = Option::None
+        stop()
+      }
+      Option::None => ()
+    }
+    sent_looked_for.clear()
+    linger_rows.clear()
   })
   |> ignore
   let width = here.width

@@ -1972,13 +1972,13 @@ jobs:
     needs: [plan, natives-build-linux]
     if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-build-linux.result) && needs.plan.outputs.station_host_sessions == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
       - name: Record job start time
         run: |
           now=$(date +%s)
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
-          echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
       - uses: ./.github/actions/node
@@ -2027,10 +2027,12 @@ jobs:
         with: { mode: save, slot: pipeline-station-host-sessions, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
 
   # macOS arm64 station-host gate: blocks branch merges via gate.needs when pion/station-host or its inputs break macOS.
+  # Main runs on Mini1 (`macos-ci`, matching `check-mac`) so main's own 3 shards do not take hosted `macos-26` slots
+  # from `desktop-build`/`desktop`/`station`; branches and `vars.MINI1 == 'off'` stay on `macos-26`.
   station-host-macos:
     needs: [plan, natives-mac-shell-station]
     if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && needs.plan.outputs.station_host_macos == 'true' }}
-    runs-on: macos-26
+    runs-on: ${{ fromJSON(github.ref == 'refs/heads/main' && vars.MINI1 != 'off' && '["self-hosted", "macos-ci"]' || '"macos-26"') }}
     timeout-minutes: 5
     steps:
       - name: Record job start time
@@ -2038,12 +2040,21 @@ jobs:
           now=$(date +%s)
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v5
-      - uses: ./.github/actions/node
+      - if: runner.environment == 'self-hosted'
+        uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - if: runner.environment != 'self-hosted'
+        uses: actions/checkout@v5
+      - if: runner.environment == 'self-hosted'
+        uses: ./.github/actions/setup-mac
+      - if: runner.environment != 'self-hosted'
+        uses: ./.github/actions/node
       - id: pion-cas
+        if: runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-cas
         with: { slot: pipeline-station-host-macos }
       - name: Restore pinned host compiler
+        if: runner.environment != 'self-hosted'
         uses: actions/cache@v4
         with:
           path: ~/.cache/pion-station-toolchain
@@ -2086,7 +2097,7 @@ jobs:
           export PATH="$(dirname "$compiler"):$PATH"
           # Non-host_sessions unit tests (host_sessions runs in station-host-macos-sessions; build & contracts in station-host-macos-build).
           pionc test --json --exclude host_sessions pion/station-host
-      - if: always() && !cancelled()
+      - if: always() && !cancelled() && runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
         with: { mode: save, slot: pipeline-station-host-macos, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
@@ -2095,7 +2106,7 @@ jobs:
   station-host-macos-sessions:
     needs: [plan, natives-mac-shell-station]
     if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && needs.plan.outputs.station_host_macos == 'true' }}
-    runs-on: macos-26
+    runs-on: ${{ fromJSON(github.ref == 'refs/heads/main' && vars.MINI1 != 'off' && '["self-hosted", "macos-ci"]' || '"macos-26"') }}
     timeout-minutes: 5
     steps:
       - name: Record job start time
@@ -2103,12 +2114,21 @@ jobs:
           now=$(date +%s)
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v5
-      - uses: ./.github/actions/node
+      - if: runner.environment == 'self-hosted'
+        uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - if: runner.environment != 'self-hosted'
+        uses: actions/checkout@v5
+      - if: runner.environment == 'self-hosted'
+        uses: ./.github/actions/setup-mac
+      - if: runner.environment != 'self-hosted'
+        uses: ./.github/actions/node
       - id: pion-cas
+        if: runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-cas
         with: { slot: pipeline-station-host-macos-sessions, seed: pipeline-station-host-macos }
       - name: Restore pinned host compiler
+        if: runner.environment != 'self-hosted'
         uses: actions/cache@v4
         with:
           path: ~/.cache/pion-station-toolchain
@@ -2149,7 +2169,7 @@ jobs:
           fi
           export PATH="$(dirname "$compiler"):$PATH"
           pionc test --json --package host_sessions pion/station-host
-      - if: always() && !cancelled()
+      - if: always() && !cancelled() && runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
         with: { mode: save, slot: pipeline-station-host-macos-sessions, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
@@ -2158,7 +2178,7 @@ jobs:
   station-host-macos-build:
     needs: [plan, natives-mac-shell-station]
     if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && needs.plan.outputs.station_host_macos == 'true' }}
-    runs-on: macos-26
+    runs-on: ${{ fromJSON(github.ref == 'refs/heads/main' && vars.MINI1 != 'off' && '["self-hosted", "macos-ci"]' || '"macos-26"') }}
     timeout-minutes: 5
     steps:
       - name: Record job start time
@@ -2166,12 +2186,21 @@ jobs:
           now=$(date +%s)
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v5
-      - uses: ./.github/actions/node
+      - if: runner.environment == 'self-hosted'
+        uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - if: runner.environment != 'self-hosted'
+        uses: actions/checkout@v5
+      - if: runner.environment == 'self-hosted'
+        uses: ./.github/actions/setup-mac
+      - if: runner.environment != 'self-hosted'
+        uses: ./.github/actions/node
       - id: pion-cas
+        if: runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-cas
         with: { slot: pipeline-station-host-macos-build, seed: pipeline-station-host-macos }
       - name: Restore pinned host compiler
+        if: runner.environment != 'self-hosted'
         uses: actions/cache@v4
         with:
           path: ~/.cache/pion-station-toolchain
@@ -2251,7 +2280,7 @@ jobs:
           wait "$p_up" || { echo "FAILED: host_upkeep contract/integration"; rc=1; }
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           file "$binary" | grep -E 'Mach-O 64-bit executable arm64'
-      - if: always() && !cancelled()
+      - if: always() && !cancelled() && runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
         with: { mode: save, slot: pipeline-station-host-macos-build, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }

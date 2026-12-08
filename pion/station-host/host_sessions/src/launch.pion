@@ -36,14 +36,45 @@ fn has_name(names : Array[String], name : String) -> Bool {
   false
 }
 
-fn runner_binary(w : World, assets : String) -> Option[String] {
-  match env_get(w,"STILLFAIL_RUNNER") { Some(path) if path!="" => return Some(path); _ => () }
-  if fs_exists(w,assets+"/stillfail-runner") { return Some(assets+"/stillfail-runner") }
+fn runner_exe_dir_candidates(w : World, name : String) -> Array[String] {
+  let out : Array[String] = []
+  let argv = world_args(w)
+  if argv.length() > 0 && (argv[0].contains("/") || argv[0].contains("\\")) {
+    let dir = runner_parent_dir(argv[0])
+    out.push(dir + "/" + name)
+    out.push(dir + "/../station/" + name)
+  }
   let exe = station_sys::readlink("/proc/self/exe").unwrap_or("")
-  if !exe.starts_with("/") { return None }
-  let parts = exe.split("/")
-  let sibling = exe.slice(0,exe.length()-parts[parts.length()-1].length())+"stillfail-runner"
-  if fs_exists(w,sibling) { Some(sibling) } else { None }
+  if exe.starts_with("/") {
+    let dir = runner_parent_dir(exe)
+    out.push(dir + "/" + name)
+    out.push(dir + "/../station/" + name)
+  }
+  out
+}
+
+fn runner_binary(w : World, assets : String, data : String = "") -> Option[String] {
+  let is_win = station_sys::os_name() == "win32"
+  let name = runner_exe_name(is_win)
+  let found = match env_get(w,"STILLFAIL_RUNNER") {
+    Some(path) if path != "" && fs_exists(w, path) => Some(path)
+    _ => if assets != "" && fs_exists(w, assets + "/" + name) {
+      Some(assets + "/" + name)
+    } else {
+      let mut hit : Option[String] = None
+      for candidate in runner_exe_dir_candidates(w, name) {
+        if fs_exists(w, candidate) { hit = Some(candidate); break }
+      }
+      hit
+    }
+  }
+  match found {
+    Some(path) if is_win && data != "" => match keep_runner_in(runner_cache_dir(data), path) {
+      Ok(staged) => Some(staged)
+      Err(_) => None
+    }
+    other => other
+  }
 }
 
 fn optional(s : String) -> Option[String] { if s == "" { None } else { Some(s) } }
@@ -331,14 +362,33 @@ pub fn agy_proxy_for_profile(w : World, data : String, assets : String, profile_
   Ok(agy_proxy_eligible(w, data, assets, "/", profile, agent_env, false, false).is_some())
 }
 
-fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, site : String, row : Map[String,base_codec::Json], lent : Option[String], in_process_runner : Bool = false) -> Result[(station_drivers::DriverLaunchSpec,String,String),String] {
+fn resolve_served_profile(base_profile : station_drivers::Profile, served_endpoint : Option[String]) -> station_drivers::Profile {
+  match station_drivers::served_by(base_profile) {
+    Some(sid) => {
+      let resolved = match served_endpoint {
+        Some(ep) => Some(ep)
+        None => match active_model_servers() {
+          Some(ms) => match ms.running(sid) { Some(a) => Some(a); None => ms.address(sid) }
+          None => None
+        }
+      }
+      match resolved { Some(addr) => station_drivers::served_at(base_profile, addr); None => base_profile }
+    }
+    None => base_profile
+  }
+}
+
+fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, site : String, row : Map[String,base_codec::Json], lent : Option[String], in_process_runner : Bool = false, served_endpoint~ : Option[String] = None) -> Result[(station_drivers::DriverLaunchSpec,String,String),String] {
   let runtime = text_column(row,"runtime")
   let profile_id = text_column(row,"profile")
-  let profile = profile_config(w,data,profile_id,runtime)?
+  let profile = resolve_served_profile(profile_config(w,data,profile_id,runtime)?, served_endpoint)
   let raw_profile = profile_entry_json(w,data,profile_id)
   let home = home_workspace(w,data)
   if !session_member(w,data,optional(text_column(row,"ws"))) { return Err("station is not a member of the session workspace") }
-  if !profile_allowed_in(raw_profile,profile,optional(text_column(row,"ws")),home) || !borrowed_serves(w,data,profile.id,optional(text_column(row,"ws")),home) { return Err("profile unavailable in this workspace") }
+  if !profile_allowed_in(raw_profile,profile,optional(text_column(row,"ws")),home) || !borrowed_serves(w,data,profile.id,optional(text_column(row,"ws")),home) {
+    let why = workspace_profile_refusal_text(Some(w),data,"",runtime,[profile.id],optional(text_column(row,"ws")),home).unwrap_or("profile unavailable in this workspace")
+    return Err(why)
+  }
   let kind = match profile.runtime { Some(k) => k; None => return Err("unknown agent runtime") }
   let external = if lent.is_some() { lent } else if runtime == "claude" { claude_token(w,profile)? } else { None }
   let cwd = resolve_session_cwd(db,data,row,home)?
@@ -352,6 +402,10 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   // (its workspace's skills, linked where the runtime reads them: none for a session opened in a folder of its own,
   // actor.ts `openOptions`)
   let skills = if no_local { None } else { launch_workspace_skills(data, row, home)? }
+  match skills {
+    Some(sdir) if text_column(row, "cwd") == "" => link_workspace_skills_into(w, cwd, sdir)
+    _ => ()
+  }
   if instructions != "" && runtime == "claude" {
     let inst_path = station_drivers::claude_instructions_file_path(profile.home, skey, "/")
     let _ = station_sys::mkdir_p(profile.home + "/stillfail")
@@ -484,6 +538,13 @@ fn build_planned_launch_spec(
       git_identity: git_identity,
     },
   )
+}
+
+fn link_workspace_skills_into(w : World, cwd : String, skills_dir : String) -> Unit {
+  match session_skills(cwd, skills_dir) {
+    Ok(_) => ()
+    Err(e) => io_eprintln(w, "workspace skills not linked: " + e)
+  }
 }
 
 fn launch_workspace_skills(data : String, row : Map[String, base_codec::Json], home : Option[String]) -> Result[Option[String], String] {

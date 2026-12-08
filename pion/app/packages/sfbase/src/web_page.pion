@@ -26,8 +26,9 @@ import "view"
 // run to the next (`partition` web_partition's, `persistent`): its sign-out (on_account_revoked) or its data cleared in
 // 设置 lets go of its pages at once, their views and windows closed, its store dropped (ui::browser_drop_partition) and
 // named anew (web_store_let_go), none of its pages made again (by the app's history either: web_owner_epoch).
-// Android, whose WebView keeps a partition apart only where AndroidX WebKit gives it profiles, opens links in the
-// system's browser until that is checked there.
+// Android keeps each account's store in a WebView profile of its own where AndroidX WebKit and the system's WebView
+// give it profiles and can delete all of one's data (invar's NativeView::browser); where they cannot, its page loads
+// nothing (fail-closed: its page_error, with 在系统浏览器中打开), never in another account's store or the app's own.
 
 ///|
 /// A page of the open web: its session's id (what it is known by, wherever its page went since), the address it was
@@ -850,7 +851,8 @@ fn web_window_of(at : WebPageAt) -> Option[Int] {
 ///|
 fn web_leave(at : WebPageAt, url : String, gesture : Bool) -> Unit {
   let link = web_link(url)
-  guard link == WebLink::Outside else { return }
+  // (and plain http this host may not load: the system's browser's, web_cleartext_refused)
+  guard link == WebLink::Outside || web_cleartext_refused(url) else { return }
   guard web_scheme_of(url.trim()) is Some(sc) && !web_own_scheme(sc) else { return }
   guard !web_gesture_said() || gesture else { return }
   guard web_sessions.get(at.id) is Some(s) && !s.leave_held.v else { return }
@@ -1018,6 +1020,9 @@ fn web_open_tab(at : WebPageAt, url : String, gesture : Bool) -> Unit {
     // under the app): nowhere, never tabs opened by a page's script; Apple's WebKit and WebKitGTK open none such
     // themselves)
     WebLink::Inside(_) if web_gesture_said() && !gesture => ()
+    // (plain http this host may not load (web_cleartext_refused): left by, as a link to another app's is, asked first
+    // where the person set it off)
+    WebLink::Inside(u) if web_cleartext_refused(u) => web_leave(at, u, gesture)
     WebLink::Inside(u) =>
     match web_openers.get(at.id) {
       Some(open) => open(u)
@@ -1085,12 +1090,36 @@ fn web_page_up(p : Page) -> Unit {
 }
 
 ///|
-/// Whether this app may have a browser's view of its own: not the browser's page (whose frames most sites refuse), not
-/// Android (its partitions unchecked there yet). A host that has none after all (Windows without WebView2) opens none
-/// (web_session), the link then the system's.
+/// Whether this app may have a browser's view of its own: not the browser's page (whose frames most sites refuse).
+/// A host that has none after all (Windows without WebView2) opens none (web_session), the link then the system's;
+/// Android's with no WebView profiles that can be cleared whole opens one that loads nothing (fail-closed, see above).
 pub fn web_browser_here() -> Bool {
-  let p = ui::platform()
-  p != 4 && p != 2 && !web_browser_held_off.v
+  ui::platform() != 4 && !web_browser_held_off.v
+}
+
+///|
+/// Whether `url` is a plain `http:` address Android's app may not load (its network security config, the APK's
+/// `local_network.xml`, lets plain HTTP go to 127.0.0.1, localhost and 10.0.2.2 alone): its page would only say
+/// ERR_CLEARTEXT_NOT_PERMITTED, so the link is the system's browser's. A user part (`@`) before its host is never taken
+/// for one of those. False elsewhere: other hosts load plain HTTP.
+pub fn web_cleartext_refused(url : String) -> Bool {
+  if ui::platform() != 2 {
+    return false
+  }
+  let lower = utf16::to_lower(url)
+  guard lower.starts_with("http://") else { return false }
+  let n = utf16::len(lower)
+  for i in 7..<n {
+    let c = utf16::code_unit_at(lower, i)
+    if c == 0x2F || c == 0x3F || c == 0x23 || c == 0x5C {
+      break
+    }
+    if c == 0x40 {
+      return true
+    }
+  }
+  let host = ui::browser_url_host(lower)
+  !(host == "127.0.0.1" || host == "localhost" || host == "10.0.2.2")
 }
 
 ///|
@@ -1106,7 +1135,7 @@ pub let web_browser_held_off : signals::Ref[Bool] = signals::ref_new(false)
 /// person came to it. `from`: the page whose new window it is (`target="_blank"`), a page of its own always, never one
 /// held. False where it opens none here (no browser's view on this host): the caller hands the link to the system.
 pub fn open_web_page(url : String, owner : String, epoch? : Int, from? : WebPageAt) -> Bool {
-  if !web_browser_here() {
+  if !web_browser_here() || web_cleartext_refused(url) {
     return false
   }
   let url = web_scheme_lowered(url)

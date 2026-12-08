@@ -173,6 +173,8 @@ fn handle_connect_inbound_in_db(
   // (why the workspace's scheduling policy lets no account run a new chat of it here, "" where it does or none is in
   // force: a message that would begin one is refused, one of a chat already here goes on: connect_account_sched.pion)
   refused : String = "",
+  own_bots : Map[String, (String, String)] = Map::new(),
+  cfg_json : base_codec::Json = base_codec::json_null(),
 ) -> Result[Bool, String] {
   if ev.channel == "" || ev.thread_ts == "" { return Ok(false) }
   if ev.kind == "weixin" && station_sys::lstat_raw(data + "/config.json").is_some() {
@@ -196,6 +198,7 @@ fn handle_connect_inbound_in_db(
   let target_ws_str = target_ws.unwrap_or("")
   let ws_json = match target_ws { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
   if ev.kind == "slack-edit" { return edit_inbound_in_db(db, now, ev, target_ws_str, home_ws_str) }
+  if ev.kind == "slack-own-notice" || ev.kind == "slack-bot-notice" { return reconcile_inbound_own_notice(db, ev, now, own_bots, cfg_json) }
   let fresh : Array[Int64] = []
   let res = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     let default_key = ev.connect_id + ":" + ev.channel + ":" + ev.thread_ts
@@ -228,7 +231,7 @@ fn handle_connect_inbound_in_db(
     let ensure_session_in_tx = fn() -> Result[Bool, sql_db::SqlError] {
       match t.first("SELECT archived_by, archived_at, connect, COALESCE(ws, ?2) AS eff_ws FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(key), base_codec::json_str(home_ws_str)])? {
         Some(sr) => {
-          if text_column(sr, "connect") != ev.connect_id || (target_ws_str != "" && text_column(sr, "eff_ws") != target_ws_str) {
+          if (!single && text_column(sr, "connect") != ev.connect_id) || (target_ws_str != "" && text_column(sr, "eff_ws") != target_ws_str) {
             return Ok(false)
           }
           let arch_by = text_column(sr, "archived_by")
@@ -337,7 +340,7 @@ fn handle_connect_inbound_in_db(
             }
           }
           None => {
-            if !ev.is_mention { return Ok(false) }
+            if !ev.is_mention && !(single && prop(hub_description, "requireMention") is Bool(false)) { return Ok(false) }
             if !ensure_session_in_tx()? { return Ok(false) }
             if hidden_by == "manual" {
               let _ = t.run("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)])?
@@ -347,7 +350,7 @@ fn handle_connect_inbound_in_db(
         }
       }
       None => {
-        if !ev.is_mention { return Ok(false) }
+        if !ev.is_mention && !(single && prop(hub_description, "requireMention") is Bool(false)) { return Ok(false) }
         if !ensure_session_in_tx()? { return Ok(false) }
         let at = sql_db::int64_to_json(now)
         let inserted = match t.first(
@@ -425,7 +428,7 @@ fn handle_connect_inbound_in_db(
         }
         (existing_n, extra_files)
       }
-      None => { fresh.push(tid); let (n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=deliver_targets)?; (n, final_files_json) }
+      None => { fresh.push(tid); let (n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=deliver_targets, from_bot=ev.from_bot)?; (n, final_files_json) }
     }
     if deferred_items.length() > 0 {
       let binding_id = station_connects::weixin_thread_binding_id(ev.channel, ev.thread_ts).unwrap_or("legacy")
@@ -487,22 +490,16 @@ fn connect_picked(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : b
 fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner, ev : host_connects::ConnectInboundEvent, quoted : String = "", quoted_text : String = "", quoted_files_json : String = "", refusal : Option[Array[String]] = None) -> Bool {
   let data = owner.data
   let ack = ev.ack
-  let cfg = match w {
-    Some(world) => disk_json(world, data + "/config.json").unwrap_or(base_codec::json_null())
-    None => match station_sys::read_file_strict(data + "/config.json") {
-      Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(j) => j; Err(_) => base_codec::json_null() }
-      Err(_) => base_codec::json_null()
-    }
+  let (cfg, local_desc) = match read_local_connect_config(w, data, ev.connect_id) {
+    Ok(pair) => pair
+    Err(e) => return refuse_connect_inbound(w, ack, ev.connect_id, e)
   }
   let auto = resolve_inbound_auto(cfg, ev)
   let home = match w {
     Some(world) => home_workspace(world, data)
-    None => match station_sys::read_file_strict(data + "/mesh/cloud.json") {
-      Ok(raw) => match base_codec::json_parse(raw.to_string()) {
-        Ok(cloud) if matches_null(prop(cloud, "removed_at")) => optional(field(cloud, "workspace"))
-        _ => None
-      }
-      Err(_) => None
+    None => match read_inbound_json_opt(None, data + "/mesh/cloud.json") {
+      Some(cloud) if matches_null(prop(cloud, "removed_at")) => optional(field(cloud, "workspace"))
+      _ => None
     }
   }
   let ws = if ev.workspace != "" { Some(ev.workspace) } else { home }
@@ -517,7 +514,7 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
   let made : Array[String] = []
   let begun : Array[Int64] = []
   let eff_quoted = if quoted != "" { quoted } else { ev.quoted }
-  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, picked=picked, begun=begun, refused=refused, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json) {
+  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, hub_description=local_desc, picked=picked, begun=begun, refused=refused, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json, own_bots=owner.connect_bots, cfg_json=cfg) {
     Ok(v) => {
       match ack { Some(ch) => { let _ = ch.send(true) }; None => () }
       for key in made { chat_made(owner, key, now) }
@@ -575,13 +572,10 @@ fn parse_feishu_new_target(raw_to : String) -> Option[String] {
 // Enforces Slack thread ownership for write methods (aligned with
 // station/src/sessions/conversations.ts:1028-1039).
 // Returns Ok((channel, resolved_thread_ts)) or Err(reason).
-pub fn check_slack_write_owner(
-  db : sql_db::Db,
-  session : String,
-  connect_id : String,
-  method : String,
-  params : base_codec::Json,
-) -> Result[(String, String), String] {
+pub fn check_slack_write_owner(db : sql_db::Db, session : String, connect_id : String, method : String, params : base_codec::Json) -> Result[(String, String), String] {
+  if method.starts_with("apps.") || method == "auth.revoke" || method.starts_with("tooling.") {
+    return Err(method + " is not for agents")
+  }
   if !host_connects::is_slack_write_method(method) { return Ok(("", "")) }
   let ch1 = field(params, "channel").trim()
   let channel = if ch1 != "" { ch1 } else { field(params, "channel_id").trim() }
@@ -909,7 +903,7 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
       Some(Err(e)) => text_result(e, true)
       None => {
         let mut posted_attachments : Option[String] = None
-        let remote = if job.is_plugin { None } else { remote_connect_post(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array(), edit_ts=job.edit_ts_opt, session=job.session, reply_to=job.explicit_reply_to) }
+        let remote = if job.is_plugin { None } else { remote_connect_post(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, if job.is_slack && job.slack_card_raw.is_some() { job.slack_card_raw } else { job.card_raw }, job.files.to_array(), edit_ts=job.edit_ts_opt, session=job.session, reply_to=job.explicit_reply_to) }
         let post_res : Result[String, String] = if remote is Some(_) { remote.unwrap_or(Err("")) } else if job.is_plugin {
           // (through the driver holding it, on this station or another: plugin_connect_peer.pion)
           if job.files.length() > 0 || job.edit_ts_opt.is_some() { Err("a plugin's connect takes text and cards alone") } else { plugin_post_out(job) }
@@ -1059,7 +1053,7 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
 
 // Checks whether a `chat_post` targets a Slack or Feishu connect (existing thread or new Feishu chat).
 // Returns:
-//   None -> normal `chat` surface (caller should handle with `guarded_post`).
+//   None -> normal `chat` surface (handled by `post_state` via `dispatch_chat_post`).
 //   Some(Some(res)) -> immediate synchronous error/reply.
 fn validate_feishu_reply_to(db : sql_db::Db, existing : Option[Map[String, base_codec::Json]], args : base_codec::Json) -> Result[Option[String], String] {
   let reply_to = field(args, "reply_to").trim()
@@ -1103,6 +1097,8 @@ fn try_post_connect_async(
   signin : Option[(String,String)] = None,
   target : Option[Map[String,base_codec::Json]] = None,
   stands : Option[Mutex[Map[String, String]]] = None,
+  logins : Option[Logins] = None,
+  own_station : String = "",
 ) -> Option[Option[base_codec::Json]] {
   let to = field(args, "to").trim()
   if to == "" { return None }
@@ -1170,7 +1166,7 @@ fn try_post_connect_async(
   ]))
   let card_raw : Option[String] = match prop(args, "card") {
     Null => None
-    v => Some(base_codec::json_stringify(v))
+    v => Some(base_codec::json_stringify(strip_login_card_page(v)))
   }
   let rid = base_codec::json_stringify(id)
   let home_ws = home_workspace(w, owner.data).unwrap_or("")
@@ -1230,6 +1226,7 @@ fn try_post_connect_async(
     text: text,
     files: files_imm,
     card_raw: card_raw,
+    slack_card_raw: if is_slack { slack_login_card_display(logins, own_station, want_ws, home_ws, card_raw) } else { None },
     kind: kind,
     state: state,
     why: why,

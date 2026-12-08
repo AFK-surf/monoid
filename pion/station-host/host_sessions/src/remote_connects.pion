@@ -248,6 +248,7 @@ fn remote_inbound(local : String, workspace : String, surface : String, kind : S
         thread_ts: optional(field(m, "threadTs")).unwrap_or(field(m, "ts")), message_ts: field(m, "ts"), author: field(m, "user"),
         text: field(m, "text"), is_mention: addressed, bind_runtime, bind_profile, explicit_runtime: explicit_rt, explicit_model: explicit_m, attachments: None, ack: None, files_json,
         quoted: field(m, "quoted"),
+        from_bot: false,
       }))
     }
     "changed" => Ok(Some(host_connects::ConnectInboundEvent::{
@@ -255,6 +256,7 @@ fn remote_inbound(local : String, workspace : String, surface : String, kind : S
       thread_ts: field(event, "threadTs"), message_ts: field(event, "ts"), author: "", text: field(event, "text"),
       is_mention: false, bind_runtime, bind_profile, explicit_runtime: "", explicit_model: "", attachments: None, ack: None, files_json: "",
       quoted: "",
+      from_bot: false,
     }))
     // (the connect's own notice, for its station's echo of a proposal: nothing for a chat here)
     "ownNotice" => Ok(None)
@@ -361,7 +363,7 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
     _ => ""
   }
   match ev_opt {
-    None => Ok(false)
+    None => reconcile_own_notice_from_remote(db, local, prop(request, "event"), prop(request, "described"), now)
     Some(ev) => {
       let desc = if from_hub {
         match remote_connect_of(data,local) { Some((_,known)) => known; None => prop(request,"described") }
@@ -702,19 +704,10 @@ fn submit_remote_group_live(
       // Local Feishu connect hosted on this station: drive `feishu_working_dispatch` off-actor.
       match local_connect_entry(data, connect_id) {
         Some(c) if c.kind == "feishu" => {
-          let job = Job::LocalFeishuWorking(LocalFeishuWorkingJob::{
-            data: data,
-            local: connect_id,
-            workspace: want_ws,
-            stands: stands,
-            ch: space,
-            tts: thread_ts,
-            mts: trigger_ts,
-            status_text: status_text,
-            page_url: page_url.unwrap_or(""),
-          })
+          let job = Job::LocalFeishuWorking(LocalFeishuWorkingJob::{ data: data, local: connect_id, workspace: want_ws, stands: stands, ch: space, tts: thread_ts, mts: trigger_ts, status_text: status_text, page_url: page_url.unwrap_or("") })
           let _ = submit_routed_forward(connect_pool, waits, job)
         }
+        Some(c) if c.kind == "slack" => submit_local_slack_live(connect_pool, waits, data, connect_id, want_ws, stands, space, thread_ts, SlackLiveAction::Working(status_text, trigger_ts))
         _ => ()
       }
       return

@@ -90,10 +90,15 @@ pub fn plugins_node(v : view::View, core : settings::Core, here : () -> settings
     } else {
       sf::t("web-pages.plugins.lead")
     }
-  }, fn() { if on() { ["builtin", "ws-group"] } else { ["bitwarden"] } }, fn(b, key) {
+  }, fn() {
+    // (a browser's: the workspace's own alone, Bitwarden's CLI being a machine's)
+    // (and with workspace plugins off, a browser has none: said where they are turned on)
+    if ui::platform() == 4 { if on() { ["ws-group"] } else { ["web-off"] } } else if on() { ["builtin", "ws-group"] } else { ["bitwarden"] }
+  }, fn(b, key) {
     match key {
       // (the built-in ones alone, the switch off)
       "bitwarden" => sf::group_node(b, bitwarden_row, loc="src/sfpages/plugins.pion@stillfail")
+      "web-off" => sf::page_note_node(b, fn() { sf::t("web-pages.plugins.webOff") }, loc="src/sfpages/plugins.pion@stillfail")
       "builtin" =>
       sf::section_node(b, fn() { sf::t("web-pages.plugins.section.builtin") }, fn(s) { sf::group_node(s, bitwarden_row, loc="src/sfpages/plugins.pion@stillfail") }, loc="src/sfpages/plugins.pion@stillfail")
       _ => workspace_plugins_block_node(b, core, here, theirs, key)
@@ -158,11 +163,28 @@ fn bitwarden_detail_node(v : view::View, core : settings::Core, here : () -> set
 }
 
 ///|
+/// A two-step way of Bitwarden's by its id (its API's TwoFactorProviderType), in words.
+fn bw_provider_words(id : String) -> String {
+  match id {
+    "0" => sf::t("web-pages.plugins.bitwarden.provider.app")
+    "1" => sf::t("web-pages.plugins.bitwarden.provider.email")
+    "2" | "6" => sf::t("web-pages.plugins.bitwarden.provider.duo")
+    "3" => sf::t("web-pages.plugins.bitwarden.provider.yubikey")
+    other => sf::t("web-pages.plugins.bitwarden.provider.other", args=[("id", other)])
+  }
+}
+
+///|
 fn bw_connect_card_node(b : view::View, core : settings::Core, ws : () -> String) -> Unit {
   let bw_server_preset : signals::Signal[String] = signals::signal("us")
   let bw_use_apikey : signals::Signal[Bool] = signals::signal(false)
   let bw_verify_kind : signals::Signal[String] = signals::signal("")
   let bw_2fa_provider : signals::Signal[String] = signals::signal("0")
+  // (the two-step ways the account has, as the server said them: one picked among them where it has several)
+  let bw_2fa_providers : signals::Signal[Array[String]] = signals::signal([])
+  // (how the vault is unlocked on this device afterwards: the system's biometrics, a PIN, or the master password)
+  let bw_unlock : signals::Signal[String] = signals::signal("biometric")
+  let bw_pin_field : ui::Field = ui::Field::new()
   let bw_server_field : ui::Field = ui::Field::new()
   let bw_email_field : ui::Field = ui::Field::new()
   let bw_master_field : ui::Field = ui::Field::new()
@@ -233,6 +255,36 @@ fn bw_connect_card_node(b : view::View, core : settings::Core, ws : () -> String
         })
       }, loc="src/sfpages/plugins.pion@stillfail")
     }, loc="src/sfpages/plugins.pion@stillfail")
+    sf::field_node(k, fn() { sf::t("web-pages.plugins.bitwarden.unlockMethod") }, fn(f) {
+      pill_wrap(f, fn(w) {
+        w.box(fn(line) {
+          line.row(.Is(true), loc="src/sfpages/plugins.pion@stillfail") |> ignore
+          line.box(fn(slot) {
+            let ways = ["biometric", "pin", "password"]
+            sf::segmented_node(slot, fn() {
+              [sf::t("web-pages.plugins.bitwarden.unlockBiometric"), sf::t("web-pages.plugins.bitwarden.unlockPin"), sf::t("web-pages.plugins.bitwarden.unlockPassword")]
+            }, fn() { collections::arr_search(ways, bw_unlock.get()).unwrap_or(0) }, fn(i) { bw_unlock.set(collections::arr_get(ways, i).unwrap_or("biometric")) }, loc="src/sfpages/plugins.pion@stillfail")
+          }, loc="src/sfpages/plugins.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/plugins.pion@stillfail")
+        |> ignore
+      })
+    }, loc="src/sfpages/plugins.pion@stillfail")
+    k.show(fn() { bw_unlock.get() == "pin" }, fn(s) {
+      pill_wrap(s, fn(w) {
+        sf::input_node(w, bw_pin_field, placeholder=sf::t("web-pages.plugins.bitwarden.pinPlaceholder"), secret=true, solid=true, card_words=true) |> ignore
+      })
+    }, loc="src/sfpages/plugins.pion@stillfail")
+    k.show(fn() { bw_verify_kind.get() == "twoFactor" && bw_2fa_providers.get().length() > 1 }, fn(s) {
+      sf::field_node(s, fn() { sf::t("web-pages.plugins.bitwarden.twoFactorWay") }, fn(f) {
+        pill_wrap(f, fn(w) {
+          // (a menu, not segments: up to five ways, their names long in some languages, fit a phone's width)
+          sf::select_node(w, fn() { bw_2fa_provider.get() }, fn() {
+            collections::arr_map(bw_2fa_providers.get(), fn(p) { (p, bw_provider_words(p)) })
+          }, fn(p) { bw_2fa_provider.set(p) }, label=fn() { sf::t("web-pages.plugins.bitwarden.twoFactorWay") })
+        })
+      }, loc="src/sfpages/plugins.pion@stillfail")
+    }, loc="src/sfpages/plugins.pion@stillfail")
     k.show(fn() { bw_verify_kind.get() != "" }, fn(s) {
       sf::field_node(s, fn() { sf::t("web-pages.plugins.bitwarden.twoFactorCode") }, fn(f) {
         pill_wrap(f, fn(w) {
@@ -243,7 +295,10 @@ fn bw_connect_card_node(b : view::View, core : settings::Core, ws : () -> String
     sf::card_foot_node(k, fn(f) {
       sf::button_node(f, fn() { sf::t("web-pages.plugins.bitwarden.connect") }, fn() {
         let mode = if bw_use_apikey.untracked() { "apiKey" } else { "password" }
-        let params : Array[(String, codec::Json)] = [("serverUrl", settings::str(bw_resolved_server_url(bw_server_preset.untracked(), bw_server_field.text()))), ("authMode", settings::str(mode)), ("email", settings::str(utf16::trim(bw_email_field.text(), chars=" \n\t"))), ("masterPassword", settings::str(bw_master_field.text())), ("unlockMethod", settings::str("biometric"))]
+        let params : Array[(String, codec::Json)] = [("serverUrl", settings::str(bw_resolved_server_url(bw_server_preset.untracked(), bw_server_field.text()))), ("authMode", settings::str(mode)), ("email", settings::str(utf16::trim(bw_email_field.text(), chars=" \n\t"))), ("masterPassword", settings::str(bw_master_field.text())), ("unlockMethod", settings::str(bw_unlock.untracked()))]
+        if bw_unlock.untracked() == "pin" {
+          params.push(("pin", settings::str(bw_pin_field.text())))
+        }
         if mode == "apiKey" {
           params.push(("clientId", settings::str(utf16::trim(bw_client_id_field.text(), chars=" \n\t"))))
           params.push(("clientSecret", settings::str(utf16::trim(bw_client_secret_field.text(), chars=" \n\t"))))
@@ -261,7 +316,11 @@ fn bw_connect_card_node(b : view::View, core : settings::Core, ws : () -> String
           let st = settings::text(Some(said), "status")
           if st == "twoFactor" {
             let provs = settings::strings(Some(said), "providers")
-            bw_2fa_provider.set(if provs.length() > 0 { provs[0] } else { "0" })
+            // (the one already picked kept where the server still offers it, else its first)
+            bw_2fa_providers.set(provs)
+            if !provs.contains(bw_2fa_provider.untracked()) {
+              bw_2fa_provider.set(if provs.length() > 0 { provs[0] } else { "0" })
+            }
             bw_verify_kind.set("twoFactor")
             let msg = settings::text(Some(said), "message")
             if msg != "" {

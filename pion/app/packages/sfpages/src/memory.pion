@@ -409,9 +409,12 @@ pub fn memories_node(v : view::View, core : settings::Core, here : () -> setting
       settings::memory_of(core, a)
     }
   }
-  memory_page_node(v, core, fn() { sf::t("web-pages.settings.memory.title") }, address, read, fn() {
+  memory_page_node(v, core, fn() { sf::t("web-pages.memory.titleWithSkills") }, address, read, fn() {
     let e = read().error
-    if e != "" {
+    // (the workspace's stations read and none: nothing will come to wait for, said so)
+    if topic().value is Some(codec::Json::Array(a)) && a.length() == 0 {
+      sf::t("web-pages.memory.noStations")
+    } else if e != "" {
       sf::t("web-main.memory.failed", args=[("error", e)])
     } else {
       match topic().error {

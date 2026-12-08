@@ -9,7 +9,7 @@ import { Effect } from "effect";
 import { Core } from "../src/core.ts";
 import { parseCall } from "../src/core/calls.ts";
 import { SEND_TRACE_TIMEOUT_MS, SendTrace } from "../src/station/send-trace.ts";
-import { EXPORT_MS, Tracer } from "../src/trace.ts";
+import { EXPORT_MS, QUIET_MS, Tracer } from "../src/trace.ts";
 import { Runner } from "../src/runtime.ts";
 import { FakeHost } from "../src/testing.ts";
 import { parseJson } from "../src/util.ts";
@@ -68,6 +68,73 @@ test("client.error records new native/hang sources with 60s dedup, sanitization,
     await host.time.pass(EXPORT_MS + 50, 50);
     errs = exportedSpans(bodies).filter((s) => s.name === "client.error");
     assert.equal(errs.length, 5, "no span emitted when reporting is off");
+  } finally {
+    await core.close();
+  }
+});
+
+test("slow client.* calls never emit RPC root spans colliding with telemetry spans", async () => {
+  const host = new FakeHost();
+  const core = await Core.create(host, { clock: host.time.clock, sample: 1, usage: null, reports: true });
+  const bodies: unknown[] = [];
+  core.inner.tracer.setExport((b) => Effect.sync(() => void bodies.push(parseJson(b))));
+  const ui = core.connect();
+  try {
+    // Simulate a stalled event loop where every monotonicMs() read advances past QUIET_MS.
+    let monoDrift = 0;
+    const baseMono = host.monotonicMs.bind(host);
+    host.monotonicMs = () => {
+      monoDrift += QUIET_MS + 50;
+      return baseMono() + monoDrift;
+    };
+
+    // Real client.* telemetry & lifecycle calls (including a deduped client.error and a below-threshold metric).
+    core.receive(ui, { kind: "call", id: 1, call: "client.error", params: { source: "ui_hang", message: "page=Chat stall_ms=2500" } });
+    core.receive(ui, { kind: "call", id: 2, call: "client.error", params: { source: "ui_hang", message: "page=Chat stall_ms=2500" } });
+    core.receive(ui, { kind: "call", id: 3, call: "client.wake", params: { away: 12_000 } });
+    core.receive(ui, { kind: "call", id: 4, call: "client.metric", params: { kind: "ui_hang_summary", duration_ms: 10_000, attrs: { shown_s: 10, hangs: 1, stalls: 0, max_ms: 30 } } });
+    core.receive(ui, { kind: "call", id: 5, call: "client.focus", params: { visible: true, focused: true } });
+    core.receive(ui, { kind: "call", id: 6, call: "client.shown", params: { page: "chats" } });
+    core.receive(ui, { kind: "call", id: 7, call: "client.network", params: { cellular: false } });
+    core.receive(ui, { kind: "call", id: 8, call: "client.device", params: { app: "desktop", build: "0.1.13845" } });
+    core.receive(ui, { kind: "call", id: 9, call: "client.reports", params: { on: true } });
+    // Control: a non-client.* slow call still emits its RPC root span (proving the stall exceeds QUIET_MS).
+    core.receive(ui, { kind: "call", id: 10, call: "changelog.seen", params: {} });
+
+    await host.time.pass(EXPORT_MS + 50, 50);
+
+    const replies = host.takeEmitted();
+    for (let id = 1; id <= 10; id++) {
+      const reply = replies.find(([, m]) => (m as { id?: number }).id === id)?.[1];
+      assert.ok(reply && "ok" in reply, `call id=${id} must succeed (got ${JSON.stringify(reply)})`);
+    }
+
+    const all = exportedSpans(bodies);
+    assert.equal(all.filter((s) => s.name === "changelog.seen").length, 1, "control slow non-client.* call still emits its RPC root span");
+
+    const errs = all.filter((s) => s.name === "client.error");
+    assert.equal(errs.length, 1, "only the single real telemetry client.error span is emitted (no slow-RPC phantom spans)");
+    assert.equal(errs[0]!.status.code, 2);
+    assert.equal(attrsOf(errs[0]!)["stillfail.source"], "ui_hang");
+
+    const wakes = all.filter((s) => s.name === "client.wake");
+    assert.equal(wakes.length, 1, "only the real telemetry client.wake span is emitted (no slow-RPC phantom span)");
+    assert.equal(attrsOf(wakes[0]!)["stillfail.away_ms"], 12_000);
+
+    for (const forbidden of ["client.metric", "client.focus", "client.shown", "client.network", "client.device", "client.reports"]) {
+      assert.equal(all.filter((s) => s.name === forbidden).length, 0, `${forbidden} must never emit an RPC root span`);
+    }
+
+    // Turning reporting off while stalled also emits zero spans.
+    core.receive(ui, { kind: "call", id: 11, call: "client.reports", params: { on: false } });
+    core.receive(ui, { kind: "call", id: 12, call: "client.error", params: { source: "native_crash", message: "after_opt_out" } });
+    await host.time.pass(EXPORT_MS + 50, 50);
+    const optOutReplies = host.takeEmitted();
+    for (const id of [11, 12]) {
+      const reply = optOutReplies.find(([, m]) => (m as { id?: number }).id === id)?.[1];
+      assert.ok(reply && "ok" in reply, `call id=${id} must succeed (got ${JSON.stringify(reply)})`);
+    }
+    assert.equal(exportedSpans(bodies).filter((s) => s.name === "client.error").length, 1);
   } finally {
     await core.close();
   }

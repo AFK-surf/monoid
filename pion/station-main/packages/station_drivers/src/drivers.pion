@@ -990,6 +990,20 @@ pub fn copilot_rules(instructions : String) -> String {
   }
 }
 
+pub fn copilot_clean_env(station_env : Array[(String, String)], agent_env : Array[(String, String)], profile : Profile, sep : String, route : String, sdk : String, token : Option[String], os_name : String) -> Array[(String, String)] {
+  let ci = env_is_case_insensitive(os_name)
+  let mut env = keep_local(env_merge(clean_env(station_env, agent_env, copilot_scrubbed(), case_insensitive=ci), expand_route(profile_env(profile, RuntimeKind::Copilot, sep), route), case_insensitive=ci))
+  env = env_delete(env, "COPILOT_GITHUB_TOKEN", case_insensitive=ci)
+  env = env_delete(env, "COPILOT_API_URL", case_insensitive=ci)
+  env = env_delete(env, "GITHUB_COPILOT_API_TOKEN", case_insensitive=ci)
+  if profile.borrowed { for name in copilot_scrubbed() { env = env_delete(env, name, case_insensitive=ci) } }
+  match token {
+    Some(t) => env = env_set(env, "STILLFAIL_COPILOT_TOKEN", t, case_insensitive=ci)
+    None => env = env_delete(env, "STILLFAIL_COPILOT_TOKEN", case_insensitive=ci)
+  }
+  env_set(env, "STILLFAIL_COPILOT_SDK", sdk, case_insensitive=ci)
+}
+
 pub fn build_copilot_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
   if !is_local_mcp_url(opts.mcp_url) {
     return Err("copilot: mcp_url must be a local loopback address")
@@ -1009,21 +1023,7 @@ pub fn build_copilot_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Stri
   let bridge = nodepath::join(opts.sep, [opts.assets_dir, "copilot-bridge.mjs"])
   let chome = nodepath::join(opts.sep, [opts.profile.home, "copilot"])
   let sessions = nodepath::join(opts.sep, [chome, "sessions"])
-  let mut env = keep_local(
-    env_merge(
-      clean_env(opts.station_env, opts.agent_env, copilot_scrubbed()),
-      expand_route(profile_env(opts.profile, RuntimeKind::Copilot, opts.sep), opts.route),
-    ),
-  )
-  env = env_delete(env, "COPILOT_GITHUB_TOKEN")
-  env = env_delete(env, "COPILOT_API_URL")
-  env = env_delete(env, "GITHUB_COPILOT_API_TOKEN")
-  if opts.profile.borrowed {
-    for name in copilot_scrubbed() { env = env_delete(env, name) }
-  } else {
-    env = env_set(env, "STILLFAIL_COPILOT_TOKEN", token)
-  }
-  env = env_set(env, "STILLFAIL_COPILOT_SDK", sdk)
+  let mut env = copilot_clean_env(opts.station_env, opts.agent_env, opts.profile, opts.sep, opts.route, sdk, if opts.profile.borrowed { None } else { Some(token) }, opts.os_name)
   env = env_set(env, MCP_TOKEN_VAR, opts.mcp_token)
   env = env_set(env, "STILLFAIL_PEER_HTTP", peer_http_base(opts.mcp_url))
   env = apply_git_identity_env(env, opts.git_identity)

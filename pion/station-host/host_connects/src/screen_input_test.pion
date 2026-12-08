@@ -110,6 +110,8 @@ test "parity(screen-input): macOS click/drag with shift carry shift, shift up cl
   debug_assert(j_int(w.mac[3], "flags") == shift && j_int(w.mac[3], "buttons") == 0, "mouse up mac")
   debug_assert(j_int(w.mac[4], "keycode") == 56 && j_int(w.mac[4], "flags") == 0 && station_common::json_bool_field(w.mac[4], "down") == Some(false), "shift up clears flag")
   debug_assert(j_int(w.mac[5], "flags") == 0, "subsequent move has 0 flags")
+  debug_assert(j_int(w.portal[2], "button") == 0 && j_int(w.portal[2], "buttons") == 1, "portal drag move keeps left button")
+  debug_assert(j_int(w.portal[5], "button") == -1 && j_int(w.portal[5], "buttons") == 0, "portal hover move sends button=-1 (none)")
 }
 
 test "parity(screen-input): wheel with command, combined mods, right-modifier dual keycodes, and Arrow/Fn flags" {

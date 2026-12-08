@@ -105,8 +105,12 @@ fn MoveHandle::move_rest(self : MoveHandle, w : World, data : String, plane : ho
     if self.stopping() { return base_codec::json_null() }
     let id = field(c,"id")
     let item = if id.contains("@") { id } else { id + "@" + here }
+    if !host_upkeep::connect_asking_begin(data,id) {
+      return failed_item("connects",item,"connect " + id + " is moving already")
+    }
     self.set("moving",base_codec::json_obj([("module",base_codec::json_str("connects")),("id",base_codec::json_str(item)),("label",base_codec::json_str(field(c,"name"))),("progress",base_codec::json_null()),("ws",base_codec::json_str(ws))]))
     let r = host_upkeep::connect_move(w,data,here,home,id,to,there,stopped.get(id),fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) },tell_of(plane),stations_in(plane,ws))
+    host_upkeep::connect_asking_end(data,id)
     // (its socket here closed, the other's opened: each station runs what its config.json says now)
     if box.send(Request::ConnectsChanged) { wake() }
     match r { Ok(_) => done.push(base_codec::json_str("connects " + item)); Err(e) => return failed_item("connects",item,e) }
@@ -182,14 +186,19 @@ fn MoveHandle::pause_connects(self : MoveHandle, w : World, data : String, plane
   let ids : Array[String] = []
   match host_upkeep::connects_in(w,data,home,ws) { Ok(cs) => { for c in cs { ids.push(field(c,"id")) } }; Err(e) => return Err(failed_item("connects",ws,e)) }
   let stopped : Map[String,String] = Map::new()
-  // (each with the secret it has as it is stopped: one changed after is not taken as drained)
-  for id in ids { stopped.set(id,host_upkeep::connect_fingerprint(w,data,id)) }
   if ids.length() == 0 { return Ok(stopped) }
   let ch : Channel[Bool] = Channel::new(1)
   if !box.send(Request::ConnectsPause(ids.join("\n"),ch)) { return Err(failed_item("connects",ws,"the station is stopping")) }
   wake()
   match ch.recv_timeout(30000L) {
-    Ok(Some(true)) => Ok(stopped)
+    Ok(Some(true)) => {
+      // (each with the entry it has once stopped: an edit as it stopped goes with it, one changed after does not)
+      for id in ids {
+        let fp = host_upkeep::connect_fingerprint(w,data,id)
+        if fp != "" { stopped.set(id,fp) }
+      }
+      Ok(stopped)
+    }
     _ => {
       if box.send(Request::ConnectsResume) { wake() }
       Err(failed_item("connects",ws,"its connects did not stop taking messages in time: nothing moved, try again"))

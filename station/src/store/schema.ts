@@ -169,6 +169,7 @@ CREATE TABLE IF NOT EXISTS entries (
   options TEXT,
   card TEXT,
   proposal TEXT,
+  from_bot INTEGER,
   PRIMARY KEY (thread, n)
 );
 CREATE TABLE IF NOT EXISTS proposal_outcomes (
@@ -682,7 +683,7 @@ export const MERGED = `CREATE VIEW merged AS
     CASE WHEN e.n IS NULL THEN m.text ELSE e.text END AS text,
     CASE WHEN e.n IS NULL THEN m.attachments ELSE e.attachments END AS attachments,
     CASE WHEN e.n IS NULL THEN m.quotes ELSE e.quotes END AS quotes,
-    m.declared, m.client, m.agent_identity, m.at AS created_at, e.at AS edited_at, m.letter
+    m.declared, m.client, m.agent_identity, m.at AS created_at, e.at AS edited_at, m.letter, m.from_bot
   FROM entries m
   LEFT JOIN entries e ON e.thread = m.thread
     AND e.n = (SELECT MAX(x.n) FROM entries x WHERE x.thread = m.thread AND x.target = m.n)
@@ -1727,6 +1728,13 @@ export function addProjectColumns(db: DatabaseSync): void {
   if (!has(db, "threads", "project_locked")) db.exec("ALTER TABLE threads ADD COLUMN project_locked INTEGER NOT NULL DEFAULT 0");
   if (!has(db, "threads", "tags")) db.exec("ALTER TABLE threads ADD COLUMN tags TEXT");
   if (!has(db, "entries", "proposal")) db.exec("ALTER TABLE entries ADD COLUMN proposal TEXT");
+  if (!has(db, "entries", "from_bot")) {
+    db.exec("ALTER TABLE entries ADD COLUMN from_bot INTEGER");
+    const mergedSql = (db.prepare("SELECT sql FROM sqlite_master WHERE type='view' AND name='merged'").get() as { sql?: string } | undefined)?.sql ?? "";
+    if (mergedSql !== "" && !mergedSql.includes("from_bot")) {
+      db.exec(`DROP VIEW IF EXISTS merged; ${mergedSql.includes("legacy_edit_meta") ? mergedSql.replace("m.letter", "m.letter, m.from_bot") : MERGED}`);
+    }
+  }
   db.exec(`CREATE TABLE IF NOT EXISTS proposal_outcomes (
     thread INTEGER NOT NULL,
     n INTEGER NOT NULL,

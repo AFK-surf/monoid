@@ -18,6 +18,13 @@ fn elsewhere_after_seqs(items : Array[base_codec::Json]) -> Array[Int64] {
 /// Each thing said elsewhere with its time in words (`time.createdAt`), as a message's: made for the moment its words were
 /// made in this minute while it is the same, where the page keeps them (`memo`, `message_made_at`), else of `now_ms`.
 fn elsewhere_timed(items : Array[base_codec::Json], now_ms : Int64, utc_offset_min : Int, lang : String, memo : Option[ChatMessages] = None) -> Array[base_codec::Json] {
+  if items.length() == 0 {
+    match memo {
+      Some(m) => if m.elsewhere_times.length() > 0 { m.elsewhere_times.clear() }
+      None => ()
+    }
+    return []
+  }
   let out : Array[base_codec::Json] = []
   let next : Map[String, Int64] = Map::new()
   let holds = "\u{1}" + utc_offset_min.to_string() + "\u{1}" + lang

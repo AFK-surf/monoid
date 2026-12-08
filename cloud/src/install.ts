@@ -101,6 +101,7 @@ const APP_FILES: [RegExp, string][] = [
   [/^android\/beta\/latest\.json$/, "application/json"],
   [/^desktop\/stillfail-mac\.yml$/, "text/yaml; charset=utf-8"],
   [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-arm64-mac\.zip$/, "application/zip"],
+  [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-arm64-mac\.dmg$/, "application/x-apple-diskimage"],
   // The Mac app's own updater's feeds, stable and beta (it is mbui's, apps/mbui, in the Electron app's place:
   // scripts/release.sh desktop; an AppRelease naming the zip above, which stillfail(-beta)-mac.yml names too).
   [/^mac\/(beta\/)?latest\.json$/, "application/json"],
@@ -342,7 +343,7 @@ step download
 # mid-transfer. Smaller files and non-Range servers fall back to a single resumable stream. Retries use
 # STILLFAIL_DOWNLOAD_PAUSES (seconds; default 1 2 4 4 8 8 10 10; a test's 0 0 0) for transient network/gateway errors
 # (502/503/504, curl 5/6/7/16/18/28/35/52/55/56/92); 4xx/500 refusals fail immediately.
-dl_size() { [ -f "$1" ] || { echo 0; return 0; }; wc -c < "$1" | tr -d ' \t\r\n'; }
+dl_size() { ( [ -f "$1" ] || { echo 0; exit 0; }; n=$({ wc -c < "$1"; } 2>/dev/null | tr -d ' \\t\\r\\n') || n=""; case "$n" in ''|*[!0-9]*) echo 0 ;; *) echo "$n" ;; esac ); }
 dl_retryable() {
   case "$1:$2" in
     22:502|22:503|22:504|5:*|6:*|7:*|16:*|18:*|28:*|35:*|52:*|55:*|56:*|92:*) return 0 ;;
@@ -599,7 +600,8 @@ download() {
         dl_got=0
         for dl_f in "$dl_pdir"/part.* "$dl_pdir"/seg.*; do
           [ -f "$dl_f" ] || continue
-          dl_got=$((dl_got + $(dl_size "$dl_f")))
+          dl_sz=$(dl_size "$dl_f")
+          dl_got=$((dl_got + \${dl_sz:-0}))
         done
         if [ "$dl_got" -gt "$dl_total" ]; then dl_got=$dl_total; fi
         dl_p10=$((dl_got * 1000 / dl_total))

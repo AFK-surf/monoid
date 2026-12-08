@@ -486,36 +486,6 @@ fn opt_str_is(v : Option[String], expected : String) -> Bool {
   }
 }
 
-fn rollouts_in(
-  client : builders_core::ShellClient,
-  sep : String,
-  dir : String,
-  out : Array[String],
-) -> Result[Unit, readops_core::ReadError] {
-  let names = match readops_core::read_dir(client, dir, disk=true) {
-    Ok(Some(ns)) => ns
-    Ok(None) => return Ok(())
-    Err(e) => return Err(e)
-  }
-  for i in 0..<names.length() {
-    let name = names[i]
-    let path = nodepath::join(sep, [dir, name])
-    let kind = match readops_core::kind_of(client, path) {
-      Ok(k) => k
-      Err(e) => return Err(e)
-    }
-    if opt_str_is(kind, "dir") {
-      match rollouts_in(client, sep, path, out) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
-    } else if name.starts_with("rollout-") && opt_str_is(extension(name), "jsonl") {
-      out.push(path)
-    }
-  }
-  Ok(())
-}
-
 fn rollout_of(sep : String, path : String, id : String) -> Bool {
   let name = nodepath::basename(sep, path)
   name.ends_with("-" + id + ".jsonl") || name.contains("-" + id + "_")

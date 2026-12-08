@@ -46,6 +46,20 @@ pub fn copy_then(text : String, done : () -> Unit) -> Unit {
 }
 
 ///|
+/// A secret `text` put on the system's clipboard with expiry `clear_ms` (`ui::clipboard_secret_then`), `done` run once
+/// the system confirms it took the secret (as the next frame of the asking window begins). Where the system refused
+/// (clipboard locked or browser denied), nothing says it was copied and the toast says `common.copyFailed`.
+pub fn copy_secret_then(text : String, clear_ms~ : Double, done : () -> Unit) -> Unit {
+  ui::clipboard_secret_then(text, clear_ms=clear_ms, shell_answer(fn(ok : Bool) {
+    if ok {
+      done()
+    } else {
+      copy_failed_said()
+    }
+  }))
+}
+
+///|
 /// A copy the system refused, said in the toast (copy_then's; the library's copy keys', sf::set_copy_failed).
 pub fn copy_failed_said() -> Unit {
   toast_later(sf::t("common.copyFailed"))

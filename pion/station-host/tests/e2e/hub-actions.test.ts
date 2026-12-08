@@ -252,11 +252,17 @@ function keepingClaude(): string {
   const dir = binOf("keep");
   writeFileSync(join(dir, "claude"), `#!/bin/sh
 mode=new; case " $* " in *" --resume "*) mode=resume ;; esac
-sid=""
-while [ $# -gt 0 ]; do case "$1" in --session-id|--resume) sid="$2"; shift ;; esac; shift; done
+sid=""; cfg=""; listed=0
+while [ $# -gt 0 ]; do case "$1" in --session-id|--resume) sid="$2"; shift ;; --mcp-config) cfg="$2"; shift ;; esac; shift; done
+url=$(printf '%s' "$cfg" | /usr/bin/sed -n 's/.*"url":"\\([^"]*\\)".*/\\1/p')
+[ -z "$url" ] && [ -f "$cfg" ] && url=$(/usr/bin/sed -n 's/.*"url":"\\([^"]*\\)".*/\\1/p' "$cfg")
 printf '%s %s\\n' "$mode" "$sid" >> "$FAKE_OUT/started"
 while IFS= read -r line; do
   case "$line" in *'"type":"user"'*) ;; *) continue ;; esac
+  if [ "$listed" = "0" ] && [ -n "$url" ] && [ -n "$STILLFAIL_MCP_TOKEN" ]; then
+    listed=1
+    /usr/bin/curl -s -X POST "$url" -H 'content-type: application/json' -H "authorization: Bearer $STILLFAIL_MCP_TOKEN" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' >/dev/null 2>&1 || true
+  fi
   printf '%s\\n' "$line" >> "$FAKE_OUT/prompts"
   printf '%s\\n' '{"type":"system","subtype":"init","session_id":"'"$sid"'","model":"default","tools":[],"mcp_servers":[]}'
   printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"num_turns":1,"session_id":"'"$sid"'","result":""}'

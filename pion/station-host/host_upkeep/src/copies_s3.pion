@@ -36,6 +36,11 @@ fn S3Backup::start(w : World, owners : Scope, data : String, exports : Channel[E
     status: Mutex::new(Map::new()), rtts: Mutex::new(Map::new()), plane: plane, wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history,
   }
   let real = real_data(data)
+  // (the station's one backup worker: the cloud archive's uploads give way by the round trips it samples)
+  let kept = UPLOAD_SAMPLER.lock()
+  kept.clear()
+  kept.push(h)
+  UPLOAD_SAMPLER.unlock()
   spawn(owners, fn() -> Unit { h.run(w, data, real, exports) })
   h
 }
@@ -121,7 +126,9 @@ fn S3Backup::record(self : S3Backup, slot : String, state : S3Keeping, failure :
 
 fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, exports : Channel[ExportAsk]) -> Unit {
   let targets : Map[String,S3Keeping] = Map::new()
-  let mut pace = station_replica::Pace::new()
+  // (the station's one shared rate, never made anew as the worker starts over: copies.ts keeps one `#pace` for every
+  // upload, and the cloud archive's thread may be taking from it meanwhile)
+  let pace = upload_pace()
   let mut head_text : base_codec::Json = base_codec::json_null()
   let mut again = -1L
   while self.closed.load() == 0 {
@@ -133,7 +140,6 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
     let running = self.running.lock()
     if host_runtime::cancelled(running[0]) && self.closed.load() == 0 {
       running[0] = host_runtime::CancelToken::new()
-      pace = station_replica::Pace::new()
     }
     let stop = running[0]
     self.running.unlock()

@@ -290,6 +290,15 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
       close()
       open_new_workspace(src)
     }, loc="src/sfpages/workspace.pion@stillfail")
+    // (a link someone sent, pasted: an invitation not listed here, whichever account it was sent to; not on a phone,
+    // where the sheet fits what it holds up to its share of the window and a third row there grows it past that as it
+    // rises: a link opens the app there, and the landing has it)
+    foot.show(fn() { !(sf::layout(foot.window_w()) is sf::Layout::Small) }, fn(by) {
+      sfbase::workspace_row_node(by, fn() { sf::t("android-misc.invite.byLink") }, fn() { "" }, icon="link", fn() {
+        close()
+        (invite_link_said.v)()
+      }, loc="src/sfpages/workspace.pion@stillfail")
+    }, loc="src/sfpages/workspace.pion@stillfail")
   }, loc="src/sfpages/workspace.pion@stillfail")
 }
 

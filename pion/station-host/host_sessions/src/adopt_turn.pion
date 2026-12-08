@@ -60,6 +60,7 @@ fn login_of(w : World, data : String, profile : String) -> (String, Option[Strin
 // As the station starts, after the runners left were found (`take_up_left`): each turn left under way on one is
 // followed; every other turn left under way (one `handed` names, or a running session's) is ended as cut off.
 fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], auto_resume_cut_off~ : Bool = false) -> Unit {
+  register_adopted_served_sessions(w, db, owner)
   let runners = station_drivers::runners_dir(owner.data, "/")
   let ids : Array[String] = []
   for id in owner.left.keys() { ids.push(id) }
@@ -87,6 +88,7 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     fn(key : String, turn : String) -> Unit { end_cut_off(w, e, db, owner, key, turn) },
     fn(msg : String) -> Unit { io_eprintln(w, msg) },
   )
+  register_adopted_served_sessions(w, db, owner)
 }
 
 fn adopt_cut_off_turns_with(
@@ -283,7 +285,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   let (home, token, planned) = match kind {
     station_drivers::RuntimeKind::Claude => { let (h, t) = login_of(w, owner.data, profile); (h, t, None) }
     _ => {
-      let (spec, h, _) = plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, row_on(row, profile), None)?
+      let (spec, h, _) = plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, row_on(row, profile), None, served_endpoint=model_server_endpoint_for_session(owner, key))?
       (h, None, Some(spec))
     }
   }
@@ -294,7 +296,11 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   // is not kept for the next; a turn of its own on one told this door follows, hub.ts `toolsAt`, TOOLS_LOST)
   let lost = left_turn_tools_lost(runners, id, said, owner.port)
   let slot_box : host_runtime::Mailbox[WarmTurn] = host_runtime::Mailbox::new(1)?
-  let slot = WarmRunner::{ id: id, stamp: turn, signature: "", box: slot_box, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: -1L, no_local_tools: false }
+  let lease = match planned {
+    Some(sp) => warm_runner_lease_for(w, owner.data, sp, profile, home, true, said)
+    None => None
+  }
+  let slot = WarmRunner::{ id: id, stamp: turn, signature: "", box: slot_box, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: -1L, no_local_tools: false, lease: lease }
   let link = match runner_link(w, socket, pid, slot.stop) {
     Ok(l) => l
     Err(why) => { slot.box.release(w); return Err(why) }
@@ -309,13 +315,19 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     _ => 0L
   }
   let turn_stop = host_runtime::CancelToken::new()
+  let said_json = match base_codec::json_parse(said) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  if prop(prop(said_json, "turn"), "aborting") is Bool(true) {
+    owner.stopping.set(key, turn)
+    host_runtime::cancel(turn_stop)
+  }
   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
   let input = RunnerInput::{ compact: false, data: owner.data, profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, owner.data, row_on(row, profile)), effort: text_column(row, "effort"), instructions: "", skills_dir: skills_dir, resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
   let _ = owner.left.remove(id)
   if lost { owner.nudging.set(key, Nudging::{ count: 0, answer: "", since: base_codec::json_null(), lost: true }) }
   owner.warm.set(key, slot)
-  // (the turn asked to stop ends with its process, as `start_runner`'s does: Claude Code's goes on warm)
-  owner.active.set(key, Running::{ progress_post: false, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: if kind is Claude { turn_stop } else { slot.stop }, turn: turn, input: steer, unread: false, held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false })
+  // (Claude Code and ACP runtimes cancel a turn via their dedicated turn token, keeping the warm process alive)
+  owner.failover.tools.note_warm_process_opened(key, text_column(row, "runtime"), true)
+  owner.active.set(key, Running::{ progress_post: false, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: if kind is Claude || kind is Agy || kind is Devin || kind is Grok { turn_stop } else { slot.stop }, turn: turn, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false })
   owner.borrow.adopt_slot(w, owner.data, key, profile)
   owner.borrow.sync_local_active(owner)
   let stop = slot.stop
@@ -332,7 +344,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     let agent = match planned {
       Some(spec) => {
         let r_proxied = if spec.runtime is Agy { agy_runner_transport(json_under(runners, id + ".json"), spec) } else { None }
-        warm_agent(w, spec, id, link, followed, stop, leave, true, said, env, true, runner_proxied=r_proxied)
+        warm_agent(w, spec, id, link, followed, stop, leave, true, said, env, true, runner_proxied=r_proxied, profile_id=profile)
       }
       None => Ok(claude_agent(w, link_io(w, link), token, false, env_value(env, "STILLFAIL_RUNTIME_SESSION_ID")))
     }

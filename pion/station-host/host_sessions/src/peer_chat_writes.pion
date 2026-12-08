@@ -107,17 +107,30 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
     let title = field(ask,"title")
     let creator = optional(field(ask,"createdBy")).unwrap_or(opener)
     let inherited = prop(ask,"inherited") is Bool(true) && copy is Null
-    let choose = prop(ask,"choose") is Bool(true) && model.is_none() && copy is Null
+    let choose = prop(ask,"choose") is Bool(true) && model.is_none() && (model_copy is Null)
     let (runtime, profile, model, effort) = if choose {
       let cfg = match disk_json(w,r.data+"/config.json") { Ok(c) => c; Err(e) => return Err(reject(e)) }
       let rt_filter = if prop(ask,"runtimeGiven") is Bool(true) && requested != "" { Some(requested) } else { None }
       let chosen = chosen_here(db,cfg,statuses_kept(db),creator,Some(ws),optional(home),rt_filter,now)?
       let prof = peer_profile(w,r.data,ws,home,chosen.runtime,chosen.model,named_profile)?
-      let eff = if effort != "" { effort } else { usual_effort(db,creator,chosen.runtime,chosen.model,now)?.unwrap_or("") }
+      let eff = if effort != "" { effort } else {
+        match usual_effort(db,creator,chosen.runtime,chosen.model,now)? {
+          Some(e) => cmft_allowed_effort(db,chosen.runtime,chosen.model,e,prof.id).unwrap_or("")
+          None => ""
+        }
+      }
       (chosen.runtime,prof,chosen.model,eff)
     } else {
       match peer_create_profile(w,r.data,ws,home,requested,model,named_profile,false) {
-        Ok((rt,p)) => (rt,p,model,effort)
+        Ok((rt,p)) => {
+          let eff = if effort != "" || !(model_copy is Null) { effort } else {
+            match usual_effort(db,creator,rt,model,now)? {
+              Some(e) => cmft_allowed_effort(db,rt,model,e,p.id).unwrap_or("")
+              None => ""
+            }
+          }
+          (rt,p,model,eff)
+        }
         Err(_) if inherited => (requested,peer_profile(w,r.data,ws,home,requested,None,named_profile)?,None,"")
         Err(e) => return Err(e)
       }

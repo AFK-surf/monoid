@@ -28,7 +28,7 @@ fn mbw_make_owner(data : String) -> TurnOwner {
     told: None,
     connect_bots: Map::new(),
     projects_told: Map::new(),
-    failover: FailoverState::new(), chat_made: None,
+    failover: FailoverState::new(), chat_made: None, model_servers: ModelServersHub::new(),
     site_instructions: "",
     rooms: RoomUses::new(),
     inbox_changed: false,
@@ -47,7 +47,7 @@ fn mbw_make_owner(data : String) -> TurnOwner {
     data: data,
     port: 0,
     nudging: Map::new(),
-    stopping: Map::new(),
+    stopping: Map::new(), suspending: Map::new(),
     progress_reminded: Map::new(),
     active_progress: Map::new(),
     interrupted: Map::new(),
@@ -141,7 +141,7 @@ test "parity(mb-agents-closed): live stillfail-runner cancel before/during attac
   let wbox_r : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(2)
   let wbox = match wbox_r { Ok(m) => m; Err(e) => panic(e) }
   let wstop = host_runtime::CancelToken::new()
-  owner.warm.set("k-closed-2", WarmRunner::{ id: id2, stamp: "st-c2", signature: "sig", box: wbox, stop: wstop, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, no_local_tools: false })
+  owner.warm.set("k-closed-2", WarmRunner::{ id: id2, stamp: "st-c2", signature: "sig", box: wbox, stop: wstop, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, no_local_tools: false, lease: None })
   detach_warm_for_retry(owner, "k-closed-2")
   debug_assert(host_runtime::cancelled(wstop) && owner.left.contains(id2), "detach_warm_for_retry tracks live runner in owner.left")
   let soonest = trim_left_runners(owner, clock_monotonic_us() / 1000L + 1000L)

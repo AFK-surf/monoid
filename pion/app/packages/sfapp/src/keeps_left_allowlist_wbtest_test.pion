@@ -6,6 +6,7 @@ import "sf"
 import "sfbase"
 import "sfdesk"
 import "sffixture"
+import "sfpages"
 import "signals"
 import "ui"
 
@@ -563,6 +564,30 @@ test "active workspace auth boundary does not eject workspace_in_view or falsely
   }
   if !(sfbase::workspace_explicit_owner_of("ws-company") == Some("acct-1")) {
     panic("ws-company must regain confirmed ownership after post-boundary workspaces snapshot")
+  }
+  ui::run_let_go()
+}
+
+///|
+test "parking and evicting chat pages clears composer_sent_holds without leaking" {
+  let (t, _src, _ws, chats) = b3c_open_wide(1280.0, 800.0, 0)
+  let base_chat = chats[0]
+  // Switch across 6 distinct chats so earlier parked chats are evicted past kept_left's chat quota (3).
+  for i in 0..<6 {
+    let r = sfbase::ChatRef::{ ..base_chat, session: "leak-check-\{i}" }
+    collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_over_home([.Chat(r)]) })
+    t.run_for(ui::move_most_ms)
+  }
+  let held = sfpages::composer_sent_holds_count()
+  if !(held <= 1) {
+    panic("expected at most 1 active composer_sent_holds entry after switching 6 chats, got \{held}")
+  }
+  // Leaving chats altogether (parking the last chat) must drop its composer_sent_holds entry too.
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::nav_over_home([.Setting(.About)]) })
+  t.run_for(ui::move_most_ms)
+  let held_after_park = sfpages::composer_sent_holds_count()
+  if !(held_after_park == 0) {
+    panic("expected 0 composer_sent_holds entries after parking last chat, got \{held_after_park}")
   }
   ui::run_let_go()
 }

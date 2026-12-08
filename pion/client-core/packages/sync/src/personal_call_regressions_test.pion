@@ -496,7 +496,7 @@ test "personal call: a first grant verifies empty stations, begins the lock, and
   }
 }
 
-test "personal call: missing station evidence prevents a first grant from starting a lock" {
+test "personal call: missing station evidence prevents a first grant from starting a lock when Cloud is unreachable, and discovers an existing Cloud lock or unblocks on empty Cloud" {
   let w = pr_world("personal-first-grant-station-silent", lw_seed(138), true)
   w.s1.routes.set("GET /lock/person", (200, pr_chains([])))
   let addr = ad_station()
@@ -504,9 +504,25 @@ test "personal call: missing station evidence prevents a first grant from starti
   let _ = lw_call(w.core, 749, "adb.decide", "{\"station\":\"" + addr + "\",\"request\":\"first\",\"scope\":\"hour\"}")
   let _ = w.rt.run_ready()
   pr_must(w.s2.count("GET /lock/person") == 1, "the other station is part of the read")
-  w.rt.advance(LOCK_ASKED_MS)
-  pr_must(lw_err(lw_frame(lw_frames(w.core), 749)) == "personal_unknown", "one unanswered station leaves the lock unknown")
-  pr_must(w.h.asked.length() == 0 && w.cloud.asked.length() == 0 && w.s1.count("POST /adb") == 0, "an incomplete read prompts nobody and sends no genesis or grant")
+  w.rt.advance(LOCK_OTHERS_MS + 10)
+  let _ = w.rt.run_ready()
+  pr_must(w.cloud.waiting() == 1 && w.cloud.asked[0].1 == "GET", "first try corroborates with Cloud GET")
+  w.cloud.reply(503, base_codec::json_obj([("error", base_codec::json_str("down"))]))
+  let _ = w.rt.run_ready()
+  pr_must(lw_err(lw_frame(lw_frames(w.core), 749)) == "personal_unknown", "one unanswered station plus failed Cloud leaves the lock unknown")
+  pr_must(w.h.asked.length() == 0 && w.cloud.asked.length() == 1 && w.cloud.asked[0].1 == "GET" && w.s1.count("POST /adb") == 0, "an incomplete read with unreachable Cloud prompts nobody and sends no genesis or grant")
+  // When Cloud returns an existing valid personal lock while s2 stays offline, the device immediately enters `outside`.
+  let existing = lw_person_genesis(lw_seed(139), "u-alice")
+  let _ = lw_call(w.core, 750, "adb.decide", "{\"station\":\"" + addr + "\",\"request\":\"first\",\"scope\":\"hour\"}")
+  let _ = w.rt.run_ready()
+  if w.cloud.waiting() == 0 {
+    w.rt.advance(LOCK_OTHERS_MS + 10)
+    let _ = w.rt.run_ready()
+  }
+  pr_must(w.cloud.waiting() == 1 && w.cloud.asked[w.cloud.asked.length() - 1].1 == "GET", "second try corroborates with Cloud GET")
+  w.cloud.reply(200, lw_chain_json([existing]))
+  let _ = w.rt.run_ready()
+  pr_must(lw_err(lw_frame(lw_frames(w.core), 750)) == "personal_outside" && w.core.personal_standing() == "outside" && w.h.asked.length() == 0, "existing Cloud lock discovered immediately without second genesis")
 }
 
 test "personal call: leaving the personal lock signs no workspace entry" {
@@ -1034,4 +1050,388 @@ test "personal begin: a station refusal after Cloud commit keeps the same signed
   pr_must(w.cloud.asked.length() == 2 && lock_same_hash_seq(pl_last_post(w.cloud), genesis, native_lock_crypto()), "the retry resubmits exactly the previous Cloud genesis")
   w.cloud.reply(200, base_codec::json_obj([]))
   pr_must(lw_ok(lw_frame(lw_frames(w.core), 804)) && w.core.personal_root() == Some(lw_hash(genesis[0])), "the confirmed retry pins that same root")
+}
+
+test "personal begin: Cloud corroboration stays fail-closed on malformed JSON, caps unanswered station list, and never clobbers a late station chain" {
+  // 1. Malformed Cloud `{}` (missing `entries`) stays fail-closed and caps >3 stations (+1) and >3 workspaces (+1).
+  {
+    let w = pr_world("personal-corroborate-malformed-cap", lw_seed(249), true)
+    w.core.set_row_language("zh")
+    let me = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"BigWS\",\"role\":\"owner\"},{\"id\":\"ws-b\",\"name\":\"B\",\"role\":\"owner\"},{\"id\":\"ws-c\",\"name\":\"C\",\"role\":\"owner\"},{\"id\":\"ws-d\",\"name\":\"D\",\"role\":\"owner\"}]}"
+    let _ = w.core.db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
+    let big_ws = "{\"id\":\"" + LW_WS + "\",\"name\":\"BigWS\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"s1\",\"last_seen\":0},{\"id\":\"st-2\",\"name\":\"s2\",\"last_seen\":0},{\"id\":\"st-3\",\"name\":\"s3\",\"last_seen\":0},{\"id\":\"st-4\",\"name\":\"s4\",\"last_seen\":0},{\"id\":\"st-5\",\"name\":\"s5\",\"last_seen\":0}]}"
+    let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(big_ws), base_codec::json_int64(1000L)])
+    for pair in [("ws-b", "B"), ("ws-c", "C"), ("ws-d", "D")] {
+      w.core.membership.set_role(pair.0, "owner")
+      let row = "{\"id\":\"" + pair.0 + "\",\"name\":\"" + pair.1 + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + pair.0 + "-st\",\"name\":\"" + pair.1 + "1\",\"last_seen\":0}]}"
+      let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(pair.0), base_codec::json_str(row), base_codec::json_int64(1000L)])
+    }
+    w.s1.routes.set("GET /lock/person", (200, pr_chains([])))
+    w.s2.routes.set("GET /lock/person", (503, "{}"))
+    let _ = lw_call(w.core, 805, "adb.personalOpen", "{\"sub\":\"u-alice\"}")
+    let _ = w.rt.run_ready()
+    if w.cloud.waiting() == 0 {
+      w.rt.advance(LOCK_OTHERS_MS)
+    }
+    pr_must(w.cloud.waiting() == 1 && w.cloud.asked[0].1 == "GET", "partial station silence asks Cloud GET")
+    w.cloud.reply(200, shape_parse("{}"))
+    let _ = w.rt.run_ready()
+    let frame = lw_frame(lw_frames(w.core), 805)
+    let expected = i18n::tr("zh", "core-misc.personal.unknownStations", [("stations", "BigWS (s2, s3, s4 +1), B (B1), C (C1) +1")])
+    pr_must(lw_err(frame) == "personal_unknown", "malformed Cloud JSON stays fail-closed")
+    let msg = match frame {
+      Some(v) => proto_str(ad_j(base_codec::json_get(v, "error")), "message").unwrap_or("")
+      None => ""
+    }
+    pr_must(msg == expected, "expected capped message: " + expected + " got: " + msg)
+    pr_must(w.core.personal_standing() == "none" && w.h.asked.length() == 0, "no lock created on malformed Cloud JSON")
+    w.core.stop()
+  }
+  // 2. Late station chain arriving while Cloud corroboration is in flight is NOT clobbered by Cloud `entries: []`.
+  {
+    let w = pr_world("personal-corroborate-late-chain", lw_seed(250), true)
+    let remote = pp_genesis(lw_seed(251), lw_seed(252), lw_seed(253))
+    w.s1.routes.set("GET /lock/person", (200, pr_chains([])))
+    w.s2.routes.set("GET /lock/person", (503, "{}"))
+    let _ = lw_call(w.core, 806, "adb.personalOpen", "{\"sub\":\"u-alice\"}")
+    let _ = w.rt.run_ready()
+    if w.cloud.waiting() == 0 {
+      w.rt.advance(LOCK_OTHERS_MS)
+    }
+    pr_must(w.cloud.waiting() == 1 && w.cloud.asked[0].1 == "GET", "Cloud corroboration GET in flight")
+    personal_keeper_refusal(w, "st-2", [remote])
+    pr_must(w.core.personal_standing() == "outside", "late station chain moves standing to outside")
+    w.cloud.reply(200, shape_parse("{\"entries\":[]}"))
+    let _ = w.rt.run_ready()
+    pr_must(lw_ok(lw_frame(lw_frames(w.core), 806)), "open returns ok no-op once late station chain moved standing to outside")
+    pr_must(w.core.personal_root().is_none() && w.core.personal_standing() == "outside", "late chain remains unpinned outside")
+    pr_must(w.cloud.asked.length() == 1 && w.h.asked.length() == 0, "no Cloud CAS POST or biometric prompt after late competing chain")
+    w.core.stop()
+  }
+  // 3. P1-1: Cloud corroboration discovers existing lock -> subsequent normal refresh (`adb.personalJoin` path)
+  //    while s2 stays 503 and s1 answers `[]` must preserve `cloud_seen` and approvers.
+  {
+    let w = pr_world("personal-corroborate-cloud-seen-join", lw_seed(254), true)
+    let remote = pp_genesis(lw_seed(255), lw_seed(256), lw_seed(257))
+    w.s1.routes.set("GET /lock/person", (200, pr_chains([])))
+    w.s2.routes.set("GET /lock/person", (503, "{}"))
+    let _ = lw_call(w.core, 807, "adb.personalOpen", "{\"sub\":\"u-alice\"}")
+    let _ = w.rt.run_ready()
+    if w.cloud.waiting() == 0 {
+      w.rt.advance(LOCK_OTHERS_MS)
+    }
+    pr_must(w.cloud.waiting() == 1 && w.cloud.asked[0].1 == "GET", "corroboration queries Cloud GET")
+    w.cloud.reply(200, lw_chain_json([remote]))
+    let _ = w.rt.run_ready()
+    pr_must(w.core.personal_standing() == "outside" && w.core.personal_approvers().length() == 1 && w.core.personal_approvers()[0].id == lw_pub_hex(lw_seed(256)), "Cloud lock surfaced with approver")
+    // Now run normal non-corroborating refresh (exact path `adb.personalJoin` runs before dialling approvers).
+    let refreshed = [false]
+    w.core.personal_refresh_k(w.core.personal_fence(), None, fn(_r : Result[Option[LockRead], protocol::CoreError]) -> Unit { refreshed[0] = true })
+    let _ = w.rt.run_ready()
+    if !refreshed[0] {
+      w.rt.advance(LOCK_OTHERS_MS)
+    }
+    pr_must(refreshed[0], "normal refresh finished")
+    pr_must(w.cloud.asked.length() == 1, "normal refresh sends 0 extra Cloud GETs")
+    pr_must(w.core.personal_standing() == "outside" && w.core.personal_approvers().length() == 1 && w.core.personal_approvers()[0].id == lw_pub_hex(lw_seed(256)), "approver preserved across normal refresh for personalJoin")
+    w.core.stop()
+  }
+  // 4. P1-2: persisted self-signed genesis committed to Cloud while stations failed delivery -> retry with one
+  //    recovered station answering `[]` and another still offline must redeliver the exact saved genesis and pin.
+  {
+    let w = pr_world("personal-corroborate-own-genesis-retry", lw_seed(258), true)
+    let params = "{\"sub\":\"u-alice\"}"
+    for station in [w.s1, w.s2] {
+      station.routes.set("GET /lock/person", (200, pr_chains([])))
+      station.routes.set("POST /lock/person", (409, "{\"code\":\"lock_refused\",\"error\":\"station busy\"}"))
+    }
+    let _ = lw_call(w.core, 808, "adb.personalOpen", params)
+    let _ = w.rt.run_ready()
+    let genesis = pl_last_post(w.cloud)
+    w.cloud.reply(200, base_codec::json_obj([]))
+    let _ = w.rt.run_ready()
+    pr_must(lw_err(lw_frame(lw_frames(w.core), 808)) == "lock_refused" && w.core.personal_root().is_none(), "first open leaves genesis persisted and unpinned")
+    w.rt.advance(5000)
+    // s1 recovers answering `[]` and accepting POST; s2 goes offline (503).
+    w.s1.routes.set("POST /lock/person", (200, "{}"))
+    w.s2.routes.set("GET /lock/person", (503, "{}"))
+    w.s2.routes.set("POST /lock/person", (503, "{}"))
+    let _ = lw_call(w.core, 809, "adb.personalOpen", params)
+    let _ = w.rt.run_ready()
+    if w.cloud.waiting() == 0 {
+      w.rt.advance(LOCK_OTHERS_MS)
+    }
+    pr_must(w.cloud.waiting() == 1 && w.cloud.asked[w.cloud.next].1 == "GET", "retry corroborates Cloud GET")
+    w.cloud.reply(200, lw_chain_json(genesis))
+    let _ = w.rt.run_ready()
+    pr_must(w.cloud.waiting() == 1 && w.cloud.asked[w.cloud.next].1 == "POST" && lock_same_hash_seq(pl_last_post(w.cloud), genesis, native_lock_crypto()), "retry resubmits exact saved genesis")
+    w.cloud.reply(200, base_codec::json_obj([]))
+    let _ = w.rt.run_ready()
+    pr_must(lw_ok(lw_frame(lw_frames(w.core), 809)) && w.core.personal_root() == Some(lw_hash(genesis[0])) && w.core.personal_standing() == "member", "exact saved genesis pinned despite offline s2")
+    w.core.stop()
+  }
+  // 5. P1-3: late normal HTTP 200 station reply arriving while Cloud GET is in flight blocks genesis even when
+  //    Cloud replies `entries: []` (tests real delayed `GET /lock/person` HTTP 200 -> `personal_kept_word`).
+  {
+    let w = pr_world("personal-corroborate-late-http200", lw_seed(259), true)
+    let remote = pp_genesis(lw_seed(260), lw_seed(261), lw_seed(262))
+    w.s1.routes.set("GET /lock/person", (200, pr_chains([])))
+    // Leave w.s2 without a route so its GET /lock/person stays pending past LOCK_OTHERS_MS.
+    let _ = lw_call(w.core, 810, "adb.personalOpen", "{\"sub\":\"u-alice\"}")
+    let _ = w.rt.run_ready()
+    w.rt.advance(LOCK_OTHERS_MS)
+    pr_must(w.cloud.waiting() == 1 && w.cloud.asked[0].1 == "GET", "Cloud GET in flight after LOCK_OTHERS_MS")
+    // Now slow station s2 delivers a normal HTTP 200 containing `remote` while Cloud GET is still in flight.
+    w.s2.answer("GET /lock/person", 200, pr_chains([[remote]]))
+    let _ = w.rt.run_ready()
+    // Cloud replies empty: must re-check `personal_words()`, surface `remote`, and never prompt or POST CAS.
+    w.cloud.reply(200, shape_parse("{\"entries\":[]}"))
+    let _ = w.rt.run_ready()
+    pr_must(lw_ok(lw_frame(lw_frames(w.core), 810)), "open exits as no-op once late HTTP 200 chain is surfaced")
+    pr_must(w.core.personal_root().is_none() && w.core.personal_standing() == "outside", "late HTTP 200 chain moves standing to outside")
+    pr_must(w.core.personal_approvers().length() == 1 && w.core.personal_approvers()[0].id == lw_pub_hex(lw_seed(261)), "late HTTP 200 approver surfaced")
+    pr_must(w.cloud.asked.length() == 1 && w.h.asked.length() == 0, "zero Cloud CAS POST and zero biometric prompt")
+    w.core.stop()
+  }
+  // 6. P2-1 + P2-2 + P2-3 + Opus P2-2:
+  //    (a) Foreground corroboration never pollutes `rd.last_read` for background `personal_begin_quietly_k(false)`;
+  //    (b) All stations failing (`chains == None`) + Cloud 503 reports `personal_unknown` naming both stations;
+  //    (c) Cloud corroboration honors `CLOUD_WRITE_MS` (15s), succeeding when Cloud replies at 4s (> LOCK_ASKED_MS).
+  {
+    let w = pr_world("personal-corroborate-p2-guards", lw_seed(263), true)
+    w.core.set_row_language("zh")
+    w.h.id = None
+    // First both stations answer so cumulative `answered` is true, then s2 goes offline.
+    w.s1.routes.set("GET /lock/person", (200, pr_chains([])))
+    w.s2.routes.set("GET /lock/person", (200, pr_chains([])))
+    let done0 = [false]
+    w.core.personal_refresh_k(w.core.personal_fence(), None, fn(_r : Result[Option[LockRead], protocol::CoreError]) -> Unit { done0[0] = true })
+    let _ = w.rt.run_ready()
+    pr_must(done0[0], "initial full read completed")
+    w.s2.routes.set("GET /lock/person", (503, "{}"))
+    // Foreground corroborated read succeeds at 4s (> LOCK_ASKED_MS = 3s, < CLOUD_WRITE_MS = 15s).
+    let fg_read : Array[Option[LockRead]] = [None]
+    w.core.personal_refresh_k(w.core.personal_fence(), None, fn(r : Result[Option[LockRead], protocol::CoreError]) -> Unit {
+      match r { Ok(x) => fg_read[0] = x; Err(_) => () }
+    }, corroborate=true)
+    let _ = w.rt.run_ready()
+    if w.cloud.waiting() == 0 {
+      w.rt.advance(LOCK_OTHERS_MS)
+    }
+    pr_must(w.cloud.waiting() == 1, "corroboration Cloud GET waiting")
+    w.rt.advance(4000)
+    pr_must(w.cloud.waiting() == 1, "Cloud GET still alive at 4s under CLOUD_WRITE_MS (15s)")
+    w.cloud.reply(200, shape_parse("{\"entries\":[]}"))
+    let _ = w.rt.run_ready()
+    pr_must(match fg_read[0] { Some(r) => r.fresh; None => false }, "foreground caller received fresh=true at 4s")
+    // Background `beginQuietly(false)` must STILL refuse because `rd.last_read.fresh` stayed false!
+    let quiet_out : Array[Result[Bool, protocol::CoreError]] = []
+    w.core.personal_begin_quietly_k(w.core.personal_fence(), false, None, fn(r : Result[Bool, protocol::CoreError]) -> Unit { quiet_out.push(r) })
+    let _ = w.rt.run_ready()
+    pr_must(quiet_out.length() == 1 && (match quiet_out[0] { Ok(b) => !b; Err(_) => false }), "background beginQuietly(false) still refuses after foreground corroboration")
+    pr_must(w.cloud.asked.length() == 1, "background beginQuietly(false) sent 0 Cloud POSTs")
+    // P2-2: now BOTH stations fail (503 -> chains == None) AND Cloud returns 503 -> names both unanswered stations.
+    w.s1.routes.set("GET /lock/person", (503, "{}"))
+    let _ = lw_call(w.core, 811, "adb.personalOpen", "{\"sub\":\"u-alice\"}")
+    let _ = w.rt.run_ready()
+    pr_must(w.cloud.waiting() == 1, "all-stations-failed foreground open queries Cloud GET")
+    w.cloud.reply(503, shape_parse("{\"error\":\"down\"}"))
+    let _ = w.rt.run_ready()
+    let frame = lw_frame(lw_frames(w.core), 811)
+    let expected = i18n::tr("zh", "core-misc.personal.unknownStations", [("stations", "W (One, Two)")])
+    let msg = match frame {
+      Some(v) => proto_str(ad_j(base_codec::json_get(v, "error")), "message").unwrap_or("")
+      None => ""
+    }
+    pr_must(lw_err(frame) == "personal_unknown" && msg == expected, "all-offline + Cloud 503 expected: " + expected + " got: " + msg)
+    w.core.stop()
+  }
+  // 7. R2 P1-1: ALL stations miss round 1 (`chains == None`: s1 returns 503 triggering `LOCK_OTHERS_MS` with 0 ok
+  //    stations while s2 is still pending), then slow s2 delivers a normal HTTP 200 competing chain while Cloud GET
+  //    is in flight -> Cloud `entries: []` must NOT start genesis.
+  {
+    let w = pr_world("personal-corroborate-zero-round1-late-http200", lw_seed(264), true)
+    let remote = pp_genesis(lw_seed(265), lw_seed(266), lw_seed(267))
+    w.s1.routes.set("GET /lock/person", (503, "{}"))
+    // Leave w.s2 pending (no route) so round 1 ends at LOCK_OTHERS_MS with ok == 0 (`chains == None`).
+    let _ = lw_call(w.core, 812, "adb.personalOpen", "{\"sub\":\"u-alice\"}")
+    let _ = w.rt.run_ready()
+    w.rt.advance(LOCK_OTHERS_MS)
+    pr_must(w.cloud.waiting() == 1 && w.cloud.asked[0].1 == "GET", "Cloud GET in flight after chains == None")
+    // Now slow station s2 delivers a normal HTTP 200 containing `remote` while Cloud GET is in flight.
+    w.s2.answer("GET /lock/person", 200, pr_chains([[remote]]))
+    let _ = w.rt.run_ready()
+    w.cloud.reply(200, shape_parse("{\"entries\":[]}"))
+    let _ = w.rt.run_ready()
+    pr_must(lw_ok(lw_frame(lw_frames(w.core), 812)), "open exits as no-op once late HTTP 200 chain is surfaced")
+    pr_must(w.core.personal_root().is_none() && w.core.personal_standing() == "outside", "late HTTP 200 chain after chains==None moves standing to outside")
+    pr_must(w.core.personal_approvers().length() == 1 && w.core.personal_approvers()[0].id == lw_pub_hex(lw_seed(266)), "late HTTP 200 approver surfaced")
+    pr_must(w.cloud.asked.length() == 1 && w.h.asked.length() == 0, "zero Cloud CAS POST and zero biometric prompt")
+    w.core.stop()
+  }
+  // 8a. R2 P1-2 + R3 P1: `open` commits single-entry genesis WITH valid `base_sig` to Cloud while stations refuse
+  //     delivery -> later s1 recovers answering `[]` while s2 stays offline -> `tofu_begin_batch_k` (vault setup with
+  //     selected peer device) reuses the exact saved genesis root, appends the peer device, sends ZERO second genesis
+  //     to Cloud, and receiver `tofu_cand_from` verifies `base_sig` and confirms the exact same root.
+  {
+    let w = pr_world("personal-corroborate-open-then-tofu-batch-signed", lw_seed(268), true)
+    let base_seed = lw_seed(273)
+    w.h.base_seed = Some(base_seed)
+    w.core.device_id = lw_pub_hex(base_seed)
+    let params = "{\"sub\":\"u-alice\"}"
+    for station in [w.s1, w.s2] {
+      station.routes.set("GET /lock/person", (200, pr_chains([])))
+      station.routes.set("POST /lock/person", (409, "{\"code\":\"lock_refused\",\"error\":\"station busy\"}"))
+    }
+    let _ = lw_call(w.core, 813, "adb.personalOpen", params)
+    let _ = w.rt.run_ready()
+    let genesis = pl_last_post(w.cloud)
+    let saved_root = lw_hash(genesis[0])
+    w.cloud.reply(200, base_codec::json_obj([]))
+    let _ = w.rt.run_ready()
+    pr_must(lw_err(lw_frame(lw_frames(w.core), 813)) == "lock_refused" && w.core.personal_root().is_none(), "open leaves genesis persisted and unpinned")
+    // Advance clock > 1s so a freshly minted genesis would have a different timestamp and root.
+    w.rt.advance(5000)
+    w.s1.routes.set("POST /lock/person", (200, "{}"))
+    w.s2.routes.set("GET /lock/person", (503, "{}"))
+    w.s2.routes.set("POST /lock/person", (503, "{}"))
+    let peer_id = lw_pub_hex(lw_seed(272))
+    let peer_key = "ed25519:" + lw_pub_hex(lw_seed(269))
+    let peer_sk = "ed25519:" + lw_pub_hex(lw_seed(270))
+    let batch_out : Array[Result[TofuBatch, protocol::CoreError]] = []
+    w.core.tofu_begin_batch_k(
+      LW_WS,
+      [(peer_id, peer_key, "PeerPhone", peer_sk)],
+      base_codec::json_obj([]),
+      [],
+      "turn on vault",
+      fn() -> Bool { true },
+      fn(cont) { cont(None) },
+      fn(_sel, cont) { cont(None) },
+      fn(r) { batch_out.push(r) },
+    )
+    let _ = w.rt.run_ready()
+    if w.cloud.waiting() == 0 {
+      w.rt.advance(LOCK_OTHERS_MS)
+    }
+    pr_must(w.cloud.waiting() == 1 && w.cloud.asked[w.cloud.next].1 == "GET", "tofu_begin_batch_k corroborates Cloud GET")
+    w.cloud.reply(200, lw_chain_json(genesis))
+    let _ = w.rt.run_ready()
+    pr_must(w.cloud.waiting() == 1 && w.cloud.asked[w.cloud.next].1 == "POST", "tofu_begin_batch_k posts extended batch")
+    let posted = pl_last_post(w.cloud)
+    pr_must(posted.length() == 2 && lw_hash(posted[0]) == saved_root, "TOFU batch reuses exact saved genesis root (no second genesis)")
+    w.cloud.reply(200, base_codec::json_obj([]))
+    let _ = w.rt.run_ready()
+    pr_must(batch_out.length() == 1 && (match batch_out[0] { Ok(b) => b.root == saved_root; Err(_) => false }), "tofu_begin_batch_k succeeds with exact original root")
+    pr_must(w.core.personal_root() == Some(saved_root) && w.core.personal_standing() == "member", "pinned with exact original root as member")
+    // Receiver-side proof verification: pre-registered peer validates entry 0's `base_sig` and obtains candidate on saved_root!
+    let slot = PreRegKept::{ base: peer_id, key: peer_key, key_sig: "", claimed: false, root: "", head: "", digest: "", chain: [] }
+    match w.core.tofu_cand_of("u-alice", posted, slot) {
+      Some(cand) => pr_must(cand.genesis == saved_root, "receiver candidate matches exact original saved root")
+      None => panic("receiver must verify base_sig on reused genesis and accept TOFU candidate")
+    }
+    w.core.stop()
+  }
+  // 8b. R3 P1: `open` commits single-entry genesis WITHOUT `base_sig` (`base_seed = None`) while stations refuse
+  //     delivery -> `tofu_begin_batch_k` WITH selected peer device MUST fail closed (`tofu_already_pinned`) with
+  //     ZERO Cloud POSTs (preserving original root), while `devices = []` still redelivers & pins the original root.
+  {
+    let w = pr_world("personal-corroborate-open-then-tofu-batch-nobasesig", lw_seed(274), true)
+    w.h.base_seed = None
+    let params = "{\"sub\":\"u-alice\"}"
+    for station in [w.s1, w.s2] {
+      station.routes.set("GET /lock/person", (200, pr_chains([])))
+      station.routes.set("POST /lock/person", (409, "{\"code\":\"lock_refused\",\"error\":\"station busy\"}"))
+    }
+    let _ = lw_call(w.core, 817, "adb.personalOpen", params)
+    let _ = w.rt.run_ready()
+    let genesis = pl_last_post(w.cloud)
+    let saved_root = lw_hash(genesis[0])
+    w.cloud.reply(200, base_codec::json_obj([]))
+    let _ = w.rt.run_ready()
+    pr_must(lw_err(lw_frame(lw_frames(w.core), 817)) == "lock_refused" && w.core.personal_root().is_none(), "open leaves no-base-sig genesis persisted and unpinned")
+    w.rt.advance(5000)
+    w.s1.routes.set("POST /lock/person", (200, "{}"))
+    w.s2.routes.set("GET /lock/person", (503, "{}"))
+    w.s2.routes.set("POST /lock/person", (503, "{}"))
+    let peer_id = lw_pub_hex(lw_seed(275))
+    let peer_key = "ed25519:" + lw_pub_hex(lw_seed(276))
+    let peer_sk = "ed25519:" + lw_pub_hex(lw_seed(277))
+    let posts_before = rg_posts(w.cloud)
+    let batch_err : Array[Result[TofuBatch, protocol::CoreError]] = []
+    w.core.tofu_begin_batch_k(
+      LW_WS,
+      [(peer_id, peer_key, "PeerPhone", peer_sk)],
+      base_codec::json_obj([]),
+      [],
+      "turn on vault",
+      fn() -> Bool { true },
+      fn(cont) { cont(None) },
+      fn(_sel, cont) { cont(None) },
+      fn(r) { batch_err.push(r) },
+    )
+    let _ = w.rt.run_ready()
+    if w.cloud.waiting() == 0 {
+      w.rt.advance(LOCK_OTHERS_MS)
+    }
+    pr_must(w.cloud.waiting() == 1 && w.cloud.asked[w.cloud.next].1 == "GET", "corroborates Cloud GET")
+    w.cloud.reply(200, lw_chain_json(genesis))
+    let _ = w.rt.run_ready()
+    pr_must(batch_err.length() == 1 && (match batch_err[0] { Err(e) => e.code == "tofu_already_pinned"; Ok(_) => false }), "genesis lacking base_sig refuses peer TOFU batch")
+    pr_must(rg_posts(w.cloud) == posts_before && w.core.personal_root().is_none(), "0 Cloud POSTs on rejected peer batch; original root preserved")
+    // Solo setup (`devices = []`) still reuses & pins the original root so normal pairing can follow.
+    let solo_out : Array[Result[TofuBatch, protocol::CoreError]] = []
+    w.core.tofu_begin_batch_k(
+      LW_WS,
+      [],
+      base_codec::json_obj([]),
+      [],
+      "turn on vault",
+      fn() -> Bool { true },
+      fn(cont) { cont(None) },
+      fn(_sel, cont) { cont(None) },
+      fn(r) { solo_out.push(r) },
+    )
+    let _ = w.rt.run_ready()
+    if w.cloud.waiting() == 0 {
+      w.rt.advance(LOCK_OTHERS_MS)
+    }
+    pr_must(w.cloud.waiting() == 1 && w.cloud.asked[w.cloud.next].1 == "GET", "solo setup corroborates Cloud GET")
+    w.cloud.reply(200, lw_chain_json(genesis))
+    let _ = w.rt.run_ready()
+    pr_must(w.cloud.waiting() == 1 && w.cloud.asked[w.cloud.next].1 == "POST" && lw_hash(pl_last_post(w.cloud)[0]) == saved_root, "solo setup posts exact original root")
+    w.cloud.reply(200, base_codec::json_obj([]))
+    let _ = w.rt.run_ready()
+    pr_must(solo_out.length() == 1 && (match solo_out[0] { Ok(b) => b.root == saved_root; Err(_) => false }), "solo setup pins original root")
+    pr_must(w.core.personal_root() == Some(saved_root) && w.core.personal_standing() == "member", "pinned original root as member")
+    w.core.stop()
+  }
+  // 9. R2 P2-1: 0 stations in current workspace, `otherWorkspaces: off`, offscreen workspace Beta has a recent
+  //    station (`unasked` non-empty, `unanswered` empty) -> foreground Cloud GET uses `CLOUD_WRITE_MS` (15s),
+  //    succeeding at 4s (> LOCK_ASKED_MS = 3s) when Cloud confirms `entries: []`.
+  {
+    let w = pr_world("personal-corroborate-unasked-only-timeout", lw_seed(271), true)
+    w.core.set_row_language("zh")
+    w.core.membership.set_role(CH_WS, "owner")
+    let me = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"Empty\",\"role\":\"owner\"},{\"id\":\"" + CH_WS + "\",\"name\":\"Beta\",\"role\":\"owner\"}]}"
+    let _ = w.core.db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
+    let empty_ws = "{\"id\":\"" + LW_WS + "\",\"name\":\"Empty\",\"role\":\"owner\",\"stations\":[]}"
+    let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(empty_ws), base_codec::json_int64(1000L)])
+    let beta_ws = "{\"id\":\"" + CH_WS + "\",\"name\":\"Beta\",\"role\":\"owner\",\"stations\":[{\"id\":\"offscreen\",\"last_seen\":0}]}"
+    let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(beta_ws), base_codec::json_int64(1000L)])
+    let _ = ch_call(w.core, 814, "prefs.set", "{\"otherWorkspaces\":\"off\"}")
+    let _ = ch_call(w.core, 815, "client.focus", "{\"visible\":true,\"focused\":true,\"workspace\":\"" + LW_WS + "\"}")
+    let _ = lw_call(w.core, 816, "adb.personalOpen", "{\"sub\":\"u-alice\"}")
+    let _ = w.rt.run_ready()
+    pr_must(w.cloud.waiting() == 1 && w.cloud.asked[0].1 == "GET", "unasked-only foreground open queries Cloud GET")
+    w.rt.advance(4000)
+    pr_must(w.cloud.waiting() == 1, "unasked-only Cloud GET still alive at 4s under CLOUD_WRITE_MS (15s)")
+    w.cloud.reply(200, shape_parse("{\"entries\":[]}"))
+    let _ = w.rt.run_ready()
+    pr_must(w.cloud.waiting() == 1 && w.cloud.asked[1].1 == "POST", "confirmed empty Cloud at 4s proceeds to Cloud CAS POST")
+    w.cloud.reply(200, base_codec::json_obj([]))
+    let _ = w.rt.run_ready()
+    pr_must(lw_ok(lw_frame(lw_frames(w.core), 816)) && w.core.personal_standing() == "member", "unasked-only open succeeded via Cloud CAS at 4s")
+    w.core.stop()
+  }
 }

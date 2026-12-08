@@ -187,7 +187,7 @@ test "parity(fb44-accounts-revoked): ProfileDoor::apply_quota_checked enforces 3
   let mut ask_ticket : Int64 = 0L
   let mut ask_gen : Int64 = 0L
   match ask_jobs[0].work {
-    AskHost(pid, as_check, t, g, _) => {
+    AskHost(pid, as_check, t, g, _, _) => {
       debug_assert(pid == "sh-1" && !as_check, "AskHost payload matches")
       ask_ticket = t
       ask_gen = g
@@ -299,11 +299,15 @@ test "parity(fb44-accounts-revoked): ProfileDoor::apply_quota_checked enforces 3
       err_eof: false,
       exited: false,
       exit_code: None,
+      raw_output: "",
       output: "",
       opened: "",
       page: host_connects::LoginPageLife::new(),
       browser: false,
       screen: None,
+      kiro: None,
+      agy: None,
+      words: host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() },
     },
   )
   logins.events.set(ev_id, "sh-1")
@@ -405,6 +409,117 @@ test "parity(fb44-accounts-revoked): ProfileDoor::apply_quota_checked enforces 3
     "current signedOut transitions check to login with detail",
   )
   debug_assert(ajq_count_login_pushes(ajq_drain_pool_jobs(pool)) == 1, "current signedOut enqueues manager PushLoginNotices once")
+
+  db.close()
+  lrm_rm_dir(dir)
+}
+
+test "parity(quota-dedup): background apply_quota_checked suppresses changed=true when only checkedAt changes" {
+  let dir = station_sys::tmpdir() + "/sf-quota-dedup-" + station_sys::random_hex(6).unwrap_or("test")
+  debug_assert(station_sys::mkdir_p(dir + "/profiles/dedup-1"), "mkdir tmp profile dir")
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  let prof = match base_codec::json_parse("{\"id\":\"dedup-1\",\"name\":\"Claude A\",\"runtime\":\"claude\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"}}") { Ok(v) => v; Err(e) => panic(e) }
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::product_of("") }
+  let pool = WaitPool::new(1, 16)
+  let req_box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let req_box = match req_box_res { Ok(b) => b; Err(e) => panic(e) }
+  let door = ProfileDoor::{
+    data: dir,
+    stop: host_runtime::CancelToken::new(),
+    box: req_box,
+    pool: pool,
+    share: None,
+    logins: open_profile_logins(dir),
+    machine: open_logins(dir),
+    tokens: TokenQuotas::new(),
+    login_cooldown: ProfileLoginCooldown::new(),
+    asks: Map::new(),
+    pending_overviews: PendingOverviews::new(),
+    next: 0L,
+    next_round: 0L,
+    next_kimi_renew: 0L,
+    kimi_scan_in_flight: false,
+    kimi_backoff: Map::new(),
+  }
+  debug_assert(door.submit_quota("dedup-1", prof, None), "submit_quota")
+  let q_jobs = ajq_drain_pool_jobs(pool)
+  let mut t1 : Int64 = 0L
+  let mut g1 : Int64 = 0L
+  match q_jobs[0].work { QuotaAny(_, _, t, g) => { t1 = t; g1 = g }; _ => panic("expected QuotaAny") }
+
+  let q1 = "{\"state\":\"ok\",\"checkedAt\":1000,\"windows\":[{\"key\":\"5h\",\"used\":20}]}"
+  let q2_same = "{\"state\":\"ok\",\"checkedAt\":2000,\"windows\":[{\"key\":\"5h\",\"used\":20}]}"
+  let q3_diff = "{\"state\":\"ok\",\"checkedAt\":3000,\"windows\":[{\"key\":\"5h\",\"used\":35}]}"
+
+  // 1. Baseline background check -> changed = true.
+  let (ch1, _, _) = door.apply_quota_checked(db, "dedup-1", q1, 1000L, t1, g1, Some(prof), None, words)
+  debug_assert(ch1, "first quota write must report changed=true")
+
+  // 2. Background poll (stands=true) with identical content and newer checkedAt -> changed = false, stored checkedAt updated.
+  let (ch2, _, _) = door.apply_quota_checked(db, "dedup-1", q2_same, 2000L, t1, g1, Some(prof), None, words)
+  debug_assert(!ch2, "unchanged background quota poll must report changed=false")
+  let (_, stored2) = status_of(db, "dedup-1")
+  debug_assert(
+    match prop(stored2.unwrap_or(base_codec::json_null()), "checkedAt") { Num(n, _) => n.to_int64() == 2000L; _ => false },
+    "stored quota checkedAt updated to 2000",
+  )
+
+  // 3. Background poll with changed used -> changed = true.
+  let (ch3, _, _) = door.apply_quota_checked(db, "dedup-1", q3_diff, 3000L, t1, g1, Some(prof), None, words)
+  debug_assert(ch3, "changed quota content must report changed=true")
+
+  // 4. Plan precedence flip: check=Pro@4000, quota=Max@3000 -> quota=Max@5000 reports changed=true; @6000 reports changed=false.
+  ajq_seed_status(db, "dedup-1", "{\"state\":\"ok\",\"plan\":\"Pro\",\"checkedAt\":4000}", "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":3000,\"windows\":[{\"key\":\"5h\",\"used\":35}]}")
+  let q_flip = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":5000,\"windows\":[{\"key\":\"5h\",\"used\":35}]}"
+  let q_after_flip = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":6000,\"windows\":[{\"key\":\"5h\",\"used\":35}]}"
+  let (ch4, _, _) = door.apply_quota_checked(db, "dedup-1", q_flip, 5000L, t1, g1, Some(prof), None, words)
+  debug_assert(ch4, "crossing quota.checkedAt > check.checkedAt must report changed=true")
+  let (ch5, _, _) = door.apply_quota_checked(db, "dedup-1", q_after_flip, 6000L, t1, g1, Some(prof), None, words)
+  debug_assert(!ch5, "subsequent tick with unchanged precedence must report changed=false")
+
+  // 5. Hour-boundary crossing reports changed=true once, next same-hour tick reports changed=false.
+  let q_next_hour = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":3601000,\"windows\":[{\"key\":\"5h\",\"used\":35}]}"
+  let q_same_new_hour = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":3605000,\"windows\":[{\"key\":\"5h\",\"used\":35}]}"
+  let (ch6, _, _) = door.apply_quota_checked(db, "dedup-1", q_next_hour, 3601000L, t1, g1, Some(prof), None, words)
+  debug_assert(ch6, "hour-boundary crossing must report changed=true")
+  let (ch7, _, _) = door.apply_quota_checked(db, "dedup-1", q_same_new_hour, 3605000L, t1, g1, Some(prof), None, words)
+  debug_assert(!ch7, "subsequent tick in new hour must report changed=false")
+
+  // 6. Sub-minute resetsAt/expiry jitter across whole-minute boundary stays silent while preserving raw ms; real shifts emit.
+  let q_jitter_a = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":3610000,\"windows\":[{\"key\":\"7d\",\"used\":100,\"resetsAt\":1796853599590}],\"scoped\":[{\"key\":\"7d-fable\",\"used\":100,\"resetsAt\":1796853599590}],\"resetExpiries\":[1798265880297],\"resets\":[{\"id\":\"r1\",\"left\":1,\"expiries\":[1798265880297]}]}"
+  let q_jitter_b = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":3910000,\"windows\":[{\"key\":\"7d\",\"used\":100,\"resetsAt\":1796853600504}],\"scoped\":[{\"key\":\"7d-fable\",\"used\":100,\"resetsAt\":1796853600504}],\"resetExpiries\":[1798265879810],\"resets\":[{\"id\":\"r1\",\"left\":1,\"expiries\":[1798265879810]}]}"
+  let q_real_shift = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":4210000,\"windows\":[{\"key\":\"7d\",\"used\":100,\"resetsAt\":1796871600000}],\"scoped\":[{\"key\":\"7d-fable\",\"used\":100,\"resetsAt\":1796853600504}],\"resetExpiries\":[1798265879810],\"resets\":[{\"id\":\"r1\",\"left\":1,\"expiries\":[1798265879810]}]}"
+  let q_reset_zero = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":4220000,\"windows\":[{\"key\":\"7d\",\"used\":100,\"resetsAt\":0}],\"scoped\":[{\"key\":\"7d-fable\",\"used\":100,\"resetsAt\":1796853600504}],\"resetExpiries\":[1798265879810],\"resets\":[{\"id\":\"r1\",\"left\":1,\"expiries\":[1798265879810]}]}"
+  let q_reset_small = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":4230000,\"windows\":[{\"key\":\"7d\",\"used\":100,\"resetsAt\":1000}],\"scoped\":[{\"key\":\"7d-fable\",\"used\":100,\"resetsAt\":1796853600504}],\"resetExpiries\":[1798265879810],\"resets\":[{\"id\":\"r1\",\"left\":1,\"expiries\":[1798265879810]}]}"
+  let (ch8, _, _) = door.apply_quota_checked(db, "dedup-1", q_jitter_a, 3610000L, t1, g1, Some(prof), None, words)
+  debug_assert(ch8, "baseline with resetsAt reports changed=true")
+  let (ch9, _, _) = door.apply_quota_checked(db, "dedup-1", q_jitter_b, 3910000L, t1, g1, Some(prof), None, words)
+  debug_assert(!ch9, "sub-minute resetsAt/expiry jitter must report changed=false")
+  let (_, stored_jitter) = status_of(db, "dedup-1")
+  let stored_reset = match prop(stored_jitter.unwrap_or(base_codec::json_null()), "windows") {
+    Arr(ws) if ws.length() > 0 => match prop(ws[0], "resetsAt") { Num(n, _) => n.to_int64(); _ => 0L }
+    _ => 0L
+  }
+  debug_assert(stored_reset == 1796853600504L, "stored quota preserves exact raw resetsAt ms")
+  let (ch10, _, _) = door.apply_quota_checked(db, "dedup-1", q_real_shift, 4210000L, t1, g1, Some(prof), None, words)
+  debug_assert(ch10, "real +5h resetsAt shift must report changed=true")
+  let (ch11, _, _) = door.apply_quota_checked(db, "dedup-1", q_reset_zero, 4220000L, t1, g1, Some(prof), None, words)
+  debug_assert(ch11, "positive -> 0 resetsAt must report changed=true")
+  let (ch12, _, _) = door.apply_quota_checked(db, "dedup-1", q_reset_small, 4230000L, t1, g1, Some(prof), None, words)
+  debug_assert(ch12, "0 -> small positive resetsAt must report changed=true")
+
+  // 7. Expiry-boundary crossing at fixed clock t = 1800000600000: t - 410ms -> t + 504ms and t - 29s -> t + 29s report changed=true.
+  let q_exp_before = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":1800000600000,\"windows\":[{\"key\":\"5h\",\"used\":100,\"resetsAt\":1800000599590}]}"
+  let q_exp_after = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":1800000600000,\"windows\":[{\"key\":\"5h\",\"used\":100,\"resetsAt\":1800000600504}]}"
+  let q_exp_m29 = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":1800000600000,\"windows\":[{\"key\":\"5h\",\"used\":100,\"resetsAt\":1800000571000}]}"
+  let q_exp_p29 = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":1800000600000,\"windows\":[{\"key\":\"5h\",\"used\":100,\"resetsAt\":1800000629000}]}"
+  let _ = door.apply_quota_checked(db, "dedup-1", q_exp_before, 1800000600000L, t1, g1, Some(prof), None, words)
+  let (ch13, _, _) = door.apply_quota_checked(db, "dedup-1", q_exp_after, 1800000600000L, t1, g1, Some(prof), None, words)
+  debug_assert(ch13, "crossing now (t-410ms -> t+504ms) must report changed=true")
+  let _ = door.apply_quota_checked(db, "dedup-1", q_exp_m29, 1800000600000L, t1, g1, Some(prof), None, words)
+  let (ch14, _, _) = door.apply_quota_checked(db, "dedup-1", q_exp_p29, 1800000600000L, t1, g1, Some(prof), None, words)
+  debug_assert(ch14, "crossing now (t-29s -> t+29s) must report changed=true")
 
   db.close()
   lrm_rm_dir(dir)

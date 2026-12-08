@@ -142,7 +142,7 @@ fn BrowserJpegQuality::rate(self : BrowserJpegQuality, bps : Int, now_ms : Int64
   false
 }
 
-fn chrome_capture(w : World, source : BrowserViewOpen, id : String, doc : base_codec::Json, fit : Option[BrowserViewFit], use : (ScreenCapture) -> Result[Unit,String], h264 : Bool = false) -> Result[Unit,String] {
+fn chrome_capture(w : World, source : BrowserViewOpen, id : String, doc : base_codec::Json, fit : Option[BrowserViewFit], use : (ScreenCapture) -> Result[Unit,String], h264 : Bool = false, views : Option[ScreenViews] = None, controls : Bool = false) -> Result[Unit,String] {
   with_chrome_tab(w,source.ws,source.stop,source.target,fn(conn : Int64,wake : Int,sid : String) -> Result[Unit,String] {
     let mut call = 1
     let clipboard = BrowserClipboard::new()
@@ -158,9 +158,17 @@ fn chrome_capture(w : World, source : BrowserViewOpen, id : String, doc : base_c
       call += 1
       if chrome_cdp_write(conn,method,base_codec::json_obj(params),call,sid) { call } else { 0 }
     }
+    let mut fit_token = 0
     if let Some(size) = fit {
+      if let Some(v) = views { fit_token = v.claim_browser_fit(source.target) }
       let dpr = if size.scale > 2.0 { 2.0 } else { size.scale }
       let _ = request("Emulation.setDeviceMetricsOverride",[input_int("width",size.width),input_int("height",size.height),input_num("deviceScaleFactor",dpr),("mobile",base_codec::json_bool(true))])?
+    } else if controls {
+      if let Some(v) = views {
+        if v.clear_browser_fit(source.target) {
+          let _ = request("Emulation.clearDeviceMetricsOverride",[])
+        }
+      }
     }
     let device = station_common::json_bool_field(doc,"passkeys").unwrap_or(!["ios","android","web"].contains(tab_string(doc,"app")))
     let owns = fn(rp : String) -> Bool {
@@ -171,7 +179,10 @@ fn chrome_capture(w : World, source : BrowserViewOpen, id : String, doc : base_c
     }
     let signer = chrome_screen_passkeys(passkeys,device,owns,request)
     let result = chrome_capture_frames(request,source,id,doc,fit,h264,chrome_clipboard(clipboard,request),chrome_mic_port(mic,request,enqueue),chrome_screen_login(login,request),signer,use)
-    if fit.is_some() { let _ = request("Emulation.clearDeviceMetricsOverride",[]) }
+    if fit.is_some() {
+      let should_clear = match views { Some(v) => v.release_browser_fit(source.target,fit_token); None => true }
+      if should_clear { let _ = request("Emulation.clearDeviceMetricsOverride",[]) }
+    }
     result
   })
 }
@@ -216,6 +227,7 @@ fn chrome_capture_frames(request : (String,Array[(String,base_codec::Json)]) -> 
     Ok(Some(jpeg_screen_video(dims.width,dims.height,raw)))
   }
   let mut pad_installed = false
+  let mut last_pointer : Option[(Double,Double)] = None
   let input = fn(_ : base_codec::Json,_ : base_codec::Json, input : base_codec::Json) -> Result[Unit,String] {
     clipboard.state.acted(input,clock_monotonic_us())
     if tab_string(input,"t") == "gamepad" {
@@ -224,23 +236,40 @@ fn chrome_capture_frames(request : (String,Array[(String,base_codec::Json)]) -> 
         return chrome_pad_state(request,pad)
       }
     }
-    chrome_screen_input(request,input,width,height)
+    let next_pointer = chrome_screen_input(request,input,width,height,last_pointer)?
+    last_pointer = next_pointer
+    Ok(())
   }
   let rate : Option[(Int) -> Unit] = if h264 || peek || original { None } else { Some(fn(bps : Int) -> Unit { let _ = jpeg_q.rate(bps,clock_monotonic_us()/1000L) }) }
   use(ScreenCapture::{next,input,volume:None,desktop:None,browser_clip:Some(clipboard),browser_mic:Some(mic),browser_login:Some(login),browser_passkeys:Some(passkeys),rate,screen:id,title:source.title,address:source.url,owner:source.owner,farview:false})
 }
 
-fn chrome_screen_input(request : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String], doc : base_codec::Json, width : Int, height : Int) -> Result[Unit,String] {
+fn chrome_screen_input(request : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String], doc : base_codec::Json, width : Int, height : Int, last_pointer : Option[(Double,Double)] = None) -> Result[Option[(Double,Double)],String] {
   let kind = tab_string(doc,"kind")
+  let mut at_after = last_pointer
   match tab_string(doc,"t") {
     "pointer" | "wheel" => {
       let wheel = tab_string(doc,"t") == "wheel"
-      let button = match station_common::json_int_field(doc,"button").unwrap_or(-1) { 0 => "left"; 1 => "middle"; 2 => "right"; _ => "none" }
+      let btn_code = station_common::json_int_field(doc,"button").unwrap_or(-1)
+      let button = match btn_code { 0 => "left"; 1 => "middle"; 2 => "right"; _ => "none" }
       let event = if wheel { "mouseWheel" } else if kind == "down" { "mousePressed" } else if kind == "up" { "mouseReleased" } else { "mouseMoved" }
       let x = member_num(doc,"x").unwrap_or(0.0)*width.to_double()
       let y = member_num(doc,"y").unwrap_or(0.0)*height.to_double()
+      let buttons = station_common::json_int_field(doc,"buttons").unwrap_or(0)
+      if !wheel {
+        if kind == "down" {
+          let moved = match last_pointer { Some((lx,ly)) => lx != x || ly != y; None => true }
+          if moved {
+            let bit = match btn_code { 0 => 1; 1 => 4; 2 => 2; _ => 0 }
+            let before = buttons & (7 ^ bit)
+            let before_btn = if (before&1) != 0 { "left" } else if (before&2) != 0 { "right" } else if (before&4) != 0 { "middle" } else { "none" }
+            let _ = request("Input.dispatchMouseEvent",[input_word("type","mouseMoved"),input_num("x",x),input_num("y",y),input_word("button",before_btn),input_int("buttons",before)])?
+          }
+        }
+        at_after = Some((x,y))
+      }
       let fields = [input_word("type",event),input_num("x",x),input_num("y",y),input_word("button",if wheel { "none" } else { button }),
-        input_int("buttons",station_common::json_int_field(doc,"buttons").unwrap_or(0))]
+        input_int("buttons",buttons)]
       if wheel {
         fields.push(input_num("deltaX",member_num(doc,"dx").unwrap_or(0.0)))
         fields.push(input_num("deltaY",member_num(doc,"dy").unwrap_or(0.0)))
@@ -259,7 +288,7 @@ fn chrome_screen_input(request : (String,Array[(String,base_codec::Json)]) -> Re
     "text" => { let _ = request("Input.insertText",[input_word("text",tab_string(doc,"text"))])? }
     _ => ()
   }
-  Ok(())
+  Ok(at_after)
 }
 
 pub fn serve_browser_screen(w : World, stop : host_runtime::CancelToken, fd : Int, data : String, connects : ConnectsHandle, reader : ScreenReader, screen : String, options : String, read_only : Bool, workspace : String, session_visible : (String) -> Bool, datagrams : Int64 = 0L, assets : String = "", paths : Option[host_mesh::MemberScreenPaths] = None) -> Unit {
@@ -318,8 +347,9 @@ fn browser_screen_link(w : World, link : SocketStream, data : String, assets : S
     }
     serve(capture)
   }
-  let fit = browser_view_fit(doc,screen_control(viewer))
-  let result = if source.frame_port == 0 { chrome_capture(w,source,id,doc,fit,use,h264=h264) } else { farview_capture(w,source,id,doc,fit,use,h264=h264) }
+  let controls = screen_control(viewer)
+  let fit = browser_view_fit(doc,controls)
+  let result = if source.frame_port == 0 { chrome_capture(w,source,id,doc,fit,use,h264=h264,views=Some(views),controls=controls) } else { farview_capture(w,source,id,doc,fit,use,h264=h264) }
   if let Some(view) = viewer {
     views.leave(view.id)
     if valid_user_screen(key) { let _ = connects.browser.try_send(BrowserUserViewClosed(key)) }

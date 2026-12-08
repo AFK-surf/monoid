@@ -469,6 +469,11 @@ pub fn ClientCore::handle_wire(self : ClientCore, json_text : String, bytes : Op
     }
     protocol::ParseRequestResult::Ok(req) => {
       self.note_call_auth(raw)
+      // (a model control asked anew is made anew: kept as it went out only while it is shown, `pick_kept`)
+      match req {
+        protocol::CoreRequest::Subscribe(_, t, _, _, _, _) if t.name == "pick" => self.pick_forget(protocol::topic_key(t))
+        _ => ()
+      }
       // (what a call says it was asked under, checked as it comes: `cc_call_auth.pion`)
       match req {
         protocol::CoreRequest::Call(id, call_name, params, _) => {

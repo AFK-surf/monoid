@@ -137,6 +137,10 @@ fn landing_page_node(parent : view::View, src : sfbase::Source, entries : () -> 
         sf::way_in_button_node(f, fn() { sf::t("android-misc.invite.declineCreate") }, fn() { create_workspace(src, signals::untracked(first), "") }, solid=false, busy=fn() { landing.creating.get() }, loc="src/sfpages/landing_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/landing_node.pion@stillfail")
+      // (an invitation of another link, or another account: never only the ones listed here)
+      sf::way_in_button_node(b, fn() { sf::t("android-misc.invite.byLink") }, by_link, solid=false, loc="src/sfpages/landing_node.pion@stillfail") |> ignore
+      switch_account_node(b, src)
+      sign_out_node(b, src, first)
     }, loc="src/sfpages/landing_node.pion@stillfail")
     col.show(fn() { shown() == 1 }, fn(b) {
       landing_column(b)
@@ -146,7 +150,11 @@ fn landing_page_node(parent : view::View, src : sfbase::Source, entries : () -> 
       }, loc="src/sfpages/landing_node.pion@stillfail")
       |> ignore
       invite_code_form_node(b, src, first)
+      // (a link in hand instead of a code, or back to where none was asked)
+      sf::way_in_button_node(b, fn() { sf::t("android-misc.invite.byLink") }, by_link, solid=false, loc="src/sfpages/landing_node.pion@stillfail") |> ignore
+      sf::button_node(b, fn() { sf::t("android-misc.invite.back") }, fn() { landing.asked.set(false) }, tone=.Ghost, loc="src/sfpages/landing_node.pion@stillfail") |> ignore
       switch_account_node(b, src)
+      sign_out_node(b, src, first)
     }, loc="src/sfpages/landing_node.pion@stillfail")
     col.show(fn() { shown() == 2 }, fn(b) {
       landing_column(b)
@@ -160,8 +168,37 @@ fn landing_page_node(parent : view::View, src : sfbase::Source, entries : () -> 
       landing_error_node(b, fn() { landing.create_error.get() })
       sf::way_in_button_node(b, fn() { sf::t("android-misc.invite.byLink") }, by_link, solid=false, loc="src/sfpages/landing_node.pion@stillfail") |> ignore
       switch_account_node(b, src)
+      sign_out_node(b, src, first)
     }, loc="src/sfpages/landing_node.pion@stillfail")
   })
+}
+
+///|
+/// `account` (as it is then) signed out of, why that failed said on the page where it did.
+fn sign_out(src : sfbase::Source, account : () -> Option[codec::Json]) -> Unit {
+  landing.leaving.set(true)
+  landing.leave_error.set("")
+  let sub = settings::text(signals::untracked(account), "sub")
+  (src.call)("auth.signOut", codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::String(sub))])), fn(r) {
+    landing.leaving.set(false)
+    match r {
+      Ok(_) => ()
+      Err(e) => landing.leave_error.set(sfbase::error_words(e))
+    }
+  })
+}
+
+///|
+/// 退出此账号 in `body`, of `account` as it is then (blocked_page's: the way out of every landing), why it failed
+/// under it where it did.
+fn sign_out_node(body : view::View, src : sfbase::Source, account : () -> Option[codec::Json]) -> Unit {
+  // (which account goes, said: the way in may hold another's invitation)
+  sf::button_node(body, fn() {
+    let email = settings::text(account(), "email")
+    if email != "" { sf::t("android-misc.account.signOutOf", args=[("email", email)]) } else { sf::t("android-misc.account.signOut") }
+  }, fn() { sign_out(src, account) }, tone=.Ghost, busy=fn() { landing.leaving.get() }, loc="src/sfpages/landing_node.pion@stillfail")
+  |> ignore
+  landing_error_node(body, fn() { landing.leave_error.get() })
 }
 
 ///|
@@ -287,18 +324,7 @@ fn blocked_page_node(parent : view::View, src : sfbase::Source, entry : () -> Op
   landing_frame_node(parent, fn(b) {
     sf::way_in_title_node(b, fn() { settings::text(entry(), "blocked") }, loc="src/sfpages/landing_node.pion@stillfail") |> ignore
     sf::way_in_note_node(b, fn() { settings::text(account(), "email") }, loc="src/sfpages/landing_node.pion@stillfail") |> ignore
-    sf::way_in_button_node(b, fn() { sf::t("android-misc.account.signOut") }, fn() {
-      landing.leaving.set(true)
-      landing.leave_error.set("")
-      let sub = settings::text(signals::untracked(account), "sub")
-      (src.call)("auth.signOut", codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::String(sub))])), fn(r) {
-        landing.leaving.set(false)
-        match r {
-          Ok(_) => ()
-          Err(e) => landing.leave_error.set(sfbase::error_words(e))
-        }
-      })
-    }, busy=fn() { landing.leaving.get() }, loc="src/sfpages/landing_node.pion@stillfail")
+    sf::way_in_button_node(b, fn() { sf::t("android-misc.account.signOut") }, fn() { sign_out(src, account) }, busy=fn() { landing.leaving.get() }, loc="src/sfpages/landing_node.pion@stillfail")
     |> ignore
     landing_error_node(b, fn() { landing.leave_error.get() })
     switch_account_node(b, src)

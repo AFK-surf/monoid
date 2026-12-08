@@ -36,12 +36,12 @@ test "R13 P1-1/P1-2/P2-1: disk runners truth, hold_for_move/Moved detach, cancel
     told: None,
     connect_bots: Map::new(),
     projects_told: Map::new(),
-    failover: FailoverState::new(), chat_made: None,
+    failover: FailoverState::new(), chat_made: None, model_servers: ModelServersHub::new(),
     site_instructions: "",
     rooms: RoomUses::new(), inbox_changed: false, assets: "",
     notices: InboxNotices::new(), failed_input: Map::new(), quota_generation: Map::new(), warm: Map::new(), left: Map::new(),
     warm_count: 0, warm_grace: 0L, accounts: Map::new(), events: ev_box,
-    active: Map::new(), box: req_box, data: dir, port: 0, nudging: Map::new(), stopping: Map::new(), progress_reminded: Map::new(), active_progress: Map::new(), interrupted: Map::new(), read_back: Map::new(), long_chat_pending: Map::new(), hooks: None, waiting: Map::new(), archived: [], borrow: Borrowing::new(None),
+    active: Map::new(), box: req_box, data: dir, port: 0, nudging: Map::new(), stopping: Map::new(), suspending: Map::new(), progress_reminded: Map::new(), active_progress: Map::new(), interrupted: Map::new(), read_back: Map::new(), long_chat_pending: Map::new(), hooks: None, waiting: Map::new(), archived: [], borrow: Borrowing::new(None),
     comma_bridge: host_connects::CommaBridge::new(), group_bridge: host_connects::GroupBridge::new(), owner_active: OwnerActivity::new(), tar_waiters: Map::new(),
     tar_lock_waiters: Map::new(), next_tar_id: usage_shell_id + 1L, stop: host_runtime::CancelToken::new(), copies: None, once: host_mesh::OnceBook::new(), names: Map::new()
   }
@@ -70,7 +70,7 @@ test "R13 P1-1/P1-2/P2-1: disk runners truth, hold_for_move/Moved detach, cancel
   let wbox = match wbox_r { Ok(m) => m; Err(e) => panic(e) }
   let wstop = host_runtime::CancelToken::new()
   let wjoined : Channel[Bool] = Channel::new(1)
-  owner.warm.set("s-handoff", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-handoff"), stamp: "st-1", signature: "sig", box: wbox, stop: wstop, leave: host_runtime::CancelToken::new(), joined: wjoined, told: Channel::new(1), idle_at: 0L, no_local_tools: false })
+  owner.warm.set("s-handoff", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-handoff"), stamp: "st-1", signature: "sig", box: wbox, stop: wstop, leave: host_runtime::CancelToken::new(), joined: wjoined, told: Channel::new(1), idle_at: 0L, no_local_tools: false, lease: None })
   detach_warm_for_retry(owner, "s-handoff")
   debug_assert(host_runtime::cancelled(wstop) && !owner.warm.contains("s-handoff") && owner.left.contains(rid), "R13 P1-1: detach_warm_for_retry cancels warm runner and records rid in owner.left")
   handle_warm_closed(owner, "s-handoff", "st-1", true)
@@ -99,7 +99,7 @@ test "R13 P1-1/P1-2/P2-1: disk runners truth, hold_for_move/Moved detach, cancel
   let wbox2 = match wbox2_r { Ok(m) => m; Err(e) => panic(e) }
   let wjoined2 : Channel[Bool] = Channel::new(1)
   let _ = wjoined2.send(false)
-  owner.warm.set("s-handoff", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-handoff"), stamp: "st-2", signature: "sig", box: wbox2, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: wjoined2, told: Channel::new(1), idle_at: 0L, no_local_tools: false })
+  owner.warm.set("s-handoff", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-handoff"), stamp: "st-2", signature: "sig", box: wbox2, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: wjoined2, told: Channel::new(1), idle_at: 0L, no_local_tools: false, lease: None })
   let res_false = wait_warm_runners_exited(owner, [("s-handoff", wjoined2)], timeout_ms=20L)
   debug_assert(res_false.is_err() && !owner.warm.contains("s-handoff") && owner.left.contains(rid), "R12 P1-1: wait_warm_runners_exited(false) hands off to owner.left")
   let _ = owner.left.remove(rid)

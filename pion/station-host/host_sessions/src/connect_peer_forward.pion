@@ -329,7 +329,7 @@ fn build_forward_connect_event(
       }
     }
     base_codec::json_obj([
-      ("type", base_codec::json_str("message")),
+      ("type", base_codec::json_str(if ev.kind == "slack-own-notice" || ev.kind == "slack-bot-notice" { "ownNotice" } else { "message" })),
       ("message", base_codec::json_obj(msg_fields)),
     ])
   }
@@ -380,7 +380,7 @@ fn maybe_forward_connect_inbound(
   groups : Option[host_connects::GroupBridge] = None,
   local_override : Option[PendingInboundItem] = None,
 ) -> ConnectInboundRoute {
-  if ev.kind != "slack" && ev.kind != "feishu" && ev.kind != "group" && ev.kind != "slack-edit" && ev.kind != "slack-login-code" && ev.kind != "group-stop" && ev.kind != "slack-stop" && ev.kind != "plugin" { return ConnectInboundRoute::Local }
+  if ev.kind != "slack" && ev.kind != "feishu" && ev.kind != "group" && ev.kind != "slack-edit" && ev.kind != "slack-own-notice" && ev.kind != "slack-bot-notice" && ev.kind != "slack-login-code" && ev.kind != "group-stop" && ev.kind != "slack-stop" && ev.kind != "plugin" { return ConnectInboundRoute::Local }
   let home_ws = home_workspace(w, data)
   let home_str = home_ws.unwrap_or("")
   let here = field(remoting.cloud_state(), "station")
@@ -927,15 +927,15 @@ fn slack_call_post(
   text : String,
   files : Array[(String, String, Int64)],
   card_opt : Option[base_codec::Json],
-) -> Result[(String, String, String), String] {
+) -> Result[(String, String, String, String), String] {
   // Phase 1 (Node slack/surface.ts:465-470): upload all attachments BEFORE posting text so
   // any upload refusal fails cleanly without sending duplicate chat.postMessage text.
   let uploaded = if files.length() > 0 {
-    host_connects::slack_upload_external(w, data, local, workspace, home_str, files)?
+    host_connects::slack_upload_external(w, data, local, workspace, home_str, files, channel=channel)?
   } else {
     []
   }
-  let mut first = ""
+  let mut first = ""; let mut card_ts = ""
   // (the thread's newest message of the bot's and the Markdown it shows: "" where it is a card or files, which says
   // where the thread stands itself)
   let mut last = ("", "")
@@ -966,7 +966,7 @@ fn slack_call_post(
         if asking == "" { "…" } else { asking },
         blocks=Some(base_codec::json_arr(blocks)),
       )?
-      if first == "" { first = ts }
+      if first == "" { first = ts }; card_ts = ts
       last = (ts, "")
     }
     _ => if text != "" {
@@ -1000,7 +1000,7 @@ fn slack_call_post(
     last = (shared_ts, "")
   }
   if first == "" { return Err("nothing to post") }
-  Ok((first, last.0, last.1))
+  Ok((first, last.0, last.1, card_ts))
 }
 
 fn connect_relay_via(data : String, local : String, kind : String, feishu_domain : String) -> Option[RelayVia] {

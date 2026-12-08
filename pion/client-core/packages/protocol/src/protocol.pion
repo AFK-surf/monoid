@@ -291,7 +291,6 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   name == "newChat" ||
   name == "otherPresets" ||
   name == "boardDrafts" ||
-  name == "longJobs" ||
   name == "agentRates" ||
   name == "fleet" ||
   name == "hub" ||
@@ -419,6 +418,10 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   if name == "pick" {
     return Some([("station", req_s.0, req_s.1), ("of", req_s.0, req_s.1)])
   }
+  // (`every`: the 后台任务 page's, each running job and watch whatever its age: `protocol.ts` `longJobs`)
+  if name == "longJobs" {
+    return Some([("scope", req_s.0, req_s.1), ("every", ParamKind::PBool, ParamHow::HSkipFalse)])
+  }
   if name == "chatJobs" {
     return Some([
       ("station", ParamKind::PStr, ParamHow::HReq),
@@ -533,6 +536,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("root", ParamKind::PStr, ParamHow::HReq),
       ("path", ParamKind::PStr, ParamHow::HDef),
       ("write", ParamKind::PBool, ParamHow::HSkipFalse),
+      ("filter", ParamKind::PStr, ParamHow::HSkip),
     ])
   }
   if name == "vaultUses" {

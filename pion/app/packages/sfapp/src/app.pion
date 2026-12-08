@@ -845,6 +845,8 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   if first {
     // (the source the sheets show what they show of, said before one is put up: sheet.mbt)
     sheet_src.v = Some(src)
+    // (the source the list's filters are kept through: sfbase's projects.pion)
+    sfbase::list_scope_source(src)
     // (the library's words, the app's catalog's, and their language as the core's prefs say it, said before any page
     // of nodes is made: what one says on its first frame is its words in that language, not their keys or the device's
     // laid out and then said again; the old frame tells them each build, the same)

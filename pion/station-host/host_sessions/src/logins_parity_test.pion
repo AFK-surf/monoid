@@ -46,8 +46,9 @@ test "ProfileLogins workspace isolation and open_browser checks" {
     id: "l1", runtime: "claude", service: "", home: "/tmp/h1", fresh: true, workspace: "ws1", state: "starting",
     url: None, user_code: None, error: None, started_at: 1L, expires_at: 1000L,
     created: None, create_error: None, child: None, event_id: 1L,
-    out_eof: false, err_eof: false, exited: false, exit_code: None, output: "",
+    out_eof: false, err_eof: false, exited: false, exit_code: None, raw_output: "", output: "",
     opened: "", page: host_connects::LoginPageLife::new(), browser: false, screen: None,
+    kiro: None, agy: None, words: host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() },
   }
   // P1-3: workspace isolation allows same workspace, rejects other workspace AND rejects empty-workspace (local-admin) logins for member routes!
   debug_assert(profile_login_same_workspace(p, "ws1"), "same workspace allowed")

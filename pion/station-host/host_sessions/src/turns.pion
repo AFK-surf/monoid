@@ -19,6 +19,7 @@ struct Running {
   steerable : Bool
   input : host_runtime::Mailbox[String]
   mut unread : Bool
+  unread_threads : Map[Int64,Bool]
   held : Map[String,base_codec::Json]
   mut next_held : Int
   stop : host_runtime::CancelToken
@@ -28,6 +29,26 @@ struct Running {
   // True from turn start until `Request::Written` is acknowledged (`acknowledge`); distinguishes in-flight opens
   // aborted by handover from already-running turns (hub.ts `abortedHandoverOpens`).
   mut opening : Bool
+}
+
+fn Running::mark_unread_deliveries(self : Running, deliveries : Array[InputMark]) -> Unit {
+  self.unread = true
+  for m in deliveries {
+    let tid = match m.thread {
+      Num(d, repr) => sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64())
+      _ => 0L
+    }
+    if tid > 0L { self.unread_threads.set(tid, true) }
+  }
+}
+
+fn Running::clear_unread(self : Running) -> Unit {
+  self.unread = false
+  self.unread_threads.clear()
+}
+
+fn Running::has_unread_in(self : Running, thread_id : Int64) -> Bool {
+  self.unread && thread_id > 0L && self.unread_threads.contains(thread_id)
 }
 
 struct TarInflight {
@@ -75,6 +96,8 @@ struct TurnOwner {
   nudging : Map[String,Nudging]
   // The turns a person stopped (hub.ts `stop`), by session: each ends as stopped, not failed.
   stopping : Map[String,String]
+  // The turns suspended by `WorkspaceLeft` (`hub.ts` `leftWorkspace`), by session: end as `aborted / cut_off` with `running=1` and no failure notice.
+  suspending : Map[String,String]
   // When each session was last reminded to post how it goes (silent_progress.pion), wall ms.
   progress_reminded : Map[String,Int64]
   // Open tool tracking & throttle for mid-turn progress reminders (silent_progress.pion).
@@ -126,6 +149,7 @@ struct TurnOwner {
   failover : FailoverState
   // Where a chat this station made is told as it is made (the plugins' `chat.created`: plugin_hooks_door.pion).
   chat_made : Option[(String, Int64) -> Unit]
+  model_servers : ModelServersHub
 }
 
 fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json]) -> Result[Unit,String] {
@@ -261,14 +285,24 @@ fn finish_turn_core(e : SessionEngine, db : sql_db::Db, key : String, turn : Str
       None => ()
     }
   }
-  let detail = match error { Some(msg) => base_codec::json_str(msg); None => base_codec::json_null() }
+  let detail = match error {
+    Some(msg) => {
+      let stored = if !is_compact && is_rate_limit_failure(fail_kind, msg) && !msg.starts_with("rate_limit:") {
+        "rate_limit: " + msg
+      } else {
+        msg
+      }
+      base_codec::json_str(stored)
+    }
+    None => base_codec::json_null()
+  }
   e.store("endTurn",[id,base_codec::json_str(if error.is_none() { "completed" } else { "failed" }),detail,sql_db::row_val(row,"declared"),sql_db::row_val(row,"wait_seconds")])?
   if keep_running { return Ok(None) }
   e.store("setRunning",[base_codec::json_str(key),base_codec::json_bool(false)])?
   Ok(Some(row))
 }
 
-fn finish_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], now_ms : Int64, comma_bridge : Option[host_connects::CommaBridge] = None, group_bridge : Option[host_connects::GroupBridge] = None, data : String = "", s_opt : Option[Scope] = None, keep_running : Bool = false, opener : Option[(String,String,String,String) -> Unit] = None, remote_live : Option[(String,String,String,String,String,Option[String],Option[String]) -> Unit] = None, fail_kind : TurnFailKind = TurnFailKind::Other) -> Result[Unit,String] {
+fn finish_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], now_ms : Int64, comma_bridge : Option[host_connects::CommaBridge] = None, group_bridge : Option[host_connects::GroupBridge] = None, data : String = "", s_opt : Option[Scope] = None, keep_running : Bool = false, opener : Option[(String,String,String,String) -> Unit] = None, remote_live : Option[(String,String,String,String,String,Option[String],Option[String]) -> Unit] = None, fail_kind : TurnFailKind = TurnFailKind::Other, slack_live : Option[(String,String,String,String,SlackLiveAction) -> Unit] = None) -> Result[Unit,String] {
   let words = match w_opt {
     Some(w) if data != "" => Some(host_upkeep::config_lang(w, data))
     _ => None
@@ -293,7 +327,10 @@ fn finish_with(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, key : 
     _ => None
   }
   match (w_opt, comma_bridge) {
-    (Some(w), Some(cb)) if data != "" => comma_stands_at(w, s_opt, cb, data, db, key, about_tid, decl, text_column(row, "need"))
+    (Some(w), Some(cb)) if data != "" => {
+      comma_stands_at(w, s_opt, cb, data, db, key, about_tid, decl, text_column(row, "need"))
+      slack_stands_at_on_finish(w, data, db, key, about_tid, decl, text_column(row, "need"), slack_live)
+    }
     _ => ()
   }
   Ok(())
@@ -308,7 +345,7 @@ fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : St
 // when cleared or when the runtime/profile changed (`starts_afresh_for`), clear `resume`
 // and strip `runtime_session_id` from the row passed to `plan(...)` so the driver opens a new session.
 fn is_steerable_runtime(rt : station_drivers::RuntimeKind, runtime_str : String, compact : Bool) -> Bool {
-  !compact && (rt is Claude || rt is Agy || rt is Devin || rt is Grok || is_bridge_wire_runtime(runtime_str))
+  !compact && (rt is Claude || rt is Codex || rt is Agy || rt is Devin || rt is Grok || is_bridge_wire_runtime(runtime_str))
 }
 
 fn turn_afresh_plan(db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::Json], key : String, compact : Bool) -> (Option[String], String, Map[String, base_codec::Json]) {
@@ -381,7 +418,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
     Some(p) => p
     None => {
       let lent = owner.borrow.take(w,owner,profile_id,text_column(row,"runtime"),text_column(row,"ws"))?
-      plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,plan_row,lent,in_process_runner=has_in_proc)?
+      plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,plan_row,lent,in_process_runner=has_in_proc,served_endpoint=model_server_endpoint_for_session(owner,key))?
     }
   }
   let keyarg = base_codec::json_str(key)
@@ -392,12 +429,13 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   circuit_turn_started(Some(w),db,owner,key,profile_id,text_column(row,"runtime"),owner.wall_ms(w))
   prior.push(profile_id)
   let steerable = is_steerable_runtime(spec.runtime, text_column(row,"runtime"), compact)
-  let run = Running::{progress_post:false,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true}
+  let run = Running::{progress_post:false,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true}
   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
   let input = RunnerInput::{compact:compact,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,resume:resume_id,sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
   match owner.hooks {
     Some(h) => match h.runner_launches {
       Some(launch_ch) => {
+        owner.failover.tools.note_process_opened(key, text_column(row, "runtime"))
         owner.active.set(key,run)
         owner.borrow.sync_local_active(owner)
         let launch = ActorRunnerLaunch::{
@@ -442,14 +480,14 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   }
   // (a runtime kept warm runs its turns on its process under a runner: warm_agents.pion)
   if is_warm_kind(spec.runtime) {
-    match runner_binary(w,owner.assets) {
+    match runner_binary(w,owner.assets,data=owner.data) {
       Some(bin) if bin != "" => {
-        let claude = spec.runtime is Claude
+        let turn_cancel = spec.runtime is Claude || spec.runtime is Agy || spec.runtime is Devin || spec.runtime is Grok
         let fresh = afresh_note.is_some() || owner.read_back.contains(key)
         match warm_start(w,s,owner,row,bin,spec,fresh,WarmTurn::{input:input,prompt:prompt,warm_only:false}) { Err(e) => { steer.release(w); return Err(e) }; Ok(_) => () }
         if pending_long { owner.long_chat_pending.set(key, turn) }
-        // (the turn asked to stop ends with its process, as one started for it would: Claude Code's goes on warm)
-        owner.active.set(key,if claude { run } else { Running::{..run,stop:owner.warm[key].stop} })
+        // (Claude Code and ACP runtimes cancel a turn via their dedicated turn token, keeping the warm process alive)
+        owner.active.set(key,if turn_cancel { run } else { Running::{..run,stop:owner.warm[key].stop} })
         owner.borrow.sync_local_active(owner)
         return Ok(())
       }
@@ -466,6 +504,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   }
   match spec.runtime {
     Dsh | Cursor | Copilot | Pi => {
+      owner.failover.tools.note_process_opened(key, text_column(row, "runtime"))
       if pending_long { owner.long_chat_pending.set(key, turn) }
       owner.active.set(key,run)
       owner.borrow.sync_local_active(owner)
@@ -486,6 +525,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
     }
     _ => ()
   }
+  owner.failover.tools.note_process_opened(key, text_column(row, "runtime"))
   if pending_long { owner.long_chat_pending.set(key, turn) }
   owner.active.set(key,run)
   owner.borrow.sync_local_active(owner)
@@ -662,7 +702,7 @@ fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner :
   }
   let (_, _, plan_row) = turn_afresh_plan(db, owner, srow, key, false)
   let has_in_proc = match owner.hooks { Some(h) => h.runner_launches.is_some(); None => false }
-  let planned = match plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, plan_row, lent, in_process_runner=has_in_proc) {
+  let planned = match plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, plan_row, lent, in_process_runner=has_in_proc, served_endpoint=model_server_endpoint_for_session(owner, key)) {
     Ok(p) => p
     Err(err) => if fail_on_plan_err { return Err((500, err)) } else { post_retry_failure_notice(w, db, thread, err); return Ok(()) }
   }

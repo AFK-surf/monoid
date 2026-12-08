@@ -932,14 +932,21 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
   }
   let now_ms = self.rt.now()
   let now_d = now_ms.to_double()
-  match present::long_next(open_list, screens_list, now_d, terminals=terminals_list) {
+  // (`every`: the 后台任务 page's, each running job and watch whatever its age: `views.ts` `longJobs`)
+  let every = match topic.param("every") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
+  // (keyed apart: the bell's and 后台任务's next moments differ, so neither's drops the other's)
+  let deadline_key = long_jobs_deadline_key(ws_scope, every)
+  match present::long_next(open_list, screens_list, now_d, terminals=terminals_list, every=every) {
     Some(wait_d) => {
       let delay_ms = if wait_d <= 0.0 { 1L } else if wait_d > 2147483647.0 { 2147483647L } else { wait_d.ceil().to_int64() }
-      self.station_usage.long_jobs_deadlines.set(ws_scope, now_ms + delay_ms)
+      self.station_usage.long_jobs_deadlines.set(deadline_key, now_ms + delay_ms)
     }
-    None => self.station_usage.long_jobs_deadlines.remove(ws_scope)
+    None => self.station_usage.long_jobs_deadlines.remove(deadline_key)
   }
-  self.arm_earliest_long_jobs_wake(now_ms, keep_scope=Some(ws_scope))
+  self.arm_earliest_long_jobs_wake(now_ms, keep_scope=Some(deadline_key))
 
   // (each session's chat read once as the view is made, however often `made_value` makes it: what it reads is the same)
   let ran_from_read : Map[String, Option[present::JobFrom]] = Map::new()
@@ -996,6 +1003,7 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
       seen_ids=seen_ids,
       screens=screens_list,
       terminals=terminals_list,
+      every=every,
     )
   }, ticks=false, said=self.long_jobs_said(members, briefs), again=self.station_usage.long_jobs_again)
   // (output.ts conforms it to `LongJobsView`: what a job's shape does not declare, `startedAt`, `exitCode`, is dropped)
@@ -1012,6 +1020,11 @@ fn ClientCore::long_jobs_said(self : ClientCore, members : Array[base_codec::Jso
   base_codec::json_stringify(base_codec::json_arr(members)) + "\u{1}" + moved.join(",")
 }
 
+/// Where a `longJobs` subscription's next moment is kept: its workspace, and apart from it 后台任务's (`every`).
+fn long_jobs_deadline_key(ws : String, every : Bool) -> String {
+  if every { ws + "\u{1}every" } else { ws }
+}
+
 fn ClientCore::arm_earliest_long_jobs_wake(self : ClientCore, now_ms : Int64, keep_scope : Option[String] = None) -> Unit {
   let active_scopes : Array[String] = []
   match keep_scope {
@@ -1021,7 +1034,7 @@ fn ClientCore::arm_earliest_long_jobs_wake(self : ClientCore, now_ms : Int64, ke
   for t in self.all_active_topics() {
     if t.name == "longJobs" {
       let sc = topic_text(t, "scope")
-      let eff = if sc.length() > 0 { sc } else { self.workspace }
+      let eff = long_jobs_deadline_key(if sc.length() > 0 { sc } else { self.workspace }, t.param("every") is Some(base_codec::Json::Bool(true)))
       if !active_scopes.contains(eff) {
         active_scopes.push(eff)
       }

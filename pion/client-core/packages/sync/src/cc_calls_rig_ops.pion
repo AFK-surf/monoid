@@ -305,7 +305,7 @@ fn ClientCore::rig_person_k(self : ClientCore, f : RigFence, k : (Result[String,
         }
       }
     })
-  })
+  }, corroborate=true)
 }
 
 /// One cloud request of the account `f` was asked under through the host's executor (`env.cloud`): sent only while

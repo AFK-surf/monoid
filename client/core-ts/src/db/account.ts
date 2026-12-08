@@ -59,7 +59,8 @@ import { KeptCacheStore } from "./kept-cache.ts";
 import { LogsStore } from "./logs.ts";
 import { type ChatColumnsMade, ensureChatColumns, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, giveBackRoomStep, migrate, readSchemaSnapshot, versionOf } from "./schema.ts";
 import { SessionsThreadsStore, counted, placeTurn, sameTurns } from "./sessions-threads.ts";
-import { SlackSaidStore } from "./slack-said.ts";
+import { SlackSaidStore, type SlackSaidRange } from "./slack-said.ts";
+export type { SlackSaidRange };
 
 export {
   Collection,
@@ -961,6 +962,8 @@ export class AccountDb {
   logNumbers(table: LogTable, station: string, id: string): readonly number[] { return this.#logs.logNumbers(table, station, id); }
   logRange(table: LogTable, station: string, id: string, from: number, to: number): Map<number, J> { return this.#logs.logRange(table, station, id, from, to); }
   peopleEntries(station: string, thread: number, upTo: number): { held: Map<number, J>; edits: Map<number, number[]> } { return this.#logs.peopleEntries(station, thread, upTo); }
+  peopleOutline(station: string, thread: number, upTo: number): { seq: number; at: number | null; author: string }[] { return this.#logs.peopleOutline(station, thread, upTo); }
+  peopleEntriesOf(station: string, thread: number, upTo: number, seqs: readonly number[]): { held: Map<number, J>; edits: Map<number, number[]> } { return this.#logs.peopleEntriesOf(station, thread, upTo, seqs); }
   logSpan(table: LogTable, station: string, id: string): { min: number; max: number; count: number } | null { return this.#logs.logSpan(table, station, id); }
   logCount(table: LogTable, station: string, id: string, from: number, to: number): number { return this.#logs.logCount(table, station, id, from, to); }
   putLog(table: LogTable, station: string, id: string, items: [number, J][], cutAfter: number | null = null, keep = false): void { this.#logs.putLog(table, station, id, items, cutAfter, keep); }
@@ -973,6 +976,7 @@ export class AccountDb {
   }
   forgetLog(table: LogTable, station: string, id: string): void { this.#logs.forgetLog(table, station, id); }
   slackSaid(station: string, session: string): Said[] { return this.#slack.slackSaid(station, session); }
+  slackSaidRange(station: string, session: string, opts?: SlackSaidRange): readonly Said[] { return this.#slack.slackSaidRange(station, session, opts); }
   slackNames(station: string): [string, string][] { return this.#slack.slackNames(station); }
 
   // ── kept media, markdown cache & cache usage ──

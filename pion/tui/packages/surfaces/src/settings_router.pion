@@ -62,6 +62,8 @@ pub enum Route {
   StationBackup(String)
   StationMove(String)
   UsagePrices(Int)
+  Jobs
+  Presets
 }
 
 pub fn Route::name(self : Route) -> String {
@@ -123,6 +125,8 @@ pub fn Route::name(self : Route) -> String {
     Route::StationBackup(_) => "StationBackup"
     Route::StationMove(_) => "StationMove"
     Route::UsagePrices(_) => "UsagePrices"
+    Route::Jobs => "Jobs"
+    Route::Presets => "Presets"
   }
 }
 
@@ -196,6 +200,8 @@ pub fn Route::title(self : Route) -> String {
     Route::StationBackup(_) => "Station backups"
     Route::StationMove(_) => "Move station data"
     Route::UsagePrices(_) => "Model prices"
+    Route::Jobs => "Background jobs"
+    Route::Presets => "Presets"
   }
 }
 
@@ -214,7 +220,7 @@ fn Route::prototype(self : Route) -> SettingsPrototype {
     Route::Memory(_) | Route::Usage | Route::Archive | Route::Plugins | Route::Plugin(_) |
     Route::ProfileAccount(_) | Route::VaultItems | Route::VaultItem(_, _) | Route::AutoDecisions |
     Route::KeptFiles | Route::LocalStation | Route::Network | Route::Archiving | Route::Backup |
-    Route::UsagePrices(_) => SettingsPrototype::List
+    Route::UsagePrices(_) | Route::Jobs | Route::Presets => SettingsPrototype::List
   }
 }
 
@@ -318,6 +324,9 @@ fn Route::reads(self : Route, ctx : SettingsContext) -> Array[SurfaceEffect] {
     Route::Usage => [topic("usage", [("scope", str(ws)), ("days", num(7))])]
     Route::UsagePrices(days) => [topic("usage", [("scope", str(ws)), ("prices", yes(true)), ("days", num(max(1, days)))])]
     Route::Archive => [area_topic("archive", ws)]
+    // (every job, watch and service however long it has been up, as the app's 后台任务 asks it)
+    Route::Jobs => [topic("longJobs", [("scope", str(ws)), ("every", yes(true))])]
+    Route::Presets => [area_topic("newChat", ws)]
     Route::Plugins | Route::Plugin(_) => [workspace_topic("passwords", ws)]
     Route::AutoDecisions => [area_topic("settings", ws), area_topic("stations", ws)]
     Route::Progress => [area_topic("settings", ws)]
@@ -730,6 +739,8 @@ pub fn route_from_params(params : codec::Json) -> Option[Route] {
     "StationBackup" => Some(Route::StationBackup(station))
     "StationMove" => Some(Route::StationMove(station))
     "UsagePrices" => Some(Route::UsagePrices(integer(get(params, "days"), 7)))
+    "Jobs" => Some(Route::Jobs)
+    "Presets" => Some(Route::Presets)
     _ => None
   }
 }

@@ -415,6 +415,22 @@ export class PhoneGrants {
       id: this.#d.id?.() ?? `p_${this.#d.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`,
       session, chat: threadAddress(thread.thread.channel, thread.thread.threadTs), owner, reason: reason.trim(), at: this.#secs(), status: "pending",
     };
+    if (pending !== undefined && pending.cardTs == null && thread.thread.surface === STILLFAIL_SURFACE) {
+      // Recover a pending request whose initial card post failed before its cardTs was recorded.
+      const posted = await this.#post(session, thread, r, true, signal);
+      const current = this.get(r.id);
+      if (current === null || current.status !== "pending") {
+        if (posted !== null) this.#d.hub.store.withdrawCard(session, thread.thread.id, posted);
+        return current ?? r;
+      }
+      if (posted !== null) {
+        current.thread = thread.thread.id;
+        current.cardTs = posted;
+        this.#save(current);
+      }
+      this.#tell(current, "grant");
+      return current;
+    }
     if (pending !== undefined && reask) {
       const place = cardPlace(this.#d.hub.store, session, r.thread, r.cardTs);
       if (place === undefined) {
@@ -447,7 +463,16 @@ export class PhoneGrants {
     if (pending === undefined) {
       this.#save(r);
       this.#arm();
-      const posted = await this.#post(session, thread, r);
+      let posted: string | null;
+      try {
+        posted = await this.#post(session, thread, r);
+      } catch (error) {
+        const current = this.get(r.id);
+        if (current !== null && current.status === "pending" && current.cardTs == null) {
+          this.#d.db.prepare("DELETE FROM adb_requests WHERE id = ? AND status = 'pending'").run(r.id);
+        }
+        throw error;
+      }
       if (posted !== null) {
         r.thread = thread.thread.id;
         r.cardTs = posted;

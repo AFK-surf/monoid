@@ -53,12 +53,6 @@ fn ClientCore::hub_samplers_again(self : ClientCore) -> Unit {
     }
   }
   for ws in shown {
-    if held.hub_samplers.get(ws).is_some() {
-      continue
-    }
-    held.hub_turn += 1L
-    let turn = held.hub_turn
-    held.hub_samplers.set(ws, turn)
     match held.pool {
       Some(pool) => pool.watch("hub-row:" + ws, fn() {
         if self.hub_connects.hub_samplers.get(ws).is_some() {
@@ -67,6 +61,13 @@ fn ClientCore::hub_samplers_again(self : ClientCore) -> Unit {
       })
       None => ()
     }
+    if held.hub_samplers.get(ws).is_some() {
+      self.hub_sample(ws)
+      continue
+    }
+    held.hub_turn += 1L
+    let turn = held.hub_turn
+    held.hub_samplers.set(ws, turn)
     self.hub_sample(ws)
     self.hub_sample_later(ws, turn)
   }

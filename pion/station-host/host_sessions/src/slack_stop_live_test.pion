@@ -19,7 +19,7 @@ fn ssl_mk_running(turn : String, thread_id : Int64, trigger_ts : String) -> Runn
     prompt: "",
     steerable: false,
     input: inp,
-    unread: false,
+    unread: false, unread_threads: Map::new(),
     held: Map::new(),
     next_held: 0,
     stop,
@@ -50,6 +50,7 @@ fn ssl_mk_stop_ev(connect_id : String, ts : String) -> host_connects::ConnectInb
     ack: None,
     files_json: "",
     quoted: "",
+    from_bot: false,
   }
 }
 

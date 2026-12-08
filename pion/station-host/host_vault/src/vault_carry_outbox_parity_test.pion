@@ -422,3 +422,29 @@ test "parity(vault-uses-title-bounded): unprepared multi-thread session requests
   debug_assert(rep2.body.contains("\"chatTitle\":null"), "removed session has null chatTitle, got " + rep2.body)
   db.close()
 }
+
+test "decide_plain says a request this workspace has no row of as gone, and one that is not pending as words alone" {
+  let db = deep_ok(sql_db::Db::create(""), "db")
+  let _ = deep_ok(station_store::init_schema(db), "store schema")
+  let _ = deep_ok(ensure_vault_use_index_schema(db), "vault schema")
+  let _ = deep_ok(station_store::install_card_outbox(db), "outbox schema")
+  let _ = deep_ok(db.exec("INSERT INTO sessions(key,ws,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s1','w','c','thread','claude','p','/tmp','t1',1,1);"), "session")
+  let req_body = "{\"ws\":\"w\",\"id\":\"r2\",\"session\":\"s1\",\"vault\":\"plain\",\"item\":\"i1\",\"owner\":\"alice@x.com\",\"mode\":\"env\",\"hosts\":[],\"reason\":\"x\",\"at\":1000,\"status\":\"granted\"}"
+  let _ = deep_ok(db.run("INSERT INTO vault_requests(ws,id,session,status,body,thread,card_ts) VALUES('w','r2','s1','granted',?,1,'card1')", [text(req_body)]), "req")
+  let allowed = fn() -> Bool { true }
+  match decide_plain(db, "w", "w", "alice@x.com", "r-none", Decision::Idle("hour", 60), 1001L, allowed) {
+    Err(Gone(409, why)) => {
+      debug_assert(why == "request is no longer pending", "the words stay")
+      let b = vault_gone_body("vault_refused", why)
+      debug_assert(b == "{\"error\":\"request is no longer pending\",\"errorCode\":{\"key\":\"station.refused.request.gone\"},\"code\":\"vault_refused\"}", b)
+    }
+    _ => debug_assert(false, "an absent request is Gone")
+  }
+  match decide_plain(db, "w", "w", "alice@x.com", "r2", Decision::Idle("hour", 60), 1001L, allowed) {
+    Err(Refused(409, why)) => {
+      debug_assert(why == "request is no longer pending", "the words stay")
+      debug_assert(vault_refusal_body("vault_refused", why) == "{\"error\":\"request is no longer pending\",\"code\":\"vault_refused\"}", "no code for a request that is not pending")
+    }
+    _ => debug_assert(false, "a request that is not pending is Refused, not Gone")
+  }
+}

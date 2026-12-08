@@ -270,29 +270,62 @@ pub fn chat_bar_project_attrs_node(row : view::View, src : sfbase::Source, r : s
 /// Open the Linear-style single-responsibility project picker (`@sf.panel_nodes`, ~256px on wide, bottom sheet on small).
 /// Releases its `ProjectListChain` leases automatically on close or park via `chain.bind`.
 pub fn open_chat_project_picker(src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView], from~ : sf::Anchor) -> Unit {
+  open_project_picker_of(src, r, class_of_view(src, view), from=from)
+}
+
+///|
+/// What the pickers read of a chat as it is now (its page's view, or a list's row: class_of_view, class_of_row): its
+/// project, its tags, its thread, and whether the viewer may change them.
+pub struct ChatClassOf {
+  project : () -> Option[String]
+  tags : () -> Array[String]
+  thread : () -> Option[Double]
+  can_edit : () -> Bool
+}
+
+///|
+/// A chat's page's view, as the pickers read it.
+fn class_of_view(src : sfbase::Source, view : () -> Option[sfbase::ChatView]) -> ChatClassOf {
+  ChatClassOf::{
+    project: fn() { collections::opt_bind(view(), fn(cv) { cv.project }) },
+    tags: fn() { collections::opt_map(view(), fn(cv) { cv.tags }).unwrap_or([]) },
+    thread: fn() { collections::opt_bind(view(), fn(cv) { cv.thread }) },
+    can_edit: fn() { collections::opt_map(view(), fn(cv) { chat_project_can_edit(src, cv) }).unwrap_or(false) },
+  }
+}
+
+///|
+/// A list's row, as the pickers read it: its whole row as the core says it now (sfbase's whole_row: held while the
+/// picker reads it), `item` until it is answered; changed by its workspace's members who may write, its station there.
+fn class_of_row(src : sfbase::Source, item : sfbase::ChatItem) -> ChatClassOf {
+  let now = fn() { sfbase::whole_row(src, item).unwrap_or(item) }
+  ChatClassOf::{
+    project: fn() { now().project },
+    tags: fn() { now().tags },
+    thread: fn() { now().thread },
+    can_edit: fn() {
+      let it = now()
+      !src.read_only && it.offline is None && it.thread is Some(_) && sfbase::workspace_projects_writable(src, settings::workspace_of(it.station))
+    },
+  }
+}
+
+///|
+/// The project picker of a chat as `of` reads it, `from` where it was asked.
+fn open_project_picker_of(src : sfbase::Source, r : sfbase::ChatRef, of : ChatClassOf, from~ : sf::Anchor) -> Unit {
   let scope_ = settings::workspace_of(r.station)
   let query : signals::Signal[String] = signals::signal("")
   let err : signals::Signal[String] = signals::signal("")
   let field = ui::Field::new()
   sf::panel_nodes(proj_t("web-pages.projects.tab_projects"), w=256.0, from=from, heads_itself=true, fn(body, close) {
-    let cur_project = fn() {
-      match view() {
-        Some(cv) => cv.project
-        Option::None => None
-      }
-    }
-    let can_edit = fn() {
-      match view() {
-        Some(cv) => chat_project_can_edit(src, cv)
-        Option::None => false
-      }
-    }
+    let cur_project = of.project
+    let can_edit = of.can_edit
     let apply_project = fn(target : String) {
       guard signals::untracked(can_edit) else {
         err.set(proj_t("web-main.projects.read_only_hint"))
         return
       }
-      let th = match (match signals::untracked(view) { Option::Some(at) => match at.thread { Some(th) => Option::Some(th), _ => Option::None }, _ => Option::None }) { Option::Some(v) => v, Option::None => { return } }
+      let th = match signals::untracked(of.thread) { Some(v) => v, Option::None => { return } }
       if target != "" {
         match sfbase::validate_project_name(target) {
           Err(msg) => {
@@ -423,29 +456,36 @@ fn proj_picker_action_row(parent : view::View, icon : String, label : () -> Stri
 /// Open the lightweight tag combobox (`@sf.panel_nodes`, ~256px on wide, bottom sheet on small).
 /// Releases its `TagListChain` leases automatically on close or park via `chain.bind`.
 pub fn open_chat_tag_picker(src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView], from~ : sf::Anchor) -> Unit {
+  open_tag_picker_of(src, r, class_of_view(src, view), from=from)
+}
+
+///|
+/// A list's row's pickers (its menu's 设置项目 and 设置标签: chat_row's chat_menu_items), `from` where it was asked.
+pub fn open_row_project_picker(src : sfbase::Source, item : sfbase::ChatItem, from~ : sf::Anchor) -> Unit {
+  open_project_picker_of(src, row_ref(item), class_of_row(src, item), from=from)
+}
+
+///|
+pub fn open_row_tag_picker(src : sfbase::Source, item : sfbase::ChatItem, from~ : sf::Anchor) -> Unit {
+  open_tag_picker_of(src, row_ref(item), class_of_row(src, item), from=from)
+}
+
+///|
+/// The tag picker of a chat as `of` reads it, `from` where it was asked.
+fn open_tag_picker_of(src : sfbase::Source, r : sfbase::ChatRef, of : ChatClassOf, from~ : sf::Anchor) -> Unit {
   let scope_ = settings::workspace_of(r.station)
   let query : signals::Signal[String] = signals::signal("")
   let err : signals::Signal[String] = signals::signal("")
   let field = ui::Field::new()
   sf::panel_nodes(proj_t("web-main.projects.tags_label"), w=256.0, from=from, heads_itself=true, fn(body, _close) {
-    let cur_tags = fn() {
-      match view() {
-        Some(cv) => cv.tags
-        Option::None => []
-      }
-    }
-    let can_edit = fn() {
-      match view() {
-        Some(cv) => chat_project_can_edit(src, cv)
-        Option::None => false
-      }
-    }
+    let cur_tags = of.tags
+    let can_edit = of.can_edit
     let toggle_tag = fn(raw : String) {
       guard signals::untracked(can_edit) else {
         err.set(proj_t("web-main.projects.read_only_hint"))
         return
       }
-      let th = match (match signals::untracked(view) { Option::Some(at) => match at.thread { Some(th) => Option::Some(th), _ => Option::None }, _ => Option::None }) { Option::Some(v) => v, Option::None => { return } }
+      let th = match signals::untracked(of.thread) { Some(v) => v, Option::None => { return } }
       match sfbase::validate_tag_name(raw) {
         Err(msg) => {
           err.set(msg)

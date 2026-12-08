@@ -140,7 +140,7 @@ test "迁移 once the chats are moved: 移出 workspace, asked as the ⋯'s 移�
   let t = retire_tester(calls, "settings-station-retire-done-left")
   if !(t.audit() == []) { panic("assert_eq failed at station_retire_test.mbt:126") }
   if !(retire_said(t, "2 个账号没移过去")) { panic("assertion failed at station_retire_test.mbt:127: expected true") }
-  if !(retire_said(t, "cuesurf5@proton.me 和 Kimi Code key：需要在 Maple 上重新添加")) { panic("assertion failed at station_retire_test.mbt:128: " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|")) }
+  if !(retire_said(t, "evan@example.com 和 Kimi Code key：需要在 Maple 上重新添加")) { panic("assertion failed at station_retire_test.mbt:128: " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|")) }
   if !(retire_y(t, "移连接") < retire_y(t, "2 个账号没移过去")) { panic("assertion failed at station_retire_test.mbt:129: expected true") }
   if !(retire_said(t, "移出 workspace")) { panic("assertion failed at station_retire_test.mbt:130: expected true") }
 }
@@ -193,7 +193,7 @@ test "its panel (opened over its page, as a press of 迁走聊天并移出工作
     if !(retire_said(t, w)) { panic("assertion failed at station_retire_test.mbt:178: " + (w + ": " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|"))) }
   }
   // (which they are: three at most, then 等; none cut short, none past two lines)
-  let accounts = "cuesurf5@proton.me、lin@example.com、studio-ci@cue.surf 等"
+  let accounts = "evan@example.com、lin@example.com、studio-ci@example.com 等"
   for w in [accounts, "发布助手 · Slack、飞书助手、Comma 助手 等", "pnpm dev、station tests、preview :5173 等"] {
     if !(retire_said(t, w)) { panic("assertion failed at station_retire_test.mbt:183: " + (w + ": " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|"))) }
   }

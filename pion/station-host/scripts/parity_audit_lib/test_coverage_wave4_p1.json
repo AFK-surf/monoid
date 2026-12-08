@@ -8,7 +8,7 @@
   "files": [
     {
       "ts_file": "station/test/packed-stream.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station/packages/packed/src/packed_test.pion",
@@ -25,15 +25,18 @@
         {
           "file": "pion/station-host/host_upkeep/src/unarchive_test.pion",
           "test": "parity(packed-stream): 4 MiB single-frame early stop returns bounded prefix"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/unarchive_test.pion",
+          "test": "parity(packed-stream): exact 128 KiB multiples and 4 MiB high-ratio pause-and-drain stream cleanly"
         }
       ],
       "bugs_fixed": [
-        "pion/station/packages/transcript_io/src/transcript_io.pion: upgraded packed_read_segments to 64 KiB streaming zstd chunks via zstd.open/zstd.push(most)/shell_call_wait(zstd.close) with <= 1 MiB output slices, rejecting under-declared frame size and truncated checksum frames (pos >= f.packed && !last_whole) before callback delivery and fixing per-frame zstd handle leak"
+        "pion/station/packages/transcript_io/src/transcript_io.pion: upgraded packed_read_segments to 64 KiB streaming zstd chunks via zstd.open/zstd.push(most,chunk=262144)/shell_call_wait(zstd.close) with pause-and-drain backpressure and <= 256 KiB output slices, rejecting under-declared frame size and truncated checksum frames (pos >= f.packed && !has_more && !last_whole) before callback delivery and fixing per-frame zstd handle leak",
+        "client/shell/src/zstd_ops.rs: fixed Unzstd::take setting whole=false on exact 128 KiB-multiple single frames (check per-iteration consumed bytes and hint==0 before re-entering decoder.run) and added optional chunk pause-and-drain backpressure with pending-input buffering and more flag"
       ],
-      "missing_assertions": [
-        "station/test/packed-stream.test.ts:12-41: client/shell/src/zstd_ops.rs:47-50 Unzstd::take sets whole=false on exact 128 KiB-multiple single frames (e.g. 4 MiB / 16 MiB), and zstd.push lacks pause-and-drain bounded output chunking for high-compression-ratio single frames (4 MiB all-zero ~147 B compressed)"
-      ],
-      "notes": "4 MiB incompressible single-frame early stop (<= 1 MiB prefix, exact byte match, compressed bytes read < packed.length proved via tail-corruption past 512 KiB), truncated checksum rejection (0 B delivered) in packed_read_segments & restore_transcript, multi-frame offset slicing, wrong-size rejection, and zero zstd handle leaks are verified; client/shell Unzstd::take exact-128KiB-multiple whole=false bug and zstd.push pause-and-drain remain partial."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: 4 MiB incompressible single-frame early stop (<= 256 KiB prefix, exact byte match, compressed bytes read < packed.length proved via tail-corruption past 512 KiB), exact 128 KiB-multiple single frames (128 KiB compressible, 128 KiB / 256 KiB / 4 MiB incompressible), 4 MiB all-zero high-compression-ratio (~147 B) pause-and-drain early stop (256 KiB bounded prefix) and full/range streaming, truncated checksum rejection (0 B delivered) in packed_read_segments & restore_transcript, multi-frame offset slicing, wrong-size rejection, and zero zstd handle leaks are all verified against real libstillfail_shell.a."
     },
     {
       "ts_file": "station/test/page-letter-index.test.ts",
@@ -188,16 +191,29 @@
         {
           "file": "pion/station-host/host_sessions/src/pending_policy_parity_test.pion",
           "test": "parity(pending-existence): leftWorkspace timer cancel, shared-host takeUp, and idle goOn avoid scanning history or loading bodies"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pending_existence_top_parity_test.pion",
+          "test": "parity(pending-existence): leftWorkspace suspends active actors with running=1, zero failure notices, backIn recovery, and home-promotion guard"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pending_existence_top_parity_test.pion",
+          "test": "parity(pending-existence): rig_downgrade mixed-mode avoids full sessions scan, uses sessions_running index, and fails closed on ENOTDIR"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/pending_existence_top_parity_test.pion",
+          "test": "parity(pending-existence): top-level take_up_left_from shared-host and idle retry_failed_preflight avoid history scan and body reads"
         }
       ],
       "bugs_fixed": [
         "pion/station-main/packages/station_store/src/store.pion + host_sessions/src/workspace_tools.pion + turns.pion: added station_store::has_pending_db, passed it directly into returning_sessions_in_with SAVEPOINT snapshot so back_in_workspace_plan excludes orphan deliveries without snapshot tear, and replaced unindexed UNION ALL in turns.pion",
-        "pion/station-main/packages/station_store/src/store.pion + host_sessions/src/pending_turns.pion: added PENDING_SESSIONS_SQL and O(1) has_any_pending_db (LIMIT 1 index seek wired into pending_batches_read fast-path)"
+        "pion/station-main/packages/station_store/src/store.pion + host_sessions/src/pending_turns.pion: added PENDING_SESSIONS_SQL and O(1) has_any_pending_db (LIMIT 1 index seek wired into pending_batches_read fast-path)",
+        "pion/station-host/host_sessions/src/{workspace_membership,releases_catalog,rig_downgrade,routes,turns,actor}.pion: wired Request::WorkspaceLeft via full_membership_view (excluding home-promotion, unbound, rig, and leftOut workspaces) -> non-blocking suspend_workspace_actors_in_actor + owner.suspending -> handle_suspended_turn_ended (aborted/cut_off, running=1, zero failure notices, no failed_input, backIn recovery) + owner.left cleanup, and made rig_downgrade fail-closed on ENOTDIR with indexed sessions_running/sessions_of_ws queries."
       ],
       "missing_assertions": [
-        "station/test/pending-existence.test.ts:178-253: leftWorkspace active-actor suspend on workspace removal (releases_catalog.pion:901-913 lacks suspend hook and rig_downgrade.pion:484-492 still scans sessions), top-level take_up_left_from shared-host adoption, and top-level actor.goOn() runtime resume"
+        "station/test/pending-existence.test.ts:240-253: top-level actor.goOn() real runtime process launch verification (retry_failed_preflight + has_pending_db + RESUME_AFTER_RESTART prompt are verified without reading message bodies, but full runtime spawn on idle goOn is not yet exercised end-to-end)"
       ],
-      "notes": "Verified HAS_PENDING_MESSAGE_SQL / HAS_PENDING_LETTER_SQL EXPLAIN QUERY PLAN, O(1) stop after 1 row on 2000 rows, zero body-column reads, PENDING_SESSIONS_SQL / has_any_pending_db O(1) probe, single-snapshot back_in_workspace_with rejoin filtering, cancel_waiting_for_downgrade timer cancel without scanning 200 sessions, and runner_takeup_sessions(db, []) shared-host lookup; top-level leftWorkspace active-actor suspend, take_up_left_from adoption, and actor.goOn() runtime launch remain partial."
+      "notes": "Verified HAS_PENDING_MESSAGE_SQL / HAS_PENDING_LETTER_SQL EXPLAIN QUERY PLAN, O(1) stop after 1 row on 2000 rows, zero body-column reads, PENDING_SESSIONS_SQL / has_any_pending_db O(1) probe, single-snapshot back_in_workspace_with rejoin filtering, full leftWorkspace active-actor suspend cycle (running=1, aborted/cut_off, 0 failure notices, backIn recovery, home-promotion/unbound/leftOut guards), rig_downgrade indexed queries + ENOTDIR fail-closed, top-level take_up_left_from shared-host lookup, and idle retry_failed_preflight zero-body-read check; top-level actor.goOn() real runtime launch remains partial."
     },
     {
       "ts_file": "station/test/pending-handed-bounded.test.ts",

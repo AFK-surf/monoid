@@ -40,6 +40,7 @@ fn Updates::new(w : World, data : String, app : String, door : host_upkeep::Upda
     waiters: [], waiters_again: [], planning: None, latest_release: None, latest_included: None, tried: None, retry_due: None,
     retried: None, retry_at: -1L, retry_wait: 120000L, next_look: 0L, following: None, follow_at: -1L, done_until: -1L, last_setting: "", running: 0,
     node_install_lock: Mutex::new(0),
+    runtime_gen: Map::new(),
   }
   // The station itself is there from the start: what it runs and whether it is updated from here are its own.
   match u.items.get("station") {
@@ -137,14 +138,17 @@ fn Updates::check(self : Updates, w : World, s : Scope, station : Bool, reply : 
   let channel = self.channel(w)
   let when = self.auto_when(w)
   let wants_included = match when { Some(x) => needs_included(x.wait); None => false }
-  let kinds : Array[String] = []
-  for k in self.kinds { if k != "station" { kinds.push(k) } }
+  let kinds : Array[(String, Int)] = []
+  for k in self.kinds { if k != "station" { kinds.push((k, self.runtime_gen.get(k).unwrap_or(0))) } }
   let stop = self.stop
   spawn(s, fn() -> Unit {
     let kinds_here = move kinds
     scope(w, fn(inner : Scope) -> Unit {
       if station { spawn(inner, fn() -> Unit { works.put(door, read_station(w, stop, data, app, channel, wants_included)) }) }
-      for kind in kinds_here { spawn(inner, fn() -> Unit { works.put(door, Work::RuntimeRead(kind, read_runtime(w, stop, data, app, kind))) }) }
+      for entry in kinds_here {
+        let (kind, gen) = entry
+        spawn(inner, fn() -> Unit { works.put(door, Work::RuntimeRead(kind, gen, read_runtime(w, stop, data, app, kind))) })
+      }
     })
     works.put(door, Work::Checked)
   })
@@ -198,7 +202,7 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
     }
     // Match Node `updates.ts:707-711`: apply each runtime as it arrives without broadcasting per-runtime overview bursts;
     // `Checked` publishes once after all runtimes settle.
-    RuntimeRead(kind, seen) => self.apply_read(kind, item_of(seen))
+    RuntimeRead(kind, gen, seen) => self.apply_runtime_read(kind, gen, item_of(seen))
     Checked => {
       self.checking = false
       self.checked_at = Some(clock_now_ms(w))
@@ -241,6 +245,16 @@ fn Updates::check_waiting(self : Updates, w : World, s : Scope) -> Unit {
   self.waiters.clear()
   self.check(w, s, true, None)
   for r in waiting { self.waiters.push(r) }
+}
+
+fn Updates::bump_runtime_gen(self : Updates, kind : String) -> Unit {
+  self.runtime_gen.set(kind, self.runtime_gen.get(kind).unwrap_or(0) + 1)
+}
+
+fn Updates::apply_runtime_read(self : Updates, kind : String, gen : Int, read : Item) -> Unit {
+  if self.runtime_gen.get(kind).unwrap_or(0) == gen {
+    self.apply_read(kind, read)
+  }
 }
 
 /// `applyRead`: one updating keeps what it was until done (but one not yet read is read).

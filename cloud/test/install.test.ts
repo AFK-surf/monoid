@@ -84,6 +84,8 @@ test("the releases bucket serves the station's releases and the apps' builds, an
   assert.equal(releaseType("node/other.tar.gz"), null);
   assert.equal(releaseType("desktop/stillfail-mac.yml"), "text/yaml; charset=utf-8");
   assert.equal(releaseType("desktop/stillfail-0.1.1092-arm64-mac.zip"), "application/zip");
+  assert.equal(releaseType("desktop/stillfail-0.1.1092-arm64-mac.dmg"), "application/x-apple-diskimage");
+  assert.equal(releaseType("desktop/monoid-beta-0.1.1092-arm64-mac.dmg"), "application/x-apple-diskimage");
   assert.equal(releaseType("desktop/stillfail-0.1.1092-arm64-mac.zip.blockmap"), "application/octet-stream");
   // The Mac app's own updater's feeds (mbui's, in the Electron app's place), naming the zips above.
   assert.equal(releaseType("mac/latest.json"), "application/json");
@@ -2315,6 +2317,75 @@ test("install.sh download() uses parallel byte ranges, resumes mid-chunk disconn
   const r5 = await runDl(out5, { STILLFAIL_DOWNLOAD_JOBS: "4", STILLFAIL_DOWNLOAD_MIN_PARALLEL: "16384" });
   assert.equal(r5.code, 0, r5.out);
   assert.equal(sha256Of(out5), createHash("sha256").update(payloadV2).digest("hex"), "missing ETag fetched complete v2 without splicing");
+});
+
+test("install.sh dl_size() stays numeric and silent when a segment vanishes mid-read", async (t) => {
+  const { execFile } = await import("node:child_process");
+  const script = installScript("https://app.still.fail", "beta", "zh");
+  const startIdx = script.indexOf("dl_size()");
+  const endIdx = script.indexOf("dl_retryable()");
+  assert.ok(startIdx > 0 && endIdx > startIdx, "dl_size helper found");
+  const dlSizeFn = script.slice(startIdx, endIdx);
+
+  const dir = mkdtempSync(join(tmpdir(), "dl-size-toctou-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bigFile = join(dir, "big.bin");
+  writeFileSync(bigFile, Buffer.alloc(1_048_576));
+  const segFile = join(dir, "seg.1");
+  writeFileSync(segFile, "partial-segment");
+
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.BASH_ENV;
+  delete cleanEnv.ENV;
+  const runShell = (shell: string, body: string, args: string[]) =>
+    new Promise<{ code: number; stdout: string; stderr: string }>((resolve) =>
+      execFile(
+        shell,
+        [...(shell === "bash" ? ["--noprofile", "--norc"] : []), "-c", `set -eu\n${body}`, "_", ...args],
+        { env: cleanEnv, timeout: 10_000 },
+        (e, stdout, stderr) => resolve({ code: e ? ((e as { code?: number }).code ?? 1) : 0, stdout, stderr }),
+      ),
+    );
+
+  // 1. POSIX sh: exact decimal size for >= 1 MiB file, 0 for missing path, and silent 0 when open() fails after [ -f ].
+  const shRes = await runShell(
+    "sh",
+    `${dlSizeFn}
+big=$(dl_size "$1")
+miss=$(dl_size "$2")
+dl_got=10
+dl_got=$((dl_got + $(dl_size "$2")))
+printf '%s %s %s\n' "$big" "$miss" "$dl_got"
+`,
+    [bigFile, join(dir, "missing.seg")],
+  );
+  assert.equal(shRes.code, 0, shRes.stderr);
+  assert.equal(shRes.stderr, "", "POSIX sh dl_size emitted no stderr");
+  assert.equal(shRes.stdout.trim(), "1048576 0 10");
+
+  // 2. Deterministic TOCTOU under bash: seg.1 is unlinked right after `[ -f "$1" ]` succeeds and before `< "$1"` opens it.
+  const bashRes = await runShell(
+    "bash",
+    `${dlSizeFn}
+f=$1
+[() {
+  if test "$1" = "-f" && test "$2" = "$f"; then
+    rm -f "$f"
+    return 0
+  fi
+  builtin [ "$@"
+}
+dl_got=42
+sz=$(dl_size "$f")
+dl_got=$((dl_got + \${sz:-0}))
+printf '%s %s\n' "$sz" "$dl_got"
+`,
+    [segFile],
+  );
+  assert.equal(bashRes.code, 0, bashRes.stderr);
+  assert.equal(bashRes.stderr, "", "vanished segment must not leak shell redirect errors");
+  assert.equal(bashRes.stdout.trim(), "0 42");
+  assert.equal(existsSync(segFile), false, "TOCTOU hook must have unlinked seg.1 mid-dl_size");
 });
 
 

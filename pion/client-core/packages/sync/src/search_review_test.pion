@@ -326,3 +326,58 @@ test "core-flows: composer references mark results from a sibling station with o
   }
   core.stop()
 }
+
+test "search review: local message search folds non-ASCII Unicode case (CAFÉ / café)" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let core = ops_core(rt, db, HeldStation::new())
+  let station = OPS_WS + "/st1"
+  let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"stations\":[{\"id\":\"st1\"}]}")
+  review_search_row(core, station, "local", 10, 0, "{\"title\":\"Coffee notes\"}")
+  db.said.push((station, 10, 1, 1, 1000L, "Visit CAFÉ and ÜBER menu"))
+  db.said.push((station, 10, 2, 2, 2000L, "plain ascii cafe without accent"))
+  match store::search_listed_messages(core.db, [station], ["café"], "", 10, post_filter=unicode_terms_filter(["café"]), char_groups=views::unicode_search_char_groups(["café"])) {
+    sql::SqlResult::Ok(hits) => ss_must(hits.length() == 1 && hits[0].seq == 1, "search_listed_messages folds CAFÉ/café")
+    sql::SqlResult::Err(e) => panic("search_listed_messages failed: " + e.to_string())
+  }
+  match store::search_listed_messages(core.db, [station], ["über", "menu"], "", 10, post_filter=unicode_terms_filter(["über", "menu"]), char_groups=views::unicode_search_char_groups(["über", "menu"])) {
+    sql::SqlResult::Ok(hits) => ss_must(hits.length() == 1 && hits[0].seq == 1, "search_listed_messages folds mixed Unicode+ASCII")
+    sql::SqlResult::Err(e) => panic("search_listed_messages failed: " + e.to_string())
+  }
+  // Archived row sharing (station, id) must NOT duplicate Phase 2 hydration
+  review_search_row(core, station, "local", 10, 1, "{\"title\":\"Old archived\"}")
+  db.said.push((station, 10, 3, 3, 3000L, "CAFÉ \u{212A}elvin"))
+  for ws in [["kelvin"], ["café", "kelvin"]] {
+    match store::search_listed_messages(core.db, [station], ws, "", 10, post_filter=unicode_terms_filter(ws), char_groups=views::unicode_search_char_groups(ws)) {
+      sql::SqlResult::Ok(hits) => ss_must(hits.length() == 1 && hits[0].seq == 3 && hits[0].chat_json.contains("Coffee notes"), "search_listed_messages matches Kelvin sign without archived duplicate")
+      sql::SqlResult::Err(e) => panic("search_listed_messages failed: " + e.to_string())
+    }
+  }
+  core.stop()
+}
+
+test "search review: non-ASCII search scans bounded candidate pages without growing 1x->3x" {
+  let measure = fn(count : Int) -> Int {
+    let rt = effect::Runtime::new()
+    let db = SimAccountDb::new(rt)
+    let core = ops_core(rt, db, HeldStation::new())
+    let station = OPS_WS + "/st1"
+    let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"stations\":[{\"id\":\"st1\"}]}")
+    review_search_row(core, station, "local", 10, 0, "{\"title\":\"History\"}")
+    for i in 1..<(count + 1) {
+      let text = if i == count { "CAFÉ \u{212A}elvin" } else { "irrelevant row " + i.to_string() }
+      db.said.push((station, 10, i, i, i.to_int64(), text))
+    }
+    let before = db.ran.length()
+    match store::search_listed_messages(core.db, [station], ["café"], "", 1, post_filter=unicode_terms_filter(["café"])) {
+      sql::SqlResult::Ok(hits) => ss_must(hits.length() == 1 && hits[0].seq == count, "found newest hit")
+      sql::SqlResult::Err(e) => panic("search_listed_messages failed: " + e.to_string())
+    }
+    let ran = db.ran.length() - before
+    core.stop()
+    ran
+  }
+  let s1 = measure(200)
+  let s3 = measure(600)
+  ss_must(s1 == 2 && s3 == 2, "expected 1 bounded candidate page + 1 hydrate query at 200 and 600, got " + s1.to_string() + " vs " + s3.to_string())
+}

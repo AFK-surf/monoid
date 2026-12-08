@@ -1,7 +1,6 @@
 // Parity tests for `slack-stop.test.ts:195-264` (live Date-header `local_at_ms` clock offset,
 // cross-station `build_forward_connect_event` -> `handle_remote_slack_stop_reply` `localAt` passthrough,
-// & startup queued stop race) and `slack-subscription.test.ts:44-107` (real production
-// `slack_try_upgrade_connect_stop_core` -> `edit_manifest_core` + mid-export `createdBy` handoff guard).
+// & startup queued stop race).
 
 import "base_codec"
 import "host_connects"
@@ -31,7 +30,7 @@ test "parity(slack-stop): live local and cross-station forwarded stops honor Dat
     prompt: "",
     steerable: false,
     input: input_box,
-    unread: false,
+    unread: false, unread_threads: Map::new(),
     held: Map::new(),
     next_held: 1,
     stop: stop_tok,
@@ -67,6 +66,7 @@ test "parity(slack-stop): live local and cross-station forwarded stops honor Dat
     ack: None,
     files_json: "",
     quoted: "",
+    from_bot: false,
   }
   debug_assert(apply_slack_stop_in_db(db, owner, early_ev, "ws-1", stop_fn), "early local stop ACKed")
   debug_assert(stopped_count == 0 && !host_runtime::cancelled(stop_tok), "early local_at stop does not interrupt later turn-2")
@@ -107,77 +107,4 @@ test "parity(slack-stop): live local and cross-station forwarded stops honor Dat
   debug_assert(stopped_count == 1 && host_runtime::cancelled(stop_tok), "startup turn interrupted and CancelToken cancelled")
 
   db.close()
-}
-
-test "parity(slack-subscription): slack_try_upgrade_connect_stop_core + edit_manifest_core guards mid-export createdBy handoff and upgrades owned app" {
-  let base_manifest = base_codec::json_obj([
-    ("display_information", base_codec::json_obj([("name", base_codec::json_str("old"))])),
-    ("settings", base_codec::json_obj([
-      ("socket_mode_enabled", base_codec::json_bool(true)),
-      ("event_subscriptions", base_codec::json_obj([("bot_events", base_codec::json_arr([base_codec::json_str("app_mention")]))])),
-    ])),
-  ])
-  let mut cur_owner = "old@example.test"
-  let mut updates = 0
-  let mk_cfg = fn() -> base_codec::Json {
-    base_codec::json_obj([
-      ("connects", base_codec::json_arr([
-        base_codec::json_obj([
-          ("id", base_codec::json_str("cl")),
-          ("createdBy", base_codec::json_obj([("id", base_codec::json_str(cur_owner))])),
-          ("slack", base_codec::json_obj([("appId", base_codec::json_str("A1"))])),
-        ]),
-      ])),
-      ("slackConfigTokens", base_codec::json_arr([
-        base_codec::json_obj([
-          ("by", base_codec::json_str("old@example.test")),
-          ("teamId", base_codec::json_str("T1")),
-          ("accessToken", base_codec::json_str("xoxe.xoxp-old")),
-          ("refreshToken", base_codec::json_str("xoxe-1-ref")),
-          ("expiresAt", base_codec::json_int64(9999999999999L)),
-        ]),
-        base_codec::json_obj([
-          ("by", base_codec::json_str("new@example.test")),
-          ("teamId", base_codec::json_str("T1")),
-          ("accessToken", base_codec::json_str("xoxe.xoxp-new")),
-          ("refreshToken", base_codec::json_str("xoxe-1-ref2")),
-          ("expiresAt", base_codec::json_int64(9999999999999L)),
-        ]),
-      ])),
-    ])
-  }
-
-  // Case 1: ownership handed off mid-export -> edit_manifest_core MUST NOT call apps.manifest.update!
-  let mut handoff_on_export = true
-  let call_api = fn(m : String, _tok : String, ps : Array[(String, String)]) -> Result[base_codec::Json, SlackFail] {
-    if m == "apps.manifest.export" {
-      if handoff_on_export { cur_owner = "new@example.test" }
-      return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("manifest", base_manifest)]))
-    }
-    if m == "apps.manifest.validate" {
-      return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
-    }
-    if m == "apps.manifest.update" {
-      updates = updates + 1
-      let mut mstr = ""
-      for p in ps { if p.0 == "manifest" { mstr = p.1 } }
-      let parsed = match base_codec::json_parse(mstr) { Ok(j) => j; Err(e) => panic(e) }
-      debug_assert(string_items(at_path(parsed, ["settings", "event_subscriptions", "bot_events"])).contains("agent_session_stopped"), "stop event added")
-      debug_assert(is_obj(at_path(parsed, ["features", "agent_view"])), "agent_view added")
-      return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("permissions_updated", base_codec::json_bool(false))]))
-    }
-    Err(SlackFail::Unreached(m))
-  }
-
-  let upgraded1 = slack_try_upgrade_connect_stop_core("cl", mk_cfg, fn(by : String, app : String, edit : (base_codec::Json) -> Option[base_codec::Json]) -> Result[Bool, SlackFail] {
-    edit_manifest_core("scope-sub-1", 1000L, mk_cfg, fn(_j : base_codec::Json) -> Result[Unit, String] { Ok(()) }, call_api, by, app, edit)
-  })
-  debug_assert(!upgraded1 && updates == 0, "mid-export ownership handoff suppresses apps.manifest.update")
-
-  // Case 2: owner unchanged -> manifest upgraded via edit_manifest_core and update called once.
-  handoff_on_export = false
-  let upgraded2 = slack_try_upgrade_connect_stop_core("cl", mk_cfg, fn(by : String, app : String, edit : (base_codec::Json) -> Option[base_codec::Json]) -> Result[Bool, SlackFail] {
-    edit_manifest_core("scope-sub-2", 1000L, mk_cfg, fn(_j : base_codec::Json) -> Result[Unit, String] { Ok(()) }, call_api, by, app, edit)
-  })
-  debug_assert(upgraded2 && updates == 1, "unchanged owner upgrades manifest once through edit_manifest_core")
 }

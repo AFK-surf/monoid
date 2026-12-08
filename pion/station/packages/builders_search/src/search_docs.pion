@@ -1162,6 +1162,7 @@ pub fn ReadingStepper::step(
           let raw = read_config_jval(client, self.data, self.sep)
           let docs = profile_docs(raw)
           for i in 0..<docs.length() {
+            add_quota(db, raw, docs[i], docs[i].key.slice(2, docs[i].key.length()), self.words, self.asker)
             self.pages.add(docs[i])
           }
         }

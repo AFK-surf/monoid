@@ -1333,6 +1333,44 @@ test "RowsMemo::row_told skips invalidating lists for led sub-chats and non-watc
   assert(l_watch.body.is_none() && l_watch.window.is_none() && !l_watch.counts.contains("ws/st"))
 }
 
+test "RowsMemo::row_told isolates mine lists and updates group_sums latest in-place on streaming ticks" {
+  let memo = RowsMemo::new()
+  let q_mine = store::ChatWindowQuery::{ stations: ["ws/st"], mine: true, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 30 }
+  let f = store::chat_list_filter_none()
+  let l_mine = memo.list_for("mine")
+  l_mine.query = Some(q_mine)
+  l_mine.filter = f
+  l_mine.body = Some(base_codec::json_obj([]))
+  l_mine.window = Some([])
+  l_mine.counts.set("ws/st", (3, 1))
+  l_mine.group_sums.set("ws/st", [
+    store::ChatGroupSum::{ unclassified: false, project: "alpha", chat_count: 2, running: 1, asking: 0, unread: 0, latest: 1000L, alert: 0 },
+  ])
+  // 1) Explicit mine=false write must not invalidate mine=true list or group_sums.
+  let other_a = parse_json_or_null("{\"id\":\"o-1\",\"mine\":false,\"project\":\"alpha\",\"lastActiveAt\":1100,\"agents\":[]}")
+  let other_b = parse_json_or_null("{\"id\":\"o-1\",\"mine\":false,\"project\":\"alpha\",\"lastActiveAt\":2000,\"agents\":[]}")
+  memo.row_told("ws/st", "o-1", Some(other_a), Some(other_b))
+  assert(l_mine.body.is_some() && l_mine.window.is_some() && l_mine.counts.contains("ws/st") && l_mine.group_sums.contains("ws/st"))
+  // 2) Streaming monotonic lastActiveAt tick updates group_sums.latest in-place without dropping cache.
+  let my_a = parse_json_or_null("{\"id\":\"m-1\",\"mine\":true,\"project\":\"alpha\",\"lastActiveAt\":1000,\"agents\":[]}")
+  let my_b = parse_json_or_null("{\"id\":\"m-1\",\"mine\":true,\"project\":\"alpha\",\"lastActiveAt\":5000,\"agents\":[]}")
+  memo.row_told("ws/st", "m-1", Some(my_a), Some(my_b))
+  assert(l_mine.counts.contains("ws/st") && l_mine.group_sums.contains("ws/st"))
+  assert(l_mine.group_sums.get("ws/st").unwrap_or([])[0].latest == 5000L)
+  // 3) Row omitting `mine` on a `mine=true` list must invalidate `group_sums` (never mutate `latest` in-place).
+  let amb_a = parse_json_or_null("{\"id\":\"u-1\",\"project\":\"alpha\",\"lastActiveAt\":1000,\"agents\":[]}")
+  let amb_b = parse_json_or_null("{\"id\":\"u-1\",\"project\":\"alpha\",\"lastActiveAt\":9000,\"agents\":[]}")
+  memo.row_told("ws/st", "u-1", Some(amb_a), Some(amb_b))
+  assert(!l_mine.group_sums.contains("ws/st"))
+  // 4) Changing project invalidates group_sums.
+  l_mine.group_sums.set("ws/st", [
+    store::ChatGroupSum::{ unclassified: false, project: "alpha", chat_count: 2, running: 1, asking: 0, unread: 0, latest: 5000L, alert: 0 },
+  ])
+  let my_c = parse_json_or_null("{\"id\":\"m-1\",\"mine\":true,\"project\":\"beta\",\"lastActiveAt\":5000,\"agents\":[]}")
+  memo.row_told("ws/st", "m-1", Some(my_b), Some(my_c))
+  assert(!l_mine.group_sums.contains("ws/st"))
+}
+
 test "external-connect listed chat exposes originThread and matches changing hide overlay by origin.thread" {
   let fake = ViewsFakeDb::new()
   let db = match sql::Sql::open(fake.shell, "acct") {

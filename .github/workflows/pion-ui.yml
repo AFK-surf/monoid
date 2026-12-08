@@ -1906,8 +1906,8 @@ jobs:
           export MBUI_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
-          # All 93/93 sfreplay_flows tests run on every push (92/93 must pass; 87-device-pages is pinned
-          # to its exact panic signature for #10247 while settings-device-pages.trace is re-recorded for #10240).
+          # All 93/93 sfreplay_flows tests run on every push (90/93 must pass; 87-device-pages, 86-decisions and 84-connect are pinned
+          # to their exact panic signatures while settings-device-pages.trace (#10247) and settings-decisions.trace (#11061) are re-recorded).
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
             --shard "1/1" \
             --known-fail-file pion/app/scripts/sfreplay_flows_known_upstream_red.json \
@@ -3427,6 +3427,8 @@ jobs:
             node pion/client-core/scripts/gen-mermaid-widths.mjs --check
             # (a formula's glyphs: the TypeScript core's TeX font, every outline id one the UIs hold)
             node pion/client-core/scripts/gen-math-font.mjs --check
+            # (the Hub OPEN contract the core's test holds its frames to, as the fixture the station's test sends)
+            node pion/client-core/scripts/gen-hub-open-contract.mjs --check
             cc -O2 -Wall -Wextra -Werror pion/client-core/packages/core_runtime/native/core_secure_posix_test.c -lpthread -o "$RUNNER_TEMP/core_secure_posix_test"
             "$RUNNER_TEMP/core_secure_posix_test"
             # core_secure_android.c over a made-up JavaVM and CoreHost (the image's JDK jni.h), under ASan and UBSan

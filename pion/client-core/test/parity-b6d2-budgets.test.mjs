@@ -4145,3 +4145,104 @@ test("cold pick and profiled stationParts stay within SQLite byte budgets and is
     three.sql.close();
   }
 });
+
+test("entry_person upgrades in place to covering index, read-only legacy accounts keep working, and outline/rows/saidMine stay bounded", async () => {
+  const label = "outline-covering-index";
+  const dbPath = path.join(dir, label + ".sqlite");
+  const { sql } = await listFixture(label, ["maple"], 0, 10);
+  const pad = "长文本填充内容".repeat(300);
+  let lastSeq = 0;
+  let editedSeq = 0;
+  try {
+    const putEntry = sql.raw.prepare("INSERT OR REPLACE INTO entry(station, thread, n, json) VALUES (?, ?, ?, ?)");
+    sql.exec("BEGIN");
+    for (let i = 1; i <= 120; i++) {
+      const isViewer = i % 3 !== 0;
+      const author = isViewer ? email : "colleague@example.com";
+      const text = isViewer && (i % 10 === 2 || i % 10 === 3)
+        ? `dup-run-${Math.floor(i / 10)}`
+        : `msg-${i} ${pad}`;
+      putEntry.run(station, 77, ++lastSeq, JSON.stringify({
+        thread: 77, n: lastSeq, kind: "message", ts: `${lastSeq}.0`,
+        authorKind: "person", author, text, at: now - (300 - lastSeq) * 60_000,
+      }));
+      if (i === 118) editedSeq = lastSeq;
+      putEntry.run(station, 77, ++lastSeq, JSON.stringify({
+        thread: 77, n: lastSeq, kind: "message", ts: `${lastSeq}.0`,
+        authorKind: "agent", author: "k1", text: `agent-${i} ${pad}`, at: now - (300 - lastSeq) * 60_000,
+      }));
+    }
+    putEntry.run(station, 77, ++lastSeq, JSON.stringify({
+      thread: 77, n: lastSeq, kind: "edit", target: editedSeq, ts: `${lastSeq}.0`,
+      authorKind: "person", author: email, text: "edited-outline-msg", at: now,
+    }));
+    sql.run("INSERT OR REPLACE INTO thread(station, id, listed, last, json) VALUES (?, 77, 1, ?, ?)", [
+      station, lastSeq, JSON.stringify({ id: 77, title: "Long", last: lastSeq, sessions: [] }),
+    ]);
+    // Downgrade entry_person to legacy 3-column definition before reopening.
+    sql.exec("DROP INDEX entry_person; CREATE INDEX entry_person ON entry (station, thread, n) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'");
+    sql.exec("COMMIT");
+  } finally { sql.close(); }
+
+  // 1) Reopen with Pion: upgrades entry_person in place to covering index; next cold open writes nothing.
+  const upgraded = nodeSql(dbPath);
+  try {
+    const firstOpen = await pion.call(upgraded, "l5real.initPionDb", {});
+    assert.ok(firstOpen.count.writes > 0, "first open upgrades stale entry_person index");
+    const ddl = String(upgraded.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'")[0][0]);
+    assert.ok(ddl.includes("$.at") && ddl.includes("$.author") && ddl.includes("$.authorKind"), `upgraded DDL: ${ddl}`);
+    const plan = upgraded.all(
+      "EXPLAIN QUERY PLAN SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author') FROM entry INDEXED BY entry_person WHERE station = ?1 AND thread = ?2 AND n BETWEEN 1 AND ?3 AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n",
+      [station, 77, lastSeq],
+    ).map((r) => r[3]).join("\n");
+    assert.match(plan, /USING COVERING INDEX entry_person/, plan);
+    assert.doesNotMatch(plan, /TEMP B-TREE/i, plan);
+
+    const reopen = await pion.call(upgraded, "l5real.initPionDb", {});
+    assert.equal(reopen.count.writes, 0, `second open after entry_person upgrade performs zero writes: ${JSON.stringify(reopen.count.by)}`);
+    assert.equal(reopen.count.transactions, 0, "second open performs zero transactions");
+
+    await pion.call(upgraded, "budget.open", { workspace, station, sub: "s1", email, openAccount: true });
+
+    // 2) chatOutline reads tiny bytes (zero full entry JSON blobs out of ~500 KB of person messages).
+    const outlineFrame = await pion.call(upgraded, "core.wire", {
+      msg: { id: 700, subscribe: { topic: "chatOutline", station, thread: 77 } },
+    });
+    assert.equal(outlineFrame.ok.value?.count, 120, JSON.stringify(outlineFrame.ok).slice(0, 300));
+    assert.equal(outlineFrame.ok.value?.others, true);
+    assert.ok(outlineFrame.count.bytes < 20_000, `chatOutline must not read full entry JSON, read ${outlineFrame.count.bytes} B`);
+
+    // 3) chat.outline.rows for 3 seqs reads only those 3 messages + matching edit (<< 500 KB total).
+    const rowsFrame = await pion.call(upgraded, "core.wire", {
+      msg: { id: 701, call: "chat.outline.rows", params: { station, thread: 77, seqs: [1, editedSeq, lastSeq - 2] } },
+    });
+    assert.equal(rowsFrame.ok.ok?.rows?.length, 3, JSON.stringify(rowsFrame.ok).slice(0, 300));
+    assert.equal(rowsFrame.ok.ok.rows.find((r) => r.seq === editedSeq)?.words, "edited-outline-msg");
+    assert.ok(rowsFrame.count.bytes < 40_000, `outline.rows must read only requested seqs, read ${rowsFrame.count.bytes} B`);
+
+    // 4) chat.said.mine returns newest 20 deduplicated viewer messages without reading all 120 person messages.
+    const saidFrame = await pion.call(upgraded, "core.wire", {
+      msg: { id: 702, call: "chat.said.mine", params: { station, thread: 77 } },
+    });
+    assert.equal(saidFrame.ok.ok?.items?.length, 20, JSON.stringify(saidFrame.ok).slice(0, 300));
+    assert.equal(saidFrame.ok.ok?.first, false);
+    assert.equal(saidFrame.ok.ok.items.find((r) => r.seq === editedSeq)?.text, "edited-outline-msg");
+  } finally { upgraded.close(); }
+
+  // 5) Future read-only DB with legacy 3-column entry_person still answers chatOutline & outline.rows cleanly.
+  const rw = nodeSql(dbPath);
+  try {
+    rw.exec("DROP INDEX entry_person; CREATE INDEX entry_person ON entry (station, thread, n) WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person'; PRAGMA user_version = 1000");
+  } finally { rw.close(); }
+  const ro = nodeSql(dbPath);
+  try {
+    ro.exec("PRAGMA query_only = ON");
+    const openRo = await pion.call(ro, "budget.open", { workspace, station, sub: "s1", email, openAccount: true });
+    assert.equal(openRo.count.writes, 0);
+    const outRo = await pion.call(ro, "core.wire", {
+      msg: { id: 710, subscribe: { topic: "chatOutline", station, thread: 77 } },
+    });
+    assert.equal(outRo.count.writes, 0);
+    assert.equal(outRo.ok.value?.count, 120);
+  } finally { ro.close(); }
+});

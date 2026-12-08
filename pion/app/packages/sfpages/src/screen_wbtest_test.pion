@@ -33,6 +33,7 @@ struct ScreenRig {
   gamepad_mouse : signals::Signal[Bool]
   hold_menu : signals::Signal[Bool]
   auto_fit : signals::Signal[Bool]
+  browser_desktop : signals::Signal[Bool]
   fps : signals::Signal[Int]
   key_map : signals::Signal[String]
   keep_ctrl : signals::Signal[String]
@@ -98,6 +99,7 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
   let gamepad_mouse_ = signals::signal(false)
   let hold_menu_ = signals::signal(false)
   let auto_fit_ = signals::signal(false)
+  let browser_desktop_ = signals::signal(false)
   let fps_ = signals::signal(0)
   let key_map_ = signals::signal(key_map)
   let keep_ctrl_ = signals::signal(keep_ctrl)
@@ -125,6 +127,7 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
       gamepad_mouse_.get() ||
       hold_menu_.get() ||
       auto_fit_.get() ||
+      browser_desktop_.get() ||
       fps_.get() != 0 ||
       key_map_.get() != "" ||
       keep_ctrl_.get() != "") {
@@ -152,6 +155,9 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
       }
       if auto_fit_.get() {
         m.set("screenAutoFit", codec::Json::String("on"))
+      }
+      if browser_desktop_.get() {
+        m.set("screenBrowserDesktop", codec::Json::String("on"))
       }
       if fps_.get() != 0 {
         m.set("screenFps", codec::Json::Number(fps_.get().to_double(), Option::None))
@@ -201,6 +207,11 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
       match settings::field(Some(params), "screenAutoFit") {
         Some(codec::Json::String("on")) => auto_fit_.set(true)
         Some(codec::Json::Null) => auto_fit_.set(false)
+        _ => ()
+      }
+      match settings::field(Some(params), "screenBrowserDesktop") {
+        Some(codec::Json::String("on")) => browser_desktop_.set(true)
+        Some(codec::Json::Null) => browser_desktop_.set(false)
         _ => ()
       }
       match settings::field(Some(params), "screenFps") {
@@ -290,6 +301,7 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
     gamepad_mouse: gamepad_mouse_,
     hold_menu: hold_menu_,
     auto_fit: auto_fit_,
+    browser_desktop: browser_desktop_,
     fps: fps_,
     key_map: key_map_,
     keep_ctrl: keep_ctrl_,
@@ -2502,9 +2514,13 @@ test "麦克风 in the viewer's bar with keyboard and mouse: there as on the pho
 test "a copy a password manager marked on the screen lands on the device's clipboard as a secret: concealed taken off after a while, transient kept, auto as any words" {
   let r = screen_rig()
   driven(r)
+  ui::set_haptics(true)
+  let h0 = r.t.haptics().length()
   r.say(codec::Json::Object(collections::ordered_map_from_array([("clipboard", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("text")), ("text", codec::Json::String("hunter2")), ("privacy", codec::Json::String("concealed"))])))])))
+  r.t.draw()
   if !(r.t.clipboard() == "hunter2") { panic("assert_eq failed at screen_wbtest.mbt:2659") }
   if !(r.t.clipboard_secret() == Some(sf::secret_copied_life)) { panic("assert_eq failed at screen_wbtest.mbt:2660") }
+  if !(r.t.haptics().length() == h0 + 1) { panic("confirmed concealed copy must trigger KeyboardTap once, got \{r.t.haptics().length() - h0}") }
   r.t.run_for(sf::secret_copied_life)
   if !(r.t.clipboard() == "") { panic("assert_eq failed at screen_wbtest.mbt:2662") }
   if !(r.t.clipboard_secret() == Option::None) { panic("assert_eq failed at screen_wbtest.mbt:2663") }
@@ -2513,11 +2529,30 @@ test "a copy a password manager marked on the screen lands on the device's clipb
   if !(r.t.clipboard() == "made up") { panic("assert_eq failed at screen_wbtest.mbt:2666") }
   if !(r.t.clipboard_secret() == Option::None) { panic("assert_eq failed at screen_wbtest.mbt:2667") }
   // not to be kept: a secret, left there
+  let h1 = r.t.haptics().length()
   r.say(codec::Json::Object(collections::ordered_map_from_array([("clipboard", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("text")), ("text", codec::Json::String("one-time 123456")), ("privacy", codec::Json::String("transient"))])))])))
+  r.t.draw()
   if !(r.t.clipboard() == "one-time 123456") { panic("assert_eq failed at screen_wbtest.mbt:2670") }
   if !(r.t.clipboard_secret() == Some(0.0)) { panic("assert_eq failed at screen_wbtest.mbt:2671") }
+  if !(r.t.haptics().length() == h1 + 1) { panic("confirmed transient copy must trigger KeyboardTap once, got \{r.t.haptics().length() - h1}") }
   r.t.run_for(sf::secret_copied_life)
   if !(r.t.clipboard() == "one-time 123456") { panic("assert_eq failed at screen_wbtest.mbt:2673") }
+  // refused secret copies (both concealed and transient) must toast copyFailed instead of false copied confirmation
+  let h2 = r.t.haptics().length()
+  r.t.clipboard_refuses(true)
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("clipboard", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("text")), ("text", codec::Json::String("refused-concealed")), ("privacy", codec::Json::String("concealed"))])))])))
+  r.t.draw()
+  if !(r.t.clipboard() == "one-time 123456") { panic("refused concealed copy must not overwrite clipboard") }
+  if !(r.t.clipboard_secret() == Some(0.0)) { panic("refused concealed copy must keep prior secret state") }
+  if !(r.t.haptics().length() == h2) { panic("refused concealed copy must not trigger haptic") }
+  if !(sfbase::toast_words() == sf::t("common.copyFailed")) { panic("refused concealed copy must toast common.copyFailed, got: " + sfbase::toast_words()) }
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("clipboard", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("text")), ("text", codec::Json::String("refused-transient")), ("privacy", codec::Json::String("transient"))])))])))
+  r.t.draw()
+  if !(r.t.clipboard() == "one-time 123456") { panic("refused transient copy must not overwrite clipboard") }
+  if !(r.t.clipboard_secret() == Some(0.0)) { panic("refused transient copy must keep prior secret state") }
+  if !(r.t.haptics().length() == h2) { panic("refused transient copy must not trigger haptic") }
+  if !(sfbase::toast_words() == sf::t("common.copyFailed")) { panic("refused transient copy must toast common.copyFailed, got: " + sfbase::toast_words()) }
+  r.t.clipboard_refuses(false)
   screen_done(r.t)
 }
 

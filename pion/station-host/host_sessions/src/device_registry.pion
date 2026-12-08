@@ -34,7 +34,7 @@ fn peer_devices_list(db : sql_db::Db, workspace : String) -> Result[base_codec::
 
 fn Remoting::device_inventory(self : Remoting, workspace : String, include_station : Bool) -> Result[base_codec::Json, String] {
   let rows = registered_devices(self.db, workspace)?
-  let cloud = disk_json(self.w,self.data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
+  let cloud = disk_json(self.world(),self.data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
   let station = field(cloud,"station")
   let label = local_device_station_name(cloud,station)
   let devices : Array[base_codec::Json] = []
@@ -132,7 +132,7 @@ fn local_device_station_name(cloud : base_codec::Json, station : String) -> Stri
 }
 
 fn Remoting::locate_device_row(self : Remoting, row : base_codec::Json) -> base_codec::Json {
-  let cloud = disk_json(self.w,self.data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
+  let cloud = disk_json(self.world(),self.data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
   let station = field(cloud,"station")
   device_row_at(row,station,local_device_station_name(cloud,station))
 }

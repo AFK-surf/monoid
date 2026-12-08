@@ -55,8 +55,7 @@ pub fn DriveHttpState::open(data : String, now : Int64) -> DriveHttpState {
   }
 }
 
-fn DriveHttpState::attach_helper(self : DriveHttpState, w : World, helper : DesktopHelper, dirty : Channel[Bool]) -> HelperFiles {
-  let home = drive_home(w)
+fn DriveHttpState::attach_helper_with_home(self : DriveHttpState, home : String, helper : DesktopHelper, dirty : Channel[Bool]) -> HelperFiles {
   let _ = self.helper_slot.lock()
   self.helper_slot.set(Some(helper))
   self.helper_slot.unlock()
@@ -85,6 +84,10 @@ fn DriveHttpState::attach_helper(self : DriveHttpState, w : World, helper : Desk
   }
   if let Some(status) = helper.cached_status() { hf.sync_from_status(status, false) }
   hf
+}
+
+fn DriveHttpState::attach_helper(self : DriveHttpState, w : World, helper : DesktopHelper, dirty : Channel[Bool]) -> HelperFiles {
+  self.attach_helper_with_home(drive_home(w), helper, dirty)
 }
 
 fn DriveHttpState::get_helper_files(self : DriveHttpState) -> Option[HelperFiles] {
@@ -290,6 +293,15 @@ fn transfer_id_ok(id : String) -> Bool {
   true
 }
 
+fn check_helper_watch_refusal(files : HelperFiles, mounts : Array[String], root : String, clean_rel : String) -> Result[Unit, host_http::Reply] {
+  let trimmed = root.trim()
+  let asked = if clean_rel == "" { trimmed } else { drive_join(trimmed, clean_rel) }
+  if files.protected_top_soon(trimmed, mounts).is_some() || files.protected_top_soon(asked, mounts).is_some() {
+    return Err(reply_drive_err(d_err(403, "permission", "a folder reached through still.fail Helper is not watched")))
+  }
+  Ok(())
+}
+
 pub fn resolve_drive_watch_dir(
   w : World,
   data : String,
@@ -301,14 +313,12 @@ pub fn resolve_drive_watch_dir(
 ) -> Result[String, host_http::Reply] {
   let hf = match drive_state { Some(st) => st.get_helper_files(); None => None }
   if let Some(files) = hf {
-    let eff_anywhere = viewer.home && viewer.allow_anywhere
+    // Validate relative path before any mount-table I/O so invalid paths fail fast without helper calls.
     let clean_rel = match validate_rel_http(rel) { Ok(r) => r; Err(e) => return Err(reply_drive_err(e)) }
-    let trimmed = root.trim()
-    let asked = if clean_rel == "" { trimmed } else { drive_join(trimmed, clean_rel) }
     let mounts = files.mounts_soon(w, stop)
-    if files.protected_top_soon(trimmed, mounts).is_some() || files.protected_top_soon(asked, mounts).is_some() {
-      let _ = eff_anywhere
-      return Err(reply_drive_err(d_err(403, "permission", "a folder reached through still.fail Helper is not watched")))
+    match check_helper_watch_refusal(files, mounts, root, clean_rel) {
+      Ok(()) => ()
+      Err(rep) => return Err(rep)
     }
   }
   match resolve_drive_target(w, data, viewer, root, rel, viewer.allow_anywhere, true) {

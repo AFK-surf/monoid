@@ -216,6 +216,7 @@ export class Rigs {
         requests: told.flatMap((x) => arr(x.r.requests).filter((q) => q?.device === undefined).map((q) => ({
           id: str(q?.id), station: x.station, session: str(q?.session), chat: str(q?.chat), title: str(q?.title), by: str(q?.by), reason: str(q?.reason),
           timeoutKind: str(q?.timeout?.kind), timeoutSeconds: Number(q?.timeout?.seconds ?? 0), at: Number(q?.at ?? 0), status: str(q?.status),
+          ...(str(q?.targetStation) !== "" ? { targetStation: str(q?.targetStation) } : {}),
         }))),
       };
     });
@@ -378,7 +379,7 @@ export class Rigs {
       const env = this.#env;
       if (env.host.appKeys !== true) return yield* Effect.fail(new CoreError("rig_app_only", t("core-misc.rig.appOnly")));
       const personal = env.personal();
-      const read = yield* Effect.result(personal.refresh(sub, undefined, personal.asked()));
+      const read = yield* Effect.result(personal.refresh(sub, undefined, personal.asked(), false, true));
       const standing = personal.standing(sub);
       // Not heard from the cloud, no lock known here is not no lock: one begun now would take its place.
       if (read._tag === "Failure" && standing === "none") return yield* Effect.fail(read.failure);
@@ -447,8 +448,9 @@ export class Rigs {
       const rig = str(get(ask, "rig"));
       const { sub, name } = yield* this.#mine(at.workspace, rig);
       const now = this.#now();
+      const grantStation = str(get(ask, "station")) || at.station;
       const body: GrantBody = {
-        v: 1, sub, ws: at.workspace, rig, station: at.station, session: str(get(ask, "session")), chat: str(get(ask, "chat")), request: call.request,
+        v: 1, sub, ws: at.workspace, rig, station: grantStation, session: str(get(ask, "session")), chat: str(get(ask, "chat")), request: call.request,
         title: str(get(ask, "title")), by: str(get(ask, "by")), timeout: call.timeout, at: now, exp: latest(now, call.timeout),
         ...(str(get(ask, "device")) !== "" ? { device: str(get(ask, "device")) } : {}),
       };

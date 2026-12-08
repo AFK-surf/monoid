@@ -179,6 +179,9 @@ fn start_w7_fake_slack(w : World, s : Scope, st_mu : Mutex[FakeSlackState], stop
         sleep_ms(w, 5)
         continue
       }
+      // On macOS/BSD, accept() inherits O_NONBLOCK from the non-blocking listener; clear it so
+      // blocking w7_read_http_req waits for full request headers and body instead of breaking on EAGAIN.
+      let _ = tcp_set_nonblock(w, fd, false)
       spawn(s, fn() -> Unit {
         let (_, path, auth, body) = w7_read_http_req(w, fd)
         let method = if path.starts_with("/") { path.slice(1, path.length()) } else { path }

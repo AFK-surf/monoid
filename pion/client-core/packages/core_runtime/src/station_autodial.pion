@@ -375,7 +375,7 @@ fn retune_station_ways(sess : RuntimeSession) -> Unit {
 /// read of it replayed), handed there (`hand_off_live_ws_replay_to_current_boundary`: one read at a time, one made
 /// again where the last ended without committing it). One confirmed of the cloud whose stations'
 /// confirmation alone waits is read here as any other.
-fn read_linked_workspaces(sess : RuntimeSession, skip : String = "", missing_only : Bool = false) -> Unit {
+fn read_linked_workspaces(sess : RuntimeSession, skip : String = "", missing_only : Bool = false, only_unfetched : Bool = false) -> Unit {
   if sess.stopped || sess.cloud.is_none() {
     return
   }
@@ -404,6 +404,9 @@ fn read_linked_workspaces(sess : RuntimeSession, skip : String = "", missing_onl
     }
     // (keyed by the session it was asked in: a slow read of an earlier one never holds a newer one back)
     let key = sess.session_gen.to_string() + "|" + ws
+    if only_unfetched && sess.ws_detail_fetched.get(key).is_some() {
+      continue
+    }
     if sess.ws_detail_inflight.get(key).is_some() {
       continue
     }

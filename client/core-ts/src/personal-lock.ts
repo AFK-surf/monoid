@@ -435,6 +435,8 @@ export type PersonalEnv = {
     unasked?: (sub: string) => string[];
     /// Whether every station that may keep the lock of the workspaces this device asks answered the latest read of all.
     reachedAnswered?: (sub: string) => boolean;
+    /// Per-workspace summaries (`Workspace (st1, st2)`) of recent stations in linked workspaces that did not answer the latest full read.
+    unanswered?: (sub: string) => string[];
     carry?: (sub: string, chain: Entry[]) => void;
     /// The names of the person's stations, as their workspaces' views name them: what a pending entry waits for.
     names?: (sub: string) => string[];
@@ -476,9 +478,19 @@ const LATE = Symbol("late");
 /// or not, but those this device left (`roots`).
 /// `unasked`: where it was not fresh only as stations of workspaces this device does not reach now were not asked
 /// (`otherWorkspaces` off, views/lock.ts `personStations`), every station asked answering: those workspaces' names;
-/// `unreached`, the same where every station asked kept none (what alone held a begin back). `elsewhere`: the locks of
-/// other geneses they keep beside the one pinned here (`#othersIn`), each folded by fork choice, which are only told.
-export type LockRead = { readonly no: number; readonly heardNone: boolean; readonly keptNone: boolean; readonly fresh: boolean; readonly roots: readonly string[]; readonly unasked: readonly string[]; readonly unreached: readonly string[]; readonly elsewhere: readonly (readonly Entry[])[] };
+/// `unreached`, the same where every station asked kept none (what alone held a begin back). `unansweredAll`: recent
+/// stations in linked workspaces that did not answer when `!fresh`; `unanswered`, the same where no chain was kept.
+/// `elsewhere`: the locks of other geneses they keep beside the one pinned here (`#othersIn`), each folded by fork
+/// choice, which are only told.
+export type LockRead = { readonly no: number; readonly heardNone: boolean; readonly keptNone: boolean; readonly fresh: boolean; readonly roots: readonly string[]; readonly unasked: readonly string[]; readonly unreached: readonly string[]; readonly unanswered: readonly string[]; readonly unansweredAll: readonly string[]; readonly elsewhere: readonly (readonly Entry[])[] };
+
+const UNANSWERED_WORKSPACES_MAX = 3;
+
+function formatUnanswered(items: readonly string[]): string {
+  return items.length <= UNANSWERED_WORKSPACES_MAX
+    ? items.join(", ")
+    : `${items.slice(0, UNANSWERED_WORKSPACES_MAX).join(", ")} +${items.length - UNANSWERED_WORKSPACES_MAX}`;
+}
 
 /// The root of a chain a station or the cloud keeps: the hash of its first entry, or of none that is one ("": a chain
 /// that is no lock of anyone's, still kept).
@@ -679,7 +691,7 @@ export class PersonalLock {
   /// past `within`.
   /// `join`: a read as the stations are first reached (an account known, a link opened), which an answer to a read
   /// already out does; never a read of what changed (a `person` event) or one a call decides on.
-  refresh(sub: string, at?: string, within?: Asked, join = false): Effect.Effect<LockRead | null, CoreError> {
+  refresh(sub: string, at?: string, within?: Asked, join = false, corroborate = false): Effect.Effect<LockRead | null, CoreError> {
     const env = this.#env;
     return Effect.gen({ self: this }, function* () {
       if (!this.#loaded.has(sub)) {
@@ -866,7 +878,7 @@ export class PersonalLock {
           return null;
         }
       }
-      return yield* this.#refreshStations(sub, at, within, join, true);
+      return yield* this.#refreshStations(sub, at, within, join, true, corroborate);
     });
   }
 
@@ -949,7 +961,7 @@ export class PersonalLock {
     this.#env.changed();
   }
 
-  #refreshStations(sub: string, at: string | undefined, within: Asked | undefined, join: boolean, cloudFallback: boolean): Effect.Effect<LockRead | null, CoreError> {
+  #refreshStations(sub: string, at: string | undefined, within: Asked | undefined, join: boolean, cloudFallback: boolean, corroborate = false): Effect.Effect<LockRead | null, CoreError> {
     const env = this.#env;
     return Effect.gen({ self: this }, function* () {
       const bound = (this.#pinned.get(sub)?.length ?? 0) > 0 ? within : undefined;
@@ -973,14 +985,126 @@ export class PersonalLock {
           yield* this.#heard(sub, chain, more, { chains, n, no });
           stations.carry?.(sub, this.#pinned.get(sub) ?? []);
           if (join && chains.every((chain) => chain.length === 0)) stations.afterRead?.(sub, at);
-          if (no !== null) made = this.#heardOf(sub, no, chains, this.#freshAnswered.get(sub) === true, stations.reachedAnswered?.(sub) ?? false, this.#othersIn(sub, chains));
+          if (no !== null) {
+            const stationsFresh = this.#freshAnswered.get(sub) === true;
+            const reached = stations.reachedAnswered?.(sub) ?? false;
+            const unanswered = stations.unanswered?.(sub) ?? [];
+            const elsewhere = this.#othersIn(sub, chains);
+            const stationRoots = [...new Set(chains.flatMap((c) => (c.length === 0 || this.#isLeft(sub, c) ? [] : [rootOf(c)])))];
+            const walRoot = this.tofuWal(sub)?.root ?? null;
+            const noCompeting = stationRoots.length === 0 || (walRoot !== null && stationRoots.every((r) => r === walRoot));
+            if (corroborate && cloudFallback && !stationsFresh && (this.#pinned.get(sub)?.length ?? 0) === 0 && noCompeting) {
+              // Cloud Account DO serializes all personal-lock geneses via linear CAS (`cas: true`). When reachable
+              // stations hold no competing chain but some recent station elsewhere is offline or unasked, corroborate
+              // with Cloud GET so an offline station in another workspace never deadlocks genesis for SEEN_SECS.
+              // `#freshAnswered` and `#lastRead.fresh` remain strictly station-only so `replaced`, TOFU preview,
+              // and background quiet begin never relax.
+              const cloudRes = yield* Effect.result(
+                Effect.timeoutOption(env.cloud(sub, "GET", PATH, null), CLOUD_WRITE_MS), // timer: a deadline on a cloud personal-lock corroboration read
+              );
+              // Re-check stations' latest words in case a slow station delivered a normal HTTP 200 chain while
+              // Cloud GET was in flight (late `kept` updates `stations.words` without calling `#heard`).
+              const lateChains = this.#lateStationChains(sub, walRoot);
+              if (lateChains.length > 0) {
+                const merged = [...chains, ...lateChains];
+                this.#recordCandidates(sub, lateChains, false);
+                const { chain: lateBest, more: lateMore } = this.#best(sub, lateChains);
+                yield* this.#heard(sub, lateBest, lateMore, { chains: lateChains, n: this.#nextHeard(sub), no });
+                made = this.#heardOf(sub, no, merged, false, reached, this.#othersIn(sub, merged), unanswered);
+              } else if (cloudRes._tag === "Success" && cloudRes.success._tag === "Some") {
+                const said = cloudRes.success.value as { entries?: Entry[] } | null;
+                if (Array.isArray(said?.entries)) {
+                  const entries = said.entries;
+                  if (entries.length === 0) {
+                    made = this.#heardOf(sub, no, chains, true, reached, elsewhere, unanswered, false);
+                  } else {
+                    const verified = checkChain(entries, sub);
+                    const valid = verified !== null;
+                    const savedGen = this.#cloudGenesis.get(sub);
+                    const ownGenesis = valid
+                      && entries.length === 1
+                      && this.#myKey !== null
+                      && entries[0]!.sig?.key === this.#myKey
+                      && verified.devices.has(this.#myKey)
+                      && (savedGen === undefined || (savedGen.replace === null && entryHash(savedGen.entry) === entryHash(entries[0]!)))
+                      && (walRoot === null || walRoot === entryHash(entries[0]!))
+                      && !this.#hasCompetingCandidate(sub, entryHash(entries[0]!));
+                    if (ownGenesis && !this.#beginning.has(sub) && (this.#pinned.get(sub)?.length ?? 0) === 0) {
+                      let savedOk = true;
+                      if (savedGen === undefined) {
+                        const putRes = yield* Effect.result(this.#putPendingGenesis(sub, { replace: null, entry: entries[0]! }));
+                        savedOk = putRes._tag === "Success";
+                      }
+                      if (savedOk) {
+                        this.#cloudSeen.delete(sub);
+                        yield* this.#heard(sub, entries, [], { chains: null, n, no });
+                        made = this.#heardOf(sub, no, chains, true, reached, elsewhere, unanswered, false);
+                      } else {
+                        made = this.#heardOf(sub, no, chains, false, reached, elsewhere, unanswered);
+                      }
+                    } else {
+                      if (valid && !this.#beginning.has(sub) && (this.#pinned.get(sub)?.length ?? 0) === 0) {
+                        this.#recordCandidates(sub, [entries], false);
+                        yield* this.#heard(sub, entries, [], { chains: null, n, no });
+                        if (n >= (this.#seenBy.get(sub) ?? 0) && (this.#pinned.get(sub)?.length ?? 0) === 0) {
+                          this.#cloudSeen.set(sub, entries);
+                        }
+                      }
+                      made = this.#heardOf(sub, no, [...chains, entries], valid, reached, elsewhere, unanswered, false);
+                    }
+                  }
+                } else {
+                  made = this.#heardOf(sub, no, chains, false, reached, elsewhere, unanswered);
+                }
+              } else {
+                made = this.#heardOf(sub, no, chains, false, reached, elsewhere, unanswered);
+              }
+            } else {
+              made = this.#heardOf(sub, no, chains, stationsFresh, reached, elsewhere, unanswered);
+            }
+          }
         }
         return chains !== null;
       }));
       if (kept !== false || !cloudFallback) return made;
       yield* step(Effect.gen({ self: this }, function* () {
-        const said = (yield* env.cloud(sub, "GET", PATH, null)) as { entries?: Entry[] } | null;
-        let entries = Array.isArray(said?.entries) ? said.entries : [];
+        const unanswered = stations?.unanswered?.(sub) ?? [];
+        const unaskedNow = stations?.unasked?.(sub) ?? [];
+        const fgCorroborate = corroborate && (this.#pinned.get(sub)?.length ?? 0) === 0;
+        const fallbackToFailClosed = fgCorroborate && (unanswered.length > 0 || unaskedNow.length > 0);
+        let said: { entries?: Entry[] } | null;
+        if (fgCorroborate) {
+          const cloudRes = yield* Effect.result(
+            Effect.timeoutOption(env.cloud(sub, "GET", PATH, null), CLOUD_WRITE_MS), // timer: a deadline on a cloud personal-lock corroboration read
+          );
+          // Re-check stations' latest words in case a slow station delivered a normal HTTP 200 chain while
+          // Cloud GET was in flight (after the initial read timed out with `chains === null`).
+          const walRoot = this.tofuWal(sub)?.root ?? null;
+          const lateChains = this.#lateStationChains(sub, walRoot);
+          if (lateChains.length > 0) {
+            this.#recordCandidates(sub, lateChains, false);
+            const { chain: lateBest, more: lateMore } = this.#best(sub, lateChains);
+            yield* this.#heard(sub, lateBest, lateMore, { chains: lateChains, n: this.#nextHeard(sub), no });
+            if (no !== null) {
+              made = this.#heardOf(sub, no, lateChains, false, stations?.reachedAnswered?.(sub) ?? false, this.#othersIn(sub, lateChains), unanswered);
+            }
+            return;
+          }
+          if (cloudRes._tag !== "Success" || cloudRes.success._tag !== "Some") {
+            if (fallbackToFailClosed) {
+              const reached = unanswered.length === 0 && (stations?.reachedAnswered?.(sub) ?? true);
+              if (no !== null) made = this.#heardOf(sub, no, [], false, reached, [], unanswered, false);
+              return;
+            }
+            if (cloudRes._tag === "Failure") return yield* Effect.fail(cloudRes.failure);
+            return yield* Effect.fail(cloudSilent());
+          }
+          said = cloudRes.success.value as { entries?: Entry[] } | null;
+        } else {
+          said = (yield* env.cloud(sub, "GET", PATH, null)) as { entries?: Entry[] } | null;
+        }
+        const entriesExplicit = Array.isArray(said?.entries);
+        let entries: Entry[] = Array.isArray(said?.entries) ? said.entries : [];
         const pinned = this.#pinned.get(sub) ?? [];
         if (pinned.length > 0 && entries.length > 0 && rootOf(entries) !== rootOf(pinned)) {
           // Active Cloud root differs from our pinned root: also read our retired root's linear history so Cloud-coordinated
@@ -994,13 +1118,26 @@ export class PersonalLock {
         }
         if (entries.length > 0) this.#recordCandidates(sub, [entries], false);
         yield* this.#heard(sub, entries, [], { chains: null, n, no });
-        // (none of them answered, or there are none: older stations only, the cloud's word as before; never where a
-        // station that may keep it was not asked, a workspace this device does not reach now: not asked is not none)
+        // Cloud Account DO is account-wide across every workspace: an explicit empty `entries: []` (or valid chain for
+        // WAL resume) confirms absence of any competing root; malformed responses or invalid chains stay fail-closed.
         // (the cloud tells of no lock elsewhere: only the stations do, whose vaults go by what they keep)
-        if (no !== null) made = this.#heardOf(sub, no, [entries], (stations?.unasked?.(sub) ?? []).length === 0, stations?.reachedAnswered?.(sub) ?? true, []);
+        const cloudFresh = entriesExplicit && (corroborate || unaskedNow.length === 0) && (entries.length === 0 || checkChain(entries, sub) !== null);
+        const storeFresh = corroborate && (unaskedNow.length > 0 || unanswered.length > 0) ? false : cloudFresh;
+        if (no !== null) made = this.#heardOf(sub, no, [entries], cloudFresh, stations?.reachedAnswered?.(sub) ?? true, [], unanswered, storeFresh);
       }));
       return made;
     });
+  }
+
+  /// Non-empty, non-left chains currently reported by listed stations (`stations.words`), excluding `walRoot`:
+  /// re-checked after a foreground Cloud corroboration GET so a slow station's late HTTP 200 chain always wins.
+  #lateStationChains(sub: string, walRoot: string | null): Entry[][] {
+    const words = this.#env.stations?.words?.(sub);
+    if (words === undefined) return [];
+    const listed = words.listed === undefined ? null : new Set(words.listed);
+    return [...words.said]
+      .filter(([id]) => listed === null || listed.has(id))
+      .flatMap(([, cs]) => cs.filter((c) => c.length > 0 && !this.#isLeft(sub, c) && (walRoot === null || rootOf(c) !== walRoot)));
   }
 
   /// What the read numbered `no` of all of `sub`'s stations heard (`chains`; `fresh`, every one that may keep the lock
@@ -1011,14 +1148,18 @@ export class PersonalLock {
   /// `reached`: every station asked that may keep it answered (those of workspaces not reached now aside).
   /// `elsewhere`: the locks of other geneses they keep beside the one pinned (`#othersIn`). A change in them is told
   /// (`changed`): nothing else would show it, as the standing here stays the same.
-  #heardOf(sub: string, no: number, chains: readonly Entry[][], fresh: boolean, reached: boolean, elsewhere: readonly (readonly Entry[])[]): LockRead {
+  #heardOf(sub: string, no: number, chains: readonly Entry[][], fresh: boolean, reached: boolean, elsewhere: readonly (readonly Entry[])[], unansweredStations: readonly string[] = [], storeFresh = fresh): LockRead {
     const roots = [...new Set(chains.flatMap((c) => (c.length === 0 || this.#isLeft(sub, c) ? [] : [rootOf(c)])))];
     const none = (this.#pinned.get(sub)?.length ?? 0) === 0 && roots.length === 0;
-    const unasked = !fresh && reached ? (this.#env.stations?.unasked?.(sub) ?? []) : [];
-    const read: LockRead = { no, heardNone: none && fresh, keptNone: none, fresh, roots, unasked, unreached: none ? unasked : [], elsewhere };
+    const makeRead = (isFresh: boolean): LockRead => {
+      const unasked = !isFresh && reached ? (this.#env.stations?.unasked?.(sub) ?? []) : [];
+      const unansweredAll = !isFresh ? unansweredStations : [];
+      return { no, heardNone: none && isFresh, keptNone: none, fresh: isFresh, roots, unasked, unreached: none ? unasked : [], unanswered: none ? unansweredAll : [], unansweredAll, elsewhere };
+    };
+    const read = makeRead(fresh);
     if (this.#readNo.get(sub) === no) {
       const was = this.#lastRead.get(sub)?.elsewhere ?? [];
-      this.#lastRead.set(sub, read);
+      this.#lastRead.set(sub, storeFresh === fresh ? read : makeRead(storeFresh));
       if (was.map(headOf).join("|") !== elsewhere.map(headOf).join("|")) this.#env.changed();
     }
     return read;
@@ -1249,10 +1390,14 @@ export class PersonalLock {
     return r !== undefined && r !== null && (read !== undefined || r.no === this.#readNo.get(sub)) && (acted ? r.keptNone : r.heardNone) && this.standing(sub) === "none";
   }
 
-  /// The refusal of a lock begun on a read that did not hear there is none (`heardNone`): where only the stations of
-  /// workspaces this device does not reach now were not heard (`LockRead.unreached`), it says which, and how to reach
-  /// them.
+  /// The refusal of a lock begun on a read that did not hear there is none (`heardNone`): names unanswered recent
+  /// stations (`LockRead.unanswered`), or unreached workspaces (`LockRead.unreached`) where only workspaces this
+  /// device does not reach now were not asked.
   notKnownNone(read?: LockRead | null): CoreError {
+    const unanswered = read?.unanswered ?? [];
+    if (unanswered.length > 0) {
+      return new CoreError("personal_unknown", t("core-misc.personal.unknownStations", { stations: formatUnanswered(unanswered) }));
+    }
     const unreached = read?.unreached ?? [];
     return unreached.length > 0
       ? new CoreError("personal_unknown", t("core-misc.personal.unreached", { workspaces: unreached.join(", ") }))
@@ -3334,7 +3479,7 @@ export class PersonalLock {
   /// Turned on here, where the person has no lock yet (its stations heard from: not knowing is not none, `heardNone`).
   open(sub: string, reason: string): Effect.Effect<null, CoreError> {
     return Effect.gen({ self: this }, function* () {
-      const read = yield* this.refresh(sub, undefined, this.asked());
+      const read = yield* this.refresh(sub, undefined, this.asked(), false, true);
       if (this.standing(sub) !== "none") return null;
       if (!this.heardNone(sub, false, read)) return yield* Effect.fail(this.notKnownNone(read));
       yield* this.begin(sub, reason, read);
@@ -3352,7 +3497,7 @@ export class PersonalLock {
       // cloud alone would take it (the root AGENTS.md, The cloud is the account system).
       let read = yield* Effect.result(this.refresh(sub, body.station, this.asked()));
       // (not on it as its own station tells: all of them read, before one is begun (`heardNone`) or the act refused)
-      if (read._tag === "Success" && this.standing(sub) !== "member") read = yield* Effect.result(this.refresh(sub, undefined, this.asked()));
+      if (read._tag === "Success" && this.standing(sub) !== "member") read = yield* Effect.result(this.refresh(sub, undefined, this.asked(), false, true));
       const standing = this.standing(sub);
       // Not heard from the cloud, no lock known here is not no lock: one begun now would take its place.
       if (read._tag === "Failure" && standing === "none") return yield* Effect.fail(read.failure);
@@ -4649,7 +4794,7 @@ export class PersonalLock {
           ) {
             return yield* abortReplaced();
           }
-          const read = yield* Effect.result(this.refresh(sub, undefined, this.asked()));
+          const read = yield* Effect.result(this.refresh(sub, undefined, this.asked(), false, true));
           wal = this.tofuWal(sub) ?? undefined;
           pinned = this.#pinned.get(sub) ?? [];
           if (wal === undefined) {
@@ -4689,7 +4834,7 @@ export class PersonalLock {
           if ((this.#pinned.get(sub)?.length ?? 0) === 0) {
             if (read._tag === "Failure") return yield* Effect.fail(read.failure);
             // (none but the WAL's kept by the stations asked: what holds it back is the workspaces not asked, said so)
-            if (read.success === null || !read.success.fresh || read.success.roots.some((r) => r !== wal!.root)) return yield* Effect.fail(this.notKnownNone(read.success === null || read.success.roots.some((r) => r !== wal!.root) ? read.success : { ...read.success, unreached: read.success.unasked }));
+            if (read.success === null || !read.success.fresh || read.success.roots.some((r) => r !== wal!.root)) return yield* Effect.fail(this.notKnownNone(read.success === null || read.success.roots.some((r) => r !== wal!.root) ? read.success : { ...read.success, unreached: read.success.unasked, unanswered: read.success.unansweredAll }));
           }
           // Then: refuse cross-workspace broadcast, enforce capability, require live-verification targets for all added
           // devices, and re-verify live selected-device records & tombstones before any POST /lock/person.
@@ -4757,7 +4902,7 @@ export class PersonalLock {
       if (wal === undefined) {
         // A genesis begun only where every station of theirs answered keeping none (`heardNone`), as `open` begins one:
         // read before the person is asked.
-        const read = yield* Effect.result(this.refresh(sub, undefined, this.asked()));
+        const read = yield* Effect.result(this.refresh(sub, undefined, this.asked(), false, true));
         if (this.standing(sub) !== "none" || this.#seen.has(sub)) {
           return yield* Effect.fail(new CoreError("tofu_already_pinned", t("core-misc.personal.outside"), 409));
         }
@@ -4785,7 +4930,32 @@ export class PersonalLock {
           if ((this.#pinned.get(sub)?.length ?? 0) > 0 || this.standing(sub) !== "none" || this.#seen.has(sub) || this.#hasCompetingCandidate(sub, null)) {
             return yield* Effect.fail(new CoreError("tofu_already_pinned", t("core-misc.personal.outside"), 409));
           }
-          const g = this.#entry(
+          // Reuse an already-persisted single-entry genesis signed by this device (`#cloudGenesis`, e.g. committed to
+          // Cloud by an earlier `rig.add`/`open` whose station delivery failed) so TOFU extends that exact root
+          // via Cloud linear CAS (`tryLinearAppend`) instead of minting a conflicting second genesis.
+          // When peer devices are selected, only reuse if entry 0 passes the receiver-side `verifyTofuGenesisBaseSig`
+          // proof check; otherwise fail closed without publishing unverifiable peer invites or a second genesis.
+          const savedGen = this.#cloudGenesis.get(sub);
+          const savedVerified = savedGen !== undefined && savedGen.replace === null && savedGen.entry.sig?.key === key
+            ? checkChain([savedGen.entry], sub)
+            : null;
+          const reused = savedVerified !== null && savedVerified.devices.has(key) ? savedGen!.entry : null;
+          if (reused !== null && opts.devices.length > 0) {
+            const savedDev = reused.kind === "genesis" ? (reused.body as J)?.device : null;
+            const savedHasValidBaseSig = typeof savedDev?.id === "string"
+              && typeof savedDev?.key === "string"
+              && typeof savedDev?.sign_key === "string"
+              && savedDev.id === base
+              && savedDev.key === key
+              && savedDev.sign_key === signKey
+              && SIGN_KEY.test(savedDev.key)
+              && SIGN_KEY.test(savedDev.sign_key)
+              && verifyTofuGenesisBaseSig({ sub, base: savedDev.id, key: savedDev.key, sign_key: savedDev.sign_key, base_sig: savedDev.base_sig });
+            if (!savedHasValidBaseSig) {
+              return yield* Effect.fail(new CoreError("tofu_already_pinned", t("core-misc.personal.outside"), 409));
+            }
+          }
+          const g = reused ?? this.#entry(
             sub,
             seed,
             key,
@@ -4794,6 +4964,12 @@ export class PersonalLock {
             [],
           );
           const chain: Entry[] = [g];
+          if (reused !== null) {
+            const ownDev = savedVerified!.devices.get(key);
+            if (ownDev?.sign_key !== signKey || ownDev?.id !== base) {
+              chain.push(this.#entry(sub, seed, key, "device", { key, id: base, label: this.#env.label(), sign_key: signKey }, chain));
+            }
+          }
           const seenKeys = new Set<string>([key]);
           const seenIds = new Set<string>([base]);
           for (const d of opts.devices) {

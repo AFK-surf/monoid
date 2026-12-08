@@ -375,6 +375,8 @@ int32_t pion_core_e2e_handover_auto(void) {
   return 1;
 }
 
+int32_t pion_core_e2e_handover_by_tests(void) { return 1; }
+
 int32_t pion_core_e2e_trace_requests(void) {
   const char *v = getenv("STILLFAIL_E2E_TRACE_REQUESTS");
   return (v != NULL && strcmp(v, "1") == 0) ? 1 : 0;

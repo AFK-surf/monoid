@@ -151,6 +151,7 @@ fn select_profile_with_config(
   unopened~ : Bool = false,
   // (a new chat's, which the policy's rule for its placement narrows the pick of: session_admit_sched.pion)
   admit~ : Option[SessionAdmit] = None,
+  only_paid~ : Bool = false,
 ) -> Result[station_drivers::Profile, String] {
   // (a runtime turned off on this station runs nothing: sessions/accounts.ts `runOn`)
   match w_opt {
@@ -174,6 +175,8 @@ fn select_profile_with_config(
     if id == "" || has_name(tried, id) || (listed.length() > 0 && !has_name(listed, id)) { continue }
     let prof = match failover_profile_config(w_opt, cfg, owner.data, id, runtime) { Ok(p) => p; Err(_) => continue }
     if !profile_allowed_in(entry, prof, ws, home) || !failover_borrowed_serves(w_opt, cfg, owner.data, id, ws, home) || (strict && !station_drivers::profile_serves_model(prof, model)) { continue }
+    if only_paid && station_drivers::billed_per_use(prof) { continue }
+    if !allow_unhealthy_fallback && owner.failover.tools.is_tools_out(id, runtime, now_ms) { continue }
     let remote = match w_opt { Some(world) => owner.borrow.remote_active(world, owner.data, id); None => 0 }
     let remote_cap = match w_opt { Some(world) => owner.borrow.remote_cap(world, owner.data, id); None => None }
     let eff_cap = match (prof.max_concurrent_sessions, remote_cap) {
@@ -306,6 +309,7 @@ fn select_profile(w : World, db : sql_db::Db, owner : TurnOwner, runtime : Strin
 }
 
 fn select_profile_across_with_config(
+  w_opt : Option[World],
   db : sql_db::Db,
   owner : TurnOwner,
   cfg : base_codec::Json,
@@ -317,8 +321,9 @@ fn select_profile_across_with_config(
   listed : Array[String],
   tried : Array[String],
   strict : Bool,
+  only_paid~ : Bool = false,
 ) -> Result[(String, station_drivers::Profile), String] {
-  match select_profile_with_config(None, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict) {
+  match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, only_paid=only_paid) {
     Ok(p) => return Ok((runtime, p))
     Err(same_err) => {
       if listed.length() > 0 || model.is_none() { return Err(same_err) }
@@ -333,7 +338,7 @@ fn select_profile_across_with_config(
         for other_rt in rts {
           if other_rt == "" || has_name(seen_rt, other_rt) { continue }
           seen_rt.push(other_rt)
-          match select_profile_with_config(None, db, owner, cfg, home, now_ms, other_rt, model, ws, [], tried, true) {
+          match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, other_rt, model, ws, [], tried, true, only_paid=only_paid) {
             Ok(p) => return Ok((other_rt, p))
             Err(_) => ()
           }
@@ -354,34 +359,12 @@ fn select_profile_across(
   listed : Array[String],
   tried : Array[String],
   strict : Bool,
+  only_paid~ : Bool = false,
 ) -> Result[(String, station_drivers::Profile), String] {
   let cfg = disk_json(w, owner.data + "/config.json")?
   let home = home_workspace(w, owner.data)
   let now_ms = owner.wall_ms(w)
-  match select_profile_with_config(Some(w), db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict) {
-    Ok(p) => return Ok((runtime, p))
-    Err(same_err) => {
-      if listed.length() > 0 || model.is_none() { return Err(same_err) }
-      let raw = match prop(cfg, "profiles") { Arr(v) => v; _ => return Err(same_err) }
-      let seen_rt : Array[String] = [runtime]
-      for entry in raw {
-        let mut rts = string_items(prop(entry, "runtimes"))
-        if rts.length() == 0 {
-          let r = field(entry, "runtime")
-          if r != "" { rts = [r] }
-        }
-        for other_rt in rts {
-          if other_rt == "" || has_name(seen_rt, other_rt) { continue }
-          seen_rt.push(other_rt)
-          match select_profile_with_config(Some(w), db, owner, cfg, home, now_ms, other_rt, model, ws, [], tried, true) {
-            Ok(p) => return Ok((other_rt, p))
-            Err(_) => ()
-          }
-        }
-      }
-      Err(same_err)
-    }
-  }
+  select_profile_across_with_config(Some(w), db, owner, cfg, home, now_ms, runtime, model, ws, listed, tried, strict, only_paid=only_paid)
 }
 
 fn profile_needs_preturn_failover_with_config(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, now_ms : Int64, rt : String, prof_id : String, model : Option[String]) -> Bool {
@@ -389,6 +372,7 @@ fn profile_needs_preturn_failover_with_config(db : sql_db::Db, owner : TurnOwner
     Ok(p) => p
     Err(_) => return true
   }
+  if owner.failover.tools.is_tools_out(prof_id, rt, now_ms) { return true }
   let health = candidate_health_at(db, prof_id, Some(owner), now_ms, account_key=resolve_account_key(db, prof))
   if health.spent { return true }
   match health.check {
@@ -426,9 +410,10 @@ fn maybe_failover_before_turn_with_config(
     return (rt, prof_id)
   }
   let (eff_listed, strict) = resolve_pool_scope(w_opt, cfg, owner.data, rt, model, listed, ws, home)
+  let only_paid = owner.failover.tools.is_tools_out(prof_id, rt, now_ms) && is_profile_paid_in_cfg(w_opt, cfg, owner.data, prof_id, rt)
   let next_res = match w_opt {
-    Some(w) => select_profile_across(w, db, owner, rt, model, ws, eff_listed, [prof_id], strict)
-    None => select_profile_across_with_config(db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [prof_id], strict)
+    Some(w) => select_profile_across(w, db, owner, rt, model, ws, eff_listed, [prof_id], strict, only_paid=only_paid)
+    None => select_profile_across_with_config(None, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [prof_id], strict, only_paid=only_paid)
   }
   match next_res {
     Ok((next_rt, next_p)) if next_rt != rt || next_p.id != prof_id => {
@@ -443,6 +428,7 @@ fn maybe_failover_before_turn_with_config(
           row.set("runtime_session_id", base_codec::json_null())
           match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
           owner.borrow.release_slot(key); if station_drivers::billed_per_use(next_p) { cloud_notify_billed_fallback_for(w_opt, db, cfg, owner, key, ws, rt, prof_id, next_rt, next_p, now_ms) }
+          post_run_switch_notice(w_opt, db, owner.data, key, rt, prof_id, profile_label_in_cfg(cfg, prof_id), next_rt, next_p.id, profile_label_in_cfg(cfg, next_p.id), now_ms)
           told_session(owner, key)
           (next_rt, next_p.id)
         }
@@ -504,36 +490,6 @@ fn select_cross_runtime_profile(
     }
   }
   None
-}
-
-fn post_account_switch_notice(w : Option[World], db : sql_db::Db, data : String, key : String, from_label : String, to_label : String, now_ms : Int64) -> Unit {
-  let lang = failover_words(w, data)
-  let said = lang.tr("station.notice.runAccountChanged", [("was", from_label), ("now", to_label)])
-  let code = station_ops::notice_code(
-    "station.notice.runAccountChanged",
-    args=[("was", base_codec::json_str(from_label)), ("now", base_codec::json_str(to_label))],
-  )
-  let _ = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    let thread = match session_notice_thread(t, key)? { Some(id) => id; None => return Ok(false) }
-    let msg = station_store::NewMessage::{
-      thread: thread,
-      ts: None,
-      author_kind: "station",
-      author: "station",
-      agent_identity: None,
-      text: Some(said),
-      attachments: None,
-      quotes: None,
-      declared: None,
-      client: None,
-      card: None,
-      options: None,
-      proposal: None,
-      at: now_ms,
-    }
-    let _ = station_store::insert_message_in_tx(t, msg, notice=Some(station_store::EntryNotice::coded(code)))?
-    Ok(true)
-  })
 }
 
 fn switch_unsupported_target(w : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, failed_profile : String, tried : Array[String], now_ms : Int64) -> Option[(String, String, String)] {
@@ -722,7 +678,7 @@ fn spend_profile_commit(
             match commit_account_switch_tx(db, owner, key, failed_profile, next.id, now_ms, next_runtime=Some(next_rt)) {
               Some((updated, afresh_note)) => {
                 let to_label = profile_label_in_cfg(cfg, next.id)
-                post_account_switch_notice(w, db, owner.data, key, from_label, to_label, now_ms)
+                post_run_switch_notice(w, db, owner.data, key, runtime, failed_profile, from_label, next_rt, next.id, to_label, now_ms)
                 return (Switched(from_label, to_label, next_rt, next.id), Some((updated, afresh_note)))
               }
               None => ()
@@ -881,31 +837,14 @@ fn handle_turn_ended_failover_with(
       return switch_unsupported_with(w_opt, group_opt, engine, db, owner, key, run, now_ms, now_mono_ms, on_start=on_start)
     }
     station_drivers::FailureReason::RateLimit => {
+      let leaving_id = session_runtime_id_now(db, key)
       let (outcome, committed) = spend_profile_commit(w_opt, db, owner, key, run.profile, error_msg, now_ms)
       match outcome {
         CreditGraceRetry(secs) => {
           owner.borrow.release_slot(key)
           schedule_overloaded_wait(engine, owner, key, run.turn, now_ms, now_mono_ms, secs.to_int64(), "overloaded:credit_grace")
         }
-        Switched(_from, _to, _next_rt, next_prof) => {
-          let (row, _) = match committed {
-            Some(pair) => pair
-            None => return false
-          }
-          owner.borrow.release_slot(key)
-          if failover_needs_borrowed_handoff(w_opt, owner, key, next_prof, text_column(row, "runtime"), text_column(row, "ws")) { return false }
-          let res = match on_start {
-            Some(cb) => cb(row, run.turn, run.prompt, run.tried)
-            None => match (w_opt, group_opt) {
-              (Some(w), Some(group)) => start_runner(w, group, engine, db, owner, row, key, run.turn, run.prompt, false, run.tried)
-              _ => Ok(())
-            }
-          }
-          match res {
-            Ok(_) => true
-            Err(open_err) => handle_open_failure_failover(w_opt, group_opt, engine, db, owner, row, key, run.turn, run.prompt, open_err, run.pending, run.thread_id, run.trigger_ts, now_ms, on_start=on_start, prior_tried=run.tried)
-          }
-        }
+        Switched(_from, _to, _next_rt, next_prof) => resume_rate_limit_switch(w_opt, group_opt, engine, db, owner, key, run, next_prof, leaving_id, committed, now_ms, on_start)
         Exhausted => false
       }
     }
@@ -1064,7 +1003,7 @@ fn session_refills_at(w : World, db : sql_db::Db, owner : TurnOwner, srow : Map[
     optional(text_column(srow, "model")),
     now_ms,
     eff_since,
-    fn(_id : String, _rt : String) -> Bool { false },
+    fn(id : String, rt : String) -> Bool { owner.failover.tools.is_tools_out(id, rt, now_ms) },
     owner=Some(owner),
     listed=listed,
     pinned=pinned,

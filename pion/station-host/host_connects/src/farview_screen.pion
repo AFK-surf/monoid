@@ -95,20 +95,35 @@ fn farview_frame(w : World, link : SocketStream, format : String, quality : Int,
   Ok((body.to_string().to_bytes(),seq))
 }
 
-fn farview_input(w : World, link : SocketStream, doc : base_codec::Json, size : BrowserViewFit) -> Result[Unit,String] {
+fn farview_input(w : World, link : SocketStream, doc : base_codec::Json, size : BrowserViewFit, last_pointer : Option[(Int,Int)] = None) -> Result[Option[(Int,Int)],String] {
   let kind = tab_string(doc,"kind")
   let t = tab_string(doc,"t")
   let scale = if t == "pointer" { size.scale } else { 1.0 }
   let x = (member_num(doc,"x").unwrap_or(0.0)*size.width.to_double()*scale+0.5).to_int()
   let y = (member_num(doc,"y").unwrap_or(0.0)*size.height.to_double()*scale+0.5).to_int()
+  let mut at_after = last_pointer
   let fields : Array[(String,base_codec::Json)] = match t {
-    "pointer" => [input_word("type",kind),input_int("x",x),input_int("y",y),input_int("button",0),input_int("buttons",station_common::json_int_field(doc,"buttons").unwrap_or(0))]
+    "pointer" => {
+      let buttons = station_common::json_int_field(doc,"buttons").unwrap_or(0)
+      if kind == "down" {
+        let moved = match last_pointer { Some((lx,ly)) => lx != x || ly != y; None => true }
+        if moved {
+          let btn_code = station_common::json_int_field(doc,"button").unwrap_or(-1)
+          let bit = match btn_code { 0 => 1; 1 => 4; 2 => 2; _ => 0 }
+          let before = buttons & (7 ^ bit)
+          farview_send(w,link,"pointer",base_codec::json_obj([input_word("type","move"),input_int("x",x),input_int("y",y),input_int("button",0),input_int("buttons",before)]))?
+        }
+      }
+      at_after = Some((x,y))
+      [input_word("type",kind),input_int("x",x),input_int("y",y),input_int("button",0),input_int("buttons",buttons)]
+    }
     "wheel" => [input_int("x",x),input_int("y",y),input_num("dx",member_num(doc,"dx").unwrap_or(0.0)),input_num("dy",member_num(doc,"dy").unwrap_or(0.0))]
     "key" => [input_word("type",kind),input_word("key",tab_string(doc,"key")),input_word("code",tab_string(doc,"code")),input_int("mods",station_common::json_int_field(doc,"mods").unwrap_or(0))]
-    "text" => return farview_send(w,link,"text",base_codec::json_str(tab_string(doc,"text")))
-    _ => return Ok(())
+    "text" => { farview_send(w,link,"text",base_codec::json_str(tab_string(doc,"text")))?; return Ok(at_after) }
+    _ => return Ok(at_after)
   }
-  farview_send(w,link,t,base_codec::json_obj(fields))
+  farview_send(w,link,t,base_codec::json_obj(fields))?
+  Ok(at_after)
 }
 
 fn farview_capture(w : World, source : BrowserViewOpen, id : String, doc : base_codec::Json, fit : Option[BrowserViewFit], use : (ScreenCapture) -> Result[Unit,String], h264 : Bool = false) -> Result[Unit,String] {
@@ -180,9 +195,12 @@ fn farview_capture_view(w : World, link : SocketStream, source : BrowserViewOpen
       None => Err("Farview did not return a JPEG picture")
     }
   }
+  let mut last_pointer : Option[(Int,Int)] = None
   let input = fn(_ : base_codec::Json,_ : base_codec::Json,doc : base_codec::Json) -> Result[Unit,String] {
     clip.acted(doc,clock_monotonic_us())
-    farview_input(w,link,doc,viewport)
+    let next_pointer = farview_input(w,link,doc,viewport,last_pointer)?
+    last_pointer = next_pointer
+    Ok(())
   }
   let clipboard = BrowserClipboardPort::{state:clip,watch:fn(_ : Bool) -> Unit { () },paste:fn(text : String) -> Result[Unit,String] {
     farview_send(w,link,"text",base_codec::json_str(text))

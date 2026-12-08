@@ -254,7 +254,7 @@ fn vault_items(rows : Array[DetailRow], id : String, value : codec::Json) -> Uni
 fn setting_sections() -> Array[Route] {
   [
     Route::Me, Route::Workspace, Route::Stations, Route::Profiles(""), Route::Connects(""),
-    Route::Security, Route::Vault, Route::Usage, Route::Projects, Route::Memories, Route::McpServers,
+    Route::Security, Route::Vault, Route::Usage, Route::Jobs, Route::Projects, Route::Presets, Route::Memories, Route::McpServers,
     Route::Plugins, Route::AutoDecisions, Route::Archive, Route::Archiving, Route::Backup,
     Route::Network, Route::LocalStation, Route::Appearance, Route::Shortcuts, Route::Notifications,
     Route::Experimental, Route::KeptFiles, Route::Fonts, Route::BarSettings, Route::Permissions, Route::General,
@@ -433,6 +433,19 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
       rows.push(setting_link(Route::UsagePrices(7), [("days", num(7))]))
     }
     Route::UsagePrices(_) => append_rows(rows, usage_rows(self.data("usage"), true))
+    Route::Jobs => {
+      for group_key in ["groups", "otherGroups"] {
+        for group in array(get(self.data("longJobs"), group_key)) {
+          for job in array(get(group, "jobs")) { rows.push(job_row(job, "")) }
+        }
+      }
+    }
+    // (read here; a preset is edited or deleted in the graphical app's 预设)
+    Route::Presets => {
+      for preset in array(get(self.data("newChat"), "presets")) {
+        rows.push(setting_info(field(preset, "id"), field(preset, "name"), first(preset, ["stationName", "station"]), []))
+      }
+    }
     Route::Projects => {
       for item in array(get(self.data("projects"), "items")) {
         let name = field(item, "name")

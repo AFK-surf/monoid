@@ -1,7 +1,7 @@
 // An agent's execution history as the clients show it: what actually ran, put together here so every
 // client draws the same thing. Messages in and out, state marks and the agent's own words are boundaries; the tool
 // calls and thinking between two boundaries fold into one group, named by its latest call (shapes: HistoryView).
-import { agentsOf, args, doing, epochMs, importantCall, kindOf, type Known, tasksOf, told, toolName } from "./activity.ts";
+import { agentsOf, args, doing, epochMs, importantCall, kindOf, type Known, tasksOf, told, toolName, unwrapMcpCall } from "./activity.ts";
 import { AGY_FILE_INPUT_NAME } from "./agy-file-input.ts";
 import * as format from "./format.ts";
 import * as brand from "./brand.ts";
@@ -86,6 +86,11 @@ function argsOf(text: string): Record<string, J> | null {
     argsKeptChars -= oldest.length;
   }
   return a;
+}
+
+function callOf(tool: string, text: string): [string, Record<string, J> | null] {
+  const [t, a] = unwrapMcpCall(tool, argsOf(text));
+  return [toolName(t), a];
 }
 
 /// What is made of one entry alone: the entry as this device words it (`worded`, in its language), its call's phase,
@@ -259,19 +264,18 @@ function jsExecCommand(text: string): string | null {
 }
 
 export function hint(text: string, tool = ""): string {
-  const name = toolName(tool);
+  const [unwrappedTool, a] = unwrapMcpCall(tool, argsOf(text));
+  const name = toolName(unwrappedTool);
   if (name.endsWith(" on Web")) {
-    const a = argsOf(text);
     const q = typeof a?.query === "string" && a.query ? a.query : name.slice(0, -7).replace(/^["']|["']$/g, "");
     return line(q, 160);
   }
-  const a = argsOf(text);
   if (!a) {
     const jsCmd = name === "exec" ? jsExecCommand(text) : null;
     if (jsCmd) return line(jsCmd, 160);
     return line(text, 160);
   }
-  const kind = kindOf(tool, a);
+  const kind = kindOf(unwrappedTool, a);
   const keys =
     kind === "search"
       ? [
@@ -362,9 +366,9 @@ export function hint(text: string, tool = ""): string {
     activeKey === "SearchPath";
   const cleaned = isCmd ? summaryCommand(raw) : isPath ? cleanPath(raw) : raw;
   if (cleaned !== "") return line(cleaned, 160);
-  if (tool.startsWith("File ")) return line(cleanPath(tool.slice(5).trim()), 160);
-  if (kind === "command" && !["Bash", "bash", "run_command", "run_terminal_command", "exec", "exec_command", "shell", "local_shell"].includes(toolName(tool))) {
-    return line(summaryCommand(toolName(tool)), 160);
+  if (unwrappedTool.startsWith("File ")) return line(cleanPath(unwrappedTool.slice(5).trim()), 160);
+  if (kind === "command" && !["Bash", "bash", "run_command", "run_terminal_command", "exec", "exec_command", "shell", "local_shell"].includes(name)) {
+    return line(summaryCommand(name), 160);
   }
   return "";
 }
@@ -415,9 +419,9 @@ function lineRangeOf(text: string): [number, number] | null {
 }
 
 function stepName(tool: string, text: string): string {
-  const name = toolName(tool);
+  const [unwrappedTool, a] = unwrapMcpCall(tool, argsOf(text));
+  const name = toolName(unwrappedTool);
   if (name.endsWith(" on Web")) return "WebSearch";
-  const a = argsOf(text);
   if (name === "edit" || name === "edit_file" || name === "replace_file_content" || name === "multi_replace_file_content" || name === "search_replace") return "Edit";
   if (name === "write" || name === "write_file" || name === "write_to_file") return "Write";
   if (name === "read" || name === "read_file" || name === "view_file_outline" || name === "view_code_item" || name === "read_image" || name === "view_image") return "Read";
@@ -433,7 +437,7 @@ function stepName(tool: string, text: string): string {
   if (name === "web_fetch") return "WebFetch";
   if (name === "search_tool") return "ToolSearch";
   if (name === "subagent" || name === "spawn_agent" || name === "invoke_subagent" || name === "define_subagent" || name === "manage_subagents" || name === "swarm" || name === "send_message" || name === "SendMessage" || name === "followup_task" || name === "list_agents" || name === "wait_agent") return "Agent";
-  if (kindOf(tool, a) === "command" && (a?.CommandLine !== undefined || /^(?:cd|git|pnpm|npm|node|cargo|python3?|sh|bash|zsh|rg|ls|cat|mkdir|rm|cp|mv|curl|gh)\b/.test(name))) {
+  if (kindOf(unwrappedTool, a) === "command" && (a?.CommandLine !== undefined || /^(?:cd|git|pnpm|npm|node|cargo|python3?|sh|bash|zsh|rg|ls|cat|mkdir|rm|cp|mv|curl|gh)\b/.test(name))) {
     return "Bash";
   }
   return name;
@@ -623,8 +627,8 @@ export function parsePrompt(text: string): [Sourced[], string] {
       ts: attr(attrs, "ts") ?? "",
       text: b[0],
       thread: attr(attrs, "thread"),
-      // A person in a Feishu or WeChat chat is told as one in Slack is.
-      slack: attr(attrs, "via") === "slack" || attr(attrs, "via") === "feishu" || attr(attrs, "via") === "weixin",
+      // A person in an external chat (Slack, Feishu, WeChat, group, Comma) is told as one in Slack is.
+      slack: attr(attrs, "via") === "slack" || attr(attrs, "via") === "feishu" || attr(attrs, "via") === "weixin" || attr(attrs, "via") === "group" || attr(attrs, "via") === "comma",
       station: isStationAuthor(attr(attrs, "via")),
       agent: bare(attrs, "bot"),
     });
@@ -784,8 +788,7 @@ export function beginsItem(e: J): boolean {
   if (kind === "tool_result" || kind === "thinking") return false;
   if (kind !== "tool_call") return true;
   if (e.subagent === true) return false;
-  const name = toolName(typeof e.tool === "string" ? e.tool : "");
-  const a = argsOf(typeof e.text === "string" ? e.text : "");
+  const [name, a] = callOf(typeof e.tool === "string" ? e.tool : "", typeof e.text === "string" ? e.text : "");
   return (name === "chat_post" && typeof a?.text === "string") || (name === "chat_state" && typeof a?.kind === "string");
 }
 
@@ -869,7 +872,8 @@ function waitEnd(timeline: J[], mark: number): number {
     const e = timeline[j];
     if (e?.subagent === true) continue;
     const kind = typeof e?.kind === "string" ? e.kind : "";
-    const posting = kind === "tool_call" && toolName(typeof e.tool === "string" ? e.tool : "") === "chat_post" && typeof argsOf(typeof e.text === "string" ? e.text : "")?.kind !== "string";
+    const [callName, callA] = kind === "tool_call" ? callOf(typeof e.tool === "string" ? e.tool : "", typeof e.text === "string" ? e.text : "") : ["", null];
+    const posting = kind === "tool_call" && callName === "chat_post" && typeof callA?.kind !== "string";
     if (kind === "user" || (kind === "tool_call" && !posting)) return j;
   }
   return -1;
@@ -894,9 +898,8 @@ function itemsOf(held: J[], from: number, cx: Context, sig: Sig | null, day: num
   let groupPhase: "explore" | "act" | null = null;
   let groupHasAct = false;
   const isReadOnlyCommand = (tool: string, text: string): boolean => {
-    const name = toolName(tool);
+    const [name, a] = callOf(tool, text);
     if (name === "manage_task" || name === "sleep" || name === "get_output" || name === "command_status" || name === "wait" || name === "job_output") return true;
-    const a = argsOf(text);
     if (name === "write_stdin") return typeof a?.chars !== "string" || a.chars === "";
     const raw =
       typeof a?.command === "string"
@@ -919,14 +922,15 @@ function itemsOf(held: J[], from: number, cx: Context, sig: Sig | null, day: num
     return false;
   };
   const phaseOf = (tool: string, text: string): "explore" | "act" | null => {
-    const name = toolName(tool);
+    const [unwrappedTool, a] = unwrapMcpCall(tool, argsOf(text));
+    const name = toolName(unwrappedTool);
     if (name === "station_task") {
-      const act = argsOf(text)?.action;
+      const act = a?.action;
       return act === "prepare" || act === "start" ? "act" : "explore";
     }
     if (name === "job_start") return "act";
     if (name === "job_list" || name === "job_log" || name === "station_list" || name === "device_list" || name === "adb_devices" || name === "screen") return "explore";
-    const k = kindOf(tool, argsOf(text));
+    const k = kindOf(unwrappedTool, a);
     if (k === "read" || k === "search" || k === "web" || k === "thread") return "explore";
     if (k === "command") return isReadOnlyCommand(tool, text) ? "explore" : "act";
     if (k === "edit" || k === "agent") return "act";
@@ -959,10 +963,9 @@ function itemsOf(held: J[], from: number, cx: Context, sig: Sig | null, day: num
         cover(i);
         return;
       }
-      const a = argsOf(s(e, "text"));
+      const [name, a] = callOf(s(e, "tool"), s(e, "text"));
       const arg = (k: string) => (typeof a?.[k] === "string" ? (a[k] as string) : null);
       const sub = flag(e, "subagent");
-      const name = toolName(s(e, "tool"));
       if (name === "chat_post" && arg("text") !== null && !sub) {
         items.push([{ kind: "post", step }, i, i]);
         grouping = false;
@@ -1065,7 +1068,9 @@ function itemsOf(held: J[], from: number, cx: Context, sig: Sig | null, day: num
     if (held === null) return [false, []];
     for (let j = step.result + 1; j < timeline.length; j++) {
       const e = timeline[j];
-      if (s(e, "kind") !== "tool_call" || flag(e, "subagent") || toolName(s(e, "tool")) !== "chat_post" || argsOf(s(e, "text"))?.send !== held[1]) continue;
+      if (s(e, "kind") !== "tool_call" || flag(e, "subagent")) continue;
+      const [name, a] = callOf(s(e, "tool"), s(e, "text"));
+      if (name !== "chat_post" || a?.send !== held[1]) continue;
       const sent = stepAt.get(j);
       const r = sent !== undefined ? steps[sent].result : null;
       // Its answer not yet in: it is being sent.
@@ -1082,7 +1087,7 @@ function itemsOf(held: J[], from: number, cx: Context, sig: Sig | null, day: num
       if (!other || other[0].kind !== "post") return false;
       const st = steps[other[0].step];
       if (failedOf(st)) return false;
-      const a = argsOf(s(timeline[st.call], "text"));
+      const [, a] = callOf(s(timeline[st.call], "tool"), s(timeline[st.call], "text"));
       return typeof a?.text === "string" && a.text.trim() === said;
     };
     if (matchPost(items[idx + 1])) {
@@ -1237,7 +1242,8 @@ function itemsOf(held: J[], from: number, cx: Context, sig: Sig | null, day: num
         break;
       }
       case "post": {
-        const a = argsOf(s(timeline[steps[item.step].call], "text")) ?? {};
+        const [, a0] = callOf(s(timeline[steps[item.step].call], "tool"), s(timeline[steps[item.step].call], "text"));
+        const a = a0 ?? {};
         const text = (k: string): string | null => (typeof a[k] === "string" ? a[k] : null);
         const kind = text("kind");
         const said = mentions(text("text") ?? "", cx);
@@ -1886,7 +1892,7 @@ export function activity(live: J, stations?: ReadonlyMap<string, string>): J {
       for (const st of pair(timeline).steps) {
         const e = timeline[st.call];
         if (st.unwrapped || st.call < turn || st.result !== null || e?.subagent === true) continue;
-        const name = toolName(s(e, "tool"));
+        const [name] = callOf(s(e, "tool"), s(e, "text"));
         if (name === "chat_post") replying = true;
         else if (name !== "chat_state") {
           const important = importantCall(s(e, "tool"), s(e, "text"));
@@ -1918,7 +1924,7 @@ export function activity(live: J, stations?: ReadonlyMap<string, string>): J {
   const { liveSteps, phase } = pushed(live, "");
   // A reply being written comes as a step before its call is in the transcript.
   const steps: J[] = Array.isArray(live?.steps) ? live.steps : [];
-  if (steps.some((st) => st?.subagent !== true && st?.ended !== true && s(st, "step") === "tool" && toolName(s(st, "tool")) === "chat_post")) replying = true;
+  if (steps.some((st) => st?.subagent !== true && st?.ended !== true && s(st, "step") === "tool" && callOf(s(st, "tool"), s(st, "input"))[0] === "chat_post")) replying = true;
   const rate = Number.isInteger(live?.rate) && live.rate > 0 ? (live.rate as number) : 0;
   const said = (key: string, word: string) => ({ key, text: rate > 0 ? `${t(word)} · ≈ ${rate} token/s` : t(word) });
   if (call && (!replying || call[2])) return { now: { key: call[0], text: call[1], mono: true, ...(call[2] ? { important: true } : {}) } };

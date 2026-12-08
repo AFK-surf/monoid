@@ -380,7 +380,8 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["runtime", "String", { doc: "The runtime its calls ran on (`claude`, `codex`, `agy`, ...)." }],
     ["runtimeText", "String", { said: true, doc: "The runtime's name (format.ts `runtimeLabel`)." }],
     ["n", vec("f64"), { doc: "Its numbers, in model-cache.ts `CACHE_SPAN`'s order: the hit rate and the prefix drop rate in tenths of a percent\n(the drop -1: no continuation), prompt tokens taken in and prefix tokens sent again in thousands, continuations, those\nthat lost their prefix within the cache's time on the same account, after its time, to another account, and what the\nprefixes sent again cost past a cache read in dollars at list prices (-1: a model with no price)." }],
-    ["trend", "String", { doc: "The hit rate of the window ending at each point, a character a point of model-cache.ts `TREND_LEVELS` (`.`:\nnothing taken in): 6 hours 24 quarter hours apart each of the hour before, 24 hours an hour apart each of 3, the week 28\nsix hours apart each of a day; empty for rows past CACHE_TRENDS_MOST." }],
+    ["trend", "String", { doc: "The hit rate of each non-overlapping slot (tenths of a percent, 0..1000), two characters a slot of model-cache.ts\n`TREND_LEVELS` (base-64 high/low; `..`: nothing taken in): 6 hours 24 quarter hours, 24 hours 24 hours, the week 28\nsix-hour slots; empty for rows past CACHE_TRENDS_MOST." }],
+    ["drops", "String", { doc: "Prefix-loss events per slot, `;`-separated (matching `trend`'s slots): empty between `;` when a slot had none, else\n`hot,ttl,switch` in base-36; empty string when no slot had any drop or for rows past CACHE_TRENDS_MOST." }],
   ], { doc: "A model's caching on one runtime over the span asked." }),
   PoolSpeed: struct([
     ["quarters", vec("f64"), { doc: "Tokens a second (to a tenth; -1: none timed) the last 6 hours, 24 a quarter hour apart, each of the hour before it; the last now's." }],
@@ -425,7 +426,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
   ], { doc: "An account's profile as its row in the workspace's list draws it (ProfileRow `profile`)." }),
   RowQuota: struct([
     ["state", "String", { doc: "As Quota's: chips only where ok." }],
-    ["windows", vec("PickQuotaWindow")],
+    ["windows", vec("RowQuotaWindow")],
     ["detail", opt("String"), { said: true }],
     ["creditsText", opt("String")],
   ], { doc: "An allowance as an account's row draws it: its windows' chips, why it has none, its credits." }),
@@ -530,6 +531,17 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["refills", opt("String")],
     ["refillShort", opt("String")],
   ], { doc: "A window of an allowance as its chip draws it, its tip saying what is left and when it refills (QuotaWindow's)." }),
+  RowQuotaWindow: struct([
+    ["label", "String"],
+    ["scope", opt("String"), { doc: "As QuotaWindow's." }],
+    ["mark", "String"],
+    ["left", "i64", { client: "I54" }],
+    ["level", "Level"],
+    ["refills", opt("String")],
+    ["refillShort", opt("String")],
+    ["resetsAt", opt("i64"), { client: opt("I54"), doc: "When it refills (ms since the epoch), as its station said: what the overview counts the hours to it by, whatever language its words are in." }],
+    ["kind", opt("String"), { doc: "What its station says it is (QuotaWindowKind: weekly, monthly, rolling…); absent where an older station does not say." }],
+  ], { doc: "A window of an account's row (PickQuotaWindow's), with when it refills and what it is, for the overview's\nwasted-week reminder and the account pool's roles (whatever language its label and refill are said in)." }),
   PickView: struct([
     ["fastAvailable", opt("bool")],
     ["defaultTui", opt("bool"), { doc: "New Claude chats opened on this device default to TUI." }],

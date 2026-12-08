@@ -393,6 +393,7 @@ test "weixin inbound durable ack, restart state persistence, delete cleanup, and
     explicit_runtime: "", explicit_model: "", ack: Some(ack_ok),
     files_json: "",
     quoted: "",
+    from_bot: false,
   }
   let accepted = handle_connect_inbound_in_db(db, dir, Some("ws1"), 1700001000000L, ev)
   debug_assert(accepted == Ok(true), "weixin inbound persisted in DB")
@@ -569,6 +570,7 @@ test "weixin inbound durable ack, restart state persistence, delete cleanup, and
     explicit_runtime: "", explicit_model: "", ack: None,
     files_json: "",
     quoted: "",
+    from_bot: false,
   }
   debug_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 1700001001000L, ev_fail).is_err(), "closed DB fails inbound persistence")
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)

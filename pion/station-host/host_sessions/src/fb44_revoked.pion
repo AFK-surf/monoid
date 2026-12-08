@@ -261,7 +261,8 @@ fn ProfileDoor::apply_checked_fb44(
 ) -> (base_codec::Json, Bool, Bool) {
   if self.tokens.borrowed.local_recheck.get(id) == Some(ticket) {
     let _ = self.tokens.borrowed.local_recheck.remove(id)
-    let (st, _) = self.apply_local_recheck(db, id, false, text, quota_text, prof_opt, cloud_opt, words, now_ms)
+    let (st, unans) = self.apply_local_recheck(db, id, false, text, quota_text, prof_opt, cloud_opt, words, now_ms)
+    self.tokens.borrowed.lent_gate.recheck_unanswered.set(id, unans)
     let (stored_c, _) = status_of(db, id)
     // When local recheck recovers to `ok`, still run `on_checked_transition` (clears cooldown & broadcasts `LoginUpdated`).
     return (stored_c.unwrap_or(check), true, st != "ok")
@@ -389,7 +390,7 @@ fn handle_open_failure_failover(
       prompt: prompt,
       steerable: false,
       input: dummy_box,
-      unread: false,
+      unread: false, unread_threads: Map::new(),
       held: Map::new(),
       next_held: 0,
       stop: host_runtime::CancelToken::new(),

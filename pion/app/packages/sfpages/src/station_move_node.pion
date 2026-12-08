@@ -138,7 +138,16 @@ pub fn station_move_node(v : view::View, core : settings::Core, here : () -> set
   // (a call pressed: answered at once, what it does shown as the topic tells it; refused, said on the row pressed)
   let call = fn(name : String, params : Array[(String, codec::Json)]) {
     let all : Array[(String, codec::Json)] = [("station", settings::str(address))]
-    (core.call)(name, settings::obj(collections::arr_concat(all, params)), fn(r) { if r is Err(_) { ui::haptic(.Reject) } })
+    (core.call)(name, settings::obj(collections::arr_concat(all, params)), fn(r) {
+      match r {
+        // (refused: said, never only felt)
+        Err(e) => {
+          ui::haptic(.Reject)
+          (core.say)(settings::error_text(e))
+        }
+        Ok(_) => ()
+      }
+    })
   }
   let calls = ["move.start", "move.back"]
   let module_on = fn(id : String) { [("station", address), ("module", id), ("item", "")] }
@@ -176,7 +185,7 @@ pub fn station_move_node(v : view::View, core : settings::Core, here : () -> set
     limit.set(collections::cmp_minimum(now + settings::move_page, settings::move_shown_most))
   }), blocks, fn(b, key) {
     match key {
-      "offline" => sf::page_note_node(b, fn() { sf::t("web-pages.automaticDecisions.offline") }, loc="src/sfpages/station_move_node.pion@stillfail")
+      "offline" => sf::page_note_node(b, fn() { sf::t("web-pages.stations.move.offline") }, loc="src/sfpages/station_move_node.pion@stillfail")
       "wait" =>
       sf::waiting_node(b, fn(w) { station_move_sample(w) }, error=fn() {
         match base().error {

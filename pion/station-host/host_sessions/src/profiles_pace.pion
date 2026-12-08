@@ -740,14 +740,11 @@ fn ProfileCreateJob::run(self : ProfileCreateJob, w : World) -> Unit {
     ("home", base_codec::json_str("homes/" + trial_id)),
     ("access", access),
   ])
-  if self.kind != "env" {
-    let chk = check_profile_full(w, self.stop, self.data, candidate, true)
-    let st = field(chk, "state")
-    let refused = if self.kind == "api-provider" { st == "failed" } else { st != "ok" }
-    if refused {
+  let (stored_access, served_models) = match profile_create_preflight(w, self.stop, self.data, self.kind, candidate, access) {
+    Ok(v) => v
+    Err(detail) => {
       // P2-3: Always clean up temporary homes/new-* directory on probe failure.
       let _ = (station_jobs::sys_fs().remove_dir_all)(trial_home)
-      let detail = { let d = field(chk, "detail"); if d != "" { d } else { "credential check failed" } }
       release_profile_slot(self.box, self.ask, self.reserved)
       self.ask.answer(400, "application/json", base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(detail))])))
       return
@@ -773,8 +770,9 @@ fn ProfileCreateJob::run(self : ProfileCreateJob, w : World) -> Unit {
       ("id", base_codec::json_str(id)),
       ("name", base_codec::json_str(self.label)),
       ("home", base_codec::json_str(home)),
-      ("access", access),
+      ("access", stored_access),
     ]
+    apply_served_create_fields(fields, served_models)
     if self.runtime != "" { fields.push(("runtime", base_codec::json_str(self.runtime))) }
     for k in ["models", "enabled", "priority", "workspaces", "withheld", "disabledModels", "maxConcurrentSessions"] {
       match base_codec::json_get(body, k) { Some(v) if !(v is Null) => fields.push((k, v)); _ => () }

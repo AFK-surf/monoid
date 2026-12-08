@@ -273,6 +273,8 @@ let fx_google_profiles : signals::Ref[Bool] = signals::ref_new(false)
 
 // origin: fixture.mbt:612:1:44:56
 let fx_key_priority_profiles : signals::Ref[Bool] = signals::ref_new(false)
+// (settings-profiles-pool: what the account pool does with each, its keys each of another runtime)
+let fx_pool_roles : signals::Ref[Bool] = signals::ref_new(false)
 
 // origin: fixture.mbt:615:1:41:53
 let fx_key_order : signals::Ref[Array[String]] = signals::ref_new(["ds", "vertex", "or"])
@@ -441,6 +443,8 @@ let quota_fields : Array[String] = ["state", "windows", "detail", "creditsText",
 
 // origin: fixture_stations.mbt:133:1:43:43
 let quota_window_fields : Array[String] = ["label", "scope", "mark", "left", "level", "refills", "refillShort"]
+/// A row's window (RowQuotaWindow): a chip's, with when it refills and what it is.
+let row_window_fields : Array[String] = ["label", "scope", "mark", "left", "level", "refills", "refillShort", "resetsAt", "kind"]
 
 // origin: fixture_stations.mbt:188:1:45:45
 let listed_profile_fields : Array[String] = ["id", "name", "email", "runtime", "access", "usedBy", "check", "checkText", "checkTone", "group", "quota", "usesText", "kindText", "planText", "providerMark"]

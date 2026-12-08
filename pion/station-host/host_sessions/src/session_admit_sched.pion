@@ -68,7 +68,13 @@ fn SessionAdmit::admitted(self : SessionAdmit, here : String, raw : Array[base_c
   if serving.length() == 0 { return Ok(candidates) }
   let out = sched_decide_actor_soft(self.soft,[("policy",self.policy),("world",world),("nowMs",station_rules_bridge::base_to_form(base_codec::json_int64(signals.now_ms)))],self.request)
   let taken : Array[station_drivers::Profile] = []
-  for c in values(prop(prop(out,"decision"),"candidates")) { for p in serving { if p.id == field(c,"accountId") { taken.push(p) } } }
+  let admits = field(prop(out,"decision"),"action") == "admit_now"
+  for c in values(prop(prop(out,"decision"),"candidates")) {
+    // A `stationOnly` rule admits this station with no account (its cap, taints and runtime held): the pick is the
+    // station's own, as with no policy.
+    if admits && field(c,"targetId") == here && prop(c,"accountId") is Null { return Ok(candidates) }
+    for p in serving { if p.id == field(c,"accountId") { taken.push(p) } }
+  }
   if taken.length() > 0 { return Ok(taken) }
   Err(SCHED_REFUSED + " of this station run a new " + runtime + " chat now (" + sched_refusal(out) + "); try again once a session or an open circuit's cooldown ends, choose the chat's account, or change the policy")
 }

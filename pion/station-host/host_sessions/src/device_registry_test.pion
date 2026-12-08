@@ -73,3 +73,45 @@ test "remove_device_credentials_nofollow succeeds when devices or credentials di
   let _ = station_sys::rmdir_under_nofollow(d7, "devices/credentials")
   let _ = station_sys::rmdir_under_nofollow(d7, "devices")
 }
+
+test "parity(devices): expire_due_pairs evicts TTL-expired and consumed sessions while preserving live sessions" {
+  let completed : Mutex[Map[String, ReadyDevicePair]] = Mutex::new(Map::new())
+  let sessions : Map[String, DevicePair] = Map::new()
+  let make_pair = fn(id : String, protocols : Array[String], index : Int, expires : Int64) -> DevicePair {
+    DevicePair::{
+      kind: "airplay",
+      id,
+      workspace: "ws-pair",
+      identifier: "192.168.1.60",
+      address: "192.168.1.60",
+      model: "",
+      protocols,
+      adb: None,
+      remote: None,
+      adb_port: None,
+      pair_port: None,
+      remote_port: None,
+      adb_mode: "",
+      prompt_stop: None,
+      credentials: [],
+      index,
+      token: "tok-" + id,
+      device_pin: true,
+      expires,
+    }
+  }
+  // 1. Expired active session + consumed completed session + live session at now=1000.
+  sessions.set("expired", make_pair("expired", ["companion"], 0, 999L))
+  sessions.set("consumed", make_pair("consumed", [], 0, 5000L))
+  sessions.set("live", make_pair("live", ["airplay"], 0, 2500L))
+
+  let (due, wait_ms) = expire_due_pairs(sessions, completed, 1000L)
+  debug_assert(due.length() == 2, "expired and consumed sessions must both be evicted")
+  debug_assert(wait_ms == 1500L, "next wait must match remaining TTL of live session")
+  for p in due { let _ = sessions.remove(p.id) }
+  debug_assert(sessions.contains("live") && !sessions.contains("expired") && !sessions.contains("consumed"), "only live remains")
+
+  // 2. Advancing past live session's TTL evicts it and returns -1L (idle worker close).
+  let (due2, wait2) = expire_due_pairs(sessions, completed, 2500L)
+  debug_assert(due2.length() == 1 && due2[0].id == "live" && wait2 == -1L, "last session TTL expiry returns -1L")
+}

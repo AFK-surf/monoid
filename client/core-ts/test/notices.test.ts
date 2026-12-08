@@ -160,7 +160,7 @@ test("a_chat_of_mine_is_noticed_as_it_changes_and_not_for_how_it_was_at_first", 
   assert.deepEqual(kinds(notices), ["done", "block", "message", "failed"]);
 });
 
-test("chats_not_mine_and_slack_threads_are_not_noticed", () => {
+test("chats_not_mine_are_not_noticed_and_slack_threads_only_what_waits_or_went_wrong", () => {
   const { rows, notices } = setup();
   const stations = ["ws/st"];
   rows.set("ws/st", []);
@@ -169,7 +169,11 @@ test("chats_not_mine_and_slack_threads_are_not_noticed", () => {
   const slack = { ...row("block", 2, true, agent), id: "other", connect: "ds" };
   rows.set("ws/st", [theirs, slack]);
   notices.look(stations);
-  assert.deepEqual(kinds(notices), []);
+  assert.deepEqual(kinds(notices), ["block"], "a thread of theirs blocked on them: told, as its badge counts it");
+  // (finished with something to read in a Slack thread: its platform tells it, not this device too)
+  rows.set("ws/st", [theirs, { ...row(null, 3, true, agent), id: "other", connect: "ds" }]);
+  notices.look(stations);
+  assert.deepEqual(kinds(notices), ["block"]);
 });
 
 test("a_workspace_hears_of_its_own_chats_only", () => {

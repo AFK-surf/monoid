@@ -5,8 +5,8 @@ import "sfbase"
 import "view"
 
 ///|
-test "通用: web links default to built-in browser or system browser (prefs openLinks), hidden on Android and web" {
-  for case in [(390.0, 0), (1280.0, 0), (390.0, 1), (1280.0, 3), (1280.0, 5)] {
+test "通用: on every device, its language first; web links default to built-in browser or system browser (prefs openLinks) where the app has one" {
+  for case in [(390.0, 0), (1280.0, 0), (390.0, 1), (390.0, 2), (1280.0, 3), (1280.0, 5)] {
     let (w, platform) = case
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
     let sets : Array[codec::Json] = []
@@ -22,7 +22,7 @@ test "通用: web links default to built-in browser or system browser (prefs ope
       }
     })
     if t.find("通用") is Option::None {
-      panic("expected 通用 title: " + at)
+      panic("expected 通用 title: " + at + " / " + t.drawn_text())
     }
     if t.find("打开网页链接") is Option::None {
       panic("expected 打开网页链接: " + at)
@@ -47,12 +47,22 @@ test "通用: web links default to built-in browser or system browser (prefs ope
       panic("expected 内置浏览器 restored: " + at)
     }
   }
-  for case in [(390.0, 2), (1280.0, 4)] {
+  let web_home = setting_tester(.Home, 1280.0, platform=4, h=2400.0)
+  if web_home.find("通用") is Option::None {
+    panic("expected 通用 in settings list on the web")
+  }
+  let web_g = setting_tester(.General, 1280.0, platform=4)
+  if web_g.find("语言") is Option::None {
+    panic("expected 语言 on 通用 on the web")
+  }
+  if web_g.find("打开网页链接") is Some(_) {
+    panic("expected no 打开网页链接 on the web")
+  }
+  for case in [(1280.0, 0), (390.0, 2)] {
     let (w, platform) = case
-    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    let t = setting_tester(.General, w, platform=platform)
-    if t.find("打开网页链接") is Some(_) {
-      panic("expected 打开网页链接 hidden on Android/web: " + at)
+    let home = setting_tester(.Home, w, platform=platform, h=2400.0)
+    if home.find("通用") is Option::None {
+      panic("expected 通用 row in settings list: \{dmath::format_double_shortest(w)} platform \{platform}")
     }
   }
 }

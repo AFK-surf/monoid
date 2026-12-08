@@ -40,3 +40,10 @@ test "B10b projects and tags: q matched past ASCII and trimmed of full-width spa
   let none = pj_ok(project_tags(db, ["ws/a"], ProjectPages::new(), collate=Some(fn(_n : Array[String]) -> Option[Array[Int]] { None })))
   pj_must(pj_names(none) == ["zebra", "Ölbild"], "code points: " + base_codec::json_stringify(none))
 }
+
+test "reader_search matches accented Latin case-insensitively and maps offsets across İ expansion" {
+  pj_must(reader_search(words_units("CAFÉ"), "café", 500) == [0], "CAFÉ matches café")
+  pj_must(reader_search(words_units("ÜBER café CAFÉ"), "café", 500) == [5], "exact hit wins when present")
+  pj_must(reader_search(words_units("İ CAFÉ café"), "CAFÉ", 500) == [2], "exact uppercase hit")
+  pj_must(reader_search(words_units("İ CAFÉ"), "café", 500) == [2], "offset mapped past dotted-I expansion")
+}

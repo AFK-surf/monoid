@@ -6,7 +6,7 @@ import "base_codec"
 import "station_jobs"
 import "station_sys"
 
-enum CloseWaiter {
+pub enum CloseWaiter {
   Local(host_http::Pending)
   Member(host_mesh::MemberAsk)
 }
@@ -38,6 +38,8 @@ struct RoomUses {
   turn_waiter_seq : AtomicInt
   pack_control : Option[host_upkeep::ColdPackControl]
   usage_waits : Mutex[Map[String,Int64]]
+  delete_ops : Mutex[Map[String,Int64]]
+  delete_op_seq : AtomicInt
 }
 
 fn RoomUses::new(pack_control : Option[host_upkeep::ColdPackControl] = None) -> RoomUses {
@@ -52,6 +54,8 @@ fn RoomUses::new(pack_control : Option[host_upkeep::ColdPackControl] = None) -> 
     turn_waiter_seq: AtomicInt::new(0),
     pack_control,
     usage_waits: Mutex::new(Map::new()),
+    delete_ops: Mutex::new(Map::new()),
+    delete_op_seq: AtomicInt::new(0),
   }
 }
 
@@ -163,6 +167,70 @@ fn RoomUses::finish_close(self : RoomUses,key : String) -> Unit {
   self.closing.unlock()
 }
 
+fn RoomUses::add_close_waiter(self : RoomUses, key : String, done : CloseWaiter) -> Unit {
+  let waiters = self.close_waiters.lock()
+  let list = match waiters.get(key) {
+    Some(xs) => xs
+    None => {
+      let xs : Array[CloseWaiter] = []
+      waiters.set(key, xs)
+      xs
+    }
+  }
+  list.push(done)
+  self.close_waiters.unlock()
+}
+
+fn RoomUses::begin_delete_op(self : RoomUses, key : String) -> Int64 {
+  let op_id = self.delete_op_seq.fetch_add(1).to_int64() + 1L
+  let ops = self.delete_ops.lock()
+  ops.set(key, op_id)
+  self.delete_ops.unlock()
+  op_id
+}
+
+fn RoomUses::finish_delete_op(self : RoomUses, key : String, op_id : Int64) -> Option[Array[CloseWaiter]] {
+  let ops = self.delete_ops.lock()
+  let matched = match ops.get(key) {
+    Some(cur) => cur == op_id
+    None => false
+  }
+  if !matched {
+    self.delete_ops.unlock()
+    return None
+  }
+  let _ = ops.remove(key)
+  let closing = self.closing.lock()
+  let waiters = self.close_waiters.lock()
+  let out = match waiters.get(key) {
+    Some(xs) => xs
+    None => []
+  }
+  if out.length() > 0 { let _ = waiters.remove(key) }
+  let _ = closing.remove(key)
+  self.close_waiters.unlock()
+  self.closing.unlock()
+  self.delete_ops.unlock()
+  Some(out)
+}
+
+fn RoomUses::abort_close_and_take_waiters(self : RoomUses, key : String) -> Array[CloseWaiter] {
+  let ops = self.delete_ops.lock()
+  let closing = self.closing.lock()
+  let waiters = self.close_waiters.lock()
+  let _ = ops.remove(key)
+  let _ = closing.remove(key)
+  let out = match waiters.get(key) {
+    Some(xs) => xs
+    None => []
+  }
+  if out.length() > 0 { let _ = waiters.remove(key) }
+  self.close_waiters.unlock()
+  self.closing.unlock()
+  self.delete_ops.unlock()
+  out
+}
+
 /// Marks `key` closing immediately so any queued archive/restore behind the active one is skipped.
 /// Returns `true` if `key` is already idle and ready to dispose now (caller must call `finish_close`).
 /// Returns `false` if a lease or pre-delete usage flush is active and queues `done` to be answered when ready.
@@ -171,8 +239,9 @@ fn RoomUses::begin_close_or_wait(self : RoomUses, key : String, done : CloseWait
   let closing = self.closing.lock()
   let stopped = self.stopped.lock()
   let uw = self.usage_waits.lock()
+  let already_closing = closing.contains(key)
   closing.set(key, true)
-  let idle = counts.get(key).unwrap_or(0) == 0 && !stopped.contains(key) && !uw.contains(key)
+  let idle = !already_closing && counts.get(key).unwrap_or(0) == 0 && !stopped.contains(key) && !uw.contains(key)
   if !idle {
     let waiters = self.close_waiters.lock()
     let list = match waiters.get(key) {
@@ -219,6 +288,7 @@ fn RoomUses::take_close_waiters(self : RoomUses, key : String) -> Array[CloseWai
 }
 
 fn RoomUses::drain_close_waiters_stopping(self : RoomUses) -> Array[CloseWaiter] {
+  let ops = self.delete_ops.lock()
   let closing = self.closing.lock()
   let waiters = self.close_waiters.lock()
   let all : Array[CloseWaiter] = []
@@ -230,11 +300,13 @@ fn RoomUses::drain_close_waiters_stopping(self : RoomUses) -> Array[CloseWaiter]
       }
       None => ()
     }
-    waiters.remove(k)
-    closing.remove(k)
+    let _ = waiters.remove(k)
+    let _ = closing.remove(k)
+    let _ = ops.remove(k)
   }
   self.close_waiters.unlock()
   self.closing.unlock()
+  self.delete_ops.unlock()
   all
 }
 

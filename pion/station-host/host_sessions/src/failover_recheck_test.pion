@@ -69,7 +69,7 @@ test "failover_recheck: 1st refusal logical gen + AwaitCheck, 2nd refusal no Che
   let jobs1 = ajq_drain_pool_jobs(pool)
   debug_assert(jobs1.length() == 1, "1st refusal enqueued exactly 1 CheckAny job, got " + jobs1.length().to_string())
   match jobs1[0].work {
-    CheckAny(jid, _, recheck, ticket, gen) => {
+    CheckAny(jid, _, recheck, ticket, gen, _) => {
       debug_assert(jid == "cc1" && recheck && ticket > 0L, "CheckAny id/recheck/ticket")
       debug_assert(gen == "gen:1", "CheckAny generation must be logical gen:1, got " + gen)
     }

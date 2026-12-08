@@ -140,7 +140,7 @@ for (const name of ["workspace", "createWorkspace", "updateWorkspace", "deleteWo
 for (const name of ["adminUsers", "setMayCreate", "adminPending", "setPending", "removePending", "setBlocked", "setBeta", "adminDeleteWorkspace", "adminCreateWorkspace", "adminSetLimits",
   "adminEnrollment", "adminWorkspaces", "inviteCodes", "createInviteCode", "revokeInviteCode", "adminFeedback", "setFeedbackStatus", "replyToFeedback", "adminLoad", "noteOperator", "isAdminAccount",
   "adminFeedbackItem", "adminAddOwners", "adminRemoveAdded", "recordAudit", "adminAudit", "auditName",
-  "adminKeys", "createAdminKey", "revokeAdminKey", "verifyAdminKey",
+  "adminKeys", "createAdminKey", "createScopedAdminKey", "revokeAdminKey", "verifyAdminKey",
   "adminHubConfig", "adminSetHubConfig", "adminRotateHubKey", "adminSetWorkspaceHub", "adminRotateHubWakeToken"]) FAMILIES[name] = "admin";
 FAMILIES.hubKeys = "me";
 FAMILIES.hubWakeTarget = "stations";

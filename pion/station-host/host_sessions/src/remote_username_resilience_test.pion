@@ -517,7 +517,7 @@ test "remote-username-resilience parity: live deliver_pending_with resolves migr
   let input_box = match input_r { Ok(b) => b; Err(e) => panic(e) }
   owner.active.set(session_key, Running::{
     progress_post: false, pending: None, tried: [], profile: "cc", prompt: "",
-    steerable: true, input: input_box, unread: false, held: Map::new(), next_held: 0,
+    steerable: true, input: input_box, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
     stop: host_runtime::CancelToken::new(), turn: "t-1", thread_id: 9L, trigger_ts: "om_9", opening: false,
   })
   remote_meta_bind_runtime(dir, pool, Some(plane))

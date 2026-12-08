@@ -422,7 +422,7 @@ fn ClientCore::adb_signed_grant_k(
     }
     self.personal_refresh_with_pin_k(fence, Some(st), fn(r : Result[Option[LockRead], protocol::CoreError]) -> Unit {
       if r is Ok(_) && self.personal_standing() != "member" && self.personal_fence_broken(fence).is_none() {
-        self.personal_refresh_with_pin_k(fence, None, finish)
+        self.personal_refresh_with_pin_k(fence, None, finish, corroborate=true)
       } else {
         finish(r)
       }

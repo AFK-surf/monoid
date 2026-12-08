@@ -8,6 +8,11 @@
 // 3. `wave7-wal-upkeep-patrol`: live `UpkeepHandle::start` + `start_forewarn_patrol`
 //    truncating `stillfail.db-wal` via `wal_checkpoint_hard` (`station/test/storage-classes.test.ts`).
 
+import "station_drivers"
+
+extern "C" fn host_unix_listen_0600(path : Ptr) -> Int
+extern "C" fn getpid() -> Int
+
 fn suite_wave7_stats_reads_live(w : World) -> Unit {
   let seq = HUB_RIG_SEQ.fetch_add(1)
   let root = station_sys::tmpdir() + "/sf-w7-stats-live-" + station_sys::random_hex(6).unwrap_or("0") + "-" + seq.to_string()
@@ -139,6 +144,39 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
     }
     rig_assert(s2.contains("waiting on work you started (30 seconds)"), "steer 2 text: " + s2)
 
+    // 2b. Live tool-call event slides the mid-turn waiting timer (`waiting-progress.test.ts:51-76`).
+    rig_assert(rig.mcp(t1.credential, "chat_state", base_codec::json_obj([
+      ("kind", base_codec::json_str("waiting")),
+      ("for", base_codec::json_str("build")),
+      ("seconds", base_codec::json_int(60)),
+    ])).status == 200, "mid-turn waiting 60s for slide")
+    rig.advance_ms(40000L)
+    t1.emit_live("{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"id\":\"tool-2\",\"step\":\"tool\",\"tool\":\"Bash\"}}")
+    // Synchronous FIFO mailbox barrier so LiveEvent is processed at T+40s before advancing virtual clock.
+    let _ = rig.mcp(t1.credential, "chat_list", base_codec::json_obj([]))
+    rig.advance_ms(25000L)
+    rig_assert(t1.take_steer(w, timeout_ms=50L).is_none(), "live tool-call event slides mid-turn wait timer")
+    rig.advance_ms(40000L)
+    let s_slid = match t1.take_steer(w, timeout_ms=2000L) {
+      Some(txt) => txt
+      None => panic("expected slid mid-turn waitOver steer after 65s post-tool")
+    }
+    rig_assert(s_slid.contains("waiting on work you started (60 seconds)"), "slid steer text: " + s_slid)
+
+    // 2c. Live 10-minute silent progress reminder on mid-turn wait (`waiting-progress.test.ts:492-508`).
+    rig_assert(rig.mcp(t1.credential, "chat_state", base_codec::json_obj([
+      ("kind", base_codec::json_str("waiting")),
+      ("for", base_codec::json_str("long build")),
+      ("seconds", base_codec::json_int(600)),
+    ])).status == 200, "mid-turn waiting 600s")
+    rig.advance_ms(601000L)
+    let s_rem = match t1.take_steer(w, timeout_ms=2000L) {
+      Some(txt) => txt
+      None => panic("expected 600s mid-turn steer with silent progress reminder")
+    }
+    rig_assert(s_rem.contains("waiting on work you started (600 seconds)"), "600s steer text: " + s_rem)
+    rig_assert(s_rem.contains("You have not posted in the chat for"), "600s steer carries silent progress reminder: " + s_rem)
+
     // 3. Declaring all_done and completing cancels any pending mid-turn wait.
     rig_assert(rig.mcp(t1.credential, "chat_state", base_codec::json_obj([
       ("kind", base_codec::json_str("all_done")),
@@ -149,7 +187,105 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
     rig.advance_ms(120000L)
     rig_assert(rig.try_wait_turn(timeout_ms=50L).is_none(), "no further turn after all_done")
 
-    rig.close()
+    // 4. Real cross-restart handover of an active turn's mid-turn wait (`waiting-progress.test.ts:139-182`):
+    //    Runs a real Unix domain socket fake runner, writes handover.json with active turn + midWaitingMs=35000,
+    //    restarts actor.pion::run on the same data dir via HubTestRig::start_in_dir, and verifies adopt_left_turns ->
+    //    follow_left_turn -> steerable:true -> restore_mid_turn_waits delivers the waitOver steer over the socket.
+    let dir = rig.data
+    rig.stop_keep_dir()
+
+    let sock_path = "/tmp/sf-mr-" + station_sys::random_hex(6).unwrap_or("0") + ".sock"
+    let _ = station_sys::unlink(sock_path)
+    let lfd = host_unix_listen_0600(sock_path.as_cstr())
+    rig_assert(lfd >= 0, "host_unix_listen_0600 fake runner socket")
+    let steer_rx : Channel[String] = Channel::new(4)
+    let runner_stop = host_runtime::CancelToken::new()
+    spawn(s, fn() -> Unit {
+      tcp_set_nonblock(w, lfd, false)
+      let cfd = tcp_accept(w, lfd)
+      if cfd < 0 {
+        tcp_close(w, lfd)
+        return
+      }
+      tcp_set_nonblock(w, cfd, false)
+      let mut buf = ""
+      while !host_runtime::cancelled(runner_stop) {
+        let chunk = tcp_read(w, cfd, 4096)
+        if chunk.length() <= 0 { break }
+        buf = buf + chunk.to_string()
+        let lines = buf.split("\n")
+        let keep = lines[lines.length() - 1]
+        for i in 0..<(lines.length() - 1) {
+          let ln = lines[i].trim()
+          if ln == "" { continue }
+          match base_codec::json_parse(ln) {
+            Ok(j) => {
+              let op = match base_codec::json_get(j, "op") { Some(Str(v)) => v; _ => "" }
+              if op == "write" {
+                let raw_b64 = match base_codec::json_get(j, "data") { Some(Str(v)) => v; _ => "" }
+                match base_codec::base64_decode_strict(raw_b64) {
+                  Some(decoded) => {
+                    let _ = steer_rx.send(decoded.to_string())
+                    let _ = tcp_write(w, cfd, "{\"op\":\"exit\"}\n")
+                    host_runtime::cancel(runner_stop)
+                  }
+                  None => ()
+                }
+              }
+            }
+            Err(_) => ()
+          }
+        }
+        buf = keep
+      }
+      tcp_close(w, cfd)
+      tcp_close(w, lfd)
+    })
+
+    // Seed active waiting turn + live runner metadata + handover.json on disk for restart adoption.
+    let db_ho = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+    let ho_turn = "turn-ho-midwait"
+    let tid_num = base_codec::parse_int64_str(tid).unwrap_or(1L)
+    rig_assert(
+      db_ho.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let _ = t.run("UPDATE sessions SET running=1 WHERE key=?1", [base_codec::json_str(key)])?
+        let _ = t.run(
+          "INSERT INTO turns(id,session_key,thread,kind,started_at,declared,wait_seconds) VALUES(?1,?2,?3,'input',1700000000000,'waiting',60)",
+          [base_codec::json_str(ho_turn), base_codec::json_str(key), base_codec::json_int64(tid_num)],
+        )?
+        Ok(())
+      }).is_ok(),
+      "seed active waiting turn for handover",
+    )
+    db_ho.close()
+
+    let rid = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, key)
+    let rdir = dir + "/run/runners"
+    rig_assert(station_sys::mkdir_p(rdir), "mkdir runners")
+    let rmeta = "{\"runner\":" + getpid().to_string() + ",\"socket\":\"" + sock_path + "\"}"
+    rig_assert(station_sys::write_file_atomic(rdir + "/" + rid + ".json", rmeta.to_bytes()), "write runner json")
+    let ho_json =
+      "{\"sessions\":[{\"key\":\"" + key + "\",\"runtime\":\"claude\",\"agent\":null," +
+      "\"turn\":{\"id\":\"" + ho_turn + "\",\"authRetried\":false,\"codexRetried\":false," +
+      "\"by\":{\"profile\":null,\"person\":null,\"thread\":null},\"declared\":\"waiting\",\"wait\":60}," +
+      "\"workingFor\":[],\"notices\":[],\"waitingMs\":null,\"waitingSeconds\":0," +
+      "\"midWaitingMs\":35000,\"midWaitingSeconds\":60,\"nudges\":0,\"stopRequested\":false,\"idleMs\":0}]," +
+      "\"keptSends\":[]}"
+    rig_assert(station_sys::write_file_atomic(dir + "/run/handover.json", ho_json.to_bytes()), "write handover.json")
+
+    let rig2 = HubTestRig::start_in_dir(w, s, dir, initial_wall_ms=1700000025000L, initial_mono_ms=2000000L)
+    rig2.advance_ms(30000L)
+    rig_assert(!(steer_rx.try_recv() is Ok(Some(_))), "must not steer before remaining 35s elapses across restart")
+    rig2.advance_ms(6000L)
+    let got_ho = match steer_rx.recv_timeout(3000L) {
+      Ok(Some(txt)) => txt
+      _ => panic("expected waitOver steer on adopted active runner after restart handover")
+    }
+    rig_assert(got_ho.contains("waiting on work you started (60 seconds)"), "adopted steer text: " + got_ho)
+
+    host_runtime::cancel(runner_stop)
+    let _ = station_sys::unlink(sock_path)
+    rig2.close()
   })
 }
 

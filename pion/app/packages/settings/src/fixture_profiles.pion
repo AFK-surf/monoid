@@ -34,7 +34,7 @@ pub fn profile_row_said(e : codec::Json) -> codec::Json {
   |> field_made("profile", fn(p) {
     fields_kept(p, row_profile_fields)
     |> field_made("quota", fn(q) {
-      fields_kept(q, row_quota_fields) |> field_made("windows", fn(w) { each_made(w, fn(x) { fields_kept(x, quota_window_fields) }) })
+      fields_kept(q, row_quota_fields) |> field_made("windows", fn(w) { each_made(w, fn(x) { fields_kept(x, row_window_fields) }) })
     })
   })
   match row {

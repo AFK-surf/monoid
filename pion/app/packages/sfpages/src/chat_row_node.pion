@@ -1018,12 +1018,14 @@ fn swipe_node(sw : view::View, src : sfbase::Source, item : () -> sfbase::ChatIt
   }
   sw
   .claims(fn(dx, dy) {
+    if !swipe_claims(dx, dy) {
+      return false
+    }
     let i = signals::untracked(item)
     i.swipe_archive &&
     swipe_archive_on(src) &&
     !collections::ordered_map_contains_mapkey(rows.swiped_off, swiped_key(i)) &&
-    !tray.decided.untracked() &&
-    swipe_claims(dx, dy)
+    !tray.decided.untracked()
   })
   .on_drag(fn(d) {
     let w = if d.w > 1.0 { d.w } else { 1.0 }
