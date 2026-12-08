@@ -338,13 +338,26 @@ test "screen.view: a stream dropped opens again after REOPEN_MS; another size op
   let d3 = sx.answer_open(200, "")
   let _ = rt.run_ready()
   sx_must(d2.closed && !d3.closed, "the first let go of once the next opened")
+  // screen.bounds updates fit and clears fit with null (browser orientation change / desktop ratio toggle)
+  let _ = sv_call(core, 83, "screen.bounds", "{\"view\":\"v80\",\"maxWidth\":800,\"maxHeight\":600,\"quality\":\"qhd\",\"fit\":{\"width\":844,\"height\":390,\"scale\":3}}")
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 4 && sx.opens[3].more.contains("\"fit\":{\"width\":844,\"height\":390,\"scale\":3}"), "fit set via bounds: " + sx.opens[3].more)
+  let d4 = sx.answer_open(200, "")
+  let _ = rt.run_ready()
+  sx_must(d3.closed && !d4.closed, "d3 closed on fit update")
+  let _ = sv_call(core, 84, "screen.bounds", "{\"view\":\"v80\",\"maxWidth\":800,\"maxHeight\":600,\"quality\":\"qhd\",\"fit\":null}")
+  let _ = rt.run_ready()
+  sx_must(sx.opens.length() == 5 && !sx.opens[4].more.contains("\"fit\":"), "fit cleared via bounds null: " + sx.opens[4].more)
+  let d5 = sx.answer_open(200, "")
+  let _ = rt.run_ready()
+  sx_must(d4.closed && !d5.closed, "d4 closed on fit clear")
   let _ = sv_call(core, 82, "screen.input", "{\"view\":\"v80\",\"input\":{\"t\":\"text\",\"text\":\"x\"}}")
-  sx_must(d3.wrote.length() == 1 && d3.wrote[0][0].to_int() == SCREEN_INPUT, "input goes to the next")
+  sx_must(d5.wrote.length() == 1 && d5.wrote[0][0].to_int() == SCREEN_INPUT, "input goes to the next")
   // its workspace's authorization moves: ended at once, its stream let go of
   let _ = sx_said(core)
   let _ = core.auth.bump_workspace(OPS_WS)
   let evs = sx_of(sx_said(core), 80)
-  sx_must(evs.length() == 1 && evs[0].0.contains("auth_stale") && d3.closed, "auth_stale")
+  sx_must(evs.length() == 1 && evs[0].0.contains("auth_stale") && d5.closed, "auth_stale")
 }
 
 test "screen.view: a refusal for good says why (503 with what the machine lacks); a view open twice is refused" {

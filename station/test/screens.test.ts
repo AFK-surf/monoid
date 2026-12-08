@@ -224,7 +224,7 @@ test("a view: its answer, what it is, then the config and frames as the source g
   const v = await open(hub, member, { maxWidth: 99999, codecs: ["vp9", "h264"], control: true });
   assert.deepEqual(v.answer, { status: 200, headers: { "content-type": SCREEN_TYPE } });
   // What it asked, bounded; the codecs ours only; the height as not said; at the pace's start rate.
-  assert.deepEqual(source.opened, [{ maxWidth: 8192, maxHeight: 1080, codecs: ["h264"], bitrate: START_RATE }]);
+  assert.deepEqual(source.opened, [{ maxWidth: 8192, maxHeight: 1080, codecs: ["h264"], control: true, bitrate: START_RATE }]);
   const states: any[] = [];
   const config = json(await until(v.frames, KIND.config, states));
   assert.deepEqual([states[0], named(states[1])], [{ title: "Tab", control: true }, { viewers: ["Pat"], controlledBy: ["Pat"] }]);

@@ -51,10 +51,37 @@ pub struct ScreenViews {
   /// Each screen's mode before a view first changed its resolution (screen_resolution.pion), put back as its last view
   /// ends.
   modes_before : Mutex[Map[String,String]]
+  /// Per-Chrome-target token of the active view owning `Emulation.setDeviceMetricsOverride`, preventing overlap races.
+  browser_fit : Mutex[Map[String,Int]]
+  browser_fit_seq : AtomicInt
 }
 
 pub fn ScreenViews::new() -> ScreenViews {
-  ScreenViews::{views:Mutex::new(Map::new()),held:Mutex::new(Map::new()),next:AtomicInt::new(1),change:AtomicInt::new(0),wake_changed:AtomicInt::new(0),linux_mic:Mutex::new(None),curtain_holder:AtomicInt::new(0),curtain_serial:AtomicInt::new(0),curtain_downs:AtomicInt::new(0),curtain_gone:AtomicInt::new(0),curtain_escaped:AtomicInt::new(0),watch_wake:Mutex::new(None),modes_before:Mutex::new(Map::new())}
+  ScreenViews::{views:Mutex::new(Map::new()),held:Mutex::new(Map::new()),next:AtomicInt::new(1),change:AtomicInt::new(0),wake_changed:AtomicInt::new(0),linux_mic:Mutex::new(None),curtain_holder:AtomicInt::new(0),curtain_serial:AtomicInt::new(0),curtain_downs:AtomicInt::new(0),curtain_gone:AtomicInt::new(0),curtain_escaped:AtomicInt::new(0),watch_wake:Mutex::new(None),modes_before:Mutex::new(Map::new()),browser_fit:Mutex::new(Map::new()),browser_fit_seq:AtomicInt::new(0)}
+}
+
+fn ScreenViews::claim_browser_fit(self : ScreenViews, target : String) -> Int {
+  let token = self.browser_fit_seq.fetch_add(1) + 1
+  let map = self.browser_fit.lock()
+  map.set(target,token)
+  self.browser_fit.unlock()
+  token
+}
+
+fn ScreenViews::release_browser_fit(self : ScreenViews, target : String, token : Int) -> Bool {
+  let map = self.browser_fit.lock()
+  let owned = map.get(target) == Some(token)
+  if owned { let _ = map.remove(target) }
+  self.browser_fit.unlock()
+  owned
+}
+
+fn ScreenViews::clear_browser_fit(self : ScreenViews, target : String) -> Bool {
+  let map = self.browser_fit.lock()
+  let had = map.contains(target)
+  if had { let _ = map.remove(target) }
+  self.browser_fit.unlock()
+  had
 }
 
 pub fn ScreenViews::version(self : ScreenViews) -> Int { self.change.load() }

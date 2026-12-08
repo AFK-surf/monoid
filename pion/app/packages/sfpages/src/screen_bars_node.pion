@@ -971,9 +971,10 @@ fn foot_node(f : view::View, pg : ScreenPage) -> Unit {
       screen_asked(b, pg, ["keys"], fn(_) { keys_tray_toggled(u) })
     }, loc="src/sfpages/screen_bars_node.pion@stillfail")
   }
-  f.pick(at_once=true, fn() { pg.typing_on() }, fn(slot, typing) {
+  f.pick(at_once=true, fn() { if pg.typing_on() { 2 } else if mouse() { 1 } else { 0 } }, fn(slot, mode) {
+    let typing = mode == 2
     slot.box(fn(row) {
-      sf::style_node(row, fn() { if typing || mouse() { screen_foot() } else { screen_foot_middle() } }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+      sf::style_node(row, fn() { if mode != 0 { screen_foot() } else { screen_foot_middle() } }, loc="src/sfpages/screen_bars_node.pion@stillfail")
       if typing {
         row.box(fn(cap) {
           sf::style_node(cap, fn() { foot_capsule_wide() }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
@@ -1000,12 +1001,12 @@ fn foot_node(f : view::View, pg : ScreenPage) -> Unit {
           foot_round_node(k, pg, "paste", fn() { sf::t("android-misc.screen.paste") }, lit=fn() { s.pasting.get() }, fn(_) { paste_asked(s, u) }) |> ignore
         }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         keys(cap)
-        cap.show(at_once=true, fn() { !mouse() && s.driving_now() && !s.simulator() }, fn(k) {
+        cap.show(at_once=true, fn() { mode == 0 && s.driving_now() && !s.simulator() }, fn(k) {
           foot_round_node(k, pg, "trackpad", fn() { sf::t("web-pages.remote.touchPadShort") }, fn(_) { pad_chosen(s, u, true) }) |> ignore
         }, loc="src/sfpages/screen_bars_node.pion@stillfail")
       }, loc="src/sfpages/screen_bars_node.pion@stillfail")
       |> ignore
-      row.show(at_once=true, mouse, fn(m) {
+      row.show(at_once=true, fn() { mode == 1 }, fn(m) {
         m.box(fn(cap) {
           sf::style_node(cap, fn() { foot_capsule() }, in_row=true, loc="src/sfpages/screen_bars_node.pion@stillfail")
           floats_capsule_node(cap)
