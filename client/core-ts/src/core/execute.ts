@@ -282,7 +282,7 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
             if (op.method !== "GET") yield* rereadAfterWrite(inner, inner.cloudSync.afterWrite(sub, op.method, op.path, written, preReadGen), ctx);
             // An answer on a bug report: its replies read again (the cloud says so too, on the events socket).
             const answered = op.method === "POST" ? /^\/v1\/workspaces\/([^/]+)\/feedback\//.exec(op.path) : null;
-            if (answered) inner.cloudSync.feedbackChanged(decodeURIComponent(answered[1]!));
+            if (answered) inner.cloudSync.feedbackChanged(decodeURIComponent(answered[1]!), true);
             return result;
           });
         }
@@ -296,8 +296,10 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
             if (isObject(call.patch) && ("fillOff" in call.patch || "fillMax" in call.patch)) inner.fill?.poke();
             // (the DHT or DSCP changed: the mesh's endpoint bound anew as it now says, mesh-wire.ts `meshEnv`)
             if (isObject(call.patch) && ("dht" in call.patch || "meshDscp" in call.patch)) inner.meshNow()?.relook();
-            // (other workspaces followed or not: the links of the stations kept as it now says, sync.ts `links`)
-            if (isObject(call.patch) && "otherWorkspaces" in call.patch) inner.stations.reconcile();
+            // (other workspaces followed or not, or the last workspace changed while off: links, cloud & Hub kept as it now says)
+            if (isObject(call.patch) && ("otherWorkspaces" in call.patch || ("workspace" in call.patch && !prefs.otherWorkspacesOn(inner.data)))) {
+              inner.stations.reconcile();
+            }
             return null;
           },
           catch: asCoreError,

@@ -648,9 +648,13 @@ export class StationsSync {
     return { catching, epoch: link?.catchingEpoch ?? 0 };
   }
 
-  /// Every station of every workspace an account reaches is linked, those no longer listed let go (link.ts).
+  /// Reconciles station links, linked Cloud workspace/feedback sync, Hub links, and Hub connector discovery
+  /// against the currently linked workspaces (`linksWorkspace`).
   reconcile(): void {
     this.#links.reconcile();
+    this.#core.cloudSync?.syncLinkedWorkspaces();
+    this.requests.wire.reconcileWorkspaces?.();
+    this.#core.hubConnectors?.reconcile();
   }
 
   /// still.fail cloud says the station came online: one waiting to reconnect tries now.

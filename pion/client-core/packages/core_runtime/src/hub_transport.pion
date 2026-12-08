@@ -40,7 +40,7 @@ fn hub_client_pool(sess : RuntimeSession) -> sync::HubClientPool {
           sess.core.hub_connector_changed(ws, available)
         }
       })
-      pool.configure(sess.core.hub_routes())
+      pool.configure(linked_hub_routes(sess))
       sess.hub_pool = Some(pool)
       sess.core.local_outbox.station_sleeping = fn(st : String) -> Bool {
         let parts = st.split("/")
@@ -73,25 +73,35 @@ fn clear_hub_pool(sess : RuntimeSession) -> Unit {
   if take_hub_pool(sess) is Some(pool) { pool.close() }
 }
 
+fn linked_hub_routes(sess : RuntimeSession, owners : Option[Map[String, String]] = None) -> Map[String, String] {
+  let all_routes = sess.core.hub_routes()
+  let linked = sess.core.linked_workspaces()
+  // (a workspace's Hub sockets are its owner's alone among the accounts signed in here, and only for linked workspaces)
+  let owned : Option[Map[String, Bool]] = if slots_multi(sess) {
+    Some(slot_owned_workspaces(sess, owners=owners))
+  } else {
+    None
+  }
+  let routes : Map[String, String] = Map::new()
+  for ws in all_routes.keys() {
+    if !linked.contains(ws) {
+      continue
+    }
+    match owned {
+      Some(mine) if !mine.contains(ws) => continue
+      _ => ()
+    }
+    routes.set(ws, all_routes.get(ws).unwrap_or(""))
+  }
+  routes
+}
+
 fn reconcile_hub_routes(sess : RuntimeSession, owners : Option[Map[String, String]] = None) -> Unit {
   // Every Hub socket needs a cloud grant. A runtime without a cloud origin serves its cached views alone.
   if sess.cloud.is_none() && sess.origin == "" {
     return
   }
-  let all_routes = sess.core.hub_routes()
-  // (a workspace's Hub sockets are its owner's alone among the accounts signed in here, as its stations' links are)
-  let routes : Map[String, String] = if slots_multi(sess) {
-    let owned = slot_owned_workspaces(sess, owners=owners)
-    let mine : Map[String, String] = Map::new()
-    for ws in all_routes.keys() {
-      if owned.contains(ws) {
-        mine.set(ws, all_routes.get(ws).unwrap_or(""))
-      }
-    }
-    mine
-  } else {
-    all_routes
-  }
+  let routes = linked_hub_routes(sess, owners=owners)
   if routes.length() == 0 && sess.hub_pool.is_none() {
     return
   }
