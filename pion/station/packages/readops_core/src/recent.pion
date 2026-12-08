@@ -143,19 +143,51 @@ pub fn last_said_batch(
       if !ready {
         return Ok(None)
       }
-      let rows = match sp_db.all(
-        "SELECT m.* FROM json_each(?1) j CROSS JOIN thread_state t ON t.thread = CAST(j.value AS INTEGER) CROSS JOIN merged m ON m.thread = t.thread AND m.n = t.said_n WHERE t.said_n IS NOT NULL",
-        [ids_json(id_strs)],
-      ) {
-        Ok(rs) => rs
-        Err(e) => return Err(map_sql_err(e))
-      }
+      let param = [ids_json(id_strs)]
       let out : Map[String, base_codec::Json] = Map::new()
-      for i in 0..<rows.length() {
-        let r = rows[i]
-        out.set(id_key(field(r, "thread")), to_message(r))
+      match sp_db.each_row(
+        "SELECT m.thread, m.n, m.ts, m.author_kind, m.author, m.text, m.attachments, m.quotes, m.declared, m.client, m.agent_identity, m.created_at, m.edited_at, m.letter FROM json_each(?1) j CROSS JOIN thread_state t ON t.thread = CAST(j.value AS INTEGER) CROSS JOIN merged m ON m.thread = t.thread AND m.n = t.said_n WHERE t.said_n IS NOT NULL",
+        param,
+        fn(cur : sql_db::RowCursor) -> Unit {
+          let tid = cur.json(0)
+          out.set(id_key(tid), to_message_cols(
+            tid,
+            cur.json(1),
+            cur.json(2),
+            cur.json(3),
+            cur.json(4),
+            cur.json(5),
+            cur.json(6),
+            cur.json(7),
+            cur.json(8),
+            cur.json(9),
+            cur.json(10),
+            cur.json(11),
+            cur.json(12),
+            cur.json(13),
+          ))
+        },
+      ) {
+        Ok(_) => Ok(Some(out))
+        Err(e) => {
+          if e.message.contains("no such column") {
+            let rows = match sp_db.all(
+              "SELECT m.* FROM json_each(?1) j CROSS JOIN thread_state t ON t.thread = CAST(j.value AS INTEGER) CROSS JOIN merged m ON m.thread = t.thread AND m.n = t.said_n WHERE t.said_n IS NOT NULL",
+              param,
+            ) {
+              Ok(rs) => rs
+              Err(e2) => return Err(map_sql_err(e2))
+            }
+            for i in 0..<rows.length() {
+              let r = rows[i]
+              out.set(id_key(field(r, "thread")), to_message(r))
+            }
+            Ok(Some(out))
+          } else {
+            Err(map_sql_err(e))
+          }
+        }
       }
-      Ok(Some(out))
     },
     map_sql_err,
   )
@@ -186,19 +218,17 @@ pub fn first_text_batch(
       if !ready {
         return Ok(None)
       }
-      let rows = match sp_db.all(
+      let out : Map[String, base_codec::Json] = Map::new()
+      match sp_db.each_row(
         "SELECT CAST(t.thread AS TEXT) AS thread, substr(m.text, 1, 300) AS t FROM json_each(?1) j CROSS JOIN thread_state t ON t.thread = CAST(j.value AS INTEGER) CROSS JOIN merged m ON m.thread = t.thread AND m.n = t.person_n WHERE t.person_n IS NOT NULL",
         [ids_json(id_strs)],
+        fn(cur : sql_db::RowCursor) -> Unit {
+          out.set(cur.str(0), cur.json(1))
+        },
       ) {
-        Ok(rs) => rs
-        Err(e) => return Err(map_sql_err(e))
+        Ok(_) => Ok(Some(out))
+        Err(e) => Err(map_sql_err(e))
       }
-      let out : Map[String, base_codec::Json] = Map::new()
-      for i in 0..<rows.length() {
-        let r = rows[i]
-        out.set(id_key(field(r, "thread")), field(r, "t"))
-      }
-      Ok(Some(out))
     },
     map_sql_err,
   )

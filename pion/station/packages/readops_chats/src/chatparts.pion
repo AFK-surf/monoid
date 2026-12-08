@@ -1736,30 +1736,24 @@ pub fn openers_of_ordered(
     }
   }
   let op_sql = if has_ids { readops_core::OPENERS_OF_SQL } else { base_openers + " WHERE o.child_station = ''" }
-  match db.all(op_sql, list) {
-    Ok(rows) => {
-      for i in 0..<rows.length() {
-        let r = rows[i]
-        let led = match readops_core::field(r, "led") {
-          base_codec::Json::Num(n, _) => n == 1.0
-          _ => false
-        }
-        let k = readops_core::js_text(readops_core::field(r, "child"))
-        let v = opened_named(
-          station_of(readops_core::field(r, "parent_station")),
-          readops_core::field(r, "parent"),
-          readops_core::or_else(readops_core::field(r, "opener_title"), readops_core::field(r, "parent_title")),
-          led=led,
-        )
-        match openers_idx.get(k) {
-          Some(idx) => openers[idx] = (k, v)
-          None => {
-            openers_idx.set(k, openers.length())
-            openers.push((k, v))
-          }
-        }
+  match db.each_row(op_sql, list, fn(cur : sql_db::RowCursor) -> Unit {
+    let led = cur.is_one(4)
+    let k = readops_core::js_text(cur.json(0))
+    let v = opened_named(
+      station_of(cur.json(1)),
+      cur.json(2),
+      readops_core::or_else(cur.json(3), cur.json(5)),
+      led=led,
+    )
+    match openers_idx.get(k) {
+      Some(idx) => openers[idx] = (k, v)
+      None => {
+        openers_idx.set(k, openers.length())
+        openers.push((k, v))
       }
     }
+  }) {
+    Ok(_) => ()
     Err(_) => ()
   }
   openers
