@@ -322,6 +322,7 @@ fn ask_file(w : World,poll : host_runtime::Reactor[Int],watch : Int,dir : String
   let _ = fs_remove(w,path)
   fs_write_atomic_bytes(dir + "/" + req,value.to_bytes())?
   let end = clock_monotonic_us() + timeout.to_int64()*1000L
+  let mut watch_alive = watch >= 0
   while true {
     match fs_read(w,path) {
       Ok(text) => {
@@ -335,15 +336,29 @@ fn ask_file(w : World,poll : host_runtime::Reactor[Int],watch : Int,dir : String
     }
     let left = end - clock_monotonic_us()
     if left <= 0L { return Err("station did not answer " + req) }
-    let _ = poll.wait(w,((left + 999L)/1000L).to_int())?
-    host_clear_watch(watch)
+    let wait_ms = ((left + 999L)/1000L).to_int()
+    let step_ms = if watch_alive { wait_ms } else if wait_ms > 100 { 100 } else { wait_ms }
+    let evs = poll.wait(w, step_ms)?
+    if watch_alive {
+      let mut failed = false
+      for ev in evs {
+        match ev {
+          Source(_, mask) => if (mask & net::EV_ERR) != 0 { failed = true }
+          _ => ()
+        }
+      }
+      if failed || host_clear_watch(watch) < 0 {
+        poll.remove(w, watch)
+        watch_alive = false
+      }
+    }
   }
   Err("station request ended")
 }
 
-fn answer_requests(w : World,data : String,dir : String) -> Unit {
+fn answer_requests(w : World,data : String,dir : String, cpu_profile : CpuProfileCoordinator = g_cpu_profile) -> Unit {
   heap_request(w,dir)
-  cpu_profile_request(w,dir)
+  cpu_profile_request(w,dir,coord=cpu_profile)
   let path = dir + "/channel-ask"
   let claim = path + "." + getpid().to_string()
   if fs_rename(w,path,claim) {

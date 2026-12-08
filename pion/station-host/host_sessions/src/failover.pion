@@ -600,7 +600,7 @@ fn switch_unsupported_with(
       owner.borrow.release_slot(key)
       // (a borrowed login/slot is handed off to normal delivery with waits/waits_slot rather than bypassing slot claim)
       if failover_needs_borrowed_handoff(w_opt, owner, key, next, text_column(updated, "runtime"), text_column(updated, "ws")) { return false }
-      let _ = turn_notice_at(db, key, run.turn, "The account does not support this model. Retrying on " + next_label + ".", now_ms)
+      let _ = turn_notice_at(db, key, run.turn, "The account does not support this model. Retrying on " + next_label + ".", now_ms, owner=Some(owner), w_opt=w_opt)
       let res = match on_start {
         Some(cb) => cb(updated, run.turn, run.prompt, run.tried)
         None => match (w_opt, group_opt) {
@@ -610,7 +610,7 @@ fn switch_unsupported_with(
       }
       match res {
         Ok(_) => true
-        Err(err) => { let _ = turn_notice_at(db, key, run.turn, err, now_ms); false }
+        Err(err) => { let _ = turn_notice_at(db, key, run.turn, err, now_ms, owner=Some(owner), w_opt=w_opt); false }
       }
     }
   }

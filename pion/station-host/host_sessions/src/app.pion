@@ -33,7 +33,13 @@ struct SessionEngine {
 let HOST_DB_BUSY_TIMEOUT_MS : Int = 5000
 
 fn attach_host_db(path : String) -> Result[sql_db::Db, sql_db::SqlError] {
-  sql_db::Db::attach(path, HOST_DB_BUSY_TIMEOUT_MS)
+  match sql_db::Db::attach(path, HOST_DB_BUSY_TIMEOUT_MS) {
+    Ok(db) => {
+      db.enable_global_timing(true)
+      Ok(db)
+    }
+    Err(e) => Err(e)
+  }
 }
 
 fn attach(data : String, admin : host_runtime::Mailbox[host_http::Publication]) -> Result[SessionEngine,String] {

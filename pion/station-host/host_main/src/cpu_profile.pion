@@ -69,9 +69,17 @@ fn cpu_profile_answer_path(dir : String, id : Option[String]) -> String {
   }
 }
 
-fn write_cpu_profile_answer(dir : String, id : Option[String], payload : base_codec::Json) -> Unit {
+fn write_cpu_profile_answer(
+  dir : String,
+  id : Option[String],
+  payload : base_codec::Json,
+  log_err : (String) -> Unit = fn(_ : String) -> Unit { () },
+) -> Unit {
   let path = cpu_profile_answer_path(dir, id)
-  let _ = station_sys::write_file_atomic(path, base_codec::json_stringify(payload).to_bytes())
+  match fs_write_private_atomic_bytes(path, base_codec::json_stringify(payload).to_bytes()) {
+    Ok(_) => ()
+    Err(e) => log_err("cpu-profile answer write failed: " + e)
+  }
 }
 
 fn remove_older_cpu_profiles(dir : String, keep_name : String) -> Unit {
@@ -118,6 +126,7 @@ fn CpuProfileCoordinator::claim_and_answer_with(
   pid : Int,
   now_ms : () -> Int64,
   capture : (Int) -> Result[CpuProfileCapture, String],
+  log_err : (String) -> Unit = fn(_ : String) -> Unit { () },
 ) -> Bool {
   let req = dir + "/" + CPU_PROFILE_REQUEST
   let seq = self.claim_seq.fetch_add(1) + 1
@@ -130,13 +139,13 @@ fn CpuProfileCoordinator::claim_and_answer_with(
   let _ = station_sys::unlink(claimed)
   let (seconds, id) = parse_cpu_profile_request(raw)
   if self.stopped.load() != 0 {
-    write_cpu_profile_answer(dir, id, base_codec::json_obj([("error", base_codec::json_str("station stopping"))]))
+    write_cpu_profile_answer(dir, id, base_codec::json_obj([("error", base_codec::json_str("station stopping"))]), log_err=log_err)
     return true
   }
   let already = self.active.lock()
   if already {
     self.active.unlock()
-    write_cpu_profile_answer(dir, id, base_codec::json_obj([("error", base_codec::json_str(CPU_PROFILE_ALREADY_RUNNING))]))
+    write_cpu_profile_answer(dir, id, base_codec::json_obj([("error", base_codec::json_str(CPU_PROFILE_ALREADY_RUNNING))]), log_err=log_err)
     return true
   }
   self.active.set(true)
@@ -148,7 +157,7 @@ fn CpuProfileCoordinator::claim_and_answer_with(
   self.active.unlock()
 
   if self.stopped.load() != 0 {
-    write_cpu_profile_answer(dir, id, base_codec::json_obj([("error", base_codec::json_str("station stopping"))]))
+    write_cpu_profile_answer(dir, id, base_codec::json_obj([("error", base_codec::json_str("station stopping"))]), log_err=log_err)
     return true
   }
   match outcome {
@@ -157,12 +166,11 @@ fn CpuProfileCoordinator::claim_and_answer_with(
       let file_name = "cpu-" + stamp.to_string() + ".cpuprofile"
       let path = dir + "/" + file_name
       let bytes = cap.body.to_bytes()
-      if !station_sys::write_file_atomic(path, bytes) {
-        let _ = station_sys::unlink(path)
-        write_cpu_profile_answer(dir, id, base_codec::json_obj([("error", base_codec::json_str("failed to write cpu profile"))]))
+      if fs_write_private_atomic_bytes(path, bytes).is_err() {
+        // Never unlink `path`: an earlier valid profile at the same millisecond may still live there.
+        write_cpu_profile_answer(dir, id, base_codec::json_obj([("error", base_codec::json_str("failed to write cpu profile"))]), log_err=log_err)
         return true
       }
-      let _ = station_sys::chmod(path, 384) // 0600
       remove_older_cpu_profiles(dir, file_name)
       let ms = if cap.ms < 0L { 0L } else { cap.ms }
       write_cpu_profile_answer(dir, id, base_codec::json_obj([
@@ -171,25 +179,32 @@ fn CpuProfileCoordinator::claim_and_answer_with(
         ("ms", base_codec::json_int64(ms)),
         ("seconds", base_codec::json_int(seconds)),
         ("samples", base_codec::json_int(cap.samples)),
-      ]))
+      ]), log_err=log_err)
       true
     }
     Err(msg) => {
-      write_cpu_profile_answer(dir, id, base_codec::json_obj([("error", base_codec::json_str(msg))]))
+      write_cpu_profile_answer(dir, id, base_codec::json_obj([("error", base_codec::json_str(msg))]), log_err=log_err)
       true
     }
   }
 }
 
-fn cpu_profile_request_at(coord : CpuProfileCoordinator, dir : String, pid : Int, now_ms : () -> Int64) -> Bool {
+fn cpu_profile_request_at(
+  coord : CpuProfileCoordinator,
+  dir : String,
+  pid : Int,
+  now_ms : () -> Int64,
+  log_err : (String) -> Unit = fn(_ : String) -> Unit { () },
+) -> Bool {
   coord.claim_and_answer_with(
     dir,
     pid,
     now_ms,
     fn(_seconds : Int) -> Result[CpuProfileCapture, String] { Err(CPU_PROFILE_NODE_ONLY_ERR) },
+    log_err=log_err,
   )
 }
 
-fn cpu_profile_request(w : World, dir : String) -> Unit {
-  let _ = cpu_profile_request_at(g_cpu_profile, dir, getpid(), fn() -> Int64 { clock_now_ms(w) })
+fn cpu_profile_request(w : World, dir : String, coord : CpuProfileCoordinator = g_cpu_profile) -> Unit {
+  let _ = cpu_profile_request_at(coord, dir, getpid(), fn() -> Int64 { clock_now_ms(w) }, log_err=fn(msg : String) -> Unit { io_eprintln(w, msg) })
 }

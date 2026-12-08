@@ -35,10 +35,11 @@ fn serve_member_screen(w : World, data : String, assets : String, connects : hos
   let stop = open.cancel
   let read_only = viewer.read_only()
   let views = connects.screen_views
+  let helper = connects.shared_helper()
   scope(w,fn(s : Scope) -> Unit {
     spawn(s,fn() -> Unit {
-      if id == "desktop" { host_connects::serve_desktop_screen(w,stop,app,data,assets,move views,reader,args,read_only,datagrams=datagrams,paths=path_stats) }
-      else if host_connects::simulator_screen_id(id).is_some() { host_connects::serve_desktop_screen(w,stop,app,data,assets,move views,reader,args,read_only,simulator=id,datagrams=datagrams,paths=path_stats) }
+      if id == "desktop" { host_connects::serve_desktop_screen(w,stop,app,data,assets,move views,reader,args,read_only,datagrams=datagrams,paths=path_stats,helper=helper) }
+      else if host_connects::simulator_screen_id(id).is_some() { host_connects::serve_desktop_screen(w,stop,app,data,assets,move views,reader,args,read_only,simulator=id,datagrams=datagrams,paths=path_stats,helper=helper) }
       else if let Some(android) = host_connects::android_screen_id(id) { (move connects).serve_android_screen(w,stop,app,assets,android,reader,args,read_only,datagrams=datagrams,paths=path_stats) }
       else {
         let visible = fn(session : String) -> Bool { host_sessions::browser_screen_session_visible(data,viewer,session) }

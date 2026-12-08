@@ -188,7 +188,7 @@ test("live runner pre-turn cross-runtime failover (with switch notice) and subse
       { id: "cc", name: "first", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-1" }, models: ["gemini-4-argon", "opus"] },
       { id: "cc2", name: "second", runtime: "claude", home: "homes/cc2", access: { kind: "anthropic-api", key: "sk-ant-2" }, models: ["gemini-4-argon", "opus"] },
       { id: "cc3", name: "third", runtime: "claude", home: "homes/cc3", access: { kind: "anthropic-api", key: "sk-ant-3" }, models: ["gemini-4-argon", "opus"] },
-      { id: "cx", name: "codex-acct", runtime: "codex", home: "homes/cx", access: { kind: "opencode-go", key: "k-cx" }, models: ["gemini-4-argon", "gpt-6.2-sol"] },
+      { id: "cx", name: "codex-acct", runtime: "codex", home: "homes/cx", access: { kind: "env" }, models: ["gemini-4-argon", "gpt-6.2-sol"] },
     ],
   });
   for (const h of ["cc", "cc2", "cc3", "cx"]) mkdirSync(join(st.data, "homes", h), { recursive: true });

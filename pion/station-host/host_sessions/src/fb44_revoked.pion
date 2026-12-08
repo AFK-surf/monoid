@@ -383,7 +383,7 @@ fn handle_open_failure_failover(
     let dummy_res : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)
     let dummy_box = match dummy_res { Ok(b) => b; Err(_) => return false }
     let synth_run = Running::{
-      progress_post: false,
+      progress_post: false, progress_seq: 0L,
       pending: pending,
       tried: tried,
       profile: prof_id,

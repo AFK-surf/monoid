@@ -412,9 +412,10 @@ struct PeerTransport {
   storms : StormsState
   pool : PeerPool
   mut accept_loop : mesh_accept::AcceptLoop
+  lan : MemberLan
 }
 fn PeerTransport::new() -> PeerTransport {
-  PeerTransport::{endpoint:-1L,binding:0L,bind_asked:0L,bind_late:[],accepting:0L,retry:0L,bind_wait:BIND_AGAIN_FIRST_MS,active:Map::new(),waiting:Map::new(),sinks:[],spool_budget:SpoolBudget::new(),data:"",rig_ips:Map::new(),relay_sample:RelaySample::new(),outside:None,bus:PeerBus::new(),storms:StormsState::new(),pool:PeerPool::new(),accept_loop:station_accept_loop()}
+  PeerTransport::{endpoint:-1L,binding:0L,bind_asked:0L,bind_late:[],accepting:0L,retry:0L,bind_wait:BIND_AGAIN_FIRST_MS,active:Map::new(),waiting:Map::new(),sinks:[],spool_budget:SpoolBudget::new(),data:"",rig_ips:Map::new(),relay_sample:RelaySample::new(),outside:None,bus:PeerBus::new(),storms:StormsState::new(),pool:PeerPool::new(),accept_loop:station_accept_loop(),lan:MemberLan::new()}
 }
 
 // What keeps the stations level by itself, asked again after a backoff when refused: never in the ordinary slots.

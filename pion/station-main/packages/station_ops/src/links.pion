@@ -52,7 +52,7 @@ pub enum TargetKind {
 
 pub struct LinkFs {
   make : (String, String, Option[station_sys::SymlinkKind]) -> Result[Unit, LinkErr]
-  stat : (String) -> TargetKind
+  stat : (String) -> Result[TargetKind, LinkErr]
   copy_file : (String, String) -> Result[Unit, LinkErr]
   is_win : Bool
 }
@@ -88,10 +88,12 @@ fn map_clone_err(code : Int) -> LinkErr {
   }
 }
 
-fn os_stat_target(path : String) -> TargetKind {
-  match station_sys::stat_raw(path) {
-    Some(raw) => if raw.starts_with("dir|") { TargetKind::Dir } else { TargetKind::File }
-    None => TargetKind::Missing
+fn os_stat_target(path : String) -> Result[TargetKind, LinkErr] {
+  match station_sys::stat_raw_err(path) {
+    Ok(raw) => Ok(if raw.starts_with("dir|") { TargetKind::Dir } else { TargetKind::File })
+    Err(-2) => Ok(TargetKind::Missing)
+    Err(-3) => Err(LinkErr::PermissionDenied)
+    Err(code) => Err(LinkErr::Io("stat failed (" + code.to_string() + ")"))
   }
 }
 
@@ -113,7 +115,7 @@ fn os_make_link(
     None =>
     if is_win {
       let abs = resolve_link_target(true, path, target)
-      match os_stat_target(abs) {
+      match os_stat_target(abs)? {
         TargetKind::Dir => station_sys::SymlinkKind::Dir
         _ => station_sys::SymlinkKind::File
       }
@@ -139,7 +141,7 @@ pub fn link_with_fs(target : String, path : String, allow : StandIns, fs : LinkF
     return Ok(Made::Refused)
   }
   let absolute = resolve_link_target(fs.is_win, path, target)
-  match (fs.stat)(absolute) {
+  match (fs.stat)(absolute)? {
     TargetKind::Missing => Ok(Made::Missing)
     TargetKind::Dir => {
       if !allow.junction {

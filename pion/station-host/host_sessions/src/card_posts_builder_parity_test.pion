@@ -414,3 +414,53 @@ test "parity(card-posts-builder): chats and chatMarks batch old card threads in 
     cpb_cleanup(dir)
   }
 }
+
+test "parity(card-posts-builder): stopped builder mid-flight resumes from persisted cursor on fresh builder" {
+  // Mirrors station/test/card-posts-builder.test.ts:71-83 ("a stopped card post worker resumes the requested thread"):
+  // One ReadIndexBuilder registers the original waiter `ch1`, completes 1 partial step on a 513-entry thread,
+  // hits a mid-flight worker drop (`WorkerStepOutcome::RecoverableDrop` from SQLite write lock), and its own
+  // `step_worker_session` auto-recovery reconnects, resumes from the persisted cursor, and completes `ch1` with Ok(()).
+  let dir = cpb_tmp("resume")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let (long_t, _) = cpb_seed_old_threads(db)
+
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(path, stop, handover_open=true)
+  let ch1 = b.register_waiter(card_posts_key(long_t), host_runtime::CancelToken::new())
+  let db_opt : Array[Option[sql_db::Db]] = [None]
+  let cc = builders_requested::Cc::new()
+  let said_scans : Map[Int64, builders_requested::SaidScan] = Map::new()
+  let turn_scans : Map[String, builders_requested::TurnScan] = Map::new()
+  let stats = ReadIndexWorkerStats::new()
+
+  // 1. Run 1 partial step on the 513-entry thread via production `step_worker_session`.
+  let first_step = b.step_worker_session(None, db_opt, cc, said_scans, turn_scans, Some(stats))
+  debug_assert(first_step is WorkerStepOutcome::Progressed, "first worker step progresses partially")
+  debug_assert(!cpb_card_ready(db, long_t), "513-entry thread still incomplete after 1 step")
+  debug_assert(ch1.try_recv() is Err(_), "original waiter still pending after 1 partial step")
+
+  // 2. Simulate mid-flight worker drop (write lock causes SQLITE_BUSY -> RecoverableDrop, closing worker DB handle).
+  debug_assert(db.exec("BEGIN IMMEDIATE").is_ok(), "acquire write lock to trigger worker drop")
+  let dropped = b.step_worker_session(None, db_opt, cc, said_scans, turn_scans, Some(stats))
+  debug_assert(dropped is WorkerStepOutcome::RecoverableDrop, "worker drop surfaced as RecoverableDrop")
+  debug_assert(db_opt[0].is_none() && stats.exits.load() == 1, "worker session dropped and counted 1 exit")
+  debug_assert(ch1.try_recv() is Err(_), "original waiter kept alive across recoverable worker drop")
+  debug_assert(db.exec("ROLLBACK").is_ok(), "release write lock")
+
+  // 3. Same ReadIndexBuilder automatically reconnects and completes the ORIGINAL waiter `ch1`.
+  for _ in 0..<40 {
+    let out = b.step_worker_session(None, db_opt, cc, said_scans, turn_scans, Some(stats))
+    debug_assert(out is WorkerStepOutcome::Progressed, "auto-recovered worker progresses")
+    if cpb_card_ready(db, long_t) { break }
+  }
+  debug_assert(cpb_card_ready(db, long_t), "auto-recovered worker resumed from persisted cursor and completed card_post_scopes")
+  match ch1.try_recv() {
+    Ok(Some(Ok(()))) => ()
+    _ => panic("original waiter ch1 must complete with Ok(()) via automatic recovery")
+  }
+  match db_opt[0] { Some(d) => d.close(); None => () }
+  b.stop()
+  db.close()
+  cpb_cleanup(dir)
+}

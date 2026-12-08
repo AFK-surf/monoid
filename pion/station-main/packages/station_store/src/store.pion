@@ -197,7 +197,10 @@ pub fn Store::open(
     }
   }
   let efforts_index = db.has_schema("index", "sessions_efforts").unwrap_or(false)
-  Ok(Store::{ db: db, path: path, schema_version: ver, tracker: TimedTracker::new(), efforts_index: efforts_index })
+  let tracker = TimedTracker::new()
+  db.enable_global_timing(true)
+  db.set_timing_hook(Some(fn(who : String, sql : String, ms : Int64, rows : Int, failed : Option[String]) -> Unit { tracker.record(sql, ms, rows, who, failed=failed) }))
+  Ok(Store::{ db: db, path: path, schema_version: ver, tracker: tracker, efforts_index: efforts_index })
 }
 
 /// Counts efforts `created_by` used on `(runtime, model)` since `since`, ordered by most used then latest
@@ -212,12 +215,14 @@ pub fn efforts_used_by_db(
   since : Int64,
 ) -> Result[Array[EffortCount], sql_db::SqlError] {
   let sql = if has_index { EFFORTS_USED_BY } else { EFFORTS_USED_BY_BEFORE_INDEX }
-  let rows = db.all(sql, [
-    base_codec::json_str(created_by),
-    base_codec::json_str(runtime),
-    opt_str_to_json(model),
-    sql_db::int64_to_json(since),
-  ])?
+  let rows = db.with_timing_label("efforts_used_by", fn() -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+    db.all(sql, [
+      base_codec::json_str(created_by),
+      base_codec::json_str(runtime),
+      opt_str_to_json(model),
+      sql_db::int64_to_json(since),
+    ])
+  })?
   let out : Array[EffortCount] = []
   for r in rows {
     let effort = row_str(r, "effort", "")
@@ -258,27 +263,6 @@ pub fn Store::tx_retry_busy[T](
   f : (sql_db::Db) -> Result[T, sql_db::SqlError],
 ) -> Result[T, sql_db::SqlError] {
   self.db.tx(f)
-}
-
-pub fn Store::timed_all(
-  self : Store,
-  by : String,
-  sql : String,
-  params : Array[base_codec::Json],
-) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
-  let t0 = host_shim::wall_ms()
-  let res = self.db.all(sql, params)
-  let elapsed = host_shim::wall_ms() - t0
-  match res {
-    Ok(rows) => {
-      self.tracker.record(sql, elapsed, rows.length(), by, failed=None)
-      Ok(rows)
-    }
-    Err(e) => {
-      self.tracker.record(sql, elapsed, -1, by, failed=Some(e.message))
-      Err(e)
-    }
-  }
 }
 
 // ── Sessions ──
@@ -377,7 +361,7 @@ pub fn Store::insert_session(self : Store, s : NewSession) -> Result[Unit, sql_d
 }
 
 pub fn Store::get_session(self : Store, key : String) -> Result[Option[SessionRow], sql_db::SqlError] {
-  match self.db.first("SELECT * FROM sessions WHERE key = ?1", [base_codec::json_str(key)]) {
+  match self.db.with_timing_label("get_session", fn() -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] { self.db.first("SELECT * FROM sessions WHERE key = ?1", [base_codec::json_str(key)]) }) {
     Ok(Some(r)) => Ok(Some(decode_session_row(r)))
     Ok(None) => Ok(None)
     Err(e) => Err(e)
@@ -566,7 +550,7 @@ pub fn Store::ensure_thread(
 }
 
 pub fn Store::get_thread(self : Store, id : Int64) -> Result[Option[ThreadRow], sql_db::SqlError] {
-  match self.db.first("SELECT * FROM threads WHERE id = ?1", [sql_db::int64_to_json(id)]) {
+  match self.db.with_timing_label("get_thread", fn() -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] { self.db.first("SELECT * FROM threads WHERE id = ?1", [sql_db::int64_to_json(id)]) }) {
     Ok(Some(r)) => Ok(Some(decode_thread_row(r)))
     Ok(None) => Ok(None)
     Err(e) => Err(e)

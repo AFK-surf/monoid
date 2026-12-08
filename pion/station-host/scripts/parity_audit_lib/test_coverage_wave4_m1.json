@@ -414,18 +414,30 @@
     },
     {
       "ts_file": "station/test/backfill-priority.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station/packages/builders_core/src/backfill_priority_parity_test.pion",
           "test": "parity(backfill-priority): Permit queues mode requests while waiting, respects foreground yield, and releases cleanly"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/builders_permit_backfill_parity_test.pion",
+          "test": "parity(backfill-priority): run_member_fg_guarded marks writes pending until finish including failures and yields background lanes"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/builders_permit_backfill_parity_test.pion",
+          "test": "parity(backfill-priority): read-only usage coverage check answers before handover, stop settles waiters, and handover gates backfills"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/builders-carry-permit-parity.test.ts",
+          "test": "parity(backfill-priority & requested-builder-permit): read-only usage-check answers immediately, permit owner isolation, and cross-process turn-counts permit handoff"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "Node SharedArrayBuffer/Atomics foreground write flag and MinuteReader handover coverage check"
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/read_index_builder.pion: added JobEndedTime to is_bg_lane so run_work_with also checks fg_writes > 0 and tracks bg_busy for JobEndedTime"
       ],
-      "notes": "builders_core::Permit acquisition, deferred FIFO mode-request queuing while waiting, give_with/release_implicit, and EOF abort verified."
+      "missing_assertions": [],
+      "notes": "Full backfill-priority parity verified across builders_core::Permit, host_sessions::run_member_fg_guarded (POST/PUT/DELETE refcount incl. UNIQUE failure cleanup, GET/HEAD zero-bump, ReadIndexBuilder background yield), read-only usage_chats_ready / live --builder usage-check answering before handover, stop-before-handover waiter settlement, handover gating of backfills, and shared permit owner isolation."
     },
     {
       "ts_file": "station/test/background-work-read.test.ts",
@@ -558,18 +570,20 @@
     },
     {
       "ts_file": "station/test/carry-walk-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_upkeep/src/carry_walk_parity_test.pion",
           "test": "parity(carry-walk-bounded): pyvenv_said and rebuilt_of_any_name skip ordinary directories without disk looks"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/builders-carry-permit-parity.test.ts",
+          "test": "parity(carry-walk-bounded): live --builder replica-carry counted-look tree fixture matches exact disk-look bounds and reference files"
         }
       ],
       "bugs_fixed": [],
-      "missing_assertions": [
-        "Full stillfail-pion --builder replica-carry counted-look tree fixture (fs.stat/fs.read/fs.hash/fs.lstat/fs.readdir) and parity diff against carry-reference.ts"
-      ],
-      "notes": "builders_replica::pyvenv_said and Files::rebuilt_of_any_name zero-look fast-path skip for ordinary and bare pyvenv.cfg directories verified."
+      "missing_assertions": [],
+      "notes": "Full carry-walk-bounded parity verified: builders_replica::pyvenv_said/rebuilt_of_any_name fast-path skip plus live stillfail-pion --builder replica-carry count:true tree fixture asserting exact fs.stat, fs.read, fs.hash, fs.lstat, and fs.readdir bounds and 1:1 carried-file parity against reference walk."
     },
     {
       "ts_file": "station/test/checkpoint.test.ts",

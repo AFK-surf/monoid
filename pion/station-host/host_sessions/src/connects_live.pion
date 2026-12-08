@@ -175,6 +175,7 @@ fn handle_connect_inbound_in_db(
   refused : String = "",
   own_bots : Map[String, (String, String)] = Map::new(),
   cfg_json : base_codec::Json = base_codec::json_null(),
+  said : Array[(Int64, base_codec::Json)] = [],
 ) -> Result[Bool, String] {
   if ev.channel == "" || ev.thread_ts == "" { return Ok(false) }
   if ev.kind == "weixin" && station_sys::lstat_raw(data + "/config.json").is_some() {
@@ -428,7 +429,7 @@ fn handle_connect_inbound_in_db(
         }
         (existing_n, extra_files)
       }
-      None => { fresh.push(tid); let (n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=deliver_targets, from_bot=ev.from_bot)?; (n, final_files_json) }
+      None => { fresh.push(tid); let (n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=deliver_targets, from_bot=ev.from_bot)?; said.push((tid, cloud_notify_person_entry_json(n, ev.author, final_text, now))); (n, final_files_json) }
     }
     if deferred_items.length() > 0 {
       let binding_id = station_connects::weixin_thread_binding_id(ev.channel, ev.thread_ts).unwrap_or("legacy")
@@ -513,10 +514,12 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
   let (picked, refused) = connect_run(w, db, owner, ws, picked, fn() -> InboundRun { inbound_run(data, ev, bind, auto) }, now, bound=connect_local_bound(cfg, ev, auto))
   let made : Array[String] = []
   let begun : Array[Int64] = []
+  let said : Array[(Int64, base_codec::Json)] = []
   let eff_quoted = if quoted != "" { quoted } else { ev.quoted }
-  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, hub_description=local_desc, picked=picked, begun=begun, refused=refused, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json, own_bots=owner.connect_bots, cfg_json=cfg) {
+  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, hub_description=local_desc, picked=picked, begun=begun, refused=refused, said=said, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json, own_bots=owner.connect_bots, cfg_json=cfg) {
     Ok(v) => {
       match ack { Some(ch) => { let _ = ch.send(true) }; None => () }
+      for item in said { cloud_notify_said_entries(w, db, data, owner, item.0, [item.1], now) }
       for key in made { chat_made(owner, key, now) }
       remote_meta_warm_inbound(owner.stop, data, ws.unwrap_or(""), ev.connect_id, ev.author, owner.box)
       // (each new session asked of its first message: its tier, its listing: model_tiers.pion `ask_new`)
@@ -539,19 +542,6 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
       false
     }
   }
-}
-
-fn parse_files_arg(args : base_codec::Json) -> Array[String] {
-  let out : Array[String] = []
-  match base_codec::json_get(args, "files") {
-    Some(Arr(xs)) => {
-      for x in xs {
-        match x { Str(s) if s.trim() != "" => out.push(s.trim()); _ => () }
-      }
-    }
-    _ => ()
-  }
-  out
 }
 
 fn parse_feishu_new_target(raw_to : String) -> Option[String] {
@@ -751,6 +741,7 @@ fn wx_path_in(needle : String, haystack : Array[String]) -> Bool {
 
 fn weixin_post_job_message(
   w : World,
+  stop : host_runtime::CancelToken,
   data : String,
   connect_id : String,
   to_user_id : String,
@@ -759,6 +750,7 @@ fn weixin_post_job_message(
   card_raw : Option[String],
   files : Array[String],
   session_workspace : String,
+  drive_state : Option[host_connects::DriveHttpState] = None,
 ) -> host_connects::WeixinSendOutcome {
   if files.length() > LETTER_FILES_MOST {
     return wx_session_failed_outcome("at most 10 files per message")
@@ -793,16 +785,11 @@ fn weixin_post_job_message(
       None => return wx_session_failed_outcome("cannot open the chat's uploads")
       Some(_) => {
         let up = session_workspace + "/uploads"
-        if station_sys::lstat_raw(up) is None && !station_sys::mkdir_p(up) {
-          return wx_session_failed_outcome("cannot open the chat's uploads")
-        }
-        match uploads_of(data, session_workspace) {
-          Some(real) => real
-          None => return wx_session_failed_outcome("cannot open the chat's uploads")
-        }
+        if station_sys::lstat_raw(up) is None && !station_sys::mkdir_p(up) { return wx_session_failed_outcome("cannot open the chat's uploads") }
+        match uploads_of(data, session_workspace) { Some(real) => real; None => return wx_session_failed_outcome("cannot open the chat's uploads") }
       }
     }
-    let copied = match copy_attachments(session_workspace, uploads_real, files, clock_now_ms(w)) {
+    let copied = match copy_attachments(session_workspace, uploads_real, files, clock_now_ms(w), places_for_session(w, stop, data, drive_state)) {
       Ok(xs) => xs
       Err(e) => return wx_session_failed_outcome(e)
     }
@@ -835,13 +822,13 @@ fn persist_weixin_partial_outbound(
   w : World,
   job : ConnectPostJob,
   outcome : host_connects::WeixinSendOutcome,
-) -> Unit {
-  if job.existing_tid == 0L { return }
+) -> Int64 {
+  if job.existing_tid == 0L { return 0L }
   let now = clock_now_ms(w)
   match sql_db::Db::attach(job.data + "/stillfail.db", wait_ms=5000) {
-    Err(_) => ()
+    Err(_) => 0L
     Ok(wdb) => {
-      let _ = wdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let tx_res = wdb.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
         let msg = station_store::NewMessage::{
           thread: job.existing_tid,
           ts: optional(outcome.last_id),
@@ -859,9 +846,10 @@ fn persist_weixin_partial_outbound(
           at: now,
         }
         let _ = station_store::insert_message_in_tx(t, msg)?
-        Ok(())
+        bump_turn_progress_seq_in_tx(t, job.turn_id)
       })
       wdb.close()
+      match tx_res { Ok(seq) => seq; Err(_) => 0L }
     }
   }
 }
@@ -883,151 +871,106 @@ fn resolve_feishu_reply_target(data : String, connect_id : String, thread_ts : O
 /// Attempts to fold the relaying agent's first post into the station's opening message (`hub.openings`).
 /// Returns `Some(result)` if the opening was edited on the platform (and persisted or failed persisting),
 /// or `None` to fall back to posting as a normal reply.
-fn try_fold_opening(w : World, job : ConnectPostJob, pending : PendingOpening) -> Option[Result[String, String]] {
-  fold_relay_opening(w, job, pending)
+fn try_fold_opening(w : World, job : ConnectPostJob, pending : PendingOpening, require_pending_card : Bool = false) -> Option[Result[ConnectPostCommitted, String]] {
+  fold_relay_opening(w, job, pending, require_pending_card=require_pending_card)
 }
 
 fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
   let body = if host_runtime::cancelled(job.stop) {
     text_result("station stopping", true)
   } else {
-    let folded = match job.opening_fold {
-      Some(pending) => try_fold_opening(w, job, pending)
-      None => None
-    }
-    match folded {
-      Some(Ok(msg_out)) => {
-        if job.box.send(Request::PostProgress(job.session, job.is_progress)) { wake() }
-        text_result(msg_out, false)
-      }
-      Some(Err(e)) => text_result(e, true)
-      None => {
-        let mut posted_attachments : Option[String] = None
-        let remote = if job.is_plugin { None } else { remote_connect_post(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, if job.is_slack && job.slack_card_raw.is_some() { job.slack_card_raw } else { job.card_raw }, job.files.to_array(), edit_ts=job.edit_ts_opt, session=job.session, reply_to=job.explicit_reply_to) }
-        let post_res : Result[String, String] = if remote is Some(_) { remote.unwrap_or(Err("")) } else if job.is_plugin {
-          // (through the driver holding it, on this station or another: plugin_connect_peer.pion)
-          if job.files.length() > 0 || job.edit_ts_opt.is_some() { Err("a plugin's connect takes text and cards alone") } else { plugin_post_out(job) }
-        } else if job.is_group {
-          group_post_message(w, job.group_bridge, job.data, job.session, job.identity, job.state, job.connect_id, job.want_ws, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array(), edit_ts=job.edit_ts_opt)
-        } else if job.is_comma {
-          let card_opt = match job.card_raw {
-            Some(cr) => match base_codec::json_parse(cr) { Ok(v) => Some(v); Err(_) => None }
+    match connect_post_check_about_off_actor(job) {
+      Err(e) => text_result(e, true)
+      Ok(saw_pending_card) => {
+        // Claim opening-fold only AFTER pre-send validation passes so rejected or queue-full posts never consume it.
+        let folded = if job.can_fold_opening {
+          match claim_relay_opening(job.existing_tid, job.session) {
+            Some(pending) => try_fold_opening(w, job, pending, require_pending_card=saw_pending_card)
             None => None
           }
-          comma_post_message(w, job.comma_bridge, job.data, job.connect_id, job.want_ws, job.reply_ts_opt.unwrap_or(""), job.session, job.text, card_opt, job.files.to_array())
-        } else if job.is_weixin {
-          let outcome = weixin_post_job_message(w, job.data, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array(), job.session_workspace)
-          if outcome.ok {
-            posted_attachments = outcome.delivered_attachments_json
-            Ok(outcome.last_id)
-          } else {
-            if outcome.delivered_text || outcome.delivered_attachments_json.is_some() {
-              persist_weixin_partial_outbound(w, job, outcome)
-              if job.box.send(Request::PostProgress(job.session, true)) { wake() }
-            }
-            Err(outcome.error)
-          }
-        } else if job.is_slack {
-          slack_post_with_card(w, job)
         } else {
-          let card_opt = match job.card_raw {
-            Some(cr) => match base_codec::json_parse(cr) { Ok(v) => Some(v); Err(_) => None }
-            None => None
-          }
-          let (feishu_reply_ts, feishu_in_thread, feishu_card_ts) = resolve_feishu_reply_target(job.data, job.connect_id, job.reply_ts_opt, job.explicit_reply_to)
-          let res = host_connects::feishu_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, feishu_reply_ts, job.text, job.files.to_array(), card_opt, reply_in_thread=feishu_in_thread, card_thread_ts=feishu_card_ts)
-          if res.is_ok() {
-            feishu_mark_spoke(job.stands, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""))
-          }
-          res
+          None
         }
-        match post_res {
-          Err(e) => text_result(e, true)
-          Ok(posted_ts) => {
-            let parsed_args = match base_codec::json_parse(job.args_str) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
-            let now = clock_now_ms(w)
-            let db_res : Result[String, String] = match sql_db::Db::attach(job.data + "/stillfail.db", wait_ms=5000) {
-              Err(e) => Err(e.message)
-              Ok(wdb) => {
-                let tx_out = wdb.tx(fn(t : sql_db::Db) -> Result[String, sql_db::SqlError] {
-                  let mut tid = job.existing_tid
-                  let mut created_new = false
-                  if tid == 0L {
-                    created_new = true
-                    let at = sql_db::int64_to_json(now)
-                    let th_row = match t.first(
-                      "INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('feishu',?1,?2,?3,?4,?5,?6) RETURNING id",
-                      [
-                        base_codec::json_str(job.channel),
-                        base_codec::json_str(posted_ts),
-                        base_codec::json_str(field(parsed_args, "title")),
-                        base_codec::json_str(job.session),
-                        at,
-                        base_codec::json_str(job.session),
-                      ],
-                    )? {
-                      Some(r) => r
-                      None => return Err(reject("could not open feishu thread"))
+        match folded {
+          Some(Ok(committed)) => {
+            notify_connect_post_committed(job, committed)
+            text_result(committed.text, false)
+          }
+          Some(Err(e)) => text_result(e, true)
+          None => match (if job.can_fold_opening { connect_post_check_about_off_actor(job) } else { match connect_post_verify_before_send(job) { Ok(()) => Ok(saw_pending_card); Err(e) => Err(e) } }) {
+            Err(e) => text_result(e, true)
+            Ok(eff_saw_card) => {
+              let mut staged_cleanup : Array[(String, String)] = []
+              let mut posted_attachments : Option[String] = None
+              let post_res : Result[String, String] = match stage_connect_files(w, job.stop, job.data, job.session_workspace, job.files.to_array(), job.drive_state) {
+                Err(e) => Err(e)
+                Ok((staged_files, cleanup)) => {
+                  staged_cleanup = cleanup
+                  let remote = if job.is_plugin { None } else { remote_connect_post(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, if job.is_slack && job.slack_card_raw.is_some() { job.slack_card_raw } else { job.card_raw }, staged_files, edit_ts=job.edit_ts_opt, session=job.session, reply_to=job.explicit_reply_to) }
+                  if remote is Some(_) { remote.unwrap_or(Err("")) } else if job.is_plugin {
+                    // (through the driver holding it, on this station or another: plugin_connect_peer.pion)
+                    if staged_files.length() > 0 || job.edit_ts_opt.is_some() { Err("a plugin's connect takes text and cards alone") } else { plugin_post_out(job) }
+                  } else if job.is_group {
+                    group_post_message(w, job.group_bridge, job.data, job.session, job.identity, job.state, job.connect_id, job.want_ws, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, staged_files, edit_ts=job.edit_ts_opt)
+                  } else if job.is_comma {
+                    let card_opt = match job.card_raw {
+                      Some(cr) => match base_codec::json_parse(cr) { Ok(v) => Some(v); Err(_) => None }
+                      None => None
                     }
-                    tid = row_id(th_row, "id")?
-                    let _ = station_store::join_thread(t, tid, job.session, job.connect_id, now)?
-                  }
-                  let mut n = 0L
-                  if job.is_group {
-                    n = persist_group_outbound_in_tx(t, tid, job.session, job.identity, job.state, job.card_raw, job.edit_ts_opt, posted_ts, job.text, now)?
-                  } else {
-                    let msg = station_store::NewMessage::{
-                      thread: tid,
-                      ts: optional(posted_ts),
-                      author_kind: "agent",
-                      author: job.session,
-                      agent_identity: Some(job.identity),
-                      text: Some(job.text),
-                      attachments: posted_attachments,
-                      quotes: None,
-                      declared: optional(job.state),
-                      client: None,
-                      card: job.card_raw,
-                      options: None,
-                      proposal: None,
-                      at: now,
+                    comma_post_message(w, job.comma_bridge, job.data, job.connect_id, job.want_ws, job.reply_ts_opt.unwrap_or(""), job.session, job.text, card_opt, staged_files)
+                  } else if job.is_weixin {
+                    let outcome = weixin_post_job_message(w, job.stop, job.data, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, staged_files, job.session_workspace, drive_state=job.drive_state)
+                    if outcome.ok {
+                      posted_attachments = outcome.delivered_attachments_json
+                      Ok(outcome.last_id)
+                    } else {
+                      if outcome.delivered_text || outcome.delivered_attachments_json.is_some() {
+                        let pseq = persist_weixin_partial_outbound(w, job, outcome)
+                        if job.turn_id != "" && job.box.send(Request::StateWriteDone(job.session, job.turn_id, "", 0L, false, true, 0L, pseq)) { wake() }
+                      }
+                      Err(outcome.error)
                     }
-                    let (inserted_n, _) = station_store::insert_message_in_tx(t, msg)?
-                    n = inserted_n
-                  }
-                  if job.kind != "" && job.turn_id != "" {
-                    let ts_final = if posted_ts != "" { posted_ts } else { station_store::format_message_ts(now, n) }
-                    let _ = t.run(
-                      "UPDATE turns SET declared=?1,need=?2,wait_seconds=?3,wait_for=?4,wait_watch=?5,about_thread=?6,about_n=?7,about_ts=?8 WHERE id=?9 AND ended_at IS NULL",
-                      [
-                        base_codec::json_str(job.state),
-                        base_codec::json_str(job.why),
-                        prop(parsed_args, "seconds"),
-                        prop(parsed_args, "for"),
-                        prop(parsed_args, "watch"),
-                        sql_db::int64_to_json(tid),
-                        sql_db::int64_to_json(n),
-                        base_codec::json_str(ts_final),
-                        base_codec::json_str(job.turn_id),
-                      ],
-                    )?
-                  }
-                  if created_new {
-                    Ok("Posted to " + job.channel + "/" + posted_ts + " (now one of your conversations)." + (if job.kind == "" { "" } else { " Recorded state " + job.kind + "." }))
+                  } else if job.is_slack {
+                    slack_post_with_files(w, job, staged_files)
                   } else {
-                    Ok("Posted to " + job.to + (if job.kind == "" { "." } else { ", and recorded state " + job.kind + "." }))
+                    let card_opt = match job.card_raw {
+                      Some(cr) => match base_codec::json_parse(cr) { Ok(v) => Some(v); Err(_) => None }
+                      None => None
+                    }
+                    let (feishu_reply_ts, feishu_in_thread, feishu_card_ts) = resolve_feishu_reply_target(job.data, job.connect_id, job.reply_ts_opt, job.explicit_reply_to)
+                    let res = host_connects::feishu_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, feishu_reply_ts, job.text, staged_files, card_opt, reply_in_thread=feishu_in_thread, card_thread_ts=feishu_card_ts)
+                    if res.is_ok() {
+                      feishu_mark_spoke(job.stands, job.connect_id, job.channel, job.reply_ts_opt.unwrap_or(""))
+                    }
+                    res
                   }
-                })
-                wdb.close()
-                match tx_out { Ok(s) => Ok(s); Err(e) => Err(e.message) }
+                }
               }
-            }
-            match db_res {
-              Ok(msg_out) => {
-                if job.box.send(Request::PostProgress(job.session, job.is_progress)) { wake() }
-                text_result(msg_out, false)
+              cleanup_connect_staged(staged_cleanup)
+              match post_res {
+                Err(e) => text_result(e, true)
+                Ok(posted_ts) => {
+                  let parsed_args = match base_codec::json_parse(job.args_str) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+                  let now = clock_now_ms(w)
+                  let db_res : Result[ConnectPostCommitted, String] = match sql_db::Db::attach(job.data + "/stillfail.db", wait_ms=5000) {
+                    Err(e) => Err(e.message)
+                    Ok(wdb) => {
+                      let tx_out = wdb.tx(fn(t : sql_db::Db) -> Result[ConnectPostCommitted, sql_db::SqlError] {
+                        connect_post_commit_in_tx(t, job, parsed_args, posted_ts, posted_attachments, now, require_pending_card=eff_saw_card)
+                      })
+                      wdb.close()
+                      match tx_out { Ok(c) => Ok(c); Err(e) => Err(e.message) }
+                    }
+                  }
+                  match db_res {
+                    Ok(committed) => {
+                      notify_connect_post_committed(job, committed)
+                      text_result(committed.text, false)
+                    }
+                    Err(e) => text_result(e, true)
+                  }
+                }
               }
-              Err(e) => text_result(e, true)
             }
           }
         }
@@ -1099,6 +1042,7 @@ fn try_post_connect_async(
   stands : Option[Mutex[Map[String, String]]] = None,
   logins : Option[Logins] = None,
   own_station : String = "",
+  drive_state : Option[host_connects::DriveHttpState] = None,
 ) -> Option[Option[base_codec::Json]] {
   let to = field(args, "to").trim()
   if to == "" { return None }
@@ -1134,7 +1078,7 @@ fn try_post_connect_async(
   }
   let about = match prop(args, "about") {
     Null => None
-    Str(ts) if ts.trim() != "" => Some(ts.trim())
+    Str(ts) if kind != "" && ts.trim() != "" => Some(ts.trim())
     _ => return Some(Some(text_result("about needs a state and a message timestamp", true)))
   }
   if new_feishu.is_some() && about.is_some() {
@@ -1183,6 +1127,9 @@ fn try_post_connect_async(
     }
     None => (false, false, false, false, if session_connect != "" && session_connect != "chat" { session_connect } else { "" }, new_feishu.unwrap_or(""), None, 0L)
   }
+  if card_raw.is_some() && about.is_some() {
+    return Some(Some(text_result("omit about when posting a new card", true)))
+  }
   let files_arr = if is_weixin {
     match letter_paths(args) {
       Ok(ps) => ps
@@ -1193,15 +1140,12 @@ fn try_post_connect_async(
   }
   let files_imm = files_arr.to_imm()
   let edit_ts_opt = optional(field(args, "edit").trim())
-  let opening_fold = if existing_tid > 0L && card_raw.is_none() && files_arr.length() == 0 && explicit_reply_to.is_none() && edit_ts_opt.is_none() {
-    claim_relay_opening(existing_tid, session)
-  } else {
-    None
-  }
+  let can_fold_opening = existing_tid > 0L && card_raw.is_none() && files_arr.length() == 0 && explicit_reply_to.is_none() && edit_ts_opt.is_none()
   let job = ConnectPostJob::{
     stop: stop,
     plane: plane,
     stands: stands,
+    drive_state: drive_state,
     data: owner.data,
     box: owner.box,
     comma_bridge: owner.comma_bridge.clone(),
@@ -1220,7 +1164,7 @@ fn try_post_connect_async(
     reply_ts_opt: reply_ts_opt,
     explicit_reply_to: explicit_reply_to,
     edit_ts_opt: edit_ts_opt,
-    opening_fold: opening_fold,
+    can_fold_opening: can_fold_opening,
     existing_tid: existing_tid,
     to: to,
     text: text,
@@ -1230,6 +1174,7 @@ fn try_post_connect_async(
     kind: kind,
     state: state,
     why: why,
+    about: about,
     turn_id: turn_id,
     identity: identity,
     is_progress: kind == "",

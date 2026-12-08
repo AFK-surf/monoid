@@ -247,7 +247,9 @@ fn ds_open_station(
     disk_fn=Some(fn() -> Option[station_ops::DiskSpace] { (disk_fn_ref[0])() }),
   )
   remoting.next_proc = proc_offset
-  remoting.jobs_ends.waits = Some(WaitPool::new(1, 16))
+  let pw = WaitPool::new(1, 16)
+  remoting.jobs_ends.waits = Some(pw)
+  remoting.place_waits = Some(pw)
   for name in ["incoming", "outgoing", "sessions", "used", "prepared", "spool"] {
     let _ = station_sys::mkdir_p(remoting.root + "/" + name)
   }
@@ -572,6 +574,28 @@ fn DsHarness::pump_waits(st : DsStation) -> Bool {
             did = true
             job.run()
           }
+          Ok(Some(Job::PlaceCheck(job))) => {
+            let _ = waits.held.fetch_add(-1)
+            did = true
+            let places = host_connects::Places::new(job.is_mac, job.home, own=job.data, mounts=job.mounts, flight=Some(job.flight))
+            let (reason, msg) = match places.directory(job.path, host_connects::PlaceAsker::agent(self_read=true)) {
+              Ok(_) => ("", "")
+              Err(r) => (r.reason, r.message)
+            }
+            job.deliver(reason, msg)
+            st.remoting.drain_place_checks()
+          }
+          Ok(Some(Job::DiskLow(job))) => {
+            let _ = waits.held.fetch_add(-1)
+            did = true
+            if job.path == st.data || job.path.starts_with(st.data + "/") {
+              let low = match (st.disk_fn[0])() { Some(sp) => sp.free < job.threshold; None => false }
+              job.deliver(Ok(low))
+            } else {
+              job.run()
+            }
+            st.remoting.drain_place_checks()
+          }
           Ok(Some(other)) => {
             let _ = waits.queue.send(move other)
             break
@@ -587,6 +611,10 @@ fn DsHarness::pump_waits(st : DsStation) -> Bool {
       Some(Request::RemoteJobsEndsDone(req_id, res)) => {
         did = true
         st.remoting.finish_jobs_ends(req_id, res)
+      }
+      Some(Request::PlaceDrain) => {
+        did = true
+        st.remoting.drain_place_checks()
       }
       Some(_) => did = true
       None => break

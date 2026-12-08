@@ -41,16 +41,21 @@ struct MidTurnWait {
   seconds : Int64
   watch : Bool
   clock : Option[ActorClock]
+  decl_seq : Int64
 }
 
 let MID_TURN_WAITS : Mutex[Map[String, MidTurnWait]] = Mutex::new(Map::new())
 
-fn arm_mid_turn_wait(owner : TurnOwner, key : String, turn : String, seconds : Int64, now_mono_ms : Int64, watch : Bool = false) -> Unit {
+fn arm_mid_turn_wait(owner : TurnOwner, key : String, turn : String, seconds : Int64, now_mono_ms : Int64, watch : Bool = false, decl_seq : Int64 = 0L) -> Unit {
   if seconds <= 0L || turn == "" { return }
   let sk = carry_slot_key(owner.data, key)
   let clk = match owner.hooks { Some(h) => h.clock; None => None }
   MID_TURN_WAITS.with_lock(fn(m : Map[String, MidTurnWait]) -> Unit {
-    m.set(sk, MidTurnWait::{ turn: turn, due_mono_ms: now_mono_ms + seconds * 1000L, seconds: seconds, watch: watch, clock: clk })
+    match m.get(sk) {
+      Some(existing) if decl_seq > 0L && existing.turn == turn && existing.decl_seq > decl_seq => return
+      _ => ()
+    }
+    m.set(sk, MidTurnWait::{ turn: turn, due_mono_ms: now_mono_ms + seconds * 1000L, seconds: seconds, watch: watch, clock: clk, decl_seq: decl_seq })
   })
 }
 
@@ -65,7 +70,7 @@ fn slide_mid_turn_wait_by_data(data : String, key : String, now_mono_ms : Int64 
         } else {
           match w.clock { Some(c) => c.now_mono(); None => clock_monotonic_us() / 1000L }
         }
-        m.set(sk, MidTurnWait::{ turn: w.turn, due_mono_ms: eff_now + w.seconds * 1000L, seconds: w.seconds, watch: w.watch, clock: w.clock })
+        m.set(sk, MidTurnWait::{ turn: w.turn, due_mono_ms: eff_now + w.seconds * 1000L, seconds: w.seconds, watch: w.watch, clock: w.clock, decl_seq: w.decl_seq })
         slid = true
       }
       None => ()
@@ -78,10 +83,13 @@ fn slide_mid_turn_wait(owner : TurnOwner, key : String, now_mono_ms : Int64) -> 
   slide_mid_turn_wait_by_data(owner.data, key, now_mono_ms)
 }
 
-fn cancel_mid_turn_wait(owner : TurnOwner, key : String) -> Unit {
+fn cancel_mid_turn_wait(owner : TurnOwner, key : String, decl_seq : Int64 = 0L) -> Unit {
   let sk = carry_slot_key(owner.data, key)
   MID_TURN_WAITS.with_lock(fn(m : Map[String, MidTurnWait]) -> Unit {
-    let _ = m.remove(sk)
+    match m.get(sk) {
+      Some(existing) if decl_seq > 0L && existing.decl_seq > decl_seq => ()
+      _ => { let _ = m.remove(sk) }
+    }
   })
 }
 
@@ -114,16 +122,17 @@ fn restore_mid_turn_waits(db : sql_db::Db, owner : TurnOwner, handed_mid : Map[S
     if secs <= 0L || snap_turn == "" { continue }
     match owner.active.get(key) {
       Some(run) if run.turn == snap_turn => {
-        let row = match db.first("SELECT declared, wait_watch FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
+        let row = match db.first("SELECT declared, wait_watch, COALESCE(state_seq, 0) AS state_seq FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
           Ok(Some(r)) => r
           _ => continue
         }
         if text_column(row, "declared") != "waiting" { continue }
         let is_watch = is_wait_watch(sql_db::row_val(row, "wait_watch"))
+        let dseq = match sql_db::row_val(row, "state_seq") { Num(d, _) => d.to_int64(); _ => 0L }
         let sk = carry_slot_key(owner.data, key)
         let eff_left = if left_ms > 0L { left_ms } else { 0L }
         MID_TURN_WAITS.with_lock(fn(m : Map[String, MidTurnWait]) -> Unit {
-          m.set(sk, MidTurnWait::{ turn: run.turn, due_mono_ms: now_mono_ms + eff_left, seconds: secs, watch: is_watch, clock: clk })
+          m.set(sk, MidTurnWait::{ turn: run.turn, due_mono_ms: now_mono_ms + eff_left, seconds: secs, watch: is_watch, clock: clk, decl_seq: dseq })
         })
       }
       _ => ()
@@ -156,34 +165,56 @@ fn poll_mid_turn_waits(db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64, 
     let (sk, key, mw) = item
     if mw.watch && station_store::has_session_active_watch(db, key).unwrap_or(false) {
       // Watch job is still running: re-arm without steering so it wakes once the watch job ends.
-      rearm.push((sk, MidTurnWait::{ turn: mw.turn, due_mono_ms: now_mono_ms + mw.seconds * 1000L, seconds: mw.seconds, watch: true, clock: mw.clock }))
+      rearm.push((sk, MidTurnWait::{ turn: mw.turn, due_mono_ms: now_mono_ms + mw.seconds * 1000L, seconds: mw.seconds, watch: true, clock: mw.clock, decl_seq: mw.decl_seq }))
       continue
     }
     match owner.active.get(key) {
       Some(run) if run.turn == mw.turn && run.steerable => {
-        let eff_wall = if now_wall_ms > 0L {
-          now_wall_ms
-        } else {
-          match owner.hooks { Some(h) => match h.clock { Some(c) => c.now_wall(); None => 0L }; None => 0L }
-        }
-        let reminder = if eff_wall > 0L {
-          silent_progress(db, key, home(), eff_wall, owner.progress_reminded.get(key).unwrap_or(0L))
-        } else {
-          None
-        }
-        let body = match reminder {
-          Some(r) => wait_over_prompt(mw.seconds) + "\n\n" + r
-          None => wait_over_prompt(mw.seconds)
-        }
-        if run.input.send(user_line(body)) {
-          if reminder.is_some() {
-            owner.progress_reminded.set(key, eff_wall)
+        // Non-blocking 0ms attempt (`try_now_db`) so a contended write lock never stalls the actor
+        // for `busy_timeout`; on SQLITE_BUSY back off 50ms and preserve this exact `decl_seq` timer.
+        let res = station_store::try_now_db(db, fn() -> Result[Int, sql_db::SqlError] {
+          if mw.decl_seq > 0L {
+            db.run(
+              "UPDATE turns SET declared=NULL, wait_seconds=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared='waiting' AND state_seq=?3",
+              [base_codec::json_str(mw.turn), base_codec::json_str(key), sql_db::int64_to_json(mw.decl_seq)],
+            )
+          } else {
+            db.run(
+              "UPDATE turns SET declared=NULL, wait_seconds=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared='waiting'",
+              [base_codec::json_str(mw.turn), base_codec::json_str(key)],
+            )
           }
-          let _ = db.run(
-            "UPDATE turns SET declared=NULL, wait_seconds=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL",
-            [base_codec::json_str(mw.turn), base_codec::json_str(key)],
-          )
-          steered += 1
+        })
+        match res {
+          Ok(changed) => {
+            if changed > 0 {
+              let eff_wall = if now_wall_ms > 0L {
+                now_wall_ms
+              } else {
+                match owner.hooks { Some(h) => match h.clock { Some(c) => c.now_wall(); None => 0L }; None => 0L }
+              }
+              let reminder = if eff_wall > 0L {
+                silent_progress(db, key, home(), eff_wall, owner.progress_reminded.get(key).unwrap_or(0L))
+              } else {
+                None
+              }
+              let body = match reminder {
+                Some(r) => wait_over_prompt(mw.seconds) + "\n\n" + r
+                None => wait_over_prompt(mw.seconds)
+              }
+              if run.input.send(user_line(body)) {
+                if reminder.is_some() {
+                  owner.progress_reminded.set(key, eff_wall)
+                }
+                steered += 1
+              }
+            }
+          }
+          Err(e) => {
+            if sql_db::is_busy(e) {
+              rearm.push((sk, MidTurnWait::{ ..mw, due_mono_ms: now_mono_ms + 50L }))
+            }
+          }
         }
       }
       _ => ()

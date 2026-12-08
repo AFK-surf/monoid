@@ -82,15 +82,19 @@ fn has_rig_due_in_raw_cloud_json(raw : String) -> Bool {
   }
 }
 
+fn is_rig_in_data(data : String) -> Bool {
+  match station_sys::read_file_strict(data + "/mesh/cloud.json") {
+    Ok(b) => is_rig_raw_cloud_json(b.to_string())
+    Err(_) => false
+  }
+}
+
 fn should_run_rig(w : World, args : Array[String], data : String) -> Bool {
   for i in 1..<args.length() {
     if args[i] == "--whole-daemon" { return false }
   }
   if env_get(w, "STILLFAIL_PION_WHOLE_DAEMON") == Some("1") { return false }
-  match fs_read(w, data + "/mesh/cloud.json") {
-    Ok(raw) => is_rig_raw_cloud_json(raw)
-    Err(_) => false
-  }
+  is_rig_in_data(data)
 }
 
 fn run_rig_duplex_dispatcher(
@@ -287,7 +291,7 @@ fn serve_rig(
   status : Int,
   control : Launcher,
   signals : Int,
-  watch : Int,
+  watch : AtomicInt,
   assets : String = "",
   app : String = "",
 ) -> Result[Unit, String] {

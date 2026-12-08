@@ -250,8 +250,11 @@ fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, a
   for entry in values(prop(cfg,"profiles")) {
     let id = field(entry,"id")
     if id == "" || prop(entry,"enabled") is Bool(false) || host_upkeep::host_unreachable_in(view,borrowed_host_of(entry)) { continue }
+    let explicit_rt = field(entry,"runtime")
+    let explicit_rts = string_items(prop(entry,"runtimes"))
     for runtime in resolved_profile_runtimes(entry) {
       if has_name(off,runtime) { continue }
+      if (explicit_rt != "" || explicit_rts.length() > 0) && explicit_rt != runtime && !has_name(explicit_rts,runtime) { continue }
       let prof = match parse_profile_config(cfg,owner.data,id,runtime) { Ok(p) => p; Err(_) => continue }
       let account = resolve_account_key(db,prof)
       let health = candidate_health_at(db,id,Some(owner),now_ms,account_key=account)

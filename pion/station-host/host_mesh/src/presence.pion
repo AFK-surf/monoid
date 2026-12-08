@@ -93,15 +93,17 @@ pub enum PlaneMessage {
   ToolResult(String,Int64,String)
   ToolProcessStarted(String,Int64,Int64,String)
   ToolMemberAsk(Viewer,String,String,String,Channel[(Int,String)])
+  ProbeWake
 }
 
 pub struct PlaneInbox {
-  pub input : Channel[PlaneMessage]
+  pub input : host_runtime::BoundedChan[PlaneMessage]
   // The port of the plane's loopback gateway for the agents' door's /peer requests (0: none yet).
   gate : AtomicInt
-  // Non-blocking stop signal: set by `PlaneInbox::stop` so a full `input` never blocks shutdown.
+  // Non-blocking stop/probe slots so a full `input` never blocks shutdown or health probing.
   stop_ch : Channel[Channel[Bool]]
   stopping : AtomicInt
+  probe_ask : Mutex[Option[PlaneMessage]]
   reservations : Mutex[ReservedPorts]
   host_description : Mutex[String]
   description_generation : AtomicInt
@@ -144,10 +146,7 @@ pub fn PlaneInbox::own_ports(self : PlaneInbox, ports : Array[Int]) -> Bool {
   self.input.send(move message)
 }
 
-// Stops the plane while the shell still carries its calls (before the sessions actor lets it go): its connections
-// closed with the endpoint, so other stations and devices are told at once instead of waiting out QUIC's idle
-// timeout. Waits `ms` at most across both signaling and waiting for the close (never blocking on a full `input`).
-// The congestion controller config.json names now, for the endpoint's connections from now on.
+// Stops the plane while the shell still carries its calls; waits `ms` at most without blocking on a full `input`.
 pub fn PlaneInbox::network_changed(self : PlaneInbox) -> Bool { let msg = PlaneMessage::NetworkChanged; self.input.send(move msg) }
 
 // The station's cloud origin switched from a legacy still.fail one to monoid's (station_cloud `switch_to_monoid_origin`).
@@ -172,14 +171,14 @@ pub fn PlaneInbox::stop(self : PlaneInbox, ms : Int64) -> Unit {
   }
   // (what the shell still answers for it is let go: nobody reads it any more)
   self.input.close()
-  // (and whoever still waits on what was asked of it told it stopped, a file it was to send closed: nothing is sent
-  // into it any more)
+  // Refuse leftover queued asks (both `input` and non-blocking `probe_ask`).
   while true {
     match self.input.recv_timeout(0L) { Ok(Some(m)) => refuse_left(m); _ => break }
   }
+  self.drain_probe_ask_on_stop()
 }
 
-pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),description_generation:AtomicInt::new(0),scheduling_generation:AtomicInt::new(0),account_summary:Mutex::new(""),task_slots:Mutex::new([]),sched_said:Mutex::new(Map::new()),sched_generation:AtomicInt::new(0),hub_connectors_available:AtomicInt::new(0),relay_load:Mutex::new("null"),listening:AtomicInt::new(0),relay_conflict:AtomicInt::new(0),restart_front_fd:AtomicInt::new(-1),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None),peer_rtts:PeerRttBook::new()} }
+pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:host_runtime::BoundedChan::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),probe_ask:Mutex::new(None),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),description_generation:AtomicInt::new(0),scheduling_generation:AtomicInt::new(0),account_summary:Mutex::new(""),task_slots:Mutex::new([]),sched_said:Mutex::new(Map::new()),sched_generation:AtomicInt::new(0),hub_connectors_available:AtomicInt::new(0),relay_load:Mutex::new("null"),listening:AtomicInt::new(0),relay_conflict:AtomicInt::new(0),restart_front_fd:AtomicInt::new(-1),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None),peer_rtts:PeerRttBook::new()} }
 
 // Applies rig downgrade delta for `due_ws` through the live Plane CloudStore writer so concurrent
 // presence updates (revocations, memberships, locks) are never clobbered.
@@ -733,10 +732,8 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   p.gate_start()
   let mut stopping : Option[Channel[Bool]] = None
   while true {
-    match inbox.stop_ch.try_recv() {
-      Ok(Some(done)) => { stopping = Some(done); break }
-      _ => ()
-    }
+    match inbox.stop_ch.try_recv() { Ok(Some(done)) => { stopping = Some(done); break }; _ => () }
+    p.dispatch_probe_ask(w, inbox)
     let now=clock_monotonic_us()/1000L
     let secs=clock_now_ms(w)/1000L
     let _ = p.reload_cloud_state(now, secs, true)
@@ -763,9 +760,10 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     p.front_drain(w)
     p.drain_mesh_logs(w)
     let delay=if p.opening!=0L { station_cloud::CONNECT_TIMEOUT_MS.to_int64() } else { p.next-now }
-    match inbox.input.recv_timeout(if delay<=0L { 1L } else if delay>200L { 200L } else { delay }) {
+    match inbox.recv_next(if delay<=0L { 1L } else if delay>200L { 200L } else { delay }) {
       Ok(None) => break
       Ok(Some(Stop(done))) => { stopping = Some(done); break }
+      Ok(Some(ProbeWake)) => ()
       Err(_) => ()
       Ok(Some(Completion(id,error,json,raw))) => {
         let d=host_shim::ShellDone::{id:id,error:error,json:json,bytes:match raw { Some(b) => Some(b.to_bytes()); None => None }}

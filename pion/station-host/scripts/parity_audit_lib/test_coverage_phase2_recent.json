@@ -372,7 +372,7 @@
     },
     {
       "ts_file": "station/test/refusal-routes-chats.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/tests/e2e/blackbox-http-refusals.test.ts",
@@ -389,13 +389,17 @@
         {
           "file": "pion/station-host/host_sessions/src/refusal_reply_test.pion",
           "test": "said_refusal codes a session that is gone, nothing to retry and messages pending, and nothing else"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/refusal_reply_test.pion",
+          "test": "parity(refusal-routes-chats): POST /sessions S13 noProfile, S14 profileDisabled, S15 plain error, S16 saidPassthrough, and noProfileHereCode"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/refusal-routes-chats.test.ts:59-100,134-147 (S13 noProfile, S14 profileDisabled, S15 thrownPlain, S16 saidPassthrough, and noProfileHereCode; explicitly nodeOnly in station/test/fixtures/refusal-routes.json pending follow-up Refusals PR)"
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/{workspace_profiles,admin,launch}.pion: added single-pass session_open_profile_refusal_with_cfg using station_drivers::profile_runtimes (via resolved_profile_runtimes, fixing multi-runtime anthropic-api -> pi/dsh) over a single fail-closed config snapshot with lazy i18n; aligned S16 disabledRuntimes (station.runtime.disabled), S13 noProfile (station.refused.profile.noneForRuntime), S14 profileDisabled (station.profile.disabled in requester lang), noProfileHereCode (incl. all-disabled profiles), and plain uncoded missing-profile 400 (no <runtime> profile <id>, no errorCode); removed nodeOnly from S13/S14/S16 in station/test/fixtures/refusal-routes.json."
       ],
-      "notes": "Search refusal codes (station.refused.search.tooLong, station.refused.search.managersOnly) and chat.gone routes verified on stillfail-station-pion and host_sessions; S13-S16 POST /sessions refusal codes remain nodeOnly in shared refusal-routes.json."
+      "missing_assertions": [],
+      "notes": "All reachable refusal-routes-chats scenarios (search refusals, chat.gone routes, S13 noProfile, S14 profileDisabled incl. anthropic-api->pi/dsh in en/ja, plain uncoded POST /sessions error matching Node's no claude profile <id> with no errorCode, S16 saidPassthrough disabledRuntimes, noProfileHere in en/ja, and noProfileLent in en/zh) verified end-to-end on real stillfail-station-pion binary in blackbox-http-refusals.test.ts and full 6x5 matrix in refusal_reply_test.pion; S15's JS-monkey-patched hub.config throw remains nodeOnly in refusal-routes.json while plain-error passthrough is verified byte-for-byte via missing-profile refusal."
     },
     {
       "ts_file": "station/test/usage-cache.test.ts",
