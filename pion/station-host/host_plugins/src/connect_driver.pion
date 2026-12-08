@@ -223,6 +223,10 @@ pub fn ConnectDriver::next_due(self : ConnectDriver) -> Int64 {
 
 // One op of the plugin; what it came to (a trap counted, the plugin's own error said).
 fn ConnectDriver::op(self : ConnectDriver, op : Int, req : proto::Json, budget : Int64) -> Result[proto::Json, String] {
+  // (quarantined by its own traps here, or by those of the plugin's other surfaces: no op of it runs)
+  if !self.quarantined && is_quarantined_here(self.tools.data, self.ws, self.id, self.sha) {
+    self.quarantine()
+  }
   if self.quarantined {
     return Err("the plugin is quarantined here")
   }
@@ -233,7 +237,7 @@ fn ConnectDriver::op(self : ConnectDriver, op : Int, req : proto::Json, budget :
   match self.tools.kept(self.ws, self.id, self.sha, run.go(self.wasm, req)) {
     Ran::Trapped(why) => {
       self.traps = self.traps + 1
-      if self.traps >= QUARANTINE_THRESHOLD {
+      if self.traps >= QUARANTINE_THRESHOLD || is_quarantined_here(self.tools.data, self.ws, self.id, self.sha) {
         self.quarantine()
       }
       Err("the plugin failed: " + why)

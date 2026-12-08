@@ -6,23 +6,30 @@
 // here is taken by nothing after, before the disk has it. A plugin is read from the disk once, as it first runs here;
 // a clean run of one with no traps changes nothing. The syncing thread holding the workspace writes what changed
 // (`flush_traps`, woken by the box: `SyncBox::traps_due`), each plugin's latest state merged into the file as it is
-// then, never a queue of runs that could be cut short; a plugin's state is kept only while the module it ran is the
-// one installed. Lifting a quarantine (`lift_quarantine`) goes through it too.
+// then, never a queue of runs that could be cut short, and marked written only once the file is: a write that fails
+// leaves it to be written again. A plugin's state is a module's: another module's runs (an upgrade, one ending late)
+// never touch it, and it is let go once that module is no longer installed (`prune_traps`, `flush_traps`). Lifting a
+// quarantine (`lift_quarantine`) goes through it too, the memory changed only once the file was written. A connect
+// running here asks it before every op (`is_quarantined_here`), so a quarantine any surface brought stops it at once.
 
 import "plugin_registry" as reg
 
-// (keyed `<data>\n<ws>\n<id>`: one station's tests run beside others in one process)
+// (keyed `<data>\n<ws>\n<id>\n<module>`: one station's tests run beside others in one process)
 let LOCAL_TRAPS : Mutex[Map[String, LocalKept]] = Mutex::new(Map::new())
+// (each change's number: what a write took is marked written only while nothing changed it since)
+let LOCAL_REV : AtomicInt = AtomicInt::new(0)
 
-/// One plugin's state as its runs here left it: the module it ran, whether the disk has not heard of it yet.
+/// One plugin's module's state as its runs here left it, whether the disk has not heard of it yet, and the number of
+/// its last change.
 pub struct LocalKept {
   pub plugin : reg::LocalPlugin
   pub sha : String
   pub dirty : Bool
+  pub rev : Int
 }
 
-fn kept_key(data : String, ws : String, id : String) -> String {
-  data + "\n" + ws + "\n" + id
+fn kept_key(data : String, ws : String, id : String, sha : String) -> String {
+  data + "\n" + ws + "\n" + id + "\n" + sha
 }
 
 // `p` changed by one run (`why`: "" for a clean one) at `at_ms`.
@@ -44,31 +51,54 @@ fn same_local(a : reg::LocalPlugin, b : reg::LocalPlugin) -> Bool {
 /// What plugin `id`'s module `sha` of `ws` came to in one run at `at_ms` (`ok`, else a trap `why`), kept at once.
 /// Whether the disk must hear of it (the syncing thread's `flush_traps`).
 pub fn ran_here(data : String, ws : String, id : String, sha : String, why : String, ok : Bool, at_ms : Int64) -> Bool {
-  let key = kept_key(data, ws, id)
+  let key = kept_key(data, ws, id, sha)
   let held = LOCAL_TRAPS.lock()
-  let had = held.get(key)
+  let had = held.contains(key)
   LOCAL_TRAPS.unlock()
-  // (read from the disk once, as it first runs here; another module's state is no state of this one's)
-  let seed = match had {
-    Some(k) if k.sha == sha => k
-    _ => {
-      let p = match load_local(data, ws) {
-        Ok(st) => reg::local_of(st, id)
-        Err(_) => reg::LocalPlugin::{ id, traps: [], quarantined: None }
-      }
-      LocalKept::{ plugin: p, sha, dirty: false }
+  // (read from the disk once, as this module first runs here)
+  let seed = if had {
+    None
+  } else {
+    let p = match load_local(data, ws) {
+      Ok(st) => reg::local_of(st, id)
+      Err(_) => reg::LocalPlugin::{ id, traps: [], quarantined: None }
     }
+    Some(LocalKept::{ plugin: p, sha, dirty: false, rev: 0 })
   }
   let m = LOCAL_TRAPS.lock()
-  let base = match m.get(key) {
-    Some(k) if k.sha == sha => k
-    _ => seed
+  let base = match (m.get(key), seed) {
+    (Some(k), _) => k
+    (None, Some(k)) => k
+    (None, None) => LocalKept::{ plugin: reg::LocalPlugin::{ id, traps: [], quarantined: None }, sha, dirty: false, rev: 0 }
   }
-  let next = step(ws, base.plugin, why, ok, at_ms)
+  // (runs ending on several threads come in any order: none is counted as earlier than one kept already)
+  let mut at = at_ms
+  for t in base.plugin.traps {
+    if t > at {
+      at = t
+    }
+  }
+  let next = step(ws, base.plugin, why, ok, at)
   let changed = !same_local(next, base.plugin)
-  m.set(key, LocalKept::{ plugin: next, sha, dirty: base.dirty || changed })
+  let rev = if changed { LOCAL_REV.fetch_add(1) + 1 } else { base.rev }
+  m.set(key, LocalKept::{ plugin: next, sha, dirty: base.dirty || changed, rev })
   LOCAL_TRAPS.unlock()
+  // (one quarantined just now: whatever runs it hears at once, a connect's driver too)
+  if base.plugin.quarantined.is_none() && next.quarantined.is_some() {
+    connects_changed()
+  }
   changed
+}
+
+/// Whether plugin `id`'s module `sha` of `ws` is quarantined as its runs here left it (nothing read).
+pub fn is_quarantined_here(data : String, ws : String, id : String, sha : String) -> Bool {
+  let m = LOCAL_TRAPS.lock()
+  let out = match m.get(kept_key(data, ws, id, sha)) {
+    Some(k) => k.plugin.quarantined.is_some()
+    None => false
+  }
+  LOCAL_TRAPS.unlock()
+  out
 }
 
 /// `st` (`ws`'s state on the disk) with what runs here kept of each plugin over it, for the modules `r` has installed.
@@ -82,9 +112,9 @@ pub fn local_over(data : String, st : reg::LocalState, r : reg::PluginRegistry) 
 fn over_held(m : Map[String, LocalKept], data : String, st : reg::LocalState, r : reg::PluginRegistry) -> reg::LocalState {
   let mut out = st
   for e in r.entries {
-    match m.get(kept_key(data, st.workspace, e.id)) {
-      Some(k) if k.sha == e.wasm_sha256 => out = with_local(out, k.plugin)
-      _ => ()
+    match m.get(kept_key(data, st.workspace, e.id, e.wasm_sha256)) {
+      Some(k) => out = with_local(out, k.plugin)
+      None => ()
     }
   }
   out
@@ -104,41 +134,72 @@ fn with_local(st : reg::LocalState, p : reg::LocalPlugin) -> reg::LocalState {
   reg::LocalState::{ workspace: st.workspace, plugins: out }
 }
 
+// Whether `key` (under `prefix`) names a module registry `r` has installed.
+fn installed_key(r : reg::PluginRegistry, prefix : String, key : String) -> Bool {
+  for e in r.entries {
+    if key == prefix + e.id + "\n" + e.wasm_sha256 {
+      return true
+    }
+  }
+  false
+}
+
+/// Lets go of what runs here kept of `r`'s workspace's modules `r` no longer has installed (removed, upgraded), so one
+/// installed again starts from the disk as it is then.
+pub fn prune_traps(data : String, r : reg::PluginRegistry) -> Unit {
+  let prefix = data + "\n" + r.workspace + "\n"
+  let m = LOCAL_TRAPS.lock()
+  for key in m.keys() {
+    if key.starts_with(prefix) && !installed_key(r, prefix, key) {
+      let _ = m.remove(key)
+    }
+  }
+  LOCAL_TRAPS.unlock()
+}
+
+// Marks written what `taken` (each key and the change it had) took, where nothing changed it since.
+fn mark_written(taken : Array[(String, Int)]) -> Unit {
+  let m = LOCAL_TRAPS.lock()
+  for t in taken {
+    match m.get(t.0) {
+      Some(k) if k.rev == t.1 => m.set(t.0, LocalKept::{ ..k, dirty: false })
+      _ => ()
+    }
+  }
+  LOCAL_TRAPS.unlock()
+}
+
 /// Writes into `local-state.json` what runs here changed of `ws`'s plugins whose modules are still the ones installed,
-/// each plugin's latest state over the file as it is now; only the syncing thread holding `ws` calls it. What was kept
-/// of a module no longer installed is let go.
-pub fn flush_traps(data : String, ws : String) -> Unit {
+/// each plugin's latest state over the file as it is now; only the syncing thread holding `ws` calls it. Each is
+/// marked written only once the file is (false: it could not be, and stays to be written).
+pub fn flush_traps(data : String, ws : String) -> Bool {
   let (st0, r) = match (load_local(data, ws), load_registry(data, ws)) {
     (Ok(st), Ok(r)) => (st, r)
-    _ => return
+    _ => return false
   }
+  prune_traps(data, r)
   let prefix = data + "\n" + ws + "\n"
   let mut st = st0
+  let taken : Array[(String, Int)] = []
   let m = LOCAL_TRAPS.lock()
   for key in m.keys() {
     if !key.starts_with(prefix) {
       continue
     }
-    let k = match m.get(key) {
-      Some(k) => k
-      None => continue
-    }
-    match reg::find_entry(r, k.plugin.id) {
-      Some(e) if e.wasm_sha256 == k.sha => {
-        if k.dirty {
-          st = with_local(st, k.plugin)
-          m.set(key, LocalKept::{ ..k, dirty: false })
-        }
+    match m.get(key) {
+      Some(k) if k.dirty => {
+        st = with_local(st, k.plugin)
+        taken.push((key, k.rev))
       }
-      _ => {
-        let _ = m.remove(key)
-      }
+      _ => ()
     }
   }
   LOCAL_TRAPS.unlock()
-  if reg::local_json(st) != reg::local_json(st0) {
-    let _ = save_local(data, st)
+  if reg::local_json(st) != reg::local_json(st0) && save_local(data, st) is Err(_) {
+    return false
   }
+  mark_written(taken)
+  true
 }
 
 /// Keeps what calls saw (each `TrapRec`, in order) and writes it at once: `ran_here` then `flush_traps`.
@@ -146,15 +207,17 @@ pub fn keep_traps(data : String, ws : String, recs : Array[TrapRec]) -> Unit {
   for t in recs {
     let _ = ran_here(data, ws, t.id, t.wasm_sha256, t.reason, t.ok, t.at_ms)
   }
-  flush_traps(data, ws)
+  let _ = flush_traps(data, ws)
 }
 
 /// Lifts this station's quarantine of plugin `id` of `ws` (one kept here before the disk had it too), written at once
-/// with whatever else was kept of `ws`; only the syncing thread holding `ws` calls it.
+/// with whatever else was kept of `ws`, and only then in memory: a write that fails leaves it quarantined; only the
+/// syncing thread holding `ws` calls it.
 pub fn lift_quarantine(data : String, ws : String, id : String) -> Result[Unit, String] {
   let r = load_registry(data, ws)?
   let disk = load_local(data, ws)?
   let prefix = data + "\n" + ws + "\n"
+  let taken : Array[(String, Int)] = []
   let m = LOCAL_TRAPS.lock()
   let lifted = match reg::clear_quarantine(over_held(m, data, disk, r), id) {
     Ok(st) => st
@@ -163,15 +226,24 @@ pub fn lift_quarantine(data : String, ws : String, id : String) -> Result[Unit, 
       return Err(e)
     }
   }
-  // (everything kept of `ws` is in what is written now: none of it waits for the disk any more)
   for key in m.keys() {
-    if key.starts_with(prefix) {
+    if key.starts_with(prefix) && installed_key(r, prefix, key) {
       match m.get(key) {
-        Some(k) => m.set(key, LocalKept::{ ..k, plugin: if k.plugin.id == id { reg::local_of(lifted, id) } else { k.plugin }, dirty: false })
+        Some(k) => taken.push((key, k.rev))
         None => ()
       }
     }
   }
   LOCAL_TRAPS.unlock()
-  save_local(data, reg::prune_local(lifted, r))
+  save_local(data, reg::prune_local(lifted, r))?
+  let m2 = LOCAL_TRAPS.lock()
+  for t in taken {
+    match m2.get(t.0) {
+      Some(k) if k.rev == t.1 =>
+      m2.set(t.0, LocalKept::{ ..k, plugin: if k.plugin.id == id { reg::local_of(lifted, id) } else { k.plugin }, dirty: false })
+      _ => ()
+    }
+  }
+  LOCAL_TRAPS.unlock()
+  Ok(())
 }

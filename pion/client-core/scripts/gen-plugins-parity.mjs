@@ -276,6 +276,8 @@ const registries = [
   for (const future of [
     JSON.stringify({ ...JSON.parse(manifest), contributes: { sched: { hooks: ["filter", "score"], protocol: 2 }, future_panel: { x: 1 } } }),
     JSON.stringify({ ...JSON.parse(manifest), schema: 2 }),
+    JSON.stringify({ ...JSON.parse(manifest), abi: "monoid-plugin-v2" }),
+    JSON.stringify({ ...JSON.parse(manifest), capabilities: { gpu: { cores: 1 } } }),
   ]) {
     const fSha = hex(sha(Buffer.from(future)));
     const fAgain = { ...again, manifest_json: future, manifest_sha256: fSha };

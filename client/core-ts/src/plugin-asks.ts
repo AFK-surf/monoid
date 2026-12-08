@@ -141,9 +141,16 @@ const POINTS = ["sched", "views", "tools", "connect", "hooks", "provider"];
 const VIEW_SLOTS = ["message_card", "sidebar_applet", "settings_panel"];
 const HOOK_EVENTS = ["chat.created", "chat.state_changed", "turn.started", "turn.completed", "job.ended", "card.answered"];
 const PROVIDER_KINDS = ["credentials", "signal"];
+/// A manifest's keys, its capabilities' and what `workspaceRead` names, as this core knows them (`manifest.pion`).
+const MANIFEST_KEYS = ["schema", "id", "version", "name", "summary", "abi", "wasm", "contributes", "capabilities", "limits", "apiVersions"];
+const CAPABILITY_KEYS = ["http", "ws", "kv", "secrets", "workspaceRead", "schedSignal", "identityClaim"];
+const WORKSPACE_READ = ["projects", "chats.meta", "members.public", "stations.meta"];
+/// The ABI every plugin of schema 1 speaks (`manifest.pion` `ABI_V1`).
+const ABI_V1 = "monoid-plugin-v1";
 
 /// Whether manifest `text` contributes only what this core knows (`unknown_points` empty in the Pion core's reading); a
-/// manifest it cannot read, or of a schema other than 1 (`manifest.pion` `SCHEMA_V1`), is none.
+/// manifest it cannot read, of a schema or ABI other than this core's, or naming a key or capability it does not know,
+/// is none.
 export function knowsEveryPoint(text: string): boolean {
   let m: unknown;
   try {
@@ -152,7 +159,12 @@ export function knowsEveryPoint(text: string): boolean {
     return false;
   }
   const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-  if (!isObj(m) || m.schema !== 1 || !isObj(m.contributes)) return false;
+  if (!isObj(m) || m.schema !== 1 || m.abi !== ABI_V1 || !Object.keys(m).every((k) => MANIFEST_KEYS.includes(k)) || !isObj(m.contributes)) return false;
+  if (m.capabilities !== undefined) {
+    const caps = m.capabilities;
+    if (!isObj(caps) || !Object.keys(caps).every((k) => CAPABILITY_KEYS.includes(k))) return false;
+    if (caps.workspaceRead !== undefined && (!Array.isArray(caps.workspaceRead) || !caps.workspaceRead.every((w) => typeof w === "string" && WORKSPACE_READ.includes(w)))) return false;
+  }
   const c = m.contributes;
   if (!Object.keys(c).every((k) => POINTS.includes(k))) return false;
   if (c.views !== undefined && (!Array.isArray(c.views) || !c.views.every((v) => isObj(v) && typeof v.slot === "string" && VIEW_SLOTS.includes(v.slot)))) return false;

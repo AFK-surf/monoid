@@ -49,6 +49,7 @@ pub fn commit_from(
       match load_local(data, ws) {
         Ok(st) => {
           let _ = save_local(data, reg::prune_local(st, r))
+          prune_traps(data, r)
         }
         Err(_) => ()
       }

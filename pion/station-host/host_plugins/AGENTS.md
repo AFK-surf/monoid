@@ -12,8 +12,9 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   directory.
 - What every surface's runs come to (a tool, hook, connect or provider op, a schedule plugin's load or placement) is
   one state a plugin, changed in the order the runs end by `local-state.json`'s own steps (`local_traps.pion`): every
-  reckoning reads the disk with it over it, the box only marks a workspace due, and its syncing thread writes each
-  plugin's latest state, so no run is let go for room and memory and disk never disagree.
+  reckoning reads the disk with it over it (a running connect asks it before every op), the box only marks a workspace
+  due, and its syncing thread writes each plugin's latest state, marked written only once the file is, so no run is
+  let go for room. It is a module's: another module's runs never touch it, and it goes as that module does.
 - A member's install is a whole registry their device made and signed: the station signs nothing, takes it only
   through `commit_from` (`policy_of` deciding) at `expectedEpoch + 1` or as the same body signed again, and answers
   409 for anything else that is not a refusal (an epoch moved on meanwhile, a copy as good here), never a silent 200.

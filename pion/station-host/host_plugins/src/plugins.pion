@@ -200,7 +200,8 @@ fn run_sync(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncB
     while true {
       match box.claim_traps() {
         Some(ws) => {
-          flush_traps(data, ws)
+          // (one that could not be written stays to be written: the next run's word or claim tries again)
+          let _ = flush_traps(data, ws)
           // (a plugin quarantined lets its schedule signals go at once)
           settle_gates(w, data, signals, ws)
           box.release(ws)

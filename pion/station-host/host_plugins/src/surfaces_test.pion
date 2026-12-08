@@ -509,3 +509,98 @@ test "local traps: a clean run of a plugin with nothing kept reads the disk once
   ck(box.claim_traps() is None, "still nothing")
   remove_tree(d)
 }
+
+test "local traps: an old module's run ending late never touches the new module's state; one removed and installed again starts afresh" {
+  let d = trap_filter_installed("lt-sha")
+  let sha = crypto::sha256_hex(repo_file("pion/sched/packages/sched_plugin/testdata/trap_filter.wasm"))
+  let now = host_shim::wall_ms()
+  for _ in 0..<3 {
+    let _ = ran_here(d, WS, TRAP_FILTER, sha, "trap: x", false, now)
+  }
+  ck(is_quarantined_here(d, WS, TRAP_FILTER, sha), "the new module quarantined")
+  let _ = ran_here(d, WS, TRAP_FILTER, rep("0", 64), "", true, now + 1L)
+  ck(is_quarantined_here(d, WS, TRAP_FILTER, sha) && must(reckon(d, WS, reg::SafeModePolicy::Open), "rk").usable(TRAP_FILTER) is Err(_), "an old module's clean run changes nothing of it")
+  // (removed: let go; installed again, the same module: from the disk as it is, which never had it)
+  let r = must(load_registry(d, WS), "r")
+  prune_traps(d, reg::PluginRegistry::{ ..r, entries: [] })
+  ck(!is_quarantined_here(d, WS, TRAP_FILTER, sha), "let go")
+  ck(must(reckon(d, WS, reg::SafeModePolicy::Open), "rk").usable(TRAP_FILTER) is Ok(_), "installed again: runs")
+  remove_tree(d)
+}
+
+test "local traps: runs ending out of order still count, three quarantine" {
+  let d = trap_filter_installed("lt-order")
+  let sha = crypto::sha256_hex(repo_file("pion/sched/packages/sched_plugin/testdata/trap_filter.wasm"))
+  let base = host_shim::wall_ms()
+  for at in [base + 2L, base + 1L, base + 3L] {
+    let _ = ran_here(d, WS, TRAP_FILTER, sha, "trap: x", false, at)
+  }
+  ck(is_quarantined_here(d, WS, TRAP_FILTER, sha), "the third quarantines")
+  remove_tree(d)
+}
+
+test "local traps: a write that fails keeps it to be written and the quarantine as it was; written once the disk takes it" {
+  let d = trap_filter_installed("lt-fail")
+  let sha = crypto::sha256_hex(repo_file("pion/sched/packages/sched_plugin/testdata/trap_filter.wasm"))
+  let now = host_shim::wall_ms()
+  for _ in 0..<3 {
+    let _ = ran_here(d, WS, TRAP_FILTER, sha, "trap: x", false, now)
+  }
+  // (the file's place taken by a directory: neither read nor written)
+  remove_tree(local_path(d, WS))
+  ck(station_sys::mkdir_p(local_path(d, WS) + "/x"), "spoiled")
+  ck(!flush_traps(d, WS), "not written")
+  ck(lift_quarantine(d, WS, TRAP_FILTER) is Err(_) && is_quarantined_here(d, WS, TRAP_FILTER, sha), "not lifted: still quarantined in memory")
+  remove_tree(local_path(d, WS))
+  ck(flush_traps(d, WS), "written now")
+  match reg::quarantine_of(must(load_local(d, WS), "local"), TRAP_FILTER) {
+    Some(q) => ck(q.trap_count == 3L, "on disk")
+    None => panic("written")
+  }
+  must(lift_quarantine(d, WS, TRAP_FILTER), "lifted now")
+  ck(!is_quarantined_here(d, WS, TRAP_FILTER, sha) && reg::quarantine_of(must(load_local(d, WS), "local"), TRAP_FILTER).is_none(), "both")
+  remove_tree(d)
+}
+
+test "local traps: a running connect stops at its next op once another surface of its plugin is quarantined" {
+  let f = FakeWire::new()
+  let c = TestClock::{ now: 1000L }
+  let posted : Array[ConnectMessage] = []
+  let drv = echo_driver("lt-connect", f, c, posted)
+  ck(drv.start() is Ok(_) && drv.conns() == [1L], "started")
+  server_says(drv, 1L, message("alice@example.com", "room-1", "one"))
+  ck(posted.length() == 1, "it runs")
+  let sha = crypto::sha256_hex(echo_wasm())
+  for _ in 0..<3 {
+    let _ = ran_here(drv.tools.data, WS, ECHO_ID, sha, "trap: tool", false, host_shim::wall_ms())
+  }
+  match drv.frame(1L, message("alice@example.com", "room-1", "two")) {
+    Err(e) => ck(e.contains("quarantined"), e)
+    Ok(_) => panic("ran after the plugin was quarantined")
+  }
+  ck(posted.length() == 1 && drv.quarantined, "stopped, nothing more posted")
+  remove_tree(drv.tools.data)
+}
+
+test "local traps: three plugins' runs past any queue's length are each kept whole, written as they last were" {
+  let d = temp_data("lt-three")
+  install_tools(d, linear_manifest(), linear_wasm(), fn(_k) { true })
+  install_tools(d, audit_manifest(), audit_wasm(), fn(_k) { true })
+  install_tools(d, kv_manifest(), kv_wasm(), fn(_k) { true })
+  let box = SyncBox::new()
+  let tools = PluginTools::new(d, box)
+  let ids = [("monoid.example.tool-linear", crypto::sha256_hex(linear_wasm())), (AUDIT, crypto::sha256_hex(audit_wasm())), ("monoid.example.kv-counter", crypto::sha256_hex(kv_wasm()))]
+  let now = host_shim::wall_ms()
+  // (300 runs: each plugin a clean run then a trap, a hundred times over, ending on one trap each)
+  for i in 0..<300 {
+    let (id, sha) = ids[i % 3]
+    tools.ran(WS, TrapRec::{ id, wasm_sha256: sha, at_ms: now, reason: if i % 6 < 3 { "" } else { "trap: x" }, ok: i % 6 < 3 })
+  }
+  keep_box(d, box)
+  let st = must(load_local(d, WS), "local")
+  for x in ids {
+    let p = reg::local_of(st, x.0)
+    ck(p.traps.length() == 1 && p.quarantined.is_none(), x.0 + ": its last state whole")
+  }
+  remove_tree(d)
+}
