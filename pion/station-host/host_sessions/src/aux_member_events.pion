@@ -56,8 +56,20 @@ fn tell_terminal_changes(events : MemberEvents, items : Array[(String,String)]) 
   }
 }
 
-fn tell_device_changes(events : MemberEvents, items : Array[host_devices::DeviceEvent]) -> Bool {
+fn tell_device_changes(
+  events : MemberEvents,
+  items : Array[host_devices::DeviceEvent],
+  on_rigs_changed : (String) -> Unit = fn(_ws : String) -> Unit { () },
+) -> Bool {
+  let seen_rigs_ws : Map[String, Bool] = Map::new()
   for ev in items {
+    if ev.name == "rigs-changed" {
+      if ev.workspace != "" && !seen_rigs_ws.contains(ev.workspace) {
+        seen_rigs_ws.set(ev.workspace, true)
+        on_rigs_changed(ev.workspace)
+      }
+      continue
+    }
     let data_j = match base_codec::json_parse(ev.data_json) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
     let to_j = base_codec::json_obj([("workspace", base_codec::json_str(ev.workspace)), ("email", base_codec::json_str(ev.email))])
     events.tell(ev.name, data_j, to_j, Some(ev.key))

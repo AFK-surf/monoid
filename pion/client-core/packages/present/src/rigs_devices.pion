@@ -85,11 +85,23 @@ fn rd_number(v : Option[base_codec::Json]) -> base_codec::Json {
   }
 }
 
+/// Keep a rig reachable when any station observed `reached: true` within the station refresh cooldown + probe timeout
+/// window relative to a partitioned station's `reached: false`.
+let RIG_REACHED_WINDOW_MS : Double = 15000.0
+
 /// `(r.at ?? 0)`: when a station heard a rig last, a number (anything else reads as none).
 fn rd_at(r : base_codec::Json) -> Double {
   match rd_get(r, "at") {
     Some(base_codec::Json::Num(n, _)) => n
     _ => 0.0
+  }
+}
+
+/// `(r.describedAt ?? r.at ?? 0)`: when a station last received a description snapshot from the rig.
+fn rd_described_at(r : base_codec::Json) -> Double {
+  match rd_get(r, "describedAt") {
+    Some(base_codec::Json::Num(n, _)) => n
+    _ => rd_at(r)
   }
 }
 
@@ -183,7 +195,8 @@ fn rd_request_row(q : base_codec::Json, address : String) -> base_codec::Json {
   ])
 }
 
-/// What the station that observed rig `id` last says of it (`latest`): greatest `at`, preferring boolean `reached` on tie.
+/// What the station that observed rig `id` last says of it (`latest`): greatest `at`, preferring boolean `reached`
+/// (and `true` over `false`) on tie.
 fn rd_latest(said : Array[RigsSaid], id : base_codec::Json) -> Option[base_codec::Json] {
   let mut best : Option[base_codec::Json] = None
   for i in 0..<said.length() {
@@ -200,16 +213,11 @@ fn rd_latest(said : Array[RigsSaid], id : base_codec::Json) -> Option[base_codec
           if xa > ba {
             best = Some(rs[j])
           } else if xa == ba {
-            let b_bool = match rd_get(b, "reached") {
-              Some(base_codec::Json::Bool(_)) => true
-              _ => false
-            }
-            let x_bool = match rd_get(rs[j], "reached") {
-              Some(base_codec::Json::Bool(_)) => true
-              _ => false
-            }
-            if !b_bool && x_bool {
-              best = Some(rs[j])
+            match (rd_get(b, "reached"), rd_get(rs[j], "reached")) {
+              (Some(base_codec::Json::Bool(false)), Some(base_codec::Json::Bool(true))) => best = Some(rs[j])
+              (Some(base_codec::Json::Bool(_)), _) => ()
+              (_, Some(base_codec::Json::Bool(_))) => best = Some(rs[j])
+              _ => ()
             }
           }
         }
@@ -219,7 +227,26 @@ fn rd_latest(said : Array[RigsSaid], id : base_codec::Json) -> Option[base_codec
   best
 }
 
-/// Most recent described snapshot for rig `id` (`open` boolean, or `devices` array when `allow_devices` is true).
+/// Whether any station reported `reached: true` for rig `id` within `RIG_REACHED_WINDOW_MS` of `latest_at`.
+fn rd_any_recently_reached(said : Array[RigsSaid], id : base_codec::Json, latest_at : Double) -> Bool {
+  for i in 0..<said.length() {
+    let rs = said[i].rigs
+    for j in 0..<rs.length() {
+      if !rd_same(rd_get(rs[j], "id"), Some(id)) {
+        continue
+      }
+      if rd_true(rd_get(rs[j], "reached")) {
+        let a = rd_at(rs[j])
+        if a > 0.0 && latest_at - a <= RIG_REACHED_WINDOW_MS {
+          return true
+        }
+      }
+    }
+  }
+  false
+}
+
+/// Most recent described snapshot for rig `id` by `describedAt ?? at` (`open` boolean, or `devices` array when `allow_devices` is true).
 fn rd_latest_described(said : Array[RigsSaid], id : base_codec::Json, allow_devices : Bool) -> Option[base_codec::Json] {
   let mut best : Option[base_codec::Json] = None
   for i in 0..<said.length() {
@@ -245,7 +272,7 @@ fn rd_latest_described(said : Array[RigsSaid], id : base_codec::Json, allow_devi
       }
       match best {
         None => best = Some(rs[j])
-        Some(b) => if rd_at(rs[j]) > rd_at(b) { best = Some(rs[j]) }
+        Some(b) => if rd_described_at(rs[j]) > rd_described_at(b) { best = Some(rs[j]) }
       }
     }
   }
@@ -298,7 +325,14 @@ fn rd_rig_rows(viewer : RigsViewer, view : base_codec::Json, said_all : Array[Ri
       None => base_codec::json_null()
       Some(r) => match rd_get(r, "reached") {
         None | Some(base_codec::Json::Null) => base_codec::json_null()
-        Some(v) => base_codec::json_bool(rd_true(Some(v)))
+        Some(v) => {
+          let is_up = rd_true(Some(v))
+          if !is_up && rd_any_recently_reached(said, base_codec::json_str(id), rd_at(r)) {
+            base_codec::json_bool(true)
+          } else {
+            base_codec::json_bool(is_up)
+          }
+        }
       }
     }
     let (open, known) = match described {

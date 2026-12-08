@@ -117,6 +117,12 @@ export type RigsEnv = {
 
 const arr = (v: unknown): J[] => (Array.isArray(v) ? v : []);
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
+/// Keep a rig reachable when any station observed `reached: true` within the station refresh cooldown + probe timeout
+/// window relative to a partitioned station's `reached: false`.
+const RIG_REACHED_WINDOW_MS = 15_000;
+const isDescribed = (r: J, allowDevices = false): boolean =>
+  typeof r?.open === "boolean" || (allowDevices && Array.isArray(r?.devices));
+const describedAtOf = (r: J): number => Number(r?.describedAt ?? r?.at ?? 0);
 
 /// A chat's grant in force as a rig says it, as the app is given it (`RigGrant`).
 function grantRow(g: J, stationNames: Map<string, string>): J {
@@ -194,20 +200,28 @@ export class Rigs {
     const standing = sub === null ? "none" : env.personal().standing(sub);
     const rigs = arr(get(view, "rigs")).map((listed) => {
       const id = str(listed?.id);
-      // The most recent observation (reached or unreached) decides reachability; the most recent described snapshot
-      // keeps open/known/grants even when a fresher station that never saw the rig online reports `reached: false`.
+      // The most recent observation (reached or unreached) decides reachability (with partial-reachability grace within
+      // the probe/cooldown window); the most recent described snapshot (by `describedAt ?? at`) keeps open/known/grants.
       const told = said.flatMap(([station, s]) => s.rigs.filter((r) => r?.id === id).map((r) => ({ station, r })));
       const latest = told.reduce<J | null>((best, x) => {
         if (best === null) return x.r;
         const xa = Number(x.r.at ?? 0);
         const ba = Number(best.at ?? 0);
         if (xa !== ba) return xa > ba ? x.r : best;
-        return typeof best.reached !== "boolean" && typeof x.r.reached === "boolean" ? x.r : best;
+        if (typeof best.reached !== "boolean" && typeof x.r.reached === "boolean") return x.r;
+        if (best.reached === false && x.r.reached === true) return x.r;
+        return best;
       }, null);
       const described = told.reduce<J | null>((best, x) => {
-        if (typeof x.r.open !== "boolean") return best;
-        return best === null || Number(x.r.at ?? 0) > Number(best.at ?? 0) ? x.r : best;
+        if (!isDescribed(x.r, false)) return best;
+        return best === null || describedAtOf(x.r) > describedAtOf(best) ? x.r : best;
       }, null);
+      const latestAt = Number(latest?.at ?? 0);
+      const latestReached = latest === null || latest.reached === null || latest.reached === undefined ? null : latest.reached === true;
+      const reached = latestReached === false
+        && told.some((x) => x.r.reached === true && Number(x.r.at ?? 0) > 0 && latestAt - Number(x.r.at ?? 0) <= RIG_REACHED_WINDOW_MS)
+        ? true
+        : latestReached;
       const mine = sub !== null && listed.owner === sub;
       return {
         id,
@@ -219,7 +233,7 @@ export class Rigs {
         code: shortCode(id),
         // Taken into the workspace: always outside security mode; there, once a station this device reaches says so.
         vouched: !locked || told.some((x) => x.r.vouched === true),
-        reached: latest === null ? null : latest.reached === null || latest.reached === undefined ? null : latest.reached === true,
+        reached,
         open: described !== null && described.open === true,
         known: described !== null,
         // (a grant of, or a request for, one of its devices is the `devices` topic's: devices.ts)
@@ -247,8 +261,8 @@ export class Rigs {
     return arr(view.rigs).flatMap((rig: J) => {
       const all = [...this.#said].filter(([, s]) => s.workspace === workspace).flatMap(([, s]) => s.rigs.filter((r) => r?.id === rig.id));
       const described = all.reduce<J | null>((best, r) => {
-        if (typeof r?.open !== "boolean" && !Array.isArray(r?.devices)) return best;
-        return best === null || Number(r?.at ?? 0) > Number(best.at ?? 0) ? r : best;
+        if (!isDescribed(r, true)) return best;
+        return best === null || describedAtOf(r) > describedAtOf(best) ? r : best;
       }, null);
       const latest = described ?? all.reduce<J | null>((best, r) => (best === null || Number(r?.at ?? 0) > Number(best.at ?? 0) ? r : best), null);
       return arr(latest?.devices).map((d) => ({

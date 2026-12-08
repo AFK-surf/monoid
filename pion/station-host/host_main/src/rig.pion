@@ -234,6 +234,20 @@ fn spawn_rig_host_bridge(
           }
           let _ = reply.send(res)
         }
+        Some(host_devices::RigHostOp::ProbeRigDescribe(ws, rig_id, timeout_ms, reply)) => {
+          let p = plane
+          spawn(s, fn() -> Unit {
+            let req_j = base_codec::json_obj([
+              ("method", base_codec::json_str("rig.describe")),
+              ("workspace", base_codec::json_str(ws)),
+            ])
+            let res = match p.ask_rig(Some(ws), rig_id, req_j, timeout_ms=timeout_ms) {
+              Ok(ans) => Ok(ans.result)
+              Err(e) => Err(e)
+            }
+            let _ = reply.send(res)
+          })
+        }
         Some(host_devices::RigHostOp::JoinWorkspace(token, person, lock, expected_ws, reply)) => {
           let res = match seed(w, data + "/mesh") {
             Err(e) => Err(e)

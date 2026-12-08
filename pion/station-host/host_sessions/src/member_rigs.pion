@@ -129,7 +129,7 @@ fn enrich_rig_grants_with_names(roster_j : base_codec::Json, grants_val : base_c
   }
 }
 
-pub fn build_member_rigs_list(plane : Option[host_mesh::PlaneInbox], devices : host_devices::DevicesService, ws : String) -> Result[String, String] {
+pub fn build_member_rigs_list(plane : Option[host_mesh::PlaneInbox], devices : host_devices::DevicesService, ws : String, refresh : Bool = true) -> Result[String, String] {
   match plane {
     Some(p) => {
       let roster_j = roster_of_plane(p, ws)
@@ -145,7 +145,7 @@ pub fn build_member_rigs_list(plane : Option[host_mesh::PlaneInbox], devices : h
         _ => ()
       }
       let snap_j = if all_ids.length() > 0 {
-        match devices.rig_workspace_snapshot(ws, all_ids) {
+        match devices.rig_workspace_snapshot(ws, all_ids, refresh=refresh) {
           Ok(raw) => match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
           Err(_) => base_codec::json_obj([])
         }
@@ -181,6 +181,10 @@ pub fn build_member_rigs_list(plane : Option[host_mesh::PlaneInbox], devices : h
         let at_v = base_codec::json_get(s_entry, "at").unwrap_or(base_codec::json_null())
         fs.push(("reached", reached_v))
         fs.push(("at", at_v))
+        match base_codec::json_get(s_entry, "describedAt") {
+          Some(dv) if !(dv is Null) => fs.push(("describedAt", dv))
+          _ => ()
+        }
         fs.push(("online", base_codec::json_bool(reached_v is Bool(true))))
         match base_codec::json_get(s_entry, "describe") {
           Some(dj_raw) => {
@@ -240,6 +244,28 @@ pub fn build_member_rigs_list(plane : Option[host_mesh::PlaneInbox], devices : h
       ])))
     }
     None => devices.get_rigs(ws)
+  }
+}
+
+struct RigTellJob {
+  plane : Option[host_mesh::PlaneInbox]
+  ws : String
+  box : host_runtime::Mailbox[Request]
+}
+
+fn RigTellJob::run(self : RigTellJob, devices : Option[host_devices::DevicesService]) -> Unit {
+  let svc = match devices {
+    Some(d) => d
+    None => return
+  }
+  match build_member_rigs_list(self.plane, svc, self.ws, refresh=false) {
+    Ok(body) => {
+      let to_json = base_codec::json_stringify(base_codec::json_obj([("workspace", base_codec::json_str(self.ws))]))
+      if self.box.try_send(Request::Told("rigs", own_str(body), to_json, "rigs\u{0}" + self.ws)) {
+        wake()
+      }
+    }
+    Err(_) => ()
   }
 }
 

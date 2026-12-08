@@ -11,6 +11,8 @@ let RIG_OUTBOX_DDL : String =
 
 let CARRY_FOR_MS : Int64 = 3600000L
 let RIG_REFRESH_COOLDOWN_MS : Int64 = 10000L
+let RIG_PROBE_ASK_MS : Int64 = 5000L
+let RIG_PROBE_CONCURRENCY : Int = 8
 
 struct RigCarryEntry {
   ws : String
@@ -24,6 +26,7 @@ struct RigCarryEntry {
 struct RigHeardEntry {
   mut reached : Bool
   mut at_ms : Int64
+  mut described_at_ms : Int64
   mut describe_json : String
 }
 
@@ -39,10 +42,26 @@ struct RigOutboxState {
   order : Map[String, RigSnapshotOrderEntry]
   in_flight : Map[String, Bool]
   rescan : Map[String, Bool]
+  probe_in_flight : Map[String, Bool]
+  probe_queued : Map[String, Bool]
+  probe_queue : Array[(String, String)]
+  mut probe_head : Int
+  probed_at : Map[String, Int64]
 }
 
 fn RigOutboxState::new() -> RigOutboxState {
-  RigOutboxState::{ carry: Map::new(), heard: Map::new(), order: Map::new(), in_flight: Map::new(), rescan: Map::new() }
+  RigOutboxState::{
+    carry: Map::new(),
+    heard: Map::new(),
+    order: Map::new(),
+    in_flight: Map::new(),
+    rescan: Map::new(),
+    probe_in_flight: Map::new(),
+    probe_queued: Map::new(),
+    probe_queue: [],
+    probe_head: 0,
+    probed_at: Map::new(),
+  }
 }
 
 /// 1:1 with Node `station/src/rigs/module.ts` (`RigSnapshotOrder::accept`):
@@ -416,19 +435,26 @@ fn handle_rig_heard_async_with(
   describe_json : String,
   now_ms : Int64,
   dispatch_fn : (String, String, ImmArray[(Int64, String, String)], ImmArray[RigPendingGrant], Channel[RigHostOp]) -> Unit,
+  event_subs : Array[DeviceEventsQueue] = [],
 ) -> Unit {
   let outbox = rig_reqs.outbox
+  let k = rig_pair_key(ws, rig_id)
+  let mut changed = false
   if describe_json != "" {
     match base_codec::json_parse(describe_json) {
       Ok(snap) => {
         if !rig_snapshot_order_accept(outbox, ws, rig_id, snap) { return }
-        record_rig_heard(outbox, ws, rig_id, true, describe_json, now_ms)
+        changed = record_rig_heard(outbox, ws, rig_id, true, describe_json, now_ms)
+        outbox.probed_at.set(k, now_ms)
         reconcile_rig_snapshot(store, rig_reqs, ws, rig_id, snap)
       }
-      Err(_) => record_rig_heard(outbox, ws, rig_id, true, describe_json, now_ms)
+      Err(_) => {
+        changed = record_rig_heard(outbox, ws, rig_id, true, describe_json, now_ms)
+        outbox.probed_at.set(k, now_ms)
+      }
     }
   }
-  let k = rig_pair_key(ws, rig_id)
+  if changed { emit_rigs_changed(event_subs, ws) }
   match outbox.carry.get(k) {
     Some(e) if e.over => { let _ = outbox.carry.remove(k) }
     _ => ()
@@ -584,22 +610,33 @@ fn rig_outbox_flush_one_with(
   }
 }
 
-fn record_rig_heard(outbox : RigOutboxState, ws : String, rig_id : String, reached : Bool, describe_json : String, now_ms : Int64) -> Unit {
+fn record_rig_heard(outbox : RigOutboxState, ws : String, rig_id : String, reached : Bool, describe_json : String, now_ms : Int64) -> Bool {
   let k = rig_pair_key(ws, rig_id)
   match outbox.heard.get(k) {
     Some(e) => {
+      // Never let a failed probe that started before a fresher `rig.hello`/`rig.changed` overwrite newer state.
+      if !reached && e.at_ms > now_ms {
+        return false
+      }
+      let changed = e.reached != reached || e.at_ms != now_ms || (reached && describe_json != "" && e.describe_json != describe_json)
       e.reached = reached
       e.at_ms = now_ms
       if reached && describe_json != "" {
         e.describe_json = describe_json
+        e.described_at_ms = now_ms
       }
+      changed
     }
     None => {
+      let desc = if reached { describe_json } else { "" }
+      let desc_at = if desc != "" { now_ms } else { 0L }
       outbox.heard.set(k, RigHeardEntry::{
         reached: reached,
         at_ms: now_ms,
-        describe_json: describe_json,
+        described_at_ms: desc_at,
+        describe_json: desc,
       })
+      true
     }
   }
 }
@@ -690,17 +727,21 @@ fn handle_rig_heard_and_flush_with(
   now_ms : Int64,
   rpc_fn : (String, String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String],
 ) -> Unit {
+  let k = rig_pair_key(ws, rig_id)
   if describe_json != "" {
     match base_codec::json_parse(describe_json) {
       Ok(snap) => {
         if !rig_snapshot_order_accept(outbox, ws, rig_id, snap) { return }
-        record_rig_heard(outbox, ws, rig_id, true, describe_json, now_ms)
+        let _ = record_rig_heard(outbox, ws, rig_id, true, describe_json, now_ms)
+        outbox.probed_at.set(k, now_ms)
         reconcile_rig_snapshot(store, rig_reqs, ws, rig_id, snap)
       }
-      Err(_) => record_rig_heard(outbox, ws, rig_id, true, describe_json, now_ms)
+      Err(_) => {
+        let _ = record_rig_heard(outbox, ws, rig_id, true, describe_json, now_ms)
+        outbox.probed_at.set(k, now_ms)
+      }
     }
   }
-  let k = rig_pair_key(ws, rig_id)
   match outbox.carry.get(k) {
     Some(e) if e.over => { let _ = outbox.carry.remove(k) }
     _ => ()
@@ -725,116 +766,4 @@ fn handle_rig_outbox_enqueue_and_flush(
   }
   let delivered = rig_outbox_flush_one(store, rig_reqs, outbox, ws, rig_id, now_ms)
   let _ = reply.send(Ok(delivered))
-}
-
-fn handle_rig_workspace_snapshot(
-  store : DevicesStore,
-  rig_reqs : RigReqHostState,
-  outbox : RigOutboxState,
-  ws : String,
-  rig_ids_csv : String,
-  now_ms : Int64,
-  reply : Channel[Result[String, String]],
-) -> Unit {
-  handle_rig_workspace_snapshot_with(store, rig_reqs, outbox, ws, rig_ids_csv, now_ms, reply, fn(w : String, r : String, fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
-    forward_rig_rpc_raw(store.rig_host_bridge, w, r, fields)
-  })
-}
-
-fn handle_rig_workspace_snapshot_with(
-  store : DevicesStore,
-  rig_reqs : RigReqHostState,
-  outbox : RigOutboxState,
-  ws : String,
-  rig_ids_csv : String,
-  now_ms : Int64,
-  reply : Channel[Result[String, String]],
-  rpc_fn : (String, String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String],
-) -> Unit {
-  let rig_ids = if rig_ids_csv == "" { [] } else { rig_ids_csv.split(",") }
-  let out : Array[(String, base_codec::Json)] = []
-  for rid in rig_ids {
-    if rid == "" { continue }
-    let k = rig_pair_key(ws, rid)
-    // On-demand `rig.describe` when not yet heard or when the last probe is older than
-    // `RIG_REFRESH_COOLDOWN_MS` (and flush any queued outbox items or undelivered grants).
-    let needs_probe = match outbox.heard.get(k) {
-      None => true
-      Some(h) => now_ms - h.at_ms >= RIG_REFRESH_COOLDOWN_MS
-    }
-    if needs_probe {
-      let rpc_fields : Array[(String, base_codec::Json)] = [
-        ("method", base_codec::json_str("rig.describe")),
-        ("workspace", base_codec::json_str(ws)),
-      ]
-      match rpc_fn(ws, rid, rpc_fields) {
-        Ok(desc_j) => {
-          if rig_snapshot_order_accept(outbox, ws, rid, desc_j) {
-            record_rig_heard(outbox, ws, rid, true, base_codec::json_stringify(desc_j), now_ms)
-            reconcile_rig_snapshot(store, rig_reqs, ws, rid, desc_j)
-          } else {
-            record_rig_heard(outbox, ws, rid, true, "", now_ms)
-          }
-          let _ = rig_outbox_flush_one_with(store, rig_reqs, outbox, ws, rid, now_ms, rpc_fn)
-        }
-        Err(_) => record_rig_heard(outbox, ws, rid, false, "", now_ms)
-      }
-    } else if rig_outbox_rows(store.db, ws, rid).length() > 0 || rig_reqs.reqs.undelivered(ws, rid).length() > 0 {
-      match outbox.carry.get(k) {
-        Some(e) if e.over => { let _ = outbox.carry.remove(k) }
-        _ => ()
-      }
-      let _ = rig_outbox_flush_one_with(store, rig_reqs, outbox, ws, rid, now_ms, rpc_fn)
-    }
-    let h_opt = outbox.heard.get(k)
-    let req_arr : Array[base_codec::Json] = []
-    let open_reqs = rig_reqs.reqs.of_rig(ws, rid)
-    for r in open_reqs {
-      let is_pending = match r.status { station_rig::RequestStatus::Pending => true; _ => false }
-      if is_pending || !r.delivered {
-        let eff_to = match r.signed { Some(s) => s.body.timeout; None => r.timeout }
-        let rf : Array[(String, base_codec::Json)] = [
-          ("id", base_codec::json_str(r.id)),
-          ("station", base_codec::json_str(store.station_id)),
-          ("session", base_codec::json_str(r.session)),
-          ("chat", base_codec::json_str(r.chat)),
-          ("title", base_codec::json_str(r.title)),
-          ("by", base_codec::json_str(r.by)),
-          ("reason", base_codec::json_str(r.reason)),
-          ("timeout", host_form_to_base(station_rig::timeout_to_json(eff_to))),
-          ("at", base_codec::json_int64(r.at)),
-          ("status", base_codec::json_str(station_rig::request_status_str(r.status))),
-        ]
-        match r.device {
-          Some(d) => {
-            rf.push(("device", base_codec::json_str(d)))
-            rf.push(("deviceName", base_codec::json_str(r.device_name.unwrap_or(""))))
-          }
-          None => ()
-        }
-        req_arr.push(base_codec::json_obj(rf))
-      }
-    }
-    let item_fields : Array[(String, base_codec::Json)] = [
-      ("requests", base_codec::json_arr(req_arr)),
-    ]
-    match h_opt {
-      Some(h) => {
-        item_fields.push(("reached", base_codec::json_bool(h.reached)))
-        if h.at_ms > 0L { item_fields.push(("at", base_codec::json_int64(h.at_ms))) } else { item_fields.push(("at", base_codec::json_null())) }
-        if h.describe_json != "" {
-          match base_codec::json_parse(h.describe_json) {
-            Ok(dj) => item_fields.push(("describe", dj))
-            Err(_) => ()
-          }
-        }
-      }
-      None => {
-        item_fields.push(("reached", base_codec::json_null()))
-        item_fields.push(("at", base_codec::json_null()))
-      }
-    }
-    out.push((rid, base_codec::json_obj(item_fields)))
-  }
-  let _ = reply.send(Ok(base_codec::json_stringify(base_codec::json_obj(out))))
 }

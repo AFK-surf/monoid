@@ -355,7 +355,7 @@ fn handle_command(
       install_rig_host_bridge(rig_mod, bridge)
     }
     DeviceCommand::RigHeard(ws, rig_id, describe_json) => {
-      handle_rig_heard_async_with(store, rig_reqs, ws, rig_id, describe_json, now_ms, spawn_rig_outbox_dispatch(s, actor_mailbox))
+      handle_rig_heard_async_with(store, rig_reqs, ws, rig_id, describe_json, now_ms, spawn_rig_outbox_dispatch(s, actor_mailbox), event_subs=event_subs)
     }
     DeviceCommand::RigOutboxEnqueue(ws, rig_id, kind, body_json, reply) => {
       handle_rig_outbox_enqueue_and_flush(store, rig_reqs, rig_reqs.outbox, ws, rig_id, kind, body_json, now_ms, reply)
@@ -363,8 +363,32 @@ fn handle_command(
     DeviceCommand::RigOutboxAsyncDone(ws, rig_id, deleted, grant_outcomes, had_transient) => {
       handle_rig_outbox_async_done_with(store, rig_reqs, ws, rig_id, deleted, grant_outcomes, had_transient, now_ms, spawn_rig_outbox_dispatch(s, actor_mailbox))
     }
-    DeviceCommand::RigWorkspaceSnapshot(ws, rig_ids, reply) => {
-      handle_rig_workspace_snapshot(store, rig_reqs, rig_reqs.outbox, ws, rig_ids, now_ms, reply)
+    DeviceCommand::RigProbeAsyncDone(ws, rig_id, started_at_ms, res) => {
+      handle_rig_probe_async_done_with(
+        store,
+        rig_reqs,
+        ws,
+        rig_id,
+        started_at_ms,
+        res,
+        now_ms,
+        event_subs,
+        spawn_rig_probe_dispatch(s, actor_mailbox),
+        spawn_rig_outbox_dispatch(s, actor_mailbox),
+      )
+    }
+    DeviceCommand::RigWorkspaceSnapshot(ws, rig_ids, refresh, reply) => {
+      handle_rig_workspace_snapshot_async_with(
+        store,
+        rig_reqs,
+        ws,
+        rig_ids,
+        refresh,
+        now_ms,
+        reply,
+        spawn_rig_probe_dispatch(s, actor_mailbox),
+        spawn_rig_outbox_dispatch(s, actor_mailbox),
+      )
     }
   }
 }

@@ -547,7 +547,7 @@ test("rigs merge: a fresher unreached observation overrides a stale reached repo
     w.rigs.heard(`${WS}/${ST1}`, "rigs", {
       workspace: WS,
       rigs: [{
-        id: RIG, at: 1000, reached: true, open: true,
+        id: RIG, at: 1000, describedAt: 1000, reached: true, open: true,
         grants: [{ request: "g1", station: ST1, session: "s1", chat: "c1", title: "Build", by: "pat", timeout: { kind: "hour", seconds: 3600 }, exp: 2000, until: 2000 }],
         devices: [{ id: "d1", name: "UART", kind: "serial", target: "/dev/ttyUSB0", baud: 115200, open: false, settings: 1 }],
         requests: [],
@@ -555,10 +555,10 @@ test("rigs merge: a fresher unreached observation overrides a stale reached repo
     });
     w.rigs.heard(`${WS}/${ST2}`, "rigs", {
       workspace: WS,
-      rigs: [{ id: RIG, at: 2000, reached: false, requests: [] }],
+      rigs: [{ id: RIG, at: 20_000, reached: false, requests: [] }],
     });
     const row = w.rigs.value(WS).rigs.find((r: any) => r.id === RIG);
-    assert.equal(row.reached, false, "newer unreached report overrides stale reached:true");
+    assert.equal(row.reached, false, "newer unreached report past window overrides stale reached:true");
     assert.equal(row.known, true, "last-known open flag preserved from older described snapshot");
     assert.equal(row.open, true);
     assert.equal(row.grants.length, 1, "last-known grants preserved from older described snapshot");
@@ -569,12 +569,86 @@ test("rigs merge: a fresher unreached observation overrides a stale reached repo
     // Once a station reaches the rig again with a newer timestamp, reached flips back to true.
     w.rigs.heard(`${WS}/${ST1}`, "rigs", {
       workspace: WS,
-      rigs: [{ id: RIG, at: 3000, reached: true, open: false, grants: [], devices: [], requests: [] }],
+      rigs: [{ id: RIG, at: 30_000, describedAt: 30_000, reached: true, open: false, grants: [], devices: [], requests: [] }],
     });
     const back = w.rigs.value(WS).rigs.find((r: any) => r.id === RIG);
     assert.equal(back.reached, true);
     assert.equal(back.open, false);
     assert.equal(back.grants.length, 0);
+  } finally {
+    w.runner.shutdown();
+  }
+});
+
+test("rigs merge: describedAt prevents a failing station's stale snapshot from overwriting a newer description from another station", async () => {
+  const w = world();
+  try {
+    // ST2 observed newer description at t=2000 (open=false, grants=[], devices=[]).
+    w.rigs.heard(`${WS}/${ST2}`, "rigs", {
+      workspace: WS,
+      rigs: [{ id: RIG, at: 2000, describedAt: 2000, reached: true, open: false, grants: [], devices: [], requests: [] }],
+    });
+    // ST1 described rig earlier at t=1000 (open=true, grants=[g1], devices=[d1]), then failed a probe at t=30_000.
+    w.rigs.heard(`${WS}/${ST1}`, "rigs", {
+      workspace: WS,
+      rigs: [{
+        id: RIG, at: 30_000, describedAt: 1000, reached: false, open: true,
+        grants: [{ request: "g1", station: ST1, session: "s1", chat: "c1", title: "Old", by: "pat", timeout: { kind: "hour", seconds: 3600 }, exp: 2000, until: 2000 }],
+        devices: [{ id: "d1", name: "OldUART", kind: "serial", target: "/dev/ttyUSB0", baud: 115200, open: false, settings: 1 }],
+        requests: [],
+      }],
+    });
+    const row = w.rigs.value(WS).rigs.find((r: any) => r.id === RIG);
+    assert.equal(row.reached, false, "ST1's fresher unreached past window flips rig offline");
+    assert.equal(row.open, false, "ST2's newer describedAt=2000 wins over ST1's stale describedAt=1000");
+    assert.equal(row.grants.length, 0, "stale grants from failing ST1 do not revert ST2's newer snapshot");
+    assert.equal(w.rigs.devices(WS).length, 0, "stale devices from failing ST1 do not revert ST2's newer snapshot");
+  } finally {
+    w.runner.shutdown();
+  }
+});
+
+test("rigs merge: partial reachability stays online within probe/cooldown window and flips offline once stale or all stations fail", async () => {
+  const w = world();
+  try {
+    // Healthy ST1 reaches rig at T+200; partitioned ST2 fails a probe at T+5000 (within 15s window).
+    w.rigs.heard(`${WS}/${ST1}`, "rigs", {
+      workspace: WS,
+      rigs: [{
+        id: RIG, at: 100_200, describedAt: 100_200, reached: true, open: true, grants: [],
+        devices: [{ id: "d1", name: "UART", kind: "serial", target: "/dev/ttyUSB0", baud: 115200, open: false, settings: 1 }],
+        requests: [],
+      }],
+    });
+    w.rigs.heard(`${WS}/${ST2}`, "rigs", {
+      workspace: WS,
+      rigs: [{ id: RIG, at: 105_000, reached: false, requests: [] }],
+    });
+    assert.equal(w.rigs.value(WS).rigs.find((r: any) => r.id === RIG).reached, true, "healthy ST1 keeps rig online within window");
+    assert.equal(w.rigs.devices(WS)[0].online, true, "device stays online under partial reachability");
+
+    // Once healthy ST1 also fails its re-probe, rig flips offline immediately.
+    w.rigs.heard(`${WS}/${ST1}`, "rigs", {
+      workspace: WS,
+      rigs: [{
+        id: RIG, at: 110_200, describedAt: 100_200, reached: false, open: true, grants: [],
+        devices: [{ id: "d1", name: "UART", kind: "serial", target: "/dev/ttyUSB0", baud: 115200, open: false, settings: 1 }],
+        requests: [],
+      }],
+    });
+    assert.equal(w.rigs.value(WS).rigs.find((r: any) => r.id === RIG).reached, false, "rig flips offline when healthy station fails too");
+    assert.equal(w.rigs.devices(WS)[0].online, false);
+
+    // If ST1 stays stale at 100_200 while ST2 reports unreachable well past the 15s window (120_000), rig flips offline.
+    w.rigs.heard(`${WS}/${ST1}`, "rigs", {
+      workspace: WS,
+      rigs: [{ id: RIG, at: 100_200, describedAt: 100_200, reached: true, open: true, grants: [], devices: [], requests: [] }],
+    });
+    w.rigs.heard(`${WS}/${ST2}`, "rigs", {
+      workspace: WS,
+      rigs: [{ id: RIG, at: 120_000, reached: false, requests: [] }],
+    });
+    assert.equal(w.rigs.value(WS).rigs.find((r: any) => r.id === RIG).reached, false, "stale reached:true beyond window flips offline");
   } finally {
     w.runner.shutdown();
   }

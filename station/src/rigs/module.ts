@@ -77,7 +77,7 @@ type Described = {
   devices?: (Device & { open: boolean; settings: number })[];
 };
 /// A rig as this station last heard it (`rig`: null, it answered as no rig), and whether it was reached then.
-type Heard = { workspace: string; rig: Described | null; load?: Json; at: number; reached: boolean };
+type Heard = { workspace: string; rig: Described | null; load?: Json; at: number; describedAt: number | null; reached: boolean };
 
 /// How a rig said a grant ended (its `why`), in the chat's words: the station's language.
 const ENDED = new Set(["expired", "idle", "revoked", "released", "closed"]);
@@ -178,7 +178,7 @@ export class RigMeetLoop {
   readonly #ask: (rig: string, request: Json) => Promise<Json>;
   readonly #onDescribed: (ws: string, rig: string, answer: Json) => void;
   readonly #onDescribeRefused: (ws: string, rig: Rig, error: unknown) => void;
-  readonly #onUnreached: (ws: string, rig: Rig, error: unknown) => void;
+  readonly #onUnreached: (ws: string, rig: Rig, error: unknown, startedAt: number) => void;
   readonly #onNoProof: (ws: string) => void;
   readonly #onForget: (ws: string, rig: string) => void;
   readonly #askMs: number;
@@ -186,6 +186,8 @@ export class RigMeetLoop {
   readonly #now: () => number;
   readonly #asked = new Set<string>();
   readonly #inFlight = new Set<string>();
+  readonly #queued = new Set<string>();
+  readonly #reprobe = new Map<string, { ws: string; rig: Rig }>();
   readonly #probedAt = new Map<string, number>();
   readonly #queue: { ws: string; rig: Rig; k: string }[] = [];
   #meeting = 0;
@@ -196,7 +198,7 @@ export class RigMeetLoop {
     ask: (rig: string, request: Json) => Promise<Json>;
     onDescribed: (ws: string, rig: string, answer: Json) => void;
     onDescribeRefused: (ws: string, rig: Rig, error: unknown) => void;
-    onUnreached: (ws: string, rig: Rig, error: unknown) => void;
+    onUnreached: (ws: string, rig: Rig, error: unknown, startedAt: number) => void;
     onNoProof: (ws: string) => void;
     onForget: (ws: string, rig: string) => void;
     askMs?: number;
@@ -230,14 +232,27 @@ export class RigMeetLoop {
     const k = RigMeetLoop.key(ws, rig);
     this.#asked.delete(k);
     this.#probedAt.delete(k);
+    this.#reprobe.delete(k);
   }
 
   /// Called when an unvouched control-plane-listed rig tries to contact this station (`servePeer` or `rig.hello`):
   /// immediately re-probes `rig.proof` while the inbound call stays refused fail-closed.
   kickUnvouched(ws: string, rig: string): void {
     if (!this.#cloud.rigsNamed(ws).some((r) => r.id === rig)) return;
-    this.#asked.delete(RigMeetLoop.key(ws, rig));
+    const k = RigMeetLoop.key(ws, rig);
+    this.#asked.delete(k);
+    this.#probedAt.delete(k);
     this.look();
+  }
+
+  #enqueue(ws: string, rig: Rig, k: string): void {
+    if (this.#inFlight.has(k)) {
+      this.#reprobe.set(k, { ws, rig });
+      return;
+    }
+    if (this.#queued.has(k)) return;
+    this.#queued.add(k);
+    this.#queue.push({ ws, rig, k });
   }
 
   /// Event-driven re-probe triggered by `GET /rigs` when a client opens a view showing rigs (or reconnects while showing
@@ -248,12 +263,11 @@ export class RigMeetLoop {
     const now = this.#now();
     for (const rig of this.#cloud.rigsNamed(ws)) {
       const k = RigMeetLoop.key(ws, rig.id);
-      if (this.#inFlight.has(k)) continue;
+      if (this.#inFlight.has(k) || this.#queued.has(k)) continue;
       const last = this.#probedAt.get(k);
       if (last !== undefined && now - last < this.#refreshCooldownMs) continue;
-      if (this.#queue.some((q) => q.k === k)) continue;
       this.#asked.add(k);
-      this.#queue.push({ ws, rig, k });
+      this.#enqueue(ws, rig, k);
     }
     this.#pump();
   }
@@ -261,14 +275,26 @@ export class RigMeetLoop {
   #pump(): void {
     while (this.#meeting < MEET_CONCURRENCY && this.#queue.length > 0) {
       const next = this.#queue.shift()!;
-      if (!this.#asked.has(next.k) || this.#inFlight.has(next.k)) continue;
+      this.#queued.delete(next.k);
+      if (!this.#asked.has(next.k)) continue;
+      if (this.#inFlight.has(next.k)) {
+        this.#reprobe.set(next.k, { ws: next.ws, rig: next.rig });
+        continue;
+      }
       this.#meeting++;
       this.#inFlight.add(next.k);
-      this.#probedAt.set(next.k, this.#now());
-      void this.#meet(next.ws, next.rig).finally(() => {
-        this.#probedAt.set(next.k, this.#now());
+      const startedAt = this.#now();
+      this.#probedAt.set(next.k, startedAt);
+      void this.#meet(next.ws, next.rig, startedAt).finally(() => {
         this.#inFlight.delete(next.k);
         this.#meeting--;
+        const again = this.#reprobe.get(next.k);
+        if (again !== undefined) {
+          this.#reprobe.delete(next.k);
+          if (this.#asked.has(next.k)) this.#enqueue(again.ws, again.rig, next.k);
+        } else if (this.#asked.has(next.k)) {
+          this.#probedAt.set(next.k, this.#now());
+        }
         this.#pump();
       });
     }
@@ -283,20 +309,21 @@ export class RigMeetLoop {
         now.add(k);
         if (this.#asked.has(k)) continue;
         this.#asked.add(k);
-        this.#queue.push({ ws: m.workspace, rig, k });
+        this.#enqueue(m.workspace, rig, k);
       }
     }
     for (const k of this.#asked) {
       if (now.has(k)) continue;
       this.#asked.delete(k);
       this.#probedAt.delete(k);
+      this.#reprobe.delete(k);
       const [ws, rig] = k.split("\0") as [string, string];
       this.#onForget(ws, rig);
     }
     this.#pump();
   }
 
-  async #meet(ws: string, rig: Rig): Promise<void> {
+  async #meet(ws: string, rig: Rig, startedAt: number): Promise<void> {
     const k = RigMeetLoop.key(ws, rig.id);
     try {
       if (this.#cloud.locked(ws === this.#cloud.home() ? null : ws) !== null && !this.#adds.holds(ws, rig)) {
@@ -317,7 +344,7 @@ export class RigMeetLoop {
       }
     } catch (error) {
       if (this.#cloud.locked(ws === this.#cloud.home() ? null : ws) !== null && !this.#adds.holds(ws, rig)) this.#asked.delete(k);
-      this.#onUnreached(ws, rig, error);
+      this.#onUnreached(ws, rig, error, startedAt);
     }
   }
 }
@@ -413,6 +440,7 @@ export const RigsLive = Layer.effectDiscard(
           id: rig.id, name: rig.name, owner: rig.owner, owner_email: rig.owner_email, owner_name: rig.owner_name, code: shortCode(rig.id),
           ...(vouched === undefined ? {} : { vouched }),
           reached: h === undefined ? null : h.reached, at: h?.at ?? null,
+          ...(h?.describedAt != null ? { describedAt: h.describedAt } : {}),
           ...(d === null ? {} : { open: d.open, settings: d.settings, person: d.person, grants: d.grants.map((g) => ({ ...g, stationName: nameOf(cloud, g.station) })), devices: d.devices ?? [] }),
           requests: requests.ofRig(ws, rig.id).filter((r) => r.status === "pending" || r.delivered !== true)
             .map((r) => ({
@@ -461,8 +489,9 @@ export const RigsLive = Layer.effectDiscard(
     /// longer lists ended, with why when it said.
     const take = (ws: string, rig: string, answer: Json, coalesce = false) => {
       if (!order.accept(key(ws, rig), answer?.boot, answer?.rev)) return;
+      const now = wall.now();
       const d = describedOf(answer);
-      heard.set(key(ws, rig), { workspace: ws, rig: d, load: answer?.load ?? null, at: wall.now(), reached: true });
+      heard.set(key(ws, rig), { workspace: ws, rig: d, load: answer?.load ?? null, at: now, describedAt: d !== null ? now : null, reached: true });
       const ended = answer?.ended;
       if (ended !== null && typeof ended === "object" && typeof ended.request === "string" && ended.station === self()) requests.endedThere(ended.request, endedWords(ended.why));
       if (d !== null) {
@@ -483,10 +512,13 @@ export const RigsLive = Layer.effectDiscard(
       else tell(ws);
     };
 
-    const markUnreached = (ws: string, rigId: string) => {
+    const markUnreached = (ws: string, rigId: string, startedAt: number) => {
+      if (!cloud.rigsNamed(ws).some((r) => r.id === rigId)) return;
       const k = key(ws, rigId);
       const was = heard.get(k);
-      heard.set(k, { workspace: ws, rig: was?.rig ?? null, at: wall.now(), reached: false });
+      // Do not let a probe that started before a fresher `rig.hello`/`rig.changed` overwrite newer state.
+      if (was !== undefined && was.at > startedAt) return;
+      heard.set(k, { workspace: ws, rig: was?.rig ?? null, at: startedAt, describedAt: was?.describedAt ?? null, reached: false });
       tellSoon(ws);
     };
 
@@ -506,8 +538,8 @@ export const RigsLive = Layer.effectDiscard(
           }
         }
       },
-      onUnreached: (ws, rig, error) => {
-        markUnreached(ws, rig.id);
+      onUnreached: (ws, rig, error, startedAt) => {
+        markUnreached(ws, rig.id, startedAt);
         log.info("rigs", "a rig was not reached; it tells when it is back", { rig: rig.id.slice(0, 12), error: (error as Error).message });
       },
       onNoProof: (ws) => tellSoon(ws),
@@ -707,7 +739,6 @@ export const RigsLive = Layer.effectDiscard(
           try {
             got = await wall.within(ASK_MS, ask(rig.id, { method: "rig.log", workspace: ws, limit: Number.isSafeInteger(limit) ? limit : 50 }), "the rig did not answer");
           } catch (e) {
-            if (!(e instanceof PeerRefused)) markUnreached(ws, rig.id);
             return error(504, (e as Error).message);
           }
           return answered({ commands: (Array.isArray(got?.commands) ? got.commands : []).map((c: Json) => ({ ...c, stationName: nameOf(cloud, String(c?.station ?? "")) })) });
@@ -812,7 +843,6 @@ export const RigsLive = Layer.effectDiscard(
             await wall.within(ASK_MS, ask(rig.id, { method: "rig.full", workspace: ws, signed: op.signed, chain: op.chain ?? null }), "it did not answer");
           } catch (e) {
             if (e instanceof PeerRefused) throw new Refused(e.message);
-            markUnreached(ws, rig.id);
             return error(504, (e as Error).message);
           }
           return answered({ ok: true });
@@ -833,7 +863,6 @@ export const RigsLive = Layer.effectDiscard(
             return answered(got ?? { ok: true });
           } catch (e) {
             if (e instanceof PeerRefused) throw new Refused(e.message);
-            markUnreached(ws, rig.id);
             return error(504, (e as Error).message);
           }
         }),

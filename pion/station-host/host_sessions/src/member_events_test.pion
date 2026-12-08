@@ -205,3 +205,23 @@ test "parity(event-log): MemberEvents idle linger clears EventLog after EVENTS_K
   debug_assert(ev.delay(1000L + host_http::EVENTS_KEPT_MS + 1000L) == -1L, "no further timer armed once cleared")
   db.close()
 }
+
+test "tell_device_changes coalesces rigs-changed per workspace into on_rigs_changed without emitting raw rigs-changed SSE" {
+  let dir = scratch("events-rigs-changed")
+  let db = events_db(dir)
+  let ev = open_member_events(dir, db, None)
+  let start_head = ev.log.at()
+  let triggered : Array[String] = []
+  let items : Array[host_devices::DeviceEvent] = [
+    host_devices::DeviceEvent::{ workspace: "ws1", email: "", name: "rigs-changed", key: "rigs-changed\u{0}ws1", data_json: "{\"workspace\":\"ws1\"}" },
+    host_devices::DeviceEvent::{ workspace: "ws1", email: "", name: "rigs-changed", key: "rigs-changed\u{0}ws1", data_json: "{\"workspace\":\"ws1\"}" },
+    host_devices::DeviceEvent::{ workspace: "ws2", email: "", name: "rigs-changed", key: "rigs-changed\u{0}ws2", data_json: "{\"workspace\":\"ws2\"}" },
+    host_devices::DeviceEvent::{ workspace: "ws1", email: "pat@example.com", name: "adb-grant", key: "adb-grant\u{0}g1", data_json: "{\"id\":\"g1\"}" },
+  ]
+  let had = tell_device_changes(ev, items, on_rigs_changed=fn(ws : String) -> Unit { triggered.push(ws) })
+  debug_assert(had, "had device events")
+  debug_assert(triggered.length() == 2 && triggered[0] == "ws1" && triggered[1] == "ws2", "rigs-changed coalesced once per workspace")
+  let logged = ev.log.after(start_head)
+  debug_assert(logged.length() == 1 && logged[0].text.contains("event: adb-grant"), "only adb-grant written to SSE log, not raw rigs-changed")
+  db.close()
+}
