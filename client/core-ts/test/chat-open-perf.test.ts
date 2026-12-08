@@ -296,6 +296,16 @@ test("slack_said_at_index_pushes_down_window_and_own_thread_and_caches_across_st
       assert.deepEqual(got, want);
     }
 
+    // Narrowing a cached window (<= 256 rows) preserves array identity across repeated reads so #elsewhereKept hits.
+    const wide = t.data.slackSaidRange(ST, "k", { own: "C0OWN/1.0", minAt: 100_000, maxAt: null });
+    assert.equal(wide.length, 50);
+    const sub1 = t.data.slackSaidRange(ST, "k", { own: "C0OWN/1.0", minAt: 2000_000, maxAt: null });
+    const sub2 = t.data.slackSaidRange(ST, "k", { own: "C0OWN/1.0", minAt: 2000_000, maxAt: null });
+    assert.equal(sub1.length, 5);
+    assert.equal(sub1, sub2, "repeated narrowed sub-window reads reuse the same array reference");
+    // Widening back to the cached parent window still hits cache.
+    assert.equal(t.data.slackSaidRange(ST, "k", { own: "C0OWN/1.0", minAt: 100_000, maxAt: null }), wide);
+
     // 3. Open Slack chat with `more=true` (first=10) and window starting at 2,000,000 ms.
     const slackThread: J = { ...thread(2010_000), surface: "slack:T1", channel: "C0OWN", threadTs: "1.0" };
     const entries: J[] = [

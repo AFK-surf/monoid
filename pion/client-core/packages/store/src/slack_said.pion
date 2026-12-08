@@ -612,7 +612,7 @@ pub fn slack_said_range(
   own : Option[String],
   min_at : Option[Double],
   max_at : Option[Double],
-) -> Array[SlackSaid] {
+) -> sql::SqlResult[Array[SlackSaid]] {
   let out : Array[SlackSaid] = []
   let mut query = "SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity FROM slack_said WHERE station = ? AND session = ?"
   let params : Array[base_codec::Json] = [ss_str(st), ss_str(session)]
@@ -646,7 +646,7 @@ pub fn slack_said_range(
   }
   let rows = match db.all(query, params=params) {
     sql::SqlResult::Ok(rows) => rows
-    sql::SqlResult::Err(_) => return out
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
   for r in rows {
     let agent_identity = match sql::col_opt_text(r, 11) {
@@ -675,7 +675,7 @@ pub fn slack_said_range(
   if filtered && out.length() > 1 {
     ss_sort_by_ik(out)
   }
-  out
+  sql::SqlResult::Ok(out)
 }
 
 fn ss_less_ik(a : SlackSaid, b : SlackSaid) -> Bool {
@@ -737,7 +737,10 @@ fn ss_sort_by_ik(arr : Array[SlackSaid]) -> Unit {
 
 /// `slackSaid`: what a session said in Slack and heard from it, in the order of its transcript.
 pub fn slack_said_of(db : sql::Sql, st : String, session : String) -> Array[SlackSaid] {
-  slack_said_range(db, st, session, None, None, None)
+  match slack_said_range(db, st, session, None, None, None) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(_) => []
+  }
 }
 
 /// `slackNames`: the Slack people a station's agents were given messages from, by Slack id, their names as last heard,

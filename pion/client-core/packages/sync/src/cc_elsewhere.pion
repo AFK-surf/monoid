@@ -196,7 +196,35 @@ pub fn ClientCore::slack_names_of(self : ClientCore, st : String) -> Array[(Stri
   names
 }
 
-/// Window- and thread-filtered `slack_said` read for `(st, key)` with bounded per-session cache and sub-window reuse.
+fn TranscriptState::touch_slack_said_order(self : TranscriptState, ck : String) -> Unit {
+  let next : Array[String] = []
+  for k in self.slack_said_order {
+    if k != ck {
+      next.push(k)
+    }
+  }
+  next.push(ck)
+  self.slack_said_order.clear()
+  for k in next {
+    self.slack_said_order.push(k)
+  }
+}
+
+fn TranscriptState::drop_slack_said_cache(self : TranscriptState, ck : String) -> Unit {
+  self.slack_said_cache.remove(ck)
+  let next : Array[String] = []
+  for k in self.slack_said_order {
+    if k != ck {
+      next.push(k)
+    }
+  }
+  self.slack_said_order.clear()
+  for k in next {
+    self.slack_said_order.push(k)
+  }
+}
+
+/// Window- and thread-filtered `slack_said` read for `(st, key)` with bounded 64-entry LRU cache and sub-window reuse.
 pub fn ClientCore::slack_said_range_of(
   self : ClientCore,
   st : String,
@@ -211,6 +239,7 @@ pub fn ClientCore::slack_said_range_of(
   let ck = tk(st, key)
   match self.transcripts.slack_said_cache.get(ck) {
     Some(hit) if hit.own == own => {
+      self.transcripts.touch_slack_said_order(ck)
       if hit.min_at == min_at && hit.max_at == max_at {
         return hit.rows
       }
@@ -228,6 +257,10 @@ pub fn ClientCore::slack_said_range_of(
         if hit.rows.length() == 0 {
           return []
         }
+        match hit.last_sub {
+          Some((slo, shi, srows)) if slo == min_at && shi == max_at => return srows
+          _ => ()
+        }
         let narrowed : Array[present::Said] = []
         let mut all_match = true
         for s in hit.rows {
@@ -243,21 +276,33 @@ pub fn ClientCore::slack_said_range_of(
           return hit.rows
         }
         if hit.rows.length() > 256 {
-          self.transcripts.slack_said_cache.set(ck, SlackSaidCacheEntry::{ own, min_at, max_at, rows: narrowed })
+          self.transcripts.slack_said_cache.set(ck, SlackSaidCacheEntry::{ own, min_at, max_at, rows: narrowed, last_sub: None })
+        } else {
+          hit.last_sub = Some((min_at, max_at, narrowed))
         }
         return narrowed
       }
     }
     _ => ()
   }
+  let raw_rows = match store::slack_said_range(self.db, st, key, own, min_at, max_at) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(_) => return []
+  }
   let out : Array[present::Said] = []
-  for s in store::slack_said_range(self.db, st, key, own, min_at, max_at) {
+  for s in raw_rows {
     out.push(el_to_present(s))
   }
   if self.transcripts.slack_said_cache.length() >= 64 && !self.transcripts.slack_said_cache.contains(ck) {
-    self.transcripts.slack_said_cache.clear()
+    if self.transcripts.slack_said_order.length() > 0 {
+      let oldest = self.transcripts.slack_said_order[0]
+      self.transcripts.drop_slack_said_cache(oldest)
+    } else {
+      self.transcripts.slack_said_cache.clear()
+    }
   }
-  self.transcripts.slack_said_cache.set(ck, SlackSaidCacheEntry::{ own, min_at, max_at, rows: out })
+  self.transcripts.slack_said_cache.set(ck, SlackSaidCacheEntry::{ own, min_at, max_at, rows: out, last_sub: None })
+  self.transcripts.touch_slack_said_order(ck)
   out
 }
 
@@ -310,7 +355,7 @@ pub fn ClientCore::slack_forget_session(self : ClientCore, st : String, key : St
       sql::SqlResult::Ok(_) =>
       if v {
         self.transcripts.slack_touched.set(tk(st, key), (st, key))
-        self.transcripts.slack_said_cache.remove(tk(st, key))
+        self.transcripts.drop_slack_said_cache(tk(st, key))
       }
       sql::SqlResult::Err(_) => b.rollback()
     }

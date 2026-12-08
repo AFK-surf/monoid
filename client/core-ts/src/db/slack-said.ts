@@ -9,7 +9,13 @@ export type SlackSaidRange = { own?: string | null; minAt?: number | null; maxAt
 
 const EMPTY_SAID: readonly Said[] = Object.freeze([]);
 const SAID_CACHE_MOST = 64;
-type SaidCacheEntry = { own: string | null; minAt: number | null; maxAt: number | null; rows: readonly Said[] };
+type SaidCacheEntry = {
+  own: string | null;
+  minAt: number | null;
+  maxAt: number | null;
+  rows: readonly Said[];
+  lastSub?: { minAt: number | null; maxAt: number | null; rows: readonly Said[] };
+};
 
 export class SlackSaidStore {
   readonly #env: DbEnv;
@@ -260,6 +266,7 @@ export class SlackSaidStore {
       const withinMax = hit.maxAt === null || (maxAt !== null && maxAt <= hit.maxAt);
       if (withinMin && withinMax) {
         if (hit.rows.length === 0) return EMPTY_SAID;
+        if (hit.lastSub !== undefined && hit.lastSub.minAt === minAt && hit.lastSub.maxAt === maxAt) return hit.lastSub.rows;
         let allMatch = true;
         for (let idx = 0; idx < hit.rows.length; idx++) {
           const at = hit.rows[idx]!.at;
@@ -272,6 +279,7 @@ export class SlackSaidStore {
         const narrowed = hit.rows.filter((s) => (minAt === null || s.at >= minAt) && (maxAt === null || s.at < maxAt));
         const res: readonly Said[] = narrowed.length === 0 ? EMPTY_SAID : narrowed;
         if (hit.rows.length > 256) this.#saidCache.set(cacheKey, { own, minAt, maxAt, rows: res });
+        else hit.lastSub = { minAt, maxAt, rows: res };
         return res;
       }
     }

@@ -488,4 +488,42 @@ test "runtime: slack_said_range_of caches exact and narrowed windows and invalid
   sess.core.slack_forget_session(station, "k-cache")
   let r6 = sess.core.slack_said_range_of(station, "k-cache", Some("C0OWN/1.0"), Some(5000.0), None)
   re_must(r6.length() == 0 && said_queries[0] == 4, "slack_forget_session invalidates slack_said cache")
+  // Evicting past 64 entries uses LRU order instead of wiping the whole cache.
+  said_queries[0] = 0
+  let _ = sess.core.slack_said_range_of(station, "k-lru-0", Some("C0OWN/1.0"), None, None)
+  let _ = sess.core.slack_said_range_of(station, "k-lru-1", Some("C0OWN/1.0"), None, None)
+  let _ = sess.core.slack_said_range_of(station, "k-lru-0", Some("C0OWN/1.0"), None, None)
+  for idx in 2..<65 {
+    let _ = sess.core.slack_said_range_of(station, "k-lru-" + idx.to_string(), Some("C0OWN/1.0"), None, None)
+  }
+  let before_hot = said_queries[0]
+  let _ = sess.core.slack_said_range_of(station, "k-lru-0", Some("C0OWN/1.0"), None, None)
+  re_must(said_queries[0] == before_hot, "touched hot entry k-lru-0 stays cached past 64-entry LRU eviction")
+  let _ = sess.core.slack_said_range_of(station, "k-lru-1", Some("C0OWN/1.0"), None, None)
+  re_must(said_queries[0] == before_hot + 1, "oldest untouched entry k-lru-1 is evicted first")
+}
+
+test "runtime: a failed slack_said read is not kept as an empty one" {
+  let h = Harness::new()
+  let _said = re_said(h)
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let station = IT_WS1 + "/" + IT_ST1
+  send(h, sess, "{\"id\":210,\"subscribe\":{\"topic\":\"history\",\"station\":\"" + station + "\",\"key\":\"k-fail\"}}")
+  let _ = drain_and_emit(sess)
+  sess.core.transcript_live_told(station, base_codec::json_obj([
+    ("key", base_codec::json_str("k-fail")),
+    ("type", base_codec::json_str("timeline")),
+    ("start", base_codec::json_int(0)),
+    ("entries", base_codec::json_arr([
+      base_codec::json_obj([("kind", base_codec::json_str("user")), ("text", base_codec::json_str("<message from=\"Bob (U2)\" via=\"slack\" ts=\"20.0\" thread=\"C0EXT/2.0\">ext1</message>")), ("at", base_codec::json_str(re_iso(2)))]),
+    ])),
+  ]))
+  h.fail_sql.push("SELECT i, k, out, call, user, who, at, dest, text, failed, refused, agent_identity FROM slack_said")
+  let r1 = sess.core.slack_said_range_of(station, "k-fail", Some("C0OWN/1.0"), None, None)
+  h.fail_sql.clear()
+  let r2 = sess.core.slack_said_range_of(station, "k-fail", Some("C0OWN/1.0"), None, None)
+  re_must(r1.length() == 0 && r2.length() == 1, "after one failed read: r1=" + r1.length().to_string() + " r2=" + r2.length().to_string())
 }

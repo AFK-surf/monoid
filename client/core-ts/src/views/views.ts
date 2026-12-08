@@ -7021,7 +7021,7 @@ export class Views implements Owner {
         if (s.out && s.refused) {
           if (threadKeys === null) {
             threadKeys = new Set<string>();
-            for (const th of threads) threadKeys.add(`${str(get(th, "channel")) ?? ""}/${str(get(th, "threadTs")) ?? ""}`);
+            for (const th of threads) threadKeys.add(`${get(th, "channel")}/${get(th, "threadTs")}`);
           }
           if (!threadKeys.has(s.to)) continue;
         }
