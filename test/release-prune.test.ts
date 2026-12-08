@@ -31,9 +31,11 @@ const station = (build: number, archives: Record<string, string>, deltas: Record
 
 test("installers: the feed's, any newer, and its deltas' bases, stable's as beta's; a raw form with its installer; a delta while offered", () => {
   const mac = (n: number) => `desktop/stillfail-0.1.${n}-arm64-mac.zip`;
+  const macDmg = (n: number) => `desktop/stillfail-0.1.${n}-arm64-mac.dmg`;
   const win = (n: number) => `desktop/stillfail-beta-0.1.${n}-x64-win.exe`;
   const keys = [
-    ...[1, 2, 3, 4, 5, 6, 7].flatMap((n) => [mac(n), `${mac(n)}.blockmap`]),
+    ...[1, 2, 3, 4, 5, 6, 7].flatMap((n) => [mac(n), `${mac(n)}.blockmap`, macDmg(n)]),
+    macDmg(8),
     `${mac(7)}.from-6.delta`, `${mac(7)}.from-5.delta`, `${mac(6)}.from-5.delta`, `${mac(8)}.from-7.delta`, mac(8),
     ...[3, 4, 5, 6, 7, 8, 9].flatMap((n) => [win(n), `${win(n)}.raw.zst`, `${win(n)}.sig`]),
     `${win(9)}.from-8.delta`,
@@ -42,7 +44,7 @@ test("installers: the feed's, any newer, and its deltas' bases, stable's as beta
     "linux/stillfail-mbui-6-x64-linux.tar.gz.from-5.delta", "linux/stillfail-mbui-6-arm64-linux.tar.gz",
   ];
   const feeds = {
-    "mac/latest.json": JSON.stringify({ versionCode: 7, file: mac(7), deltas: [{ from: 6, file: `${mac(7)}.from-6.delta` }] }),
+    "mac/latest.json": JSON.stringify({ versionCode: 7, file: mac(7), dmg: macDmg(7), deltas: [{ from: 6, file: `${mac(7)}.from-6.delta` }] }),
     "desktop/stillfail-mac.yml": `version: 0.1.7\nfiles:\n  - url: stillfail-0.1.7-arm64-mac.zip\npath: stillfail-0.1.7-arm64-mac.zip\n`,
     "win/beta/latest.json": JSON.stringify({ versionCode: 9, file: win(9), signed: { release: "eyJ/a2luZCI6+IndpbiJ9" }, deltas: [{ from: 8, file: `${win(9)}.from-8.delta` }] }),
     "linux/mbui/latest.json": JSON.stringify({ versionCode: 6, file: "linux/stillfail-mbui-6-x64-linux.tar.gz", deltas: [{ from: 5, file: "linux/stillfail-mbui-6-x64-linux.tar.gz.from-5.delta" }] }),
@@ -51,6 +53,9 @@ test("installers: the feed's, any newer, and its deltas' bases, stable's as beta
   // stable: 8 being put, 7 named, 6 its base stay, 5..1 go; their blockmaps all stay
   for (const n of [8, 7, 6]) assert.ok(!doomed.has(mac(n)), mac(n));
   for (const n of [5, 4, 3, 2, 1]) assert.ok(doomed.has(mac(n)), mac(n));
+  // DMG: 8 being put and 7 named stay; older DMGs (6..1) go (no delta bases on DMG)
+  for (const n of [8, 7]) assert.ok(!doomed.has(macDmg(n)), macDmg(n));
+  for (const n of [6, 5, 4, 3, 2, 1]) assert.ok(doomed.has(macDmg(n)), macDmg(n));
   for (const n of [1, 2, 7]) assert.ok(!doomed.has(`${mac(n)}.blockmap`));
   // deltas: the offered one stays, one to 7 not offered goes, one to 6 (older than the feed) goes; 8's (being put) stays
   assert.ok(!doomed.has(`${mac(7)}.from-6.delta`));
