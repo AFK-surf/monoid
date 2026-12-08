@@ -909,12 +909,49 @@ fn ClientCore::pair_with_unverified_text(self : ClientCore, ws : String, p : bas
   }
 }
 
+/// Whether a try of this device's to verify workspace `ws`' replaced root is under way (`pairs.adoptingRoot`).
+fn ClientCore::pair_adopting_root(self : ClientCore, ws : String) -> Bool {
+  match self.pair.trying {
+    Some(y) => y.epoch == self.account_epoch && (match y.adopt { Some(ad) => ad.ws == ws; None => false })
+    None => false
+  }
+}
+
+/// A try's `pair` saying the root it verifies (`LockPair.adoptRoot`, `pairs.adoptingGenesis`): a page shows its code's
+/// steps as that verification only where this names the root it offers.
+fn ClientCore::pair_adopt_said(self : ClientCore, ws : String, p : base_codec::Json) -> base_codec::Json {
+  let root = match self.pair.trying {
+    Some(y) => match y.adopt { Some(ad) => if ad.ws == ws { ad.expected } else { "" }; None => "" }
+    None => ""
+  }
+  match p {
+    base_codec::Json::Obj(fs) if root != "" => {
+      let out = fs.copy()
+      base_codec::json_obj_set(out, "adoptRoot", base_codec::json_str(root))
+      base_codec::json_obj(out)
+    }
+    _ => p
+  }
+}
+
 /// The `lock` topic's value with this device's try in its `me` (`lockView`'s `pair`), where it waits there (not in the
 /// lock, or an app in it that does not sign with this device's key).
 fn ClientCore::pair_in_lock_view(self : ClientCore, ws : String, v : base_codec::Json) -> base_codec::Json {
   let me = match base_codec::json_get(v, "me") {
     Some(base_codec::Json::Obj(fs)) => fs
     _ => return v
+  }
+  // A try to verify the workspace's replaced root (`lock.adoptNewRoot`) is this device's `pair` where one is under
+  // way, as `lockView` has it (`adoptingRoot ? pairs.mine(inner, ws) : …`, and `canRestart` never then): what the
+  // device is by itself (`ownLock`, `confirmed`, `waiting`) is worked out as ever, and only its `pair` is that try's,
+  // saying which root it verifies (`adoptRoot`).
+  let adopting : Option[base_codec::Json] = if self.pair_adopting_root(ws) {
+    match self.pair_mine(ws) {
+      Some(p) => Some(self.pair_adopt_said(ws, self.pair_with_unverified_text(ws, p)))
+      None => None
+    }
+  } else {
+    None
   }
   let locked = base_codec::json_get(v, "locked") is Some(base_codec::Json::Bool(true))
   if !locked && self.device_kind == "app" && self.membership.effective_sub().length() > 0 {
@@ -934,16 +971,21 @@ fn ClientCore::pair_in_lock_view(self : ClientCore, ws : String, v : base_codec:
       base_codec::json_obj_set(fields, "confirmed", base_codec::json_bool(false))
       base_codec::json_obj_set(fields, "waiting", base_codec::json_bool(true))
     }
-    match self.personal_pair_state(display_ws=Some(ws)) {
-      Some(p) => {
-        base_codec::json_obj_set(fields, "pair", self.pair_with_unverified_text(ws, p))
-        let state = proto_str(p, "state")
-        if state == Some("none") || state == Some("failed") {
-          base_codec::json_obj_set(fields, "restartText", base_codec::json_str(i18n::tr(self.lang, "android-misc.personal.restart")))
-          base_codec::json_obj_set(fields, "restartNoteText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.restartNote")))
+    match adopting {
+      // (the root's try in the place of its person's own lock's, and nothing begun anew while it goes)
+      Some(p) => base_codec::json_obj_set(fields, "pair", p)
+      None =>
+      match self.personal_pair_state(display_ws=Some(ws)) {
+        Some(p) => {
+          base_codec::json_obj_set(fields, "pair", self.pair_with_unverified_text(ws, p))
+          let state = proto_str(p, "state")
+          if state == Some("none") || state == Some("failed") {
+            base_codec::json_obj_set(fields, "restartText", base_codec::json_str(i18n::tr(self.lang, "android-misc.personal.restart")))
+            base_codec::json_obj_set(fields, "restartNoteText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.restartNote")))
+          }
         }
+        None => ()
       }
-      None => ()
     }
     return with_field(v, "me", Some(base_codec::json_obj(fields)))
   }
@@ -955,12 +997,16 @@ fn ClientCore::pair_in_lock_view(self : ClientCore, ws : String, v : base_codec:
     Some(base_codec::Json::Bool(b)) => b
     _ => false
   }
-  if !waits && !unsigned {
+  if !waits && !unsigned && adopting.is_none() {
     return v
   }
-  let pair = match self.pair_mine(ws) {
-    Some(p) => self.pair_with_unverified_text(ws, p)
-    None => return v
+  let pair = match adopting {
+    Some(p) => p
+    None =>
+    match self.pair_mine(ws) {
+      Some(p) => self.pair_with_unverified_text(ws, p)
+      None => return v
+    }
   }
   let me_out : Array[(String, base_codec::Json)] = []
   for i in 0..<me.length() {

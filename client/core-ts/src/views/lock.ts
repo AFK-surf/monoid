@@ -4190,6 +4190,10 @@ export function lockView(inner: Inner, ws: string): J {
     : locked && !waits && !needsApp && !rebound && !replaced && (mine === undefined || unsigned || confirmedOffOwn)
       ? pairs.mine(inner, (own || confirmedOffOwn) && sub !== null ? personOf(sub) : ws)
       : null;
+  // (a try that verifies a replaced root says which root: a page shows its code's steps as that verification only
+  // where this names the root it offers, so a try to be approved, begun before the root was replaced, is never taken
+  // for it; `LockPair.adoptRoot`)
+  if (adoptingRoot && pair !== null) pair.adoptRoot = pairs.adoptingGenesis(inner, ws);
   // None of its person's devices on their own lock answered (or there are none to dial): it may begin their lock anew,
   // this device their only trusted one (`lock.restartOwn`).
   const canRestart = !adoptingRoot && (own || confirmedOffOwn) && standing === "outside" && pair !== null && (pair.state === "none" || pair.state === "failed");
@@ -4420,6 +4424,8 @@ export const pairs: {
   beginAdoptRoot(inner: Inner, ws: string, expectedGenesis: string, oldGenesis: string, oldHash: string, approvers: string[]): Effect.Effect<unknown, CoreError>;
   /// Whether a `lock.adoptNewRoot` PAKE try is currently active for workspace `ws`.
   adoptingRoot(inner: Inner, ws: string): boolean;
+  /// The root that try is to verify (its `expectedGenesis`), null where none is active for `ws`.
+  adoptingGenesis(inner: Inner, ws: string): string | null;
   /// Whether this device waits in a workspace that a code shown on a trusted device approves it in by that workspace's
   /// own entry (views/pair.ts `waitingIn`): one asked with the person's own lock then (`begin`'s `personal`).
   waiting(inner: Inner): boolean;
@@ -4428,7 +4434,7 @@ export const pairs: {
   /// (views/pair.ts `personalDialled`, `personalUnverified`).
   dialled(inner: Inner, sub: string): readonly PersonDevice[];
   unverified(inner: Inner, sub: string): boolean;
-} = { dialled: (inner, sub) => inner.adb.personal().approvers(sub), unverified: () => false, shown: () => [], mine: () => null, deny: () => {}, hide: () => {}, moved: () => {}, reading: () => {}, run: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), personalBegin: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), beginAdoptRoot: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), adoptingRoot: () => false, waiting: () => false, active: () => false };
+} = { dialled: (inner, sub) => inner.adb.personal().approvers(sub), unverified: () => false, shown: () => [], mine: () => null, deny: () => {}, hide: () => {}, moved: () => {}, reading: () => {}, run: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), personalBegin: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), beginAdoptRoot: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), adoptingRoot: () => false, adoptingGenesis: () => null, waiting: () => false, active: () => false };
 
 /// The draft of turning it on: the devices that came to the stations (that asked the cloud for credentials, where no
 /// station says), the stations asked whether they understand a lock (GET /lock: one from before answers 404).

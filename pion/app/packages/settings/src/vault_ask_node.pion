@@ -341,6 +341,13 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
         act(true, "vault.approve", what, obj(params))
         return
       }
+      // (Bitwarden locked: nothing is asked that it would only refuse, and nothing is approved without it; said, and
+      // on to where it is unlocked, as its save dialog does (bitwarden_save_dialog); the request stays as it is)
+      if !bitwarden_unlocked(core, ws()) {
+        (core.say)(tr("web-pages.plugins.bitwarden.saveLockedHint"))
+        (core.push)(Route::Plugin("bitwarden"))
+        return
+      }
       vault_pending.put(r, true)
       (core.call)("password.saveFromVault", obj(pairs), fn(res) {
         vault_pending.remove(r)
@@ -368,12 +375,20 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
       _ => false
     }))
   }
-  // where there is no answer to give here: a line saying so
-  v.show(fn() { vault_line_words(answer()) != "" }, fn(s) {
+  // where there is no answer to give here: a line saying so. The same line, where it is to be kept in Bitwarden (an
+  // answer to give then, so never both): that the vault keeps it as well, which is what the agent that asked is given
+  // from, never a second copy made unsaid. One node for either: a chat's card is made of no more than it was.
+  let card_line = fn() {
+    match vault_line_words(answer()) {
+      "" => if can_pick_save_vault() && chosen_save_target().0 == BITWARDEN_TARGET { tr("web-pages.plugins.bitwarden.saveAlsoVault") } else { "" }
+      words => words
+    }
+  }
+  v.show(fn() { card_line() != "" }, fn(s) {
     if foot {
-      ask_tray_note_node(s, fn() { vault_line_words(answer()) }, standalone=fn() { !has_foot_row() })
+      ask_tray_note_node(s, card_line, standalone=fn() { !has_foot_row() })
     } else {
-      sf::words_node(s, fn() { vault_line_words(answer()) }, fn() { sf::ask_note }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
+      sf::words_node(s, card_line, fn() { sf::ask_note }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
     }
   }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
   // a secret the person types in: its fields over the buttons (a login's account first, where the agent named none),

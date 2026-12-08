@@ -82,6 +82,11 @@ test "adopt: a replacement root confirmed by a trusted device's code is pinned; 
   pa_must(pt_ok(pt_answer(w.fresh, 1)), "the try begun")
   pa_must(w.fresh.replaced_genesis(PT_WS) == Some(lw_hash(g2)), "the replacement said, advisory")
   let code = pt_code(w.trusted)
+  // (this device is confirmed by the root it kept, and its try is shown all the same: the code is asked for)
+  pt_call(w.fresh, 7, "lock.state", "{\"workspace\":\"" + PT_WS + "\"}")
+  pt_settle(w.rt)
+  let shown = match pt_answer(w.fresh, 7) { Some(j) => base_codec::json_stringify(j); None => "none" }
+  pa_must(shown.contains("\"pair\":{\"state\":\"") && shown.contains("\"adoptRoot\":\"" + lw_hash(g2) + "\""), "the try in the lock's view, naming the root it verifies: " + shown)
   let (n_end, t_end) = w.ends[0]
   pa_must(pt_any_sent(n_end, "\"adoptRoot\":{\"ws\":\"" + PT_WS + "\",\"genesis\":\"" + lw_hash(g2) + "\"}"), "the hello says the root alone")
   pa_must(!pt_any_sent(n_end, "credential"), "no credential before the code")
