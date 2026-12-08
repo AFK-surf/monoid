@@ -24,6 +24,7 @@ import { CARRY_BYTES, type LockClaim } from "../lock.ts";
 import * as prefs from "../prefs.ts";
 import { Priority } from "./scheduler.ts";
 import { keptMarks, overlaid } from "../station-marks-kept.ts";
+import { normalizeHubUrl } from "../station/hub-wire.ts";
 
 /// The first wait before an events socket is opened again; it doubles up to a minute, back to the first after one
 /// held a minute.
@@ -69,6 +70,16 @@ export class CloudSync {
   #relaySource: string | null = null;
   /// Told when the source account's `/v1/me` names relays and entrances (the mesh may be up on those kept from the last).
   onRelays: ((relays: string[], entries: string[], targets: Record<string, string>) => void) | null = null;
+  /// Listeners notified when an account's own `/v1/me` Hub membership or role set changes (including non-routed shared workspaces).
+  readonly #hubAuthListeners: ((account: string, session: string) => void)[] = [];
+
+  onAccountHubAuthChange(listener: (account: string, session: string) => void): () => void {
+    this.#hubAuthListeners.push(listener);
+    return () => {
+      const idx = this.#hubAuthListeners.indexOf(listener);
+      if (idx >= 0) this.#hubAuthListeners.splice(idx, 1);
+    };
+  }
   /// Told when the stations each account reaches may have changed (the station sync follows).
   onReach: (() => void) | null = null;
   /// Told when still.fail cloud says a release is out (asks.ts reads the newest again when next asked).
@@ -677,6 +688,9 @@ export class CloudSync {
     const db = this.#core.data.db(sub);
     if (!this.#core.data.isPersistentDb(db)) this.#savePendingMe(sub, me);
     this.#core.data.notifyAccountRecord(sub, "me");
+    if (accountHubAuthChanged(prevMe, me)) {
+      for (const listener of [...this.#hubAuthListeners]) listener(sub, sid);
+    }
     return entry;
   }
 
@@ -2248,28 +2262,36 @@ export class CloudSync {
       const token = typeof found.hub_token === "string" && found.hub_token !== ""
         ? found.hub_token
         : (typeof me.hub_token === "string" && me.hub_token !== "" ? me.hub_token : undefined);
+      const session = this.#core.accounts.sessionId(account.sub);
       return {
         url,
         ...(token !== undefined ? { token } : {}),
         account: account.sub,
+        ...(session !== "" ? { session } : {}),
         readOnly: found.role === "viewer",
       };
     }
     return null;
   }
 
-  /// All workspaces of signed-in accounts whose `/v1/me` points at the same Hub URL (multiplexed onto 1 WebSocket).
-  workspacesForHubUrl(normalizedUrl: string): string[] {
+  /// All workspaces owned by `accountSub` (or every signed-in account when omitted) whose `/v1/me` points at the same
+  /// Hub URL, multiplexed onto that account's single Hub WebSocket.
+  workspacesForHubUrl(normalizedUrl: string, accountSub?: string): string[] {
     const out: string[] = [];
+    const seen = new Set<string>();
     for (const account of this.#core.accounts.list()) {
       const me = this.#meOf(account.sub);
       if (!isObject(me) || !Array.isArray(me.workspaces)) continue;
       for (const w of me.workspaces) {
         if (!isObject(w) || typeof w.id !== "string" || w.id === "") continue;
+        // First signed-in account listing a workspace owns its Hub routing (`workspaceHub`).
+        if (seen.has(w.id)) continue;
+        seen.add(w.id);
+        if (accountSub !== undefined && account.sub !== accountSub) continue;
         const raw = typeof w.hub_url === "string" && w.hub_url.trim() !== ""
           ? w.hub_url.trim()
           : (typeof me.hub_url === "string" && me.hub_url.trim() !== "" ? me.hub_url.trim() : "");
-        if (raw !== "" && (raw === normalizedUrl || raw.replace(/^https:/, "wss:").replace(/^http:/, "ws:") === normalizedUrl || `${raw.replace(/\/$/, "").replace(/^https:/, "wss:").replace(/^http:/, "ws:")}/v1/hub/ws` === normalizedUrl)) {
+        if (raw !== "" && normalizeHubUrl(raw) === normalizedUrl) {
           if (!out.includes(w.id)) out.push(w.id);
         }
       }
@@ -3018,4 +3040,46 @@ function strip(k: KeptCredential): Credential {
 /// A failure that may pass if asked again: no answer, or still.fail cloud's own trouble (a 5xx, 429), not the account's.
 function passing(e: CoreError): boolean {
   return e.code !== "signed_out" && (e.status === undefined || e.status === 429 || e.status >= 500);
+}
+
+function extractAccountHubEntries(me: unknown | null | undefined): Map<string, { url: string; role: string; token: string }> {
+  const out = new Map<string, { url: string; role: string; token: string }>();
+  if (!isObject(me) || !Array.isArray(me.workspaces)) return out;
+  const fallbackUrl = typeof me.hub_url === "string" && me.hub_url.trim() !== "" ? me.hub_url.trim() : "";
+  const fallbackToken = typeof me.hub_token === "string" ? me.hub_token : "";
+  for (const w of me.workspaces) {
+    if (!isObject(w) || typeof w.id !== "string" || w.id === "") continue;
+    if (w.hub === false || w.hub_enabled === false) continue;
+    const rawUrl = typeof w.hub_url === "string" && w.hub_url.trim() !== "" ? w.hub_url.trim() : fallbackUrl;
+    const url = rawUrl === "" ? null : normalizeHubUrl(rawUrl);
+    if (url === null) continue;
+    const role = typeof w.role === "string" ? w.role : "";
+    const token = typeof w.hub_token === "string" && w.hub_token !== "" ? w.hub_token : fallbackToken;
+    out.set(w.id, { url, role, token });
+  }
+  return out;
+}
+
+/// Whether an account's `/v1/me` update changes the effective Cloud Hub grant for any previously known
+/// Hub-enabled workspace (role/URL/token change on an existing workspace including non-routed shared workspaces,
+/// workspace removal, or flipping account-level `readOnly` by adding the first viewer workspace). Adding a new
+/// workspace that leaves existing workspaces' permissions and account-level `readOnly` unchanged keeps live links
+/// online until a wider grant is fetched for the new workspace.
+function accountHubAuthChanged(prevMe: unknown | null | undefined, nextMe: unknown | null): boolean {
+  if (prevMe === undefined) return false;
+  const prev = extractAccountHubEntries(prevMe);
+  const next = extractAccountHubEntries(nextMe);
+  let prevReadOnly = false;
+  let nextReadOnly = false;
+  for (const [id, before] of prev) {
+    if (before.role === "viewer") prevReadOnly = true;
+    const after = next.get(id);
+    if (after === undefined || after.url !== before.url || after.role !== before.role || after.token !== before.token) {
+      return true;
+    }
+  }
+  for (const after of next.values()) {
+    if (after.role === "viewer") nextReadOnly = true;
+  }
+  return prevReadOnly !== nextReadOnly;
 }

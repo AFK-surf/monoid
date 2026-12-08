@@ -1231,3 +1231,35 @@ pub fn dismiss_station_update(db : sql::Sql, station : String, version : String)
     sql::SqlResult::Ok(_) => Ok(next)
   }
 }
+
+/// Whether Mainline DHT lookup is enabled on this device (`prefs.dht != "off"`, 1:1 with `prefs.ts` `dhtOn`).
+pub fn prefs_dht_on(db : sql::Sql) -> Bool {
+  match get_device_prefs(db) {
+    sql::SqlResult::Ok(p) => match base_codec::json_get(p, "dht") {
+      Some(base_codec::Json::Str("off")) => false
+      _ => true
+    }
+    sql::SqlResult::Err(_) => true
+  }
+}
+
+/// Canonical DSCP value (1..63) configured on this device (`prefs.meshDscp`), or `None` when off (`prefs.ts` `meshDscpOf`).
+pub fn prefs_mesh_dscp(db : sql::Sql) -> Option[Int] {
+  match get_device_prefs(db) {
+    sql::SqlResult::Ok(p) => match base_codec::json_get(p, "meshDscp") {
+      Some(base_codec::Json::Str(s)) => {
+        if !is_valid_mesh_dscp(s) {
+          return None
+        }
+        let bs = s.to_bytes()
+        let mut v = 0
+        for i in 0..<bs.length() {
+          v = v * 10 + (bs[i].to_int() - 48)
+        }
+        Some(v)
+      }
+      _ => None
+    }
+    sql::SqlResult::Err(_) => None
+  }
+}

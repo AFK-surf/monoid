@@ -361,6 +361,13 @@ const pushes = new PushSubscriber({
     h.requestFrame?.();
   },
   onOnline: (listener) => addEventListener("online", listener),
+  onVisible: (listener) => document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") listener();
+  }),
+  schedule: (fn, ms) => {
+    const id = setTimeout(fn, ms);
+    return () => clearTimeout(id);
+  },
 });
 const subscribePush = () => pushes.subscribe();
 void subscribePush();

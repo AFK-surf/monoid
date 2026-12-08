@@ -105,6 +105,16 @@ int64_t pion_core_wall_now_ms(void) {
     return g_now_ms;
 }
 
+static int32_t g_dscp_supported = 1;
+
+int32_t pion_core_dscp_supported(void) {
+    return g_dscp_supported;
+}
+
+void pion_rt_test_set_dscp_supported(int32_t on) {
+    g_dscp_supported = on ? 1 : 0;
+}
+
 int32_t pion_core_utc_offset_min(int64_t ms) {
     (void)ms;
     return 0;

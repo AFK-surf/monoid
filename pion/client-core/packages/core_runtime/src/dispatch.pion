@@ -186,9 +186,21 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
     _ => []
   }
   let previous_lang = sess.core.lang
-  match sess.core.handle_request(req) {
-    Some(_) if quiet => ()
+  let prev_net_prefs : Option[(Bool, Option[Int])] = match req {
+    protocol::CoreRequest::Call(_, "prefs.set", params, _) if !quiet && (base_codec::json_get(params, "dht").is_some() || base_codec::json_get(params, "meshDscp").is_some()) =>
+      Some((store::prefs_dht_on(slot_dev(sess).db), store::prefs_mesh_dscp(slot_dev(sess).db)))
+    _ => None
+  }
+  let call_ok = match sess.core.handle_request(req) {
+    Some(ev) if quiet => match ev {
+      protocol::CoreEvent::Ok(_, _, _) => true
+      _ => false
+    }
     Some(ev) => {
+      let ok = match ev {
+        protocol::CoreEvent::Ok(_, _, _) => true
+        _ => false
+      }
       match (req, ev) {
         (protocol::CoreRequest::Call(_, "client.device", _, _), protocol::CoreEvent::Ok(_, _, _)) =>
         sess.core.set_utc_offset(pion_core_utc_offset_min(pion_core_wall_now_ms()))
@@ -207,19 +219,33 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
         }
       }
       emit_wire(out_j, payload=out_b)
+      ok
     }
-    None => ()
+    None => false
   }
   let _ = drain_and_emit(sess)
   // (the workspaces followed or the one in view changed: their stations linked as they now say,
   // `core/execute.ts` `prefsSet` -> `stations.reconcile`)
   match req {
-    protocol::CoreRequest::Call(_, call_name, params, _) => if call_name == "prefs.set" {
+    protocol::CoreRequest::Call(_, call_name, params, _) => if call_name == "prefs.set" && call_ok {
       if base_codec::json_get(params, "otherWorkspaces").is_some() || base_codec::json_get(params, "workspace").is_some() {
         let _ = reconcile_station_autodial(sess)
         read_linked_workspaces(sess, only_unfetched=true)
         sess.core.feedback_sync_linked()
         autodial_focus_moved(sess)
+      }
+      match prev_net_prefs {
+        Some((was_dht, was_dscp)) => {
+          let dht_changed = store::prefs_dht_on(slot_dev(sess).db) != was_dht
+          let dscp_changed = pion_core_dscp_supported() != 0 && store::prefs_mesh_dscp(slot_dev(sess).db) != was_dscp
+          if dht_changed || dscp_changed {
+            match sess.slots.station_mesh {
+              Some(sm) => if !sm.is_closed() { sm.relook() }
+              None => ()
+            }
+          }
+        }
+        None => ()
       }
     } else if call_name == "client.focus" {
       if sess.core.focus_workspaces() != prev_focus_ws && !sess.core.other_workspaces_on() {
