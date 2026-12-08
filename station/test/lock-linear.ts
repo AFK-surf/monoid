@@ -1,7 +1,7 @@
 // A workspace chain that did not move and binds a member to their own log (`person`), with that log as it changes: what
 // rules/src/lock/linear.mbt `resolve_linear_persons` reads (pion/rules/test/parity.test.mjs, station/test/
 // lock-linear.test.ts). alice is the owner, bound to no log; bob is bound to his; carol is bound to none.
-import { type Entry, entryHash } from "../../shared/lock.ts";
+import { type Entry, PERSON_RECOVERY_PUB_TAG, PERSON_RECOVERY_SUCCEED_TAG, entryHash, personRecoveryPubDigest, personRecoverySucceedDigest } from "../../shared/lock.ts";
 import { WS, bases, key, signers } from "./lock-chains.ts";
 
 export { WS };
@@ -83,3 +83,34 @@ export function evilLog(): Entry[] {
   return [signed({ v: 1, ws: `person:${SUB.bob}`, seq: 0, prev: null, at: AT, kind: "genesis", body: { sub: SUB.bob, device: { key: evilKey.id, id: evilApp.hex, label: "evil", sign_key: evilApp.id } } }, evilKey)];
 }
 export const evilWeb = key(78);
+
+/// 24-word recovery keys: bob's own, and one a thief made for a log of their own.
+export const bobRec = key(79);
+export const thiefRec = key(80);
+const tagged = (k: Signs, tag: string, digest: string) => k.sign(Buffer.concat([Buffer.from(`${tag}\0`), Buffer.from(digest, "hex")]));
+
+/// bob's log with his laptop taken off (as `revoked`), then his phone pinning `rec` under tag `t` (`recovery_pub`).
+export function bobLogPinned(rec: Signs, t: string): Entry[] {
+  const out = bobLog(["phone", "laptop.remove"]);
+  const root = entryHash(out[0]!);
+  const last = out[out.length - 1]!;
+  out.push(signed({
+    v: 1, ws: last.ws, seq: last.seq + 1, prev: entryHash(last), at: last.at + 60, kind: "device",
+    body: { key: bobLogKeys[1]!.id, id: bobPhone.hex, label: "phone", sign_key: bobPhone.id, recovery_pub: { t, pub: rec.id, sig: tagged(rec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(SUB.bob, t, root, rec.id)) } },
+  }, bobLogKeys[1]!));
+  return out;
+}
+
+/// The thief's log (`evilLog`) pinning `rec` under tag `t` and saying by it that it succeeds the log `cur`.
+export function successorLog(rec: Signs, t: string, cur: string): Entry[] {
+  const g = evilLog()[0]!;
+  const root = entryHash(g);
+  return [g, signed({
+    v: 1, ws: g.ws, seq: 1, prev: root, at: g.at + 60, kind: "device",
+    body: {
+      key: evilKey.id, id: evilApp.hex, label: "evil", sign_key: evilApp.id,
+      recovery_pub: { t, pub: rec.id, sig: tagged(rec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(SUB.bob, t, root, rec.id)) },
+      recovery_succeeds: { t, roots: [{ root: cur, sig: tagged(rec, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest(SUB.bob, t, cur, root)) }] },
+    },
+  }, evilKey)];
+}

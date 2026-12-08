@@ -8,13 +8,13 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
-import { type Entry, LockRefusal, endpointBytes, entryHash } from "../../shared/lock.ts";
+import { type Entry, LockRefusal, endpointBytes, entryHash, recoveryWsTag } from "../../shared/lock.ts";
 import { Cloud, personChainsOf, writeState } from "../src/cloud/state.ts";
 import { wall } from "../src/ops/fibers.ts";
 import { inLock, movedFloor, movedTooOld, stillIn } from "../src/mesh/serve.ts";
 import { SETTINGS_FROM_BUILD } from "../../shared/moved-from.ts";
 import { bases, key, passkeys, signers } from "./lock-chains.ts";
-import { AT, SUB, WS, after, bobLog, bobOld, bobPhone, bobWeb, carolWeb, evilApp, evilLog, evilWeb, linearChain } from "./lock-linear.ts";
+import { AT, SUB, WS, after, bobLog, bobLogPinned, bobOld, bobPhone, bobRec, bobWeb, carolWeb, evilApp, evilLog, evilWeb, linearChain, successorLog, thiefRec } from "./lock-linear.ts";
 
 const NOW = AT + 3600;
 mock.method(wall, "now", () => NOW * 1000);
@@ -169,6 +169,23 @@ test("a device taken off a bound member's log does not bind them to another log 
   const phone = after("device", { id: bobPhone.hex, sub: SUB.bob, kind: "app", label: "phone", sign_key: bobPhone.id }, signers[1]!);
   const legit = stationOf(linearChain(true, [phone, after("person", { sub: SUB.bob, person: evilRoot }, bobPhone)]), [revoked(), evil]);
   assert.equal(legit.locked()!.state!.persons.get(SUB.bob), evilRoot, "rebound by an app device on his log");
+});
+
+test("a rebinding by a taken-off device counts by recovery only where both logs pin the same 24-word key under this workspace's tag", () => {
+  const t = recoveryWsTag(SUB.bob, WS);
+  const cur = entryHash(bobLog()[0]!);
+  const rebound = (log: Entry[], old: Entry[]) => {
+    const c = stationOf(linearChain(true, [after("person", { sub: SUB.bob, person: entryHash(log[0]!) }, signers[1]!)]), [old, log]);
+    return { bound: c.locked()!.state!.persons.get(SUB.bob), thief: lets(c, SUB.bob, evilApp), phone: lets(c, SUB.bob, bobPhone) };
+  };
+  const refused = { bound: cur, thief: false, phone: true };
+  assert.deepEqual(rebound(successorLog(thiefRec, t, cur), bobLogPinned(bobRec, t)), refused, "a key the thief pinned for their own log alone");
+  assert.deepEqual(rebound(successorLog(thiefRec, t, cur), bobLog(["phone", "laptop.remove"])), refused, "his log pinned none: no first pin by the thief's");
+  assert.deepEqual(rebound(successorLog(bobRec, t, cur), bobLog(["phone", "laptop.remove"])), refused, "his own key, but his log never pinned it");
+  const other = recoveryWsTag(SUB.bob, "01HRULESRULESRULESRULESRU2");
+  assert.deepEqual(rebound(successorLog(bobRec, other, cur), bobLogPinned(bobRec, other)), refused, "another workspace's tag");
+  const real = successorLog(bobRec, t, cur);
+  assert.deepEqual(rebound(real, bobLogPinned(bobRec, t)), { bound: entryHash(real[0]!), thief: true, phone: false }, "both pin his key here: recovered");
 });
 
 test("a passkey a taken-off device put in neither puts a web page in nor rebinds its member", () => {

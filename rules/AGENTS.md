@@ -48,8 +48,9 @@
   log says, none of the chain's (none at all where that log is not given: that member alone, fail closed, its genesis in
   `needs`), and its web pages by the keeper's clock beside those the chain names, so a change of a person's own lock
   counts at once in every workspace that binds them. A member's first binding stands; a rebinding stands only signed by
-  an app device live on the log it replaces (never a passkey) or where the new log's `recovery_succeeds` names that log's
-  root, else the binding before stands (a log not given: fail closed, in `needs`). A chain web page of a bound member said
+  an app device live on the log it replaces (never a passkey) or where both logs pin one 24-word key under the
+  workspace's tag (`recoveryWsTag`) and the new log's `recovery_succeeds` there names that log's root (a key the new
+  log pinned for itself alone never counts), else the binding before stands (a log not given: fail closed, in `needs`). A chain web page of a bound member said
   after their binding stands only signed by an app device live on their log; one said before stays until their log says
   `web.remove` of it (`Person.removed_webs`), so a page taken off a person's lock is off in every workspace. Owner and
   admin writes of a workspace (`member.remove`, roles, `settings`) are still checked by the chain's own signers alone, so

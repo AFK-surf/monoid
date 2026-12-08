@@ -42,10 +42,12 @@ priv struct ChainWeb {
 /// The chain is walked again for who signed each entry that took effect, so that a device the member's log no longer
 /// has, which may still sign on a chain nobody took it off yet, changes nothing of theirs here:
 /// - a member's first binding stands as it was signed; a later one (`person` to another log) stands only where an app
-///   device on the log they were bound by signed it (never a passkey), or the new log succeeds that one by its 24-word
-///   recovery key (`recovery_succeeds`); else they stay bound to the log before (named in `needs` where not given);
+///   device on the log they were bound by signed it (never a passkey), or the new log succeeds that one by the 24-word
+///   recovery key both pin under the workspace's tag (`succeeds`); else they stay bound to the log before (named in
+///   `needs` where not given);
 /// - a web page the chain put on for them after they were bound counts only where an app device on their log signed
 ///   it (never a passkey), one put on before stays by its entry, and none their log took off (`web.remove`) counts.
+/// A chain that does not fold again so lets no bound member's device in, their logs all in `needs`.
 pub fn resolve_linear_persons(
   s : LockState,
   entries : Array[Json],
@@ -136,7 +138,8 @@ pub fn resolve_linear_persons(
   let mut from = -inf
   let mut until = inf
   for sub, root in out.persons {
-    guard log_of(sub, root) is Some(p) else {
+    // (a chain that does not fold again: every bound member waits on their log, none of their devices let in)
+    guard walked && log_of(sub, root) is Some(p) else {
       if !needs.contains(root) {
         needs.push(root)
       }
@@ -193,6 +196,30 @@ pub fn resolve_linear_persons(
 }
 
 ///|
+/// Whether log `p` succeeds log `was` (root `cur`) for `sub` in workspace `ws` by its 24-word recovery key: both pin
+/// the same key under the workspace's tag (`recoveryWsTag`), and `p`'s `recovery_succeeds` there names `cur`, as the
+/// station's succession graph counts an edge (`station/src/cloud/vault-lock.ts` `successionResult`). A key `p` pinned
+/// for itself alone, one `was` never pinned, or one of another workspace's tag, never counts.
+fn succeeds(
+  was : Person,
+  p : Person,
+  sub : String,
+  ws : String,
+  cur : String,
+  c : &Crypto,
+) -> Bool {
+  let t = c.sha256_hex("stillfail-person-recovery-ws/1:" + sub + ":" + ws)
+  guard was.recovery_pubs.get(t) is Some(a) &&
+    p.recovery_pubs.get(t) is Some(b) &&
+    a == b &&
+    a.has_prefix("ed25519:") &&
+    p.recovery_succeeds.get(t) is Some(xs) else {
+    return false
+  }
+  xs.iter().any(fn(x) { x.root == cur })
+}
+
+///|
 /// `resolve_linear_persons`' walk of `entries` (none empty): each member's log they stand bound by (`bound`) and what
 /// the chain said of each web page (`webs`), by who signed each entry that took effect. False where the chain does not
 /// fold again as it did.
@@ -231,12 +258,9 @@ fn walk(
                   Some(p) => !by.passkey && live_key(p, key)
                   None => false
                 }
-                let succeeds = match log_of(sub, root) {
-                  Some(p) =>
-                    p.recovery_succeeds
-                    .values()
-                    .any(fn(xs) { xs.iter().any(fn(x) { x.root == cur }) })
-                  None => false
+                let succeeds = match (log_of(sub, cur), log_of(sub, root)) {
+                  (Some(was), Some(p)) => succeeds(was, p, sub, st.ws, cur, c)
+                  _ => false
                 }
                 if by_cur || succeeds {
                   bound[sub] = root

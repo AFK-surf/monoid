@@ -658,8 +658,14 @@ test("person_fold_js / person_chain_js recovery_pub & recovery_succeeds parity",
 test("linear_js (a chain that did not move read with its members' own logs) and `settings` parity", async () => {
   const { endpointProof, sigValid, taggedSigValid, validKeyId } = await import("../../../shared/lock.ts");
   const { passkeys, signers } = await import("../../../station/test/lock-chains.ts");
-  const { AT, SUB, after, bobLog, bobPhone, bobWeb, evilLog, evilWeb, linearChain } = await import("../../../station/test/lock-linear.ts");
-  const { entryHash } = await import("../../../shared/lock.ts");
+  const { AT, SUB, WS, after, bobLog, bobLogPinned, bobPhone, bobRec, bobWeb, evilLog, evilWeb, linearChain, successorLog, thiefRec } = await import("../../../station/test/lock-linear.ts");
+  const { entryHash, recoveryWsTag } = await import("../../../shared/lock.ts");
+  const tHere = recoveryWsTag(SUB.bob, WS);
+  const tThere = recoveryWsTag(SUB.bob, "01HRULESRULESRULESRULESRU2");
+  const curRoot = entryHash(bobLog()[0]);
+  const realLog = successorLog(bobRec, tHere, curRoot);
+  const thiefLog = successorLog(thiefRec, tHere, curRoot);
+  const thereLog = successorLog(bobRec, tThere, curRoot);
   const evilRoot = entryHash(evilLog()[0]);
   const webOf = (id) => ({ id, sub: SUB.bob, kind: "web", label: "page", exp: AT + 86400 });
   const putPasskey = after("passkey", { id: "pk-bob", sub: SUB.bob, key: passkeys[0].id, label: "key" }, signers[1]);
@@ -682,8 +688,9 @@ test("linear_js (a chain that did not move read with its members' own logs) and 
     linearChain(true, [phone, after("person", { sub: SUB.bob, person: evilRoot }, bobPhone)]),
     linearChain(true, [putPasskey, after("device", webOf(evilWeb.hex), passkeys[0])]),
     linearChain(true, [putPasskey, after("person", { sub: SUB.bob, person: evilRoot }, passkeys[0])]),
+    linearChain(true, [after("person", { sub: SUB.bob, person: entryHash(realLog[0]) }, signers[1])]),
   ];
-  const logs = [[], [bobLog()], [bobLog(["phone"])], [bobLog(["phone", "web"])], [bobLog(["phone", "web", "web.remove"])], [bobLog(["phone", "laptop.remove"])], [bobLog(["phone", "laptop.remove"]), evilLog()], [bobLog(["phone", "web.remove"])], [bobLog(["phone"]).slice(0, 1), [{ bogus: 1 }]]];
+  const logs = [[], [bobLog()], [bobLog(["phone"])], [bobLog(["phone", "web"])], [bobLog(["phone", "web", "web.remove"])], [bobLog(["phone", "laptop.remove"])], [bobLog(["phone", "laptop.remove"]), evilLog()], [bobLog(["phone", "web.remove"])], [bobLog(["phone"]).slice(0, 1), [{ bogus: 1 }]], [bobLogPinned(bobRec, tHere), realLog], [bobLogPinned(bobRec, tHere), thiefLog], [bobLog(["phone", "laptop.remove"]), realLog], [bobLogPinned(bobRec, tThere), thereLog], [realLog]];
   let checks = 0;
   for (const [ci, chain] of chains.entries()) {
     const fMb = mbRules.fold_held_js(chain, null, crypto);
