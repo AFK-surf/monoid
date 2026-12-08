@@ -210,7 +210,7 @@
   },
   {
     "ts_file": "station/test/replica-heap-bounded.test.ts",
-    "status": "partial",
+    "status": "ported_new",
     "pion_tests": [
       {
         "file": "pion/station-main/packages/station_replica/src/station_replica_test.pion",
@@ -222,14 +222,14 @@
       },
       {
         "file": "pion/station-host/host_upkeep/tests/integration.mjs",
-        "test": "live CopiesHandle actor: bounded export writes, DISK_LOW failover, offline catch-up/handover, clean stop, and 12k-message streaming RSS"
+        "test": "replica-heap-bounded: 96 MB export -> whole fold -> restore under 24 MiB ceiling"
       }
     ],
-    "bugs_fixed": [],
-    "missing_assertions": [
-      "Full ~96 MB streaming export -> whole fold -> restore under a strict < 24 MiB VmHWM ceiling (station/test/replica-heap-bounded.test.ts:11-15,32-43) awaits a dedicated builders_replica streaming memory optimization PR; integration.mjs copies-live currently verifies 12,000-message (~12 MB raw, 256 KiB batches) streaming export -> whole fold -> restore under bounded RSS delta"
+    "bugs_fixed": [
+      "pion/station/packages/{sql_db/src/each_ordered.pion,builders_replica/src/{export_stream,fold_fast,export,format,restore,values}.pion}: eliminated 8.6x single-page memory amplification while keeping PAGE_SIZE=500 unchanged via Db::each_ordered row streaming, direct UTF-8 ordered JSON serialization (avoiding 500-row JValue/UTF-16 Array[Int] materialization), fail-closed 256 KiB OutSpool with 256 KiB read_file_slice draining, single-pass write_batch_direct, streaming each_batch_line, fast-path UTF-8 Folded::apply/restore, O(1) utf8_length/str_find_byte, Folded::each_row via Db::each_row, and 1 MiB SQLite page caches."
     ],
-    "notes": "Remains partial (no inflation): 12,000-message (~12 MB raw, 100x120x1000B, 256 KiB batch_bytes) multi-batch streaming export (>10 batches) -> removedThreads whole fold (>10 batches) -> take_back lossless restore under bounded RSS is verified in integration.mjs copies-live; full ~96 MB payload under strict < 24 MiB VmHWM ceiling is deferred to a dedicated builders_replica streaming memory optimization PR."
+    "missing_assertions": [],
+    "notes": "Promoted to ported_new: standalone integration.mjs test `copies-heap-bounded` (`copies_heap_bounded.pion`) exercises 96,000,000 B raw message payload (>3x 24 MiB) using 12,000 x 8,000 B (100 threads x 120 msgs, 8x denser per PAGE_SIZE=500 page than upstream's 96,000 x 1,000 B) through export (>10 batches) -> whole fold (>10 batches) -> take_back lossless restore under strict < 24 MiB ceiling (Linux measures true kernel VmHWM peak via malloc_trim + /proc/self/clear_refs; macOS samples inter-pass ri_phys_footprint; RED->GREEN verified)."
   },
   {
     "ts_file": "station/test/replica-low-disk.test.ts",

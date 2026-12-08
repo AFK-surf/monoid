@@ -37,6 +37,7 @@ pub struct Db {
   mut observer : Option[(String, Array[base_codec::Json], Int, Int) -> Unit]
   mut snapshot_depth : Int
   mut schema_cache : Option[Map[String, Option[String]]]
+  mut iter_depth : Int
 }
 
 fn is_tx_control_sql(sql : String) -> Bool {
@@ -523,6 +524,7 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     observer: None,
     snapshot_depth: 0,
     schema_cache: None,
+    iter_depth: 0,
   }
   match db.exec("PRAGMA synchronous = NORMAL;") {
     Ok(_) => Ok(db)
@@ -555,6 +557,7 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     observer: None,
     snapshot_depth: 0,
     schema_cache: None,
+    iter_depth: 0,
   }
 }
 
@@ -638,7 +641,9 @@ fn Db::prepared(self : Db, sql : String, params : Array[base_codec::Json]) -> Re
       for i in 0..<col_count {
         names.push(decode_utf8_lossy_bytes(stmt.column_name_bytes(i)))
       }
-      if self.kept_list.length() >= KEPT_MOST {
+      // Defer cache eviction while a streaming cursor (`each_row` / `each_ordered`) is actively stepping
+      // so nested queries inside the callback never finalize the in-flight statement.
+      if self.iter_depth == 0 && self.kept_list.length() >= KEPT_MOST {
         for i in 0..<self.kept_list.length() {
           let _ = self.kept_list[i].stmt.finalize()
         }
@@ -918,57 +923,6 @@ pub fn RowCursor::write_json(self : RowCursor, sb : StringBuilder, index : Int) 
   } else {
     sb.write_string("null")
   }
-}
-
-/// Stream every row directly from SQLite without allocating per-row `Json`/`Array`/`Map` containers.
-/// The callback must not re-execute the same `sql` string on `self` while iterating.
-pub fn Db::each_row(self : Db, sql : String, params : Array[base_codec::Json], on_row : (RowCursor) -> Unit) -> Result[Unit, SqlError] {
-  let kept = match self.prepared(sql, params) {
-    Ok(k) => k
-    Err(e) => {
-      match self.observer {
-        Some(obs) => obs(sql, params, -1, 0)
-        None => ()
-      }
-      return Err(e)
-    }
-  }
-  if !kept.reads_only {
-    self.changed = self.changed + 1
-  }
-  self.invalidate_schema_cache_for_prepared(sql, kept.reads_only)
-  if self.observer.is_some() {
-    let _ = kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
-  }
-  let len_buf = sqlite_ffi::alloc_len_buf()
-  let cur = RowCursor::{ stmt: kept.stmt, len_buf: len_buf }
-  let mut count = 0
-  while true {
-    let rc = kept.stmt.step()
-    if rc == sqlite_ffi::SQLITE_ROW {
-      count = count + 1
-      on_row(cur)
-    } else if rc == sqlite_ffi::SQLITE_DONE {
-      break
-    } else {
-      let err = SqlError::{ code: rc, message: self.errmsg() }
-      sqlite_ffi::free_ptr(len_buf)
-      reset_stmt(kept.stmt)
-      return Err(err)
-    }
-  }
-  sqlite_ffi::free_ptr(len_buf)
-  let obs_vm = if self.observer.is_some() {
-    kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
-  } else {
-    0
-  }
-  reset_stmt(kept.stmt)
-  match self.observer {
-    Some(obs) => obs(sql, params, count, obs_vm)
-    None => ()
-  }
-  Ok(())
 }
 
 /// Execute a query and return all rows as positional column arrays in SQL column order

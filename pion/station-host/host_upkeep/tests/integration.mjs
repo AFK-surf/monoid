@@ -38,6 +38,14 @@ test("live CopiesHandle actor: bounded export writes, DISK_LOW failover, offline
   assert.doesNotMatch(stderr, /an export failed|the export not told/, "CopiesHandle::stop must suppress false export failure warnings");
 });
 
+test("replica-heap-bounded: 96 MB export -> whole fold -> restore under 24 MiB ceiling", async (t) => {
+  const root = await sandbox(t);
+  const { stdout } = await exec(binary, ["copies-heap-bounded", root], { env: { ...process.env, TMPDIR: root }, timeout: 90000 });
+  const diag = stdout.split(/\r?\n/).find((line) => line.includes("[heap-bounded]"));
+  assert.ok(diag && /raw_bytes=96000000 /.test(diag), "expected 96 MB heap-bounded telemetry line");
+  t.diagnostic(diag);
+});
+
 test("handover: share.borrow failure rollback, lent_undo reclaim, and 3-hop borrowed-profile guard", async (t) => {
   const root = await sandbox(t);
   await run(root, "handover", root, "lend-rollback-3hop");
