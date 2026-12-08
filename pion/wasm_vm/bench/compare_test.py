@@ -168,6 +168,31 @@ class CompareGateTest(unittest.TestCase):
             for bad in ('nan', 'inf', '-0.1'):
                 code, _out, _err = self.compare(good_vm, wasmi, flag, bad)
                 self.assertEqual(code, 1)
+        for bad_cf in ('fib_rec', 'unknown=0.5', 'fib_rec=nan', 'fib_rec=-0.2'):
+            code, _out, _err = self.compare(good_vm, wasmi, '--case-floor', bad_cf)
+            self.assertEqual(code, 1)
+
+    def test_single_case_2x_regression_rejected_by_case_floor(self):
+        # Replay the calibrated CI baseline where fib_rec starts at 1.26x/1.10x:
+        # doubling fib_rec alone (0.63x/0.55x) must exit 2 under --case-floor fib_rec=0.75.
+        wasmi_t = {
+            'fuel': {'fib_rec': 23.8, 'sieve_100k': 4.1, 'sha256_64kb': 9.0, 'json_filter_1k': 5.6, 'sched_score_100': 0.44, 'cold_instantiate': 0.24, 'warm_instantiate': 0.024},
+            'nofuel': {'fib_rec': 19.7, 'sieve_100k': 3.8, 'sha256_64kb': 8.6, 'json_filter_1k': 5.1, 'sched_score_100': 0.39, 'cold_instantiate': 0.24, 'warm_instantiate': 0.024},
+        }
+        vm_ok = {
+            'fuel': {'fib_rec': 18.8, 'sieve_100k': 4.5, 'sha256_64kb': 8.4, 'json_filter_1k': 8.0, 'sched_score_100': 0.74, 'cold_instantiate': 0.16, 'warm_instantiate': 0.024},
+            'nofuel': {'fib_rec': 17.8, 'sieve_100k': 4.5, 'sha256_64kb': 8.4, 'json_filter_1k': 8.0, 'sched_score_100': 0.74, 'cold_instantiate': 0.16, 'warm_instantiate': 0.024},
+        }
+        vm_2x = {k: dict(v) for k, v in vm_ok.items()}
+        vm_2x['fuel']['fib_rec'] *= 2.0
+        vm_2x['nofuel']['fib_rec'] *= 2.0
+        floors = ['--case-floor', 'fib_rec=0.75', '--case-floor', 'sieve_100k=0.60', '--case-floor', 'sha256_64kb=0.70', '--case-floor', 'cold_instantiate=0.90']
+        wasmi = self.runner('wasmi_ci', wasmi_t)
+        self.assertEqual(self.compare(self.runner('vm_ci_ok', vm_ok), wasmi, *floors)[0], 0)
+        code, _out, err = self.compare(self.runner('vm_ci_2x', vm_2x), wasmi, *floors)
+        self.assertEqual(code, 2, err)
+        self.assertIn('fib_rec (fuel)', err)
+        self.assertIn('fib_rec (no fuel)', err)
 
 
 def check_real_runner(vm, wasm):

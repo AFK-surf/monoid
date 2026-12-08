@@ -59,7 +59,8 @@ fn ms_since(t0 : Int64, inner : Int) -> Double {
 fn main(world : World) -> Unit {
   let argv = world_args(world)
   if argv.length() >= 3 && argv[1] == "gate" {
-    run_ci_gate(world, argv[2])
+    let require_rss = argv.length() >= 4 && argv[3] == "--require-rss"
+    run_ci_gate(world, argv[2], require_rss)
     return
   }
   let bytes = oks(fs_read_bytes(world, argv[1]))
@@ -181,12 +182,12 @@ fn read_rss_kib(world : World) -> Int64 {
 }
 
 ///| Multi-dimensional CI regression gate:
-///| 1) f64 arithmetic loop kernel (checksum + throughput)
-///| 2) CoreMark-style `call_indirect` + `br_table` kernel (checksum + throughput)
+///| 1) f64 arithmetic loop kernel (exact IEEE-754 bit check + throughput floor)
+///| 2) Balanced `call_indirect` + `br_table` kernel (all 4 table slots + 3 arms, exact ground-truth `1868534696`)
 ///| 3) Raw host-call round-trip latency (`define_func_raw`)
-///| 4) 20-instance incremental RSS (<= 48 KiB/instance on Linux)
-///| 5) Post-lowering IR expansion ratio on `bench.wasm` (<= 2.60x guard; 100% active exports on wasm-opt binary)
-fn run_ci_gate(world : World, bench_wasm_path : String) -> Unit {
+///| 4) 20-instance incremental RSS (<= 48 KiB/instance on Linux; fail-closed under `--require-rss`)
+///| 5) Post-lowering IR expansion ratio on `bench.wasm` (<= 2.60x guard; 62/67 funcs / ~90% code bytes exercised)
+fn run_ci_gate(world : World, bench_wasm_path : String, require_rss : Bool) -> Unit {
   let cfg = wasm_vm::WasmConfig::{ ..wasm_vm::WasmConfig::default(), fuel: true, initial_fuel: 0x3fffffffffffffffL }
   let empty_linker = wasm_vm::HostLinker::new()
 
@@ -222,10 +223,9 @@ fn run_ci_gate(world : World, bench_wasm_path : String) -> Unit {
   let fm = oks(wasm_vm::compile(arr_to_bytes_g(f64_mod), cfg))
   let fi = oks(wasm_vm::instantiate(fm, empty_linker, cfg))
   let ref_f64 = ok(fi.call("f64k", [100000L]))[0]
-  // Check bit-exact IEEE-754 convergence (fixed point of sqrt(x*1.0000001 + 0.5) + 0.25 ~= 1.750297...)
-  let f64_val = Double::from_bits(ref_f64)
-  if !(f64_val > 1.75 && f64_val < 1.751) {
-    panic("gate f64k result out of range: \{f64_val}")
+  // Check bit-exact IEEE-754 convergence against V8/wasmi ground truth (0x3ffc013774c9f853 ~= 1.750297...).
+  if ref_f64 != 0x3ffc013774c9f853L {
+    panic("gate f64k bit mismatch: got \{hex16(ref_f64.reinterpret_as_uint64())}, expected 3ffc013774c9f853")
   }
   let mut best_f64_us = 0x7fffffffffffffffL
   for _ in 0..<5 {
@@ -240,11 +240,13 @@ fn run_ci_gate(world : World, bench_wasm_path : String) -> Unit {
   }
   let f64_ms = best_f64_us.to_double() / 1000.0
   io_println(world, "gate f64_100k: \{f64_ms} ms (bits=\{hex16(ref_f64.reinterpret_as_uint64())})")
-  if f64_ms > 250.0 {
-    panic("gate FAILED: f64_100k took \{f64_ms} ms (> 250 ms floor)")
+  if f64_ms > 50.0 {
+    panic("gate FAILED: f64_100k took \{f64_ms} ms (> 50 ms floor)")
   }
 
-  // 2. CoreMark-style call_indirect + br_table kernel (100k iterations)
+  // 2. Balanced call_indirect + br_table dispatch kernel (100k iterations):
+  //    hits all 4 table slots exactly 25,000 times each (i & 3) and all 3 br_table arms
+  //    (28,452 / 25,237 / 46,311) via `rotl(x, 5) + 1` and `((acc >> 5) ^ i) & 3`.
   let cm_mod : Array[Int] = [0, 97, 115, 109, 1, 0, 0, 0]
   push_sec_g(cm_mod, 1, [1, 0x60, 1, 0x7f, 1, 0x7f]) // (i32) -> i32
   push_sec_g(cm_mod, 3, [4, 0, 0, 0, 0]) // 0:f0, 1:f1, 2:f2, 3:run_ind
@@ -253,15 +255,15 @@ fn run_ci_gate(world : World, bench_wasm_path : String) -> Unit {
   push_sec_g(cm_mod, 9, [1, 0, 0x41, 0, 0x0b, 4, 0, 1, 2, 0]) // elem [0,1,2,0]
   let cf0 : Array[Int] = [0, 0x20, 0, 0x41, 3, 0x6a, 0x0b] // x + 3
   let cf1 : Array[Int] = [0, 0x20, 0, 0x41, 5, 0x73, 0x0b] // x ^ 5
-  let cf2 : Array[Int] = [0, 0x20, 0, 0x41, 1, 0x74, 0x41, 1, 0x6a, 0x0b] // (x << 1) + 1
+  let cf2 : Array[Int] = [0, 0x20, 0, 0x41, 5, 0x77, 0x41, 1, 0x6a, 0x0b] // rotl(x, 5) + 1
   let crun : Array[Int] = [
     1, 2, 0x7f, // local 1: acc, local 2: i
     0x03, 0x40, // loop
-    // state = acc & 3; call_indirect(acc, state)
-    0x20, 1, 0x20, 1, 0x41, 3, 0x71, 0x11, 0, 0, 0x21, 1,
-    // br_table over (acc & 3)
+    // call_indirect(acc, i & 3)
+    0x20, 1, 0x20, 2, 0x41, 3, 0x71, 0x11, 0, 0, 0x21, 1,
+    // br_table over (((acc >>> 5) ^ i) & 3)
     0x02, 0x40, 0x02, 0x40, 0x02, 0x40,
-    0x20, 1, 0x41, 3, 0x71, 0x0e, 2, 0, 1, 2,
+    0x20, 1, 0x41, 5, 0x76, 0x20, 2, 0x73, 0x41, 3, 0x71, 0x0e, 2, 0, 1, 2,
     0x0b, 0x20, 1, 0x41, 7, 0x6a, 0x21, 1, 0x0c, 1,
     0x0b, 0x20, 1, 0x41, 11, 0x73, 0x21, 1, 0x0c, 0,
     0x0b,
@@ -279,6 +281,10 @@ fn run_ci_gate(world : World, bench_wasm_path : String) -> Unit {
   let cmm = oks(wasm_vm::compile(arr_to_bytes_g(cm_mod), cfg))
   let cmi = oks(wasm_vm::instantiate(cmm, empty_linker, cfg))
   let ref_cm = ok(cmi.call("run_ind", [100000L]))[0]
+  // Ground-truth output verified against Node/V8 is 1868534696 (0x6f5f93a8).
+  if ref_cm != 1868534696L {
+    panic("gate indirect_dispatch output mismatch: got \{ref_cm}, expected 1868534696")
+  }
   let mut best_cm_us = 0x7fffffffffffffffL
   for _ in 0..<5 {
     cmi.set_fuel(0x3fffffffffffffffL)
@@ -292,8 +298,8 @@ fn run_ci_gate(world : World, bench_wasm_path : String) -> Unit {
   }
   let cm_ms = best_cm_us.to_double() / 1000.0
   io_println(world, "gate indirect_br_table_100k: \{cm_ms} ms (out=\{ref_cm})")
-  if cm_ms > 250.0 {
-    panic("gate FAILED: indirect_br_table_100k took \{cm_ms} ms (> 250 ms floor)")
+  if cm_ms > 50.0 {
+    panic("gate FAILED: indirect_br_table_100k took \{cm_ms} ms (> 50 ms floor)")
   }
 
   // 3. Raw host-call latency (`define_func_raw`, 200k calls)
@@ -338,8 +344,8 @@ fn run_ci_gate(world : World, bench_wasm_path : String) -> Unit {
   }
   let hc_ns = (best_hc_us.to_double() * 1000.0) / 200000.0
   io_println(world, "gate hostcall_noop_raw_200k: \{hc_ns} ns/call")
-  if hc_ns > 500.0 {
-    panic("gate FAILED: hostcall_noop_raw took \{hc_ns} ns/call (> 500 ns floor)")
+  if hc_ns > 100.0 {
+    panic("gate FAILED: hostcall_noop_raw took \{hc_ns} ns/call (> 100 ns floor)")
   }
 
   // 4. 20-instance incremental RSS (<= 48 KiB/instance on Linux)
@@ -357,19 +363,24 @@ fn run_ci_gate(world : World, bench_wasm_path : String) -> Unit {
     insts.push(ii)
   }
   let rss_20 = read_rss_kib(world)
-  if rss_1 > 0L && rss_20 >= rss_1 {
-    let per_inst_kib = (rss_20 - rss_1).to_double() / 19.0
+  let mut rss_checked = false
+  if rss_1 > 0L && rss_20 > 0L {
+    rss_checked = true
+    let delta_kib = if rss_20 > rss_1 { rss_20 - rss_1 } else { 0L }
+    let per_inst_kib = delta_kib.to_double() / 19.0
     io_println(world, "gate rss_20_inst: \{per_inst_kib} KiB/inst (rss_1=\{rss_1} KiB -> rss_20=\{rss_20} KiB, kept=\{insts.length()})")
     if per_inst_kib > 48.0 {
       panic("gate FAILED: 20-instance incremental RSS \{per_inst_kib} KiB/inst > 48 KiB limit")
     }
+  } else if require_rss {
+    panic("gate FAILED: /proc/self/status VmRSS unavailable under --require-rss (rss_1=\{rss_1}, rss_20=\{rss_20})")
   } else {
-    io_println(world, "gate rss_20_inst: skipped (/proc/self/status unavailable, kept=\{insts.length()})")
+    io_println(world, "gate rss_20_inst: skipped (/proc/self/status unavailable on non-Linux, kept=\{insts.length()})")
   }
 
   // 5. Post-lowering IR expansion ratio on bench.wasm (execute active exports so lazy IR lowers).
-  // `bench.wasm` is `wasm-opt`-compressed and this exercises all 6 workloads (~100% active code);
-  // 64-bit register IR typically lands ~2.0-2.3x here (guard <= 2.6x against accidental IR bloat).
+  // `bench.wasm` is `wasm-opt`-compressed; these inputs lower 62/67 functions (~90% of code bytes).
+  // 64-bit register IR typically lands ~2.15x here (guard <= 2.6x against accidental IR bloat).
   let ir_m = oks(wasm_vm::compile(bench_bytes, cfg))
   let ir_i = oks(wasm_vm::instantiate(ir_m, empty_linker, cfg))
   let _ = ok(ir_i.call("ping", []))
@@ -396,5 +407,9 @@ fn run_ci_gate(world : World, bench_wasm_path : String) -> Unit {
   if ir_b <= 0 || ratio > 2.6 {
     panic("gate FAILED: post-lowering IR ratio \{ratio}x (ir_b=\{ir_b}) out of (0, 2.6x]")
   }
-  io_println(world, "gate: ALL 5 CHECKS PASSED")
+  if rss_checked {
+    io_println(world, "gate: ALL 5 CHECKS PASSED")
+  } else {
+    io_println(world, "gate: 4/5 CHECKS PASSED (RSS check skipped on non-Linux)")
+  }
 }

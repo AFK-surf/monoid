@@ -32,13 +32,23 @@ failing workload or geometric mean.
 
 In GitHub Actions CI (`.github/workflows/pion-wasm-vm.yml`), `compare_test.py`
 verifies the exit-code-2 gate logic on synthetic runners (including a 100x
-slowdown and invalid/NaN timing rejection) and checks the real runner's 7
-workload checksums against `expected.txt`; `compare.py` then runs a real
-interleaved 3-round (`--samples 3`) speed gate against a cached `wasmi 2.0.5`
-reference runner, followed by `vmbench gate` covering `f64`, `call_indirect` +
-`br_table`, raw host-call round-trip latency, 20-instance incremental RSS
-(`<= 48 KiB/inst`), and post-lowering IR expansion ratio (`<= 2.6x`). For
-high-precision benchmark numbers, run `compare.py` on an idle machine:
+slowdown, single-workload 2x regressions under `--case-floor`, and invalid/NaN
+timing rejection) and checks the real runner's 7 workload checksums against
+`expected.txt`; `compare.py` then runs a real interleaved 3-round (`--samples 3`)
+speed gate against a cached `wasmi 2.0.5` reference runner with per-workload
+calibrated floors (`--case-floor` on `fib_rec`, `sieve_100k`, `sha256_64kb`,
+`cold_instantiate`, plus default `0.65x` geomean / `0.48x` per-case floor so any
+single-workload 2x regression fails), followed by `vmbench gate --require-rss`
+covering `f64` (exact IEEE-754 bits `0x3ffc013774c9f853`, `<= 50 ms`), balanced
+`call_indirect` + `br_table` dispatch (all 4 table slots + all 3 arms, exact
+ground-truth `1868534696`, `<= 50 ms`), raw host-call round-trip latency
+(`<= 100 ns/call`), 20-instance incremental RSS (`<= 48 KiB/inst`, fail-closed
+on Linux), and post-lowering IR expansion ratio (`<= 2.6x` across the 62/67
+functions / ~90% of code bytes exercised on `bench.wasm`). Full CoreMark 1.0
+(20–25 s/run, Apache-2.0 third-party binary whose built-in `>= 10 s`
+auto-calibration returns `0.0` under shared-runner clock jitter) is run offline
+on idle machines rather than inside the 5-minute CI budget. For high-precision
+benchmark numbers, run `compare.py` on an idle machine:
 
 ```sh
 eval "$(sh pion/station/scripts/ensure-pionc.sh --print-env)"

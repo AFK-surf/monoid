@@ -42,15 +42,33 @@ def parse_args(argv):
     p.add_argument('--samples', type=int, default=5)
     p.add_argument('--min-geomean', type=float, default=MIN_GEOMEAN)
     p.add_argument('--min-case', type=float, default=MIN_CASE)
+    p.add_argument('--case-floor', action='append', default=[], metavar='NAME=RATIO',
+                   help='Per-workload minimum speedup ratio (repeatable; effective floor is max(--min-case, ratio))')
     p.add_argument('--wasmi-compilation', choices=['lazy-translation', 'eager'], default='lazy-translation')
     return p.parse_args(argv)
+
+
+def parse_case_floors(specs):
+    floors = {}
+    for spec in specs:
+        if '=' not in spec:
+            raise ValueError(f'invalid --case-floor {spec!r} (expected NAME=RATIO)')
+        name, val_s = spec.split('=', 1)
+        if name not in REQUIRED:
+            raise ValueError(f'unknown workload in --case-floor: {name!r} (expected one of {REQUIRED})')
+        val = float(val_s)
+        if not (math.isfinite(val) and val >= 0.0):
+            raise ValueError(f'--case-floor {name} must be finite and >= 0, got {val_s!r}')
+        floors[name] = val
+    return floors
 
 
 def gm(xs):
     return math.exp(sum(math.log(x) for x in xs) / len(xs))
 
 
-def check_gate(med, min_geomean, min_case):
+def check_gate(med, min_geomean, min_case, case_floors=None):
+    floors = case_floors or {}
     fails = []
     gms = {}
     for side in SIDES:
@@ -58,8 +76,9 @@ def check_gate(med, min_geomean, min_case):
         for n in REQUIRED:
             r = med[f'wasmi ({side})'][n] / med[f'wasm_vm ({side})'][n]
             ratios.append(r)
-            if not (math.isfinite(r) and r >= min_case):
-                fails.append(f'{n} ({side}): {r:.2f}x < {min_case:.2f}x')
+            floor = max(min_case, floors.get(n, 0.0))
+            if not (math.isfinite(r) and r >= floor):
+                fails.append(f'{n} ({side}): {r:.2f}x < {floor:.2f}x')
         g = gm(ratios)
         gms[side] = g
         if not (math.isfinite(g) and g >= min_geomean):
@@ -80,6 +99,11 @@ def main(argv):
         return 1
     if not (math.isfinite(args.min_case) and args.min_case >= 0.0):
         print(f'FAILED: --min-case must be finite and >= 0, got {args.min_case}', file=sys.stderr)
+        return 1
+    try:
+        case_floors = parse_case_floors(args.case_floor)
+    except ValueError as e:
+        print(f'FAILED: {e}', file=sys.stderr)
         return 1
     samp = str(args.samples)
     runs = {
@@ -135,7 +159,7 @@ def main(argv):
     ok = all(sums[k][n] == sums['wasmi (fuel)'][n] for k in runs for n in names if n in sums[k]) and all(
         len(sums[k][n]) == 1 for k in runs for n in sums[k]
     )
-    gms, fails = check_gate(med, args.min_geomean, args.min_case)
+    gms, fails = check_gate(med, args.min_geomean, args.min_case, case_floors)
 
     print('| workload | wasm_vm fuel (ms) | wasm_vm no-fuel (ms) | wasmi fuel (ms) | wasmi no-fuel (ms) | vs wasmi (fuel) | vs wasmi (no fuel) | checksum |')
     print('|---|---:|---:|---:|---:|---:|---:|---|')

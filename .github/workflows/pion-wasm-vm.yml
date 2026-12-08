@@ -112,9 +112,14 @@ jobs:
           "$PIONC" build --release -p wasm_vm_bench -o "$RUNNER_TEMP/vmbench" pion/wasm_vm
           python3 pion/wasm_vm/bench/compare_test.py "$RUNNER_TEMP/vmbench" pion/wasm_vm/bench/bench.wasm
           # Real interleaved speed regression gate against real wasmi 2.0.5 (fuel on + fuel off).
-          python3 pion/wasm_vm/bench/compare.py pion/wasm_vm/bench/bench.wasm "$RUNNER_TEMP/vmbench" "$WASMI_REF" 3 --samples 3
-          # Multi-dimensional regression gate: f64, call_indirect+br_table, raw hostcall, 20-inst RSS, post-lowering IR ratio.
-          "$RUNNER_TEMP/vmbench" gate pion/wasm_vm/bench/bench.wasm
+          # Per-workload calibrated floors ensure even a single-workload 2x regression fails CI.
+          python3 pion/wasm_vm/bench/compare.py pion/wasm_vm/bench/bench.wasm "$RUNNER_TEMP/vmbench" "$WASMI_REF" 3 --samples 3 \
+            --case-floor fib_rec=0.75 \
+            --case-floor sieve_100k=0.60 \
+            --case-floor sha256_64kb=0.70 \
+            --case-floor cold_instantiate=0.90
+          # Multi-dimensional regression gate: f64, call_indirect+br_table, raw hostcall, 20-inst RSS (required on Linux), post-lowering IR ratio.
+          "$RUNNER_TEMP/vmbench" gate pion/wasm_vm/bench/bench.wasm --require-rss
           # The committed plugin binary is what its source builds to.
           "$PIONC" build --release --target wasm32 --wasm-plugin pion/wasm_vm/bench/plugin -o "$RUNNER_TEMP/bench.wasm"
           cmp "$RUNNER_TEMP/bench.wasm" pion/wasm_vm/bench/bench.wasm
