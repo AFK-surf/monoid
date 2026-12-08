@@ -110,7 +110,7 @@ function waitFile(directory, name) {
     };
     const watcher = watch(directory, () => { void check(); });
     const poll = setInterval(() => { void check(); }, 50);
-    const timer = setTimeout(() => finish(Error("installer did not exit")), 15000);
+    const timer = setTimeout(() => finish(Error("installer did not exit")), 10000);
     stop = () => {
       settled = true;
       watcher.close();
@@ -162,8 +162,9 @@ test("only the selected signed older archive reaches the installer", async (t) =
   assert.equal(await readFile(join(app,"BUILD"),"utf8"),"3\n");
   assert.equal(await exists(join(runDir,"install.sh")),false);
   data = archive;
-  const wait = waitFile(runDir,"update.exit");
-  try { await rollback("0.1.2"); await wait.result; } finally { wait.stop(); }
+  await rollback("0.1.2");
+  const wait = waitFile(runDir, "update.exit");
+  try { await wait.result; } finally { wait.stop(); }
   assert.equal((await readFile(join(runDir,"update.exit"),"utf8")).trim(),"0");
   assert.equal(await readFile(join(app,"BUILD"),"utf8"),"2\n");
   assert.equal(JSON.parse(await readFile(join(runDir,"update.started"))).from,"0.1.3");
