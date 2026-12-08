@@ -9,7 +9,9 @@ struct StationFeatureSpec {
   station : Bool
 }
 
-let GRADUATED_SAID : Array[String] = ["terminal", "projects", "stationMove"]
+// Node's (features.ts `GRADUATED_SAID`), and `scheduling`, which this host alone serves (GET/PUT /scheduling/policy,
+// /scheduling/explain and the rest: scheduling_door.pion), so an app hides the scheduler where a station has none.
+let GRADUATED_SAID : Array[String] = ["terminal", "projects", "stationMove", "scheduling"]
 
 fn default_station_feature_registry() -> Array[StationFeatureSpec] {
   [

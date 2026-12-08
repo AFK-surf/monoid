@@ -267,5 +267,12 @@ def cases(exe, tmp):
         code, rep, _ = run(exe, ["replay"] + args, data=b"")
         check(code == 1 and rep and rep["ok"] is False, "replay %s: exit %d (want 1, ok false)" % (" ".join(args), code))
 
+    # 11. The Pion station's own samples (GET /scheduling/replay-samples, held to these bytes by host_sessions
+    # scheduling_replay_test.pion) replay strictly, each decided, a rule naming a person by pseudonym, no address in them.
+    samples = "pion/sched/packages/sched_cli/testdata/station_shadow_samples.ndjson"
+    code, rep, _ = run(exe, ["replay", samples, "--max-p99-us", "2147483647", "--strict"])
+    check(code == 0 and rep["errors"] == 0 and rep["evaluated"] == rep["shadow"]["compared"] == 3 and rep["byRule"] == {"lin": 2, "rest": 1}
+          and "@" not in open(samples).read(), "the station's samples: exit %d %r" % (code, rep))
+
 
 main()
