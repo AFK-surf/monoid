@@ -53,8 +53,10 @@ self.addEventListener("notificationclick", (event) => {
     const focused = ready.find((p) => p.focused);
     const candidates = focused ? [focused, ...ready.filter((p) => p !== focused)] : ready;
     for (const page of candidates) {
-      // A tab can close after it answers. A live tab can still take the message if focus was denied.
-      const target = await page.focus().catch(() => self.clients.get(page.id));
+      // Chromium consumes the click's window interaction even if focus fails.
+      const live = await self.clients.get(page.id);
+      if (!live) continue;
+      const target = await live.focus().catch(() => self.clients.get(page.id));
       if (!target) continue;
       target.postMessage({ stillfailNavigate: path });
       return;
