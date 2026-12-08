@@ -1610,12 +1610,14 @@ fn screen_copies(s : ScreenSess) -> Unit {
       // made up) as any words.
       .CopiedText(t, Some("concealed")) =>
       sfbase::copy_secret_then(t, clear_ms=sf::secret_copied_life, fn() {
+        ui::haptic(.KeyboardTap)
         if !ui::copy_shown() {
           sfbase::toast_later(sf::t("android-misc.screen.copied"))
         }
       })
       .CopiedText(t, Some("transient")) =>
       sfbase::copy_secret_then(t, clear_ms=0.0, fn() {
+        ui::haptic(.KeyboardTap)
         if !ui::copy_shown() {
           sfbase::toast_later(sf::t("android-misc.screen.copied"))
         }
