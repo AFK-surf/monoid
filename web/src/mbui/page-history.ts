@@ -38,6 +38,9 @@ const numberOf = (state: unknown): number | null => {
   return typeof n === "number" && Number.isSafeInteger(n) ? n : null;
 };
 
+/** Whether an entry's state (history.state) is one the app numbered: the page loaded again on it, or come back to. */
+export const isNumbered = (state: unknown): boolean => numberOf(state) !== null;
+
 /** What the app said of where it is (`stillfail.page.place`'s JSON): null for what is none. */
 export function placeOf(said: string): Place | null {
   try {
@@ -69,7 +72,7 @@ export class PageHistory {
 
   /** Whether the entry now is one the app numbered: the page loaded again on it, or come back to. */
   get known(): boolean {
-    return numberOf(this.#port.state()) !== null;
+    return isNumbered(this.#port.state());
   }
 
   #put(path: string): void {

@@ -4,7 +4,7 @@
 // (start.ts), on a canvas of its own, never the app's `#c`: the context a canvas first gives is the only one it ever
 // gives, and the host asks `#c` for its own attributes (alpha, premultiplied, no antialias). Where there is none, the
 // app is not fetched and the page says how to turn acceleration on in the browser it is in (gpu-page.ts).
-// Its words, and those of the load under the mark (boot.ts), are the catalog's web-boot part in each language: the
+// Its words, those of the load under the mark (boot.ts) and those of the handoff page (handoff-page.ts), are the catalog's web-boot part in each language: the
 // app's words are not there yet, and the page loads no web/src/i18n.ts.
 // Kept free of the DOM's globals so test/mbui-gpu.test.ts runs it in Node.
 import { STILLFAIL } from "../../../client/i18n/brand.ts";
@@ -170,5 +170,27 @@ export function guideFor(b: Browser, lang: Lang | boolean, product: string = STI
     ...base,
     steps: [{ words: parts(`${b.kind}.update`) }, { words: parts(`${b.kind}.settings`) }, { words: parts(`${b.kind}.restart`) }],
     note: parts(`${b.kind}.note`),
+  };
+}
+
+/** How the handoff page stands (handoff-page.ts): the link handed to the desktop app, or offered there. */
+export type HandoffState =
+  /** `signedOut`: nobody is signed in here, known already (going on in the browser is signing in). */
+  | { readonly kind: "opened"; readonly signedOut: boolean }
+  | { readonly kind: "offer" };
+
+/** The words of a state, in `lang`, naming `product`: what the page and its buttons say (test/web-boot-gate.test.ts
+ *  holds every language to them). */
+export function handoffWords(state: HandoffState, lang: Lang, product: string) {
+  const say = (key: string) => bootText(lang, `web-boot.handoff.${key}`, { product });
+  if (state.kind === "offer") {
+    return { title: say("offer.title"), lead: say("offer.lead"), primary: say("open"), secondary: say("signIn"), quiet: null };
+  }
+  return {
+    title: say("opened.title"),
+    lead: say("opened.lead"),
+    primary: say("openAgain"),
+    secondary: say(state.signedOut ? "signIn" : "continue"),
+    quiet: say("stay"),
   };
 }
