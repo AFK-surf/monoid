@@ -124,7 +124,7 @@ pub fn sql_search_picker_messages() -> String {
   sql_search_messages_with(" AND json_type(c.json, '$.opener.led') IS NOT 'true'")
 }
 
-fn sql_search_candidates_with(extra_where : String, non_ascii_only : Bool, cursor_where : String) -> String {
+fn sql_search_candidates_with(extra_where : String, non_ascii_only : Bool, has_char_groups : Bool, cursor_where : String) -> String {
   "SELECT s.station, s.thread, s.seq, s.at, s.text, c.id FROM json_each(?1) AS scope " +
   "CROSS JOIN said AS s ON s.station = scope.value CROSS JOIN chat AS c ON c.station = s.station AND c.thread = s.thread AND c.archived = 0 " +
   "WHERE s.thread > 0 AND coalesce(json_extract(c.json, '$.pending'), 0) <> 1 AND " + search_chat_excluded("c", "?3") + extra_where +
@@ -132,15 +132,20 @@ fn sql_search_candidates_with(extra_where : String, non_ascii_only : Bool, curso
   " AND NOT EXISTS (SELECT 1 FROM json_each(?4) WHERE instr(lower(s.text), value) = 0" +
   " AND (instr(value, 'k') = 0 OR instr(s.text, char(8490)) = 0)" +
   " AND (instr(value, 'i') = 0 OR instr(s.text, char(304)) = 0))" +
+  (if has_char_groups {
+    " AND NOT EXISTS (SELECT 1 FROM json_each(?5) AS grp WHERE NOT EXISTS (SELECT 1 FROM json_each(grp.value) AS ch WHERE instr(s.text, ch.value) > 0))"
+  } else {
+    ""
+  }) +
   (if non_ascii_only { " AND length(CAST(s.text AS BLOB)) > length(s.text)" } else { "" }) +
   cursor_where +
-  " ORDER BY s.at DESC, s.seq DESC, s.station, s.thread LIMIT ?5"
+  " ORDER BY s.at DESC, s.seq DESC, s.station, s.thread LIMIT ?6"
 }
 
 pub fn sql_hydrate_listed_messages() -> String {
   "SELECT CAST(j.key AS INTEGER), c.id, c.last_active, c.json, e.json, c.pinned_at, c.unread " +
   "FROM json_each(?1) AS j " +
-  "CROSS JOIN chat AS c ON c.station = json_extract(j.value, '$[0]') AND c.id = json_extract(j.value, '$[3]') " +
+  "CROSS JOIN chat AS c ON c.station = json_extract(j.value, '$[0]') AND c.archived = 0 AND c.id = json_extract(j.value, '$[3]') " +
   "LEFT JOIN entry AS e ON e.station = c.station AND e.thread = json_extract(j.value, '$[1]') AND e.n = json_extract(j.value, '$[2]') " +
   "ORDER BY CAST(j.key AS INTEGER)"
 }
@@ -161,33 +166,60 @@ pub struct ListedMessage {
 
 fn clamp_candidate_page(limit : Int) -> Int {
   let n = limit * 4
-  if n < 16 { 16 } else if n > 256 { 256 } else { n }
+  if n < 16 { 16 } else { n }
+}
+
+fn search_char_groups_json(groups : Array[Array[String]]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for g in groups {
+    if g.length() == 0 { continue }
+    let arr : Array[base_codec::Json] = []
+    for ch in g {
+      arr.push(base_codec::json_str(ch))
+    }
+    out.push(base_codec::json_arr(arr))
+  }
+  base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(out)))
 }
 
 pub fn search_listed_messages(
   db : sql::Sql, stations : Array[String], words : Array[String], exclude : String, limit : Int,
   exclude_led : Bool = false,
   post_filter : Option[(String) -> Bool] = None,
+  char_groups : Array[Array[String]] = [],
 ) -> sql::SqlResult[Array[ListedMessage]] {
   if stations.length() == 0 || words.length() == 0 || limit <= 0 {
     return sql::SqlResult::Ok([])
   }
   let exact_words : Array[String] = []
+  let seen_exact : Map[String, Bool] = Map::new()
+  let add_exact = fn(s : String) {
+    if s.length() > 0 && seen_exact.get(s).is_none() {
+      seen_exact.set(s, true)
+      exact_words.push(s)
+    }
+  }
   let ik_words : Array[String] = []
   let mut has_unicode_cased = false
   let mut needs_post = false
   for w in words {
     if post_filter.is_none() {
-      exact_words.push(w)
+      add_exact(w)
     } else {
       match held_term_kind(w) {
-        HeldTermKind::ExactAscii | HeldTermKind::CaseInvariant => exact_words.push(w)
+        HeldTermKind::ExactAscii | HeldTermKind::CaseInvariant => add_exact(w)
         HeldTermKind::AsciiIK => {
           ik_words.push(w)
+          for run in held_exact_ascii_runs(w) {
+            if run.length() >= 2 { add_exact(run) }
+          }
           needs_post = true
         }
         HeldTermKind::UnicodeCased => {
           has_unicode_cased = true
+          for run in held_exact_ascii_runs(w) {
+            add_exact(run)
+          }
           needs_post = true
         }
       }
@@ -220,21 +252,25 @@ pub fn search_listed_messages(
 
   // Phase 1: bounded keyset scan over lightweight `said` rows (no `entry` join, no `chat.json` read).
   let extra_where = if exclude_led { " AND json_type(c.json, '$.opener.led') IS NOT 'true'" } else { "" }
-  let first_sql = sql_search_candidates_with(extra_where, has_unicode_cased, "")
+  let has_groups = has_unicode_cased && char_groups.length() > 0
+  let first_sql = sql_search_candidates_with(extra_where, has_unicode_cased, has_groups, "")
   let next_at_sql = sql_search_candidates_with(
     extra_where,
     has_unicode_cased,
-    " AND (s.at IS NULL OR s.at < ?6 OR (s.at = ?6 AND (s.seq < ?7 OR (s.seq = ?7 AND (s.station > ?8 OR (s.station = ?8 AND s.thread > ?9))))))",
+    has_groups,
+    " AND (s.at IS NULL OR s.at < ?7 OR (s.at = ?7 AND (s.seq < ?8 OR (s.seq = ?8 AND (s.station > ?9 OR (s.station = ?9 AND s.thread > ?10))))))",
   )
   let next_null_sql = sql_search_candidates_with(
     extra_where,
     has_unicode_cased,
-    " AND s.at IS NULL AND (s.seq < ?6 OR (s.seq = ?6 AND (s.station > ?7 OR (s.station = ?7 AND s.thread > ?8))))",
+    has_groups,
+    " AND s.at IS NULL AND (s.seq < ?7 OR (s.seq = ?7 AND (s.station > ?8 OR (s.station = ?8 AND s.thread > ?9))))",
   )
   let stations_j = search_words_json(stations)
   let exact_j = search_words_json(exact_words)
   let exclude_j = base_codec::json_str(exclude)
   let ik_j = search_words_json(ik_words)
+  let groups_j = if has_groups { search_char_groups_json(char_groups) } else { base_codec::json_str("[]") }
 
   let matched : Array[(String, Int, Int, Option[Int64], String, String)] = []
   let mut page_size = clamp_candidate_page(limit)
@@ -244,7 +280,7 @@ pub fn search_listed_messages(
   let mut last_station = ""
   let mut last_thread = 0
   while matched.length() < limit {
-    let params : Array[base_codec::Json] = [stations_j, exact_j, exclude_j, ik_j, base_codec::json_int(page_size)]
+    let params : Array[base_codec::Json] = [stations_j, exact_j, exclude_j, ik_j, groups_j, base_codec::json_int(page_size)]
     let stmt = if !has_cursor {
       first_sql
     } else {
@@ -292,7 +328,7 @@ pub fn search_listed_messages(
         last_seq = sql::col_int(tail, 2)
         last_station = sql::col_text(tail, 0)
         last_thread = sql::col_int(tail, 1)
-        page_size = if page_size * 2 < 256 { page_size * 2 } else { 256 }
+        page_size = page_size * 4
       }
     }
   }

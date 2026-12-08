@@ -173,13 +173,13 @@ fn SimAccountDb::sim_search_listed_candidates(
   let readable = match search_decode(p_str(p, 0)) { base_codec::Json::Arr(ts) => ts; _ => [] }
   let exact_words = search_decode(p_str(p, 1))
   let exclude = p_str(p, 2)
-  let limit = p_int(p, 4)
-  let has_at_cursor = stmt.contains("s.at < ?6")
-  let has_null_cursor = !has_at_cursor && stmt.contains("s.at IS NULL AND (s.seq < ?6")
-  let cursor_at = if has_at_cursor { p_int64(p, 5) } else { 0L }
-  let cursor_seq = if has_at_cursor { p_int(p, 6) } else if has_null_cursor { p_int(p, 5) } else { 0 }
-  let cursor_st = if has_at_cursor { p_str(p, 7) } else if has_null_cursor { p_str(p, 6) } else { "" }
-  let cursor_th = if has_at_cursor { p_int(p, 8) } else if has_null_cursor { p_int(p, 7) } else { 0 }
+  let limit = p_int(p, 5)
+  let has_at_cursor = stmt.contains("s.at < ?7")
+  let has_null_cursor = !has_at_cursor && stmt.contains("s.at IS NULL AND (s.seq < ?7")
+  let cursor_at = if has_at_cursor { p_int64(p, 6) } else { 0L }
+  let cursor_seq = if has_at_cursor { p_int(p, 7) } else if has_null_cursor { p_int(p, 6) } else { 0 }
+  let cursor_st = if has_at_cursor { p_str(p, 8) } else if has_null_cursor { p_str(p, 7) } else { "" }
+  let cursor_th = if has_at_cursor { p_int(p, 9) } else if has_null_cursor { p_int(p, 8) } else { 0 }
   let sorted_said = views::js_sort(self.said, fn(a : (String, Int, Int, Int, Int64, String), b : (String, Int, Int, Int, Int64, String)) -> Int {
     if a.4 != b.4 {
       if a.4 > b.4 { -1 } else { 1 }
@@ -242,7 +242,7 @@ fn SimAccountDb::sim_hydrate_listed_messages(
     let cid = p_str(k, 3)
     for key in self.chat_order {
       let c = match self.chats.get(key) { Some(c) => c; None => continue }
-      if c.station != station || c.id != cid { continue }
+      if c.station != station || c.archived != 0 || c.id != cid { continue }
       let mut entry = ""
       for item in self.entries.get(station + " " + thread.to_string()).unwrap_or([]) {
         let (n, json) = item

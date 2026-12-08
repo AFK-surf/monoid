@@ -106,7 +106,11 @@ fn unicode_terms_filter(words : Array[String]) -> Option[(String) -> Bool] {
 fn ClientCore::found_event(self : ClientCore, id : Int64, st : String, th : Int, query : String, outline : Bool) -> protocol::CoreEvent {
   let (held, of, whole) = self.chat_held(st, th)
   let words = find_terms(query)
-  let found = match store::find_in_thread(self.db, st, th, words, post_filter=unicode_terms_filter(words)) {
+  let found = match store::find_in_thread(
+    self.db, st, th, words,
+    post_filter=unicode_terms_filter(words),
+    char_groups=views::unicode_search_char_groups(words),
+  ) {
     sql::SqlResult::Ok(rows) => rows
     sql::SqlResult::Err(e) => return protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })
   }

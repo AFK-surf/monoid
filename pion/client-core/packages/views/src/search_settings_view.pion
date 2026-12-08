@@ -451,7 +451,12 @@ pub fn project_search(
     } else {
       None
     }
-    match store::search_listed_messages(db, stations, words, exclude, most_messages + 1, exclude_led=exclude_led, post_filter=post_filter) {
+    match store::search_listed_messages(
+      db, stations, words, exclude, most_messages + 1,
+      exclude_led=exclude_led,
+      post_filter=post_filter,
+      char_groups=unicode_search_char_groups(words),
+    ) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(hits) => {
         messages_more = hits.length() > most_messages

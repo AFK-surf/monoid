@@ -384,3 +384,78 @@ test("findSaid keeps read rows and bytes constant across 1x/3x history for non-A
     assert.ok(m1.rows <= 16, `bounded first page expected for ${query}, got ${m1.rows}`);
   }
 });
+
+test("findSaid and findInThread reject non-matching Chinese history inside SQLite and handle oldest-row, ties, NULL at, and multi-station", async () => {
+  // 1. Zero-hit Chinese history (2000 vs 6000): 0 rows / 0 bytes returned to JS for both findSaid and findInThread
+  for (const count of [2000, 6000]) {
+    const t = setup({ all: true });
+    try {
+      seedWorkspace(t, [makeRow("sub-1", 11, "Sub 1")]);
+      const entries: [number, J][] = Array.from({ length: count }, (_, i) => [
+        i + 1,
+        { seq: i + 1, kind: "message", authorKind: "agent", author: "sub-1", text: "项目日常更新 ".repeat(12), createdAt: i + 1 },
+      ]);
+      t.data.putItems("entry", ST, "11", entries);
+      const proto = NodeSql.prototype;
+      const origAll = proto.all;
+      let calls = 0;
+      let rows = 0;
+      let bytes = 0;
+      proto.all = function (sql: string, params: readonly unknown[] = []) {
+        const res = origAll.call(this, sql, params as never);
+        if (sql.includes("FROM said s")) {
+          calls++;
+          rows += res.length;
+          for (const r of res) for (const v of r) if (typeof v === "string") bytes += Buffer.byteLength(v);
+        }
+        return res;
+      };
+      try {
+        assert.deepEqual(t.data.findSaid([ST], ["café"], 1), []);
+        assert.ok(calls <= 2 && rows === 0 && bytes === 0, `findSaid zero-hit (${count}): calls=${calls} rows=${rows} bytes=${bytes}`);
+        calls = 0; rows = 0; bytes = 0;
+        assert.deepEqual(t.data.findInThread(ST, 11, ["café"]), []);
+        assert.equal(calls, 1);
+        assert.equal(rows, 0);
+        assert.equal(bytes, 0);
+      } finally {
+        proto.all = origAll;
+      }
+    } finally {
+      t.store.runner.shutdown();
+    }
+  }
+  // 2. Oldest-row hit on adversarial rows passing SQL prefilter ("cafe résumé"), plus multi-station, ties, and NULL at
+  const t2 = setup({ all: true });
+  try {
+    const st2 = `${WS}/elm`;
+    t2.set(
+      { topic: "workspace", workspace: WS },
+      { id: WS, role: "owner", name: "WS", stations: [{ id: "maple", name: "Maple", online: true }, { id: "elm", name: "Elm", online: true }], members: [] },
+    );
+    const entries: [number, J][] = Array.from({ length: 200 }, (_, i) => [
+      i + 1,
+      { seq: i + 1, kind: "message", authorKind: "agent", author: "sub-1", text: i === 0 ? "oldest CAFÉ hit" : "cafe résumé noise", at: i + 1 },
+    ]);
+    t2.data.putItems("entry", ST, "11", entries);
+    t2.data.putItems("entry", ST, "12", [
+      [1, { seq: 1, kind: "message", authorKind: "agent", author: "sub-2", text: "tie CAFÉ thread 12", at: 1 }],
+      [2, { seq: 2, kind: "message", authorKind: "agent", author: "sub-2", text: "null-at CAFÉ" }],
+    ]);
+    t2.data.putItems("entry", st2, "21", [
+      [5, { seq: 5, kind: "message", authorKind: "agent", author: "sub-3", text: "elm CAFÉ mid", at: 100 }],
+    ]);
+    const hits = t2.data.findSaid([ST, st2], ["café"], 10);
+    assert.deepEqual(
+      hits.map((h) => [h.station, h.thread, h.seq, h.at]),
+      [
+        [st2, 21, 5, 100],
+        [ST, 11, 1, 1],
+        [ST, 12, 1, 1],
+        [ST, 12, 2, null],
+      ],
+    );
+  } finally {
+    t2.store.runner.shutdown();
+  }
+});

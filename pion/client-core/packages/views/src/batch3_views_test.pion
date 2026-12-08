@@ -212,7 +212,7 @@ fn Batch3FakeDb::answer(self : Batch3FakeDb, op : String, args : base_codec::Jso
       }
     }
   } else if stmt.starts_with("SELECT s.station, s.thread, s.seq, s.at, s.text, c.id FROM json_each(?1)") {
-    let lim = b3_p_int(p, 4)
+    let lim = b3_p_int(p, 5)
     for i in 0..<self.said.length() {
       if lim >= 0 && rows.length() >= lim {
         break

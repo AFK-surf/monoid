@@ -102,7 +102,9 @@ fn SimAccountDb::said_answer(self : SimAccountDb, op : String, stmt : String, p 
     let words : Array[String] = []
     for i in 2..<p.length() {
       let s = p_str(p, i)
-      words.push(if s.length() >= 2 && s.starts_with("%") && s.ends_with("%") { sim_like_word(s) } else { s })
+      if s.length() >= 2 && s.starts_with("%") && s.ends_with("%") {
+        words.push(sim_like_word(s))
+      }
     }
     for x in held() {
       match base_codec::json_parse(x.1) {
@@ -131,7 +133,9 @@ fn SimAccountDb::said_answer(self : SimAccountDb, op : String, stmt : String, p 
     let words : Array[String] = []
     for i in 2..<word_end {
       let s = p_str(p, i)
-      words.push(if s.length() >= 2 && s.starts_with("%") && s.ends_with("%") { sim_like_word(s) } else { s })
+      if s.length() >= 2 && s.starts_with("%") && s.ends_with("%") {
+        words.push(sim_like_word(s))
+      }
     }
     let xs = held()
     let mut idx = xs.length() - 1
