@@ -117,6 +117,22 @@ fn evict_all_idle(w : World, owner : TurnOwner) -> Int {
 
 let AGY_CATALOG_RETRY_MS : Array[Int] = [1000, 2000, 4000]
 
+fn parse_retry_ms_token(raw : String) -> Option[Int] {
+  let s = raw.trim()
+  if s == "" { return None }
+  let bytes = s.to_bytes()
+  let mut acc = 0
+  let mut i = 0
+  while i < bytes.length() {
+    let b = bytes[i].to_int()
+    if b < 48 || b > 57 { return None }
+    acc = acc * 10 + (b - 48)
+    if acc > 10000 { return None }
+    i = i + 1
+  }
+  Some(acc)
+}
+
 // Test-only: overrides the 3 backoff waits in `AGY_CATALOG_RETRY_MS` (`STILLFAIL_TEST_AGY_RETRY_MS=1,1,1`) so live
 // E2E tests exercise all 4 attempts without sleeping 7 s of wall clock. Length stays fixed at 3; invalid input falls
 // back to production `AGY_CATALOG_RETRY_MS`.
@@ -129,9 +145,9 @@ fn agy_catalog_retry_ms(said : Option[String]) -> Array[Int] {
       if parts.length() != AGY_CATALOG_RETRY_MS.length() { return AGY_CATALOG_RETRY_MS }
       let out : Array[Int] = []
       for p in parts {
-        match base_codec::parse_int64_str(p.trim()) {
-          Some(n) if n >= 0L && n <= 10000L => out.push(n.to_int())
-          _ => return AGY_CATALOG_RETRY_MS
+        match parse_retry_ms_token(p) {
+          Some(n) => out.push(n)
+          None => return AGY_CATALOG_RETRY_MS
         }
       }
       out

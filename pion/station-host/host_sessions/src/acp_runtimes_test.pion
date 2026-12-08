@@ -549,7 +549,7 @@ test "agy_catalog_retry_ms parses STILLFAIL_TEST_AGY_RETRY_MS and preserves 3-re
   debug_assert(d == [1000, 2000, 4000], "unset uses production AGY_CATALOG_RETRY_MS")
   debug_assert(agy_catalog_retry_ms(Some("1,2,3")) == [1, 2, 3], "parses 3 comma-separated waits")
   debug_assert(agy_catalog_retry_ms(Some(" 0 , 0 , 0 ")) == [0, 0, 0], "allows zero waits with whitespace")
-  for bad in ["", "1,2", "1,2,3,4", "-1,0,0", "1,abc,3", "1,10001,3"] {
+  for bad in ["", "1,2", "1,2,3,4", "-1,0,0", "1,abc,3", "1,10001,3", "18446744073709551616,1,1"] {
     debug_assert(agy_catalog_retry_ms(Some(bad)) == [1000, 2000, 4000], "invalid value falls back: " + bad)
   }
 
