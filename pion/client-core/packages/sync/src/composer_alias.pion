@@ -328,16 +328,30 @@ pub fn ComposerManager::alias_keys(self : ComposerManager, raw_key : String) -> 
   }
 }
 
-fn ComposerManager::kept_draft_json(self : ComposerManager, key : String) -> Option[base_codec::Json] {
+enum DraftRead {
+  Found(base_codec::Json)
+  Missing
+  ReadErr
+}
+
+fn ComposerManager::kept_draft_read(self : ComposerManager, key : String) -> DraftRead {
   match self.resolve_at(key) {
     Some((st, ch)) => match store::get_draft(self.db, st, ch) {
       sql::SqlResult::Ok(Some(row)) => match base_codec::json_parse(row.json) {
-        base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs))
-        _ => None
+        base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => DraftRead::Found(base_codec::Json::Obj(fs))
+        _ => DraftRead::Missing
       }
-      _ => None
+      sql::SqlResult::Ok(None) => DraftRead::Missing
+      sql::SqlResult::Err(_) => DraftRead::ReadErr
     }
-    None => None
+    None => DraftRead::Missing
+  }
+}
+
+fn ComposerManager::kept_draft_json(self : ComposerManager, key : String) -> Option[base_codec::Json] {
+  match self.kept_draft_read(key) {
+    DraftRead::Found(j) => Some(j)
+    DraftRead::Missing | DraftRead::ReadErr => None
   }
 }
 
@@ -378,16 +392,18 @@ fn ComposerManager::before_draft_json(self : ComposerManager, key : String) -> (
       }
       _ => (None, true)
     }
-    _ => (None, true)
+    sql::SqlResult::Ok(None) => (None, true)
+    sql::SqlResult::Err(_) => (None, false)
   }
 }
 
 fn ComposerManager::read_state_checked(self : ComposerManager, key : String) -> (ComposerState, Bool) {
-  match self.kept_draft_json(key) {
-    Some(j) => (self.state_from_draft(j), true)
-    None => match self.before_draft_json(key) {
+  match self.kept_draft_read(key) {
+    DraftRead::Found(j) => (self.state_from_draft(j), true)
+    DraftRead::ReadErr => (self.state_from_draft(base_codec::json_null()), false)
+    DraftRead::Missing => match self.before_draft_json(key) {
       (Some(b), ok) => (self.state_from_draft(b), ok)
-      (None, _) => (self.state_from_draft(base_codec::json_null()), true)
+      (None, ok) => (self.state_from_draft(base_codec::json_null()), ok)
     }
   }
 }
@@ -437,20 +453,32 @@ fn ComposerManager::state_for(self : ComposerManager, raw_key : String) -> Compo
     }
     _ => ()
   }
-  let saved_alias = self.kept_draft_json(alias)
+  let saved_alias = self.kept_draft_read(alias)
+  if saved_alias is DraftRead::ReadErr {
+    return match before {
+      Some(b) => b
+      None => match other { Some(o) => o; None => self.state_from_draft(base_codec::json_null()) }
+    }
+  }
   let other_edited = match other { Some(o) => o.edited; None => 0 }
   let s = match before {
     Some(b) if b.edited > other_edited => b
     _ => match other {
       Some(o) if o.edited > 0 => o
       _ => match saved_alias {
-        Some(sj) => match other {
+        DraftRead::Found(sj) => match other {
           Some(o) => o
           None => self.state_from_draft(sj)
         }
-        None => match before {
+        _ => match before {
           Some(b) => b
-          None => self.read_state(key)
+          None => {
+            let (st_read, cache_ok) = self.read_state_checked(key)
+            if !cache_ok {
+              return st_read
+            }
+            st_read
+          }
         }
       }
     }

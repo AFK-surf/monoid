@@ -525,3 +525,84 @@ test "independent board restored with size unavailable at board.drafts" {
   let _ = rt.run_ready()
   bp_must(bp_pref(core, "boardDrafts").contains("\"files\":{\"st1\":[\"f1\"]}"), "registration receipt kept")
 }
+
+test "board.drafts merge=true preserves concurrently added drafts and remove tombstones only listed IDs" {
+  let rt = effect::Runtime::new()
+  let st = CarryStation::new()
+  let core = bp_core(rt, st)
+  let ws = OPS_WS
+  let addr = ws + "/st1"
+  let r1 = bp_call(core, 1, "board.drafts", "{\"workspace\":\"" + ws + "\",\"merge\":true,\"drafts\":[{\"id\":\"d1\",\"title\":\"first\",\"station\":\"" + addr + "\"}]}")
+  bp_must(r1.contains("\"ok\""), "first merge add: " + r1)
+  let r2 = bp_call(core, 2, "board.drafts", "{\"workspace\":\"" + ws + "\",\"merge\":true,\"drafts\":[{\"id\":\"d2\",\"title\":\"second\",\"station\":\"" + addr + "\"}]}")
+  bp_must(r2.contains("\"ok\""), "second merge add: " + r2)
+  let live = core.board_held(ws).drafts
+  let mut has_d1 = false
+  let mut has_d2 = false
+  for d in live {
+    if d.id == "d1" && !d.gone { has_d1 = true }
+    if d.id == "d2" && !d.gone { has_d2 = true }
+  }
+  bp_must(has_d1 && has_d2, "both concurrent drafts remain live without tombstoning each other")
+  let r3 = bp_call(core, 3, "board.drafts", "{\"workspace\":\"" + ws + "\",\"merge\":true,\"drafts\":[],\"remove\":[\"d1\"]}")
+  bp_must(r3.contains("\"ok\""), "explicit remove: " + r3)
+  let after = core.board_held(ws).drafts
+  let mut d1_gone = false
+  let mut d2_live = false
+  for d in after {
+    if d.id == "d1" && d.gone { d1_gone = true }
+    if d.id == "d2" && !d.gone { d2_live = true }
+  }
+  bp_must(d1_gone && d2_live, "only explicitly removed draft is tombstoned")
+}
+
+test "terminal view_words measures 4096 limit in UTF-16 code units, accepting long non-ASCII cwd" {
+  let sb = StringBuilder::new()
+  for _ in 0..<1413 {
+    sb.write_string("汉")
+  }
+  let long_cjk = sb.to_string()
+  bp_must(long_cjk.length() > 4096 && views::utf16_len(long_cjk) == 1413, "CJK path exceeds 4096 UTF-8 bytes but fits 4096 UTF-16 units")
+  let params = base_codec::json_obj([("cwd", base_codec::json_str(long_cjk))])
+  bp_must(view_words(params, "cwd") == Some(long_cjk), "long non-ASCII cwd accepted")
+  let too_long = StringBuilder::new()
+  for _ in 0..<4097 {
+    too_long.write_string("a")
+  }
+  let over = base_codec::json_obj([("cwd", base_codec::json_str(too_long.to_string()))])
+  bp_must(view_words(over, "cwd").is_none(), "4097 UTF-16 units rejected")
+}
+
+test "composer: transient SQLite read error is not cached as empty draft" {
+  let rt = effect::Runtime::new()
+  let fail_read = [false]
+  let saved_row : Array[Option[String]] = [Some("{\"text\":\"keep me\",\"files\":[{\"id\":\"f1\",\"name\":\"old.txt\",\"size\":5,\"status\":\"ready\"}],\"quotes\":[]}")]
+  let sh = shell::Shell::stood_in(rt, fn(_id, _op, _args, _bytes) {}, fn(op : String, args : base_codec::Json) -> shell::AskResult {
+    if op == "sql.open" {
+      return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
+    }
+    if op == "sql.all" {
+      let sql = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+      if sql.contains("FROM draft") {
+        if fail_read[0] {
+          return shell::AskResult::Err(shell::ShellError::{ message: "database is locked" })
+        }
+        match saved_row[0] {
+          Some(raw) => return shell::AskResult::Ok(base_codec::json_arr([base_codec::json_arr([base_codec::json_str("ws/st1"), base_codec::json_str("c1"), base_codec::json_str(raw)])]))
+          None => return shell::AskResult::Ok(base_codec::json_arr([]))
+        }
+      }
+      return shell::AskResult::Ok(base_codec::json_arr([]))
+    }
+    shell::AskResult::Ok(base_codec::json_obj([("changes", base_codec::json_int(1))]))
+  }, fn(n : Int) -> Bytes { Bytes::new(n) })
+  let db = match sql::Sql::open(sh, "account-test") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
+  let cm = ComposerManager::new(db)
+  fail_read[0] = true
+  let during_err = cm.state_for("ws/st1:c1")
+  bp_must(during_err.text == "", "transient error returns empty view without crashing")
+  bp_must(cm.states.get("ws/st1:c1").is_none(), "transient SQL read error must NOT cache empty draft")
+  fail_read[0] = false
+  let recovered = cm.state_for("ws/st1:c1")
+  bp_must(recovered.text == "keep me" && recovered.files.length() == 1, "after DB recovers, original saved draft and attachments load intact")
+}

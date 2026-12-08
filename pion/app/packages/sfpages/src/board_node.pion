@@ -1458,7 +1458,21 @@ fn board_add(a : view::View, own : BoardOwn, wide : Bool, tips : sf::TipLayer) -
       own.room_made.set(own.room_made.untracked() + 1)
       sfbase::board_adding.set(false)
     }
-    let added = sfbase::board_draft_add(own.src, ws, words, st, name, id=id, files=attached)
+    let added = sfbase::board_draft_add(own.src, ws, words, st, name, id=id, files=attached, on_failed=fn(err) {
+      if err != "" {
+        sfbase::toast_later(err)
+      }
+      if !sfbase::board_writing_kept(own.src, ws) {
+        sfbase::board_writing_restore(ws, id)
+        own.draft_id.set(id)
+        let restored = sfbase::writing(own.src, sfbase::board_file_key(ws, id))
+        restored.field.set(words)
+        sfbase::writing_text(own.src, restored, words)
+        if wide {
+          sfbase::board_adding.set(true)
+        }
+      }
+    })
     if wide && !start && added is Some(id) {
       own.added_from = collections::opt_map(from, fn(r) { (id, r) })
     }

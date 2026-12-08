@@ -641,3 +641,23 @@ test "multi-account R3: an account whose sign-in the cloud refused for good lets
   }
   sl_must(dropped == 1, "its one module let go: " + dropped.to_string())
 }
+
+test "multi-account: secondary slot call cancel survives >256 subsequent calls and completed calls clear from calls map" {
+  let h = Harness::new()
+  let p = sl_account("personal")
+  let c = sl_account("company")
+  let sess = sl_session(h, p, [p, c])
+  let cs = sl_open(h, sess, c.sub)
+  sl_me_came(h, sess, p, [SL_WP], [SL_STP])
+  sl_me_came(h, cs, c, [SL_WC], [SL_STC])
+  // Simulate a live long-running call on the secondary slot (id=5000), plus 300 subsequent calls.
+  note_call(sess, 5000L, c.sub)
+  for i in 1..<301 {
+    let cid = 6000L + i.to_int64()
+    note_call(sess, cid, c.sub)
+    // Ordinary calls remove themselves from `dev.slots.calls` upon emitting a terminal reply.
+    forget_finished_call(sess, cid)
+  }
+  sl_must(sess.slots.calls.get(5000L) == Some(c.sub), "active secondary call 5000 retained after 300 completed calls")
+  sl_must(sess.slots.calls.length() == 1, "completed calls cleaned from slots.calls map")
+}

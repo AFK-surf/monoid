@@ -239,7 +239,16 @@ fn route_request(dev : RuntimeSession, raw : base_codec::Json, req : protocol::C
           dev.slots.calls.remove(id)
           match slot_of(dev, sub) { Some(x) => x; None => dev }
         }
-        None => dev
+        None => {
+          let mut target = dev
+          for other in dev.slots.others {
+            if other.core.has_open_call(id) {
+              target = other
+              break
+            }
+          }
+          target
+        }
       }
       deliver_request(s, raw, req)
     }
@@ -287,18 +296,39 @@ fn note_held(dev : RuntimeSession, id : Int64, s : RuntimeSession, topic : proto
   dev.slots.held.set(id, HeldSub::{ slot: slot_sub(s), topic, keyed })
 }
 
+fn forget_finished_call(dev : RuntimeSession, id : Int64) -> Unit {
+  if dev.slots.calls.contains(id) {
+    dev.slots.calls.remove(id)
+  }
+}
+
 fn note_call(dev : RuntimeSession, id : Int64, sub : String) -> Unit {
   dev.slots.calls.set(id, sub)
   dev.slots.call_order.push(id)
   if dev.slots.call_order.length() > CALLS_KEPT {
-    let rest : Array[Int64] = []
-    for i in 1..<dev.slots.call_order.length() {
-      rest.push(dev.slots.call_order[i])
+    let live : Array[Int64] = []
+    for cid in dev.slots.call_order {
+      if dev.slots.calls.contains(cid) {
+        live.push(cid)
+      }
     }
-    dev.slots.calls.remove(dev.slots.call_order[0])
     dev.slots.call_order.clear()
-    for x in rest {
-      dev.slots.call_order.push(x)
+    let mut excess = if live.length() > CALLS_KEPT { live.length() - CALLS_KEPT } else { 0 }
+    for cid in live {
+      let live_open = match dev.slots.calls.get(cid) {
+        Some(owner) =>
+        match slot_of(dev, owner) {
+          Some(s) => s.core.has_open_call(cid)
+          None => false
+        }
+        None => false
+      }
+      if excess > 0 && !live_open {
+        dev.slots.calls.remove(cid)
+        excess -= 1
+      } else {
+        dev.slots.call_order.push(cid)
+      }
     }
   }
 }

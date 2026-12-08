@@ -222,3 +222,17 @@ test("the drafts this device kept before are taken in as the person's once, and 
   a.views.start({ topic: "boardDrafts", scope: WS });
   assert.equal(a.shown().length, 2);
 });
+
+test("board.drafts with merge: true preserves concurrently added drafts and remove tombstones only listed ids", async () => {
+  const sa = station("sa");
+  const a = device([sa]);
+  a.views.put(WS, [task("new:board-1", "first")], { merge: true });
+  a.views.put(WS, [task("new:board-2", "second")], { merge: true });
+  await a.settle();
+  const ids = a.shown().map((d) => d.id).sort();
+  assert.deepEqual(ids, ["new:board-1", "new:board-2"]);
+  a.views.put(WS, [], { merge: true, remove: ["new:board-1"] });
+  await a.settle();
+  assert.deepEqual(a.shown().map((d) => d.id), ["new:board-2"]);
+  assert.equal((heldOf(a.inner.data, WS).drafts["new:board-1"] as { gone?: boolean }).gone, true);
+});
