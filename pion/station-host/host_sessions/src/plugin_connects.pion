@@ -282,9 +282,11 @@ fn drained_in(runs : Array[PluginConnectRun], ms : Int64) -> Bool {
 /// Every connect of workspace `ws` running here whose claim this station's directory gives another station now (one
 /// taken in from another station: a push, an exchange, a fence) drained before this returns, `ms` at most: whoever sent
 /// that claim is answered only once it has truly ended here, however many ask at once or again. Err where one has not
-/// ended in time (told to end hard). Nothing with no station or workspace named. Holds nothing a settling holds.
+/// ended in time (told to end hard), or this station's id is not known (it cannot tell whose a claim is). Nothing of no
+/// workspace. Holds nothing a settling holds.
 pub fn yield_plugin_connects(data : String, here : String, ws : String, ms : Int64) -> Result[Unit, String] {
-  if here == "" || ws == "" { return Ok(()) }
+  if here == "" { return Err("station identity unavailable") }
+  if ws == "" { return Ok(()) }
   let running = PLUGIN_CONNECTS.lock()
   let keys = running.keys()
   PLUGIN_CONNECTS.unlock()
@@ -323,8 +325,12 @@ fn plugin_connect_ended(key : String, r : PluginConnectRun) -> Unit {
   }
   PLUGIN_CONNECTS.unlock()
   r.ended.close()
-  host_plugins::connects_changed()
+  if plugin_connect_end_wakes(r) { host_plugins::connects_changed() }
 }
+
+// Whether a run's end has the connects looked at again: one told to stop (another may wait to start under its key),
+// never one that ended by itself (a module that cannot load would be started again and again).
+fn plugin_connect_end_wakes(r : PluginConnectRun) -> Bool { host_runtime::cancelled(r.stop) }
 
 // One connect's driver, on this thread until drained; each of its sockets read on a thread of its own.
 fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String, ws : String, id : String, r : PluginConnectRun, inbound : Channel[host_connects::ConnectInboundEvent], vault : Option[host_vault::VaultDoor], may_run : () -> Bool) -> Unit {

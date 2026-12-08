@@ -215,6 +215,15 @@ pub fn plugin_connect_claim_hash(data : String, ws : String, id : String) -> Str
 /// Plugin `id`'s connect's place in the directory's order, as `directory_page` pages it.
 pub fn plugin_connect_cursor(id : String) -> String { "plugin\u{0}" + id }
 
+/// Every connect plugin's claim this station holds: its workspace, plugin id and `claimHash`.
+pub fn plugin_connect_held_hashes(data : String, here : String) -> Array[(String,String,String)] {
+  let out : Array[(String,String,String)] = []
+  for c in claims_kept(data) {
+    if jstr(jget(c,"known"),"origin") == "plugin" && jstr(c,"holder") == here && !jtrue(c,"removed") { out.push((jstr(c,"workspace"),jstr(jget(c,"known"),"id"),jstr(c,"claimHash"))) }
+  }
+  out
+}
+
 /// Whether this station's directory has any claim of plugin `id`'s connect in `ws` (one removed too).
 pub fn plugin_connect_known(data : String, ws : String, id : String) -> Bool { claim_at(data,ws,id,"plugin") is Some(_) }
 
