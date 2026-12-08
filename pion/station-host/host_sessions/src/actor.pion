@@ -1088,24 +1088,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(LetterFiled(filed)) => { letter_filed(w,db,filed); match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
               Some(RuntimeId(key,turn,id)) => match owner.active.get(key) { Some(r) if r.turn==turn => { let _ = engine.store("setRuntimeSessionId",[base_codec::json_str(key),base_codec::json_str(id)]) }; _ => () }
               Some(Background(key,turn)) => match owner.active.get(key) { Some(r) if r.turn==turn => { let _ = finish(w,engine,db,key,turn,None,comma_bridge=Some(owner.comma_bridge.clone()),group_bridge=Some(owner.group_bridge.clone()),data=data,s_opt=Some(s),opener=owner.opener) }; _ => () }
-              Some(Written(key,turn)) => match owner.active.get(key) {
-                Some(r) if r.turn==turn => match acknowledge(db,owner,key,r,clock_now_ms(w)) {
-                  Err(err) => io_eprintln(w,err.message)
-                  Ok(_) => {
-                    let _ = owner.failed_input.remove(key)
-                    if owner.long_chat_pending.get(key) == Some(turn) { let _ = owner.long_chat_pending.remove(key) }
-                    if !r.unread && owner.notices.pending.contains(key) { remoting.notified=true }
-                  }
-                }
-                _ => ()
+              Some(Written(key,turn)) => match handle_turn_written(db,owner,key,turn,clock_now_ms(w)) {
+                Err(err) => io_eprintln(w,err.message)
+                Ok(true) => remoting.notified=true
+                Ok(false) => ()
               }
-              Some(Read(key,turn)) => match owner.active.get(key) {
-                Some(r) if r.turn==turn => {
-                  r.unread=false
-                  if r.pending.is_none() && owner.notices.pending.contains(key) { remoting.notified=true }
-                }
-                _ => ()
-              }
+              Some(Read(key,turn)) => if handle_turn_read(db,owner,key,turn) { remoting.notified=true }
               Some(Ended(key,turn,error,fail_kind)) => {
                 match actor_handle_ended_with(Some(w),Some(s),engine,db,owner,key,turn,error,data,owner.wall_ms(w),owner.mono_ms(),fail_kind=fail_kind,slack_live=slack_live,on_stopping=fn(run : Running) -> Unit {
                   let usage_gen = counter.changed_seq(key)

@@ -178,6 +178,11 @@ test("errorSaid says a kept code in the language now, and strips it; a text only
   assert.equal(keptCode(httpError(404, { error: "no route GET /nope", errorCode: none })), undefined);
   assert.deepEqual(keptCode(httpError(400, { error: "x", errorCode: code })), code);
   assert.equal(keptCode(httpError(400, { error: "x" })), undefined);
+  // a count's words chosen by it: one archived chat said as one, two as many
+  const held = (n: number) => httpError(409, { error: `${n} archived conversation(s) are kept only in the cloud archive`, errorCode: { key: "station.refused.copies.archiveHeld", args: { n } } });
+  assert.equal(codeWords(keptCode(held(1)), "en"), "1 archived chat is kept only in this S3/R2 target's cloud archive, so it cannot be removed or changed; unarchive it first (it comes back to this station), or keep the target as it is");
+  assert.equal(codeWords(keptCode(held(2)), "en"), "2 archived chats are kept only in this S3/R2 target's cloud archive, so it cannot be removed or changed; unarchive them first (they come back to this station), or keep the target as it is");
+  assert.equal(codeWords(keptCode(held(1)), "zh"), "1 个已归档对话只保存在这个 S3/R2 目标的云端归档里，不能删除或改动它；请先取消归档这些对话（会自动取回本机），或保持这个目标不变");
   setCurrent("zh");
 });
 

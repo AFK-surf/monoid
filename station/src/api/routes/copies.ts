@@ -2,7 +2,7 @@
 // own, one of the lost stations' copies the overview's `copies.restorable` offers taken back (POST /copies/restore
 // `{station, gen, from: {station}}`), by the workspace's owners and admins. And one chat of a station that does not
 // answer gone on with here from its copy (POST /copies/handoff `{origin, thread}`, replica/handoff.ts), by any member.
-import { type Request, error, json, param } from "../request.ts";
+import { type Request, codedError, error, json, param } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { managesStation } from "../../mesh/credential.ts";
 import type { ConfigFile } from "../../ops/config.ts";
@@ -147,7 +147,9 @@ export const routes = ({
           raw.backup = updated.backup;
         });
       } catch (e) {
-        return error(stranded > 0 ? 409 : 400, (e as Error).message);
+        // (coded, so the person reads it in their language: the target left as it is, the chats to show again first)
+        if (stranded > 0) return codedError(409, (e as Error).message, "station.refused.copies.archiveHeld", { n: stranded });
+        return error(400, (e as Error).message);
       }
       copies.configChanged();
       changed?.();
