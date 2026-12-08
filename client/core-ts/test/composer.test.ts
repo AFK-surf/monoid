@@ -125,6 +125,52 @@ test("a_failed_upload_goes_up_again_from_the_composer", async () => {
   t.core.close();
 });
 
+test("a_failed_file_holds_the_message_back_and_says_whether_it_can_go_up_again", async () => {
+  const t = await setup();
+  (t.core.inner.stations.requests as J).uploadPart = () => Effect.fail(new CoreError("upload", "connection closed"));
+  await t.watch(1, "ws/st:k");
+  call(t.core, t.ui, 100, "composer.text", { key: "ws/st:k", text: "看这个" });
+  await t.settle();
+  assert.equal(v(t.values, 1).ready, true);
+  // one whose upload failed: its source is held, so it can go up again; the message waits for it or its removal
+  call(t.core, t.ui, 101, "composer.add", { key: "ws/st:k", station: "ws/st", files: [{ id: "f1", name: "image.png", size: 3, blob: new Blob([new Uint8Array([1, 2, 3])]) }] });
+  await t.settle();
+  assert.deepEqual([v(t.values, 1).files[0].error, v(t.values, 1).files[0].retryable, v(t.values, 1).ready], ["connection closed", true, false]);
+  // one that never went (over the most a file may be): only taken out
+  call(t.core, t.ui, 102, "composer.add", { key: "ws/st:k", station: "ws/st", files: [{ id: "f2", name: "big.bin", size: 2 * 1024 * 1024 * 1024, blob: new Blob([]) }] });
+  await t.settle();
+  const big = v(t.values, 1).files[1];
+  assert.equal(typeof big.error, "string");
+  assert.equal(big.retryable, undefined);
+  call(t.core, t.ui, 103, "composer.retry", { key: "ws/st:k", id: "f2" });
+  await t.settle();
+  assert.equal(typeof v(t.values, 1).files[1].error, "string");
+  call(t.core, t.ui, 104, "composer.remove", { key: "ws/st:k", id: "f1" });
+  await t.settle();
+  assert.equal(v(t.values, 1).ready, false, "the other failed one still holds it back");
+  call(t.core, t.ui, 105, "composer.remove", { key: "ws/st:k", id: "f2" });
+  await t.settle();
+  assert.deepEqual([v(t.values, 1).files.length, v(t.values, 1).ready], [0, true]);
+  t.core.close();
+});
+
+test("files_of_a_message_taken_back_are_put_back_as_the_station_keeps_them", async () => {
+  const t = await setup();
+  await t.watch(1, "ws/st:k");
+  const kept = { name: "report.pdf", path: "/u/report.pdf", size: 9 };
+  call(t.core, t.ui, 101, "composer.attach", { key: "ws/st:k", files: [kept, { name: "going.png", path: "upload:f9", size: 3 }, kept] });
+  await t.settle();
+  const files = v(t.values, 1).files;
+  // the one the station has, once; the one not up yet is not put (the page says so)
+  assert.deepEqual(files.map((f: J) => [f.name, f.done?.path, f.error]), [["report.pdf", "/u/report.pdf", undefined]]);
+  assert.equal(v(t.values, 1).ready, true);
+  // again: what is written holds it already
+  call(t.core, t.ui, 102, "composer.attach", { key: "ws/st:k", files: [kept] });
+  await t.settle();
+  assert.equal(v(t.values, 1).files.length, 1);
+  t.core.close();
+});
+
 test("a_file_the_station_has_already_is_not_sent_again", async () => {
   const t = await setup();
   const asked: J[] = [];

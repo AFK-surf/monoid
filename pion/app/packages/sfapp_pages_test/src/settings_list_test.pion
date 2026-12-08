@@ -151,3 +151,23 @@ test "settings list shows 本机 Station on Windows and Linux as well as Mac" {
     if !(t.find("本机 Station") is Some(_)) { panic("assertion failed at settings_list_test.mbt:152: platform \{platform}") }
   }
 }
+
+///|
+test "the settings' list in a browser: 快捷键 a row (how a message is sent is chosen there), on a narrow page and a wide one" {
+  for w in [390.0, 1280.0] {
+    let src = sfapp::fixture_app("settings-home")
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=2400.0, platform=4, loc="src/sfapp_pages_test/settings_list_test.pion:web@stillfail")
+    t.run_for(ui::move_most_ms)
+    if !(t.find("快捷键") is Some(_)) { panic("no 快捷键 in a browser's settings at \{w.to_int()}") }
+    // (what a page cannot have stays out: a station of its own, 共享调试)
+    if !(t.find("本机 Station") is Option::None && t.find("共享调试") is Option::None) { panic("a computer's rows in a browser at \{w.to_int()}") }
+  }
+  // a phone's browser, the screen's keyboard alone: no keys to say; a tablet's app with a keyboard connected: the row
+  for case in [(4, false, false), (1, true, true), (2, false, false)] {
+    let (platform, keyboard, shown) = case
+    let src = sfapp::fixture_app("settings-home")
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=2400.0, platform=platform, pointing=.Finger, native=.Finger, keyboard=keyboard, loc="src/sfapp_pages_test/settings_list_test.pion:keys@stillfail")
+    t.run_for(ui::move_most_ms)
+    if (t.find("快捷键") is Some(_)) != shown { panic("快捷键 on platform \{platform} with a keyboard \{keyboard}: expected \{shown}") }
+  }
+}

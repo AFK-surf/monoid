@@ -10,10 +10,11 @@
 // own bytes. A module that fails as it loads while it is still the one installed and usable here is recorded as a trap
 // through the box (`install.pion`), and so is a plugin faulting as it runs (a trap, its fuel spent, an answer not the
 // protocol's: its first fault a decision, one trap) in a decision the station makes of the stations as they are and acts
-// on (`keep_faults`: a chat placed, a task placed, a connect's chat placed), a clean run there ending a run of traps,
-// so three such decisions within a minute quarantine it here (`local-state.json`) and the next takes it no more. What a
-// plugin does in a member's evaluation (`/scheduling/explain`, `/simulate`) is said in the answer alone
-// (`pluginFaults`), so no member's evaluation, whatever world or request it gives, can quarantine a sound plugin.
+// on (`keep_faults`: a `station_task` placed, a connect's chat begun; host_sessions `scheduling_door.pion`
+// `sched_plugins_live`), a clean run there ending a run of traps, so three such decisions within a minute quarantine it
+// here (`local-state.json`) and the next takes it no more. What a plugin does in a member's question
+// (`/scheduling/explain`, `/simulate`, `/place`) or a dry run is said in the answer alone (`pluginFaults`), so no
+// member's question, whatever world or request it gives, can quarantine a sound plugin.
 //
 // The same reckoning says whose schedule signals a live decision reads (`soft`: plugins usable here and granted
 // `sched.signal`, signals.pion).

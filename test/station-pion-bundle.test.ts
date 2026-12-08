@@ -37,6 +37,8 @@ function makeBundleSandbox(t: { after: (fn: () => void) => void }) {
     "natives/ghostty-vt.dll",
     "natives/stillfail-pion",
     "natives/stillfail-pion.exe",
+    "natives/stillfail-cli",
+    "natives/stillfail-cli.exe",
     "natives/still.fail Helper.app/Contents/MacOS/helper",
     "pion/rules/js/rules-wasm.mjs",
     "pion/rules/js/pion_wasm_rt.mjs",
@@ -64,6 +66,7 @@ case "$1" in
       rescue) name=stillfail-rescue; case "$4" in win32-*) name=stillfail-rescue.exe ;; esac ;;
       helper) name='still.fail Helper.app' ;;
       pion-reader) name=stillfail-pion; case "$4" in win32-*) name=stillfail-pion.exe ;; esac ;;
+      cli) name=stillfail-cli; case "$4" in win32-*) name=stillfail-cli.exe ;; esac ;;
       station-pion)
         if [ -n "\${STILLFAIL_STATION_PION:-}" ]; then
           printf '%s\\n' "$STILLFAIL_STATION_PION"

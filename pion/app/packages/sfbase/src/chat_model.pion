@@ -966,6 +966,8 @@ pub struct ChatView {
   pub ask_clear : Bool
   pub archived : Bool
   pub archivable : Bool
+  /// Silenced by the viewer (its row's `muted`): said beside its title.
+  pub muted : Bool
   pub pending : Bool
   pub key : String
   pub asks : Array[Double]
@@ -1133,6 +1135,7 @@ fn chat_view_of(v : codec::Json, messages : Array[Message], was : Option[(codec:
     ask_clear: settings::flag(s, "askClear"),
     archived: settings::flag(s, "archived"),
     archivable: settings::flag(s, "archivable"),
+    muted: settings::flag(s, "muted"),
     asks: chat_part(v, was, "asks", fn(w) { w.asks }, fn() { collections::arr_map(settings::items(s, "asks"), fn(a) { settings::number(Some(a), "seq") }) }),
     mine_asks: chat_part(v, was, "asks", fn(w) { w.mine_asks }, fn() {
       collections::arr_filter_map(settings::items(s, "asks"), fn(a) { if settings::flag(Some(a), "mine") { Some(settings::number(Some(a), "seq")) } else { Option::None } })

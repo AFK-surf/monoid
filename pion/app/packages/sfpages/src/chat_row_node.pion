@@ -284,6 +284,10 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
           if item().updating { 2 } else { 1 }
         } else if item().connect {
           if item().origin_kind == "comma" { 4 } else { 3 }
+        } else if item().muted == Some(true) {
+          // (silenced by its viewer, 关闭提醒: marked so in this place, quietly, so a row that no longer rings or counts
+          // says why; one away or from elsewhere says that first)
+          5
         } else {
           0
         }
@@ -296,7 +300,9 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         }
         sf::style_node(s, fn() { kind_slot }, in_row=true, loc="src/sfpages/chat_row_node.pion@stillfail")
         let said = fn() {
-          if which >= 3 {
+          if which == 5 {
+            sf::t("web-main.chat.mutedMark")
+          } else if which >= 3 {
             if item().origin_text != "" {
               item().origin_text
             } else {
@@ -312,6 +318,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
           1 => sf::icon_node(s, "unplug", kind_glyph, view::Live::By(fn() { t().p.subtle }), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           // (Comma's mark is one colour: in the page's ink, as a one-colour maker's is)
           // (Comma's mark is one colour: in the page's ink, as a one-colour maker's is)
+          5 => sf::icon_node(s, "bell-off", kind_glyph, view::Live::By(fn() { t().p.subtle }), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           4 => sf::drawable_node(s, "comma", kind_mark, tint=fn() { Some(t().p.text) }, loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
           _ => sf::origin_mark_node(s, fn() { item().origin_kind }, kind_mark, loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
         }

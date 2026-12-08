@@ -275,6 +275,7 @@ const registries = [
   // whatever it was granted)
   for (const future of [
     JSON.stringify({ ...JSON.parse(manifest), contributes: { sched: { hooks: ["filter", "score"], protocol: 2 }, future_panel: { x: 1 } } }),
+    JSON.stringify({ ...JSON.parse(manifest), contributes: { sched: { hooks: ["filter", "score"], protocol: 2 }, provider: { kind: "calendar" } } }),
     JSON.stringify({ ...JSON.parse(manifest), schema: 2 }),
     JSON.stringify({ ...JSON.parse(manifest), abi: "monoid-plugin-v2" }),
     JSON.stringify({ ...JSON.parse(manifest), capabilities: { gpu: { cores: 1 } } }),

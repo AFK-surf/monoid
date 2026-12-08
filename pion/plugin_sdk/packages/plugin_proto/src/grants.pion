@@ -141,10 +141,10 @@ fn known_grant_keys() -> Array[String] {
 }
 
 // Grant `key` with `params` as this build reads it for `m`: None where it is a newer host's grant of a point `m` names
-// and this build does not know (`m.unknown_points`: a view of such a slot, a key no permission here has, a hook grant of
-// such events alone where `m` subscribes to none this build knows), which grants nothing here; a hook grant without
-// such events (none left where `m` subscribes to known ones: refused as not asked). With no such point every grant is
-// read as it is.
+// and this build does not know (`m.unknown_points`: a view of such a slot, a provider of such a kind, a key no permission
+// here has, a hook grant of such events alone where `m` subscribes to none this build knows), which grants nothing
+// here; a hook grant without such events (none left where `m` subscribes to known ones: refused as not asked). With no
+// such point every grant is read as it is.
 fn known_grant(m : Manifest, key : String, params : Array[String]) -> Option[(String, Array[String])] {
   if m.unknown_points.length() == 0 {
     return Some((key, params))
@@ -153,6 +153,9 @@ fn known_grant(m : Manifest, key : String, params : Array[String]) -> Option[(St
     return None
   }
   if key == "ui.view" && params.length() > 0 && m.unknown_points.contains("views." + params[0]) {
+    return None
+  }
+  if key == "provider" && params.length() > 0 && m.unknown_points.contains("provider." + params[0]) {
     return None
   }
   if key == "hooks.events" {

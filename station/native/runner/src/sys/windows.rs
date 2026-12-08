@@ -1031,24 +1031,6 @@ fn unshim_depth(path: &Path, limit: usize) -> Option<(PathBuf, Vec<String>)> {
     None
 }
 
-/// Builds a child `Command` for `stillfail-job screen|show <program> <args...>` on Windows, resolving bare names
-/// through `PATH` + `PATHEXT` and unshimming npm/pnpm `.cmd` wrappers while keeping inherited stdio and console.
-pub fn prepare_job_command(program: &std::ffi::OsStr, args: &[std::ffi::OsString]) -> Command {
-    let resolved = match program.to_str() {
-        Some(s) => resolve(s),
-        None => PathBuf::from(program),
-    };
-    if let Some((real, extra)) = unshim(&resolved) {
-        let mut cmd = Command::new(real);
-        cmd.args(extra);
-        cmd.args(args);
-        return cmd;
-    }
-    let mut cmd = Command::new(resolved);
-    cmd.args(args);
-    cmd
-}
-
 /// Resumes the threads of a process started suspended (it has the one).
 fn resume(pid: u32) -> io::Result<()> {
     // SAFETY: a snapshot and thread handles of ours, closed after; the entry's size set as the API wants.

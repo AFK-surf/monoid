@@ -38,7 +38,7 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
   let w = signals::untracked(fn() { sfbase::writing(src, draft) })
   // the chat's keys (keymap.ts's chat group: the keymap's Chat), its actions here, taken while the tree gives the page
   // keys: Space with no field focused, the cursor in the composer (composer.focus, taken as it is next built); ⌘U the
-  // system's file picker for its draft (composer.file) but where the chat is offline; ⌘↓ the list's (chat_body_node)
+  // system's file picker for its draft (composer.file) but while the chat goes to another station; ⌘↓ the list's (chat_body_node)
   v.key_context("Chat")
   .on_action("composer.focus", fn(e) {
     // (the page brought over first where the tape has it behind, at the key's moment, so that its composer takes keys;
@@ -50,7 +50,9 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
     true
   })
   .on_action("composer.file", fn(_) {
-    guard sfbase::chat_view_now(src, r) is Some(cv) && !cv.offline else { return false }
+    // (as its ＋ (composer_box_node's `no_files`): offline it waits with the draft and goes up once the station is
+    // reached; not while the chat goes to another station)
+    guard sfbase::chat_view_now(src, r) is Some(cv) && cv.moving is Option::None else { return false }
     pick_files(w)
     true
   })

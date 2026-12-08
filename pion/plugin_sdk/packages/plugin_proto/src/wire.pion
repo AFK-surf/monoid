@@ -24,9 +24,12 @@ fn wire(op : Int, point : String, request : Array[String], data : Array[String],
 /// Every operation of `monoid-plugin-v1` and its wire. (A function, not a package `let`, which a guest would build as
 /// it starts.)
 pub fn op_wires() -> Array[OpWire] {
-  let sched = ["workload", "tier", "nowMs", "request", "count", "targets", "accounts", "candidates"]
-  let run = ["nowMs", "config"]
   let said = ["hostApi", "capabilities"]
+  let sched = ["workload", "tier", "nowMs", "request", "count", "targets", "accounts", "candidates"]
+  for k in said {
+    sched.push(k)
+  }
+  let run = ["nowMs", "config"]
   let connect = fn(own : Array[String]) -> Array[String] {
     let out = own.copy()
     for k in run {
