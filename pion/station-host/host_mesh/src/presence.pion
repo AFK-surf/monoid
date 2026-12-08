@@ -125,10 +125,10 @@ pub struct PlaneInbox {
   relay_conflict : AtomicInt; restart_front_fd : AtomicInt
   // The stations of other workspaces this one reaches (outside.pion), as the part keeping the shares says.
   reach : Reaches
-  // What keeps a serverless station awake (hub_fanout.pion), said by the parts that run it.
-  busy : StationBusy
+  busy : StationBusy // What keeps a serverless station awake (hub_fanout.pion), said by the parts that run it.
   // The mesh directory's inbox, once it runs (mesh_dir.pion): the `relays` tool reaches it here.
   mesh_dir : Mutex[Option[Channel[MeshDirMsg]]]
+  peer_rtts : PeerRttBook
 }
 
 pub fn PlaneInbox::on_mesh(self : PlaneInbox) -> Bool { self.listening.load() == 1 }
@@ -178,7 +178,7 @@ pub fn PlaneInbox::stop(self : PlaneInbox, ms : Int64) -> Unit {
   }
 }
 
-pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),description_generation:AtomicInt::new(0),scheduling_generation:AtomicInt::new(0),account_summary:Mutex::new(""),task_slots:Mutex::new([]),sched_said:Mutex::new(Map::new()),sched_generation:AtomicInt::new(0),hub_connectors_available:AtomicInt::new(0),relay_load:Mutex::new("null"),listening:AtomicInt::new(0),relay_conflict:AtomicInt::new(0),restart_front_fd:AtomicInt::new(-1),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None)} }
+pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),reservations:Mutex::new(ReservedPorts::new()),host_description:Mutex::new(""),description_generation:AtomicInt::new(0),scheduling_generation:AtomicInt::new(0),account_summary:Mutex::new(""),task_slots:Mutex::new([]),sched_said:Mutex::new(Map::new()),sched_generation:AtomicInt::new(0),hub_connectors_available:AtomicInt::new(0),relay_load:Mutex::new("null"),listening:AtomicInt::new(0),relay_conflict:AtomicInt::new(0),restart_front_fd:AtomicInt::new(-1),reach:Reaches::new(),busy:StationBusy::new(),mesh_dir:Mutex::new(None),peer_rtts:PeerRttBook::new()} }
 
 // Applies rig downgrade delta for `due_ws` through the live Plane CloudStore writer so concurrent
 // presence updates (revocations, memberships, locks) are never clobbered.
@@ -655,7 +655,7 @@ fn Plane::take_tool_result(self : Plane, call_id : String, req_ws_gen : Int64, r
 
 fn Plane::dispatch_endpoint_done(self : Plane, d : host_shim::ShellDone, now : Int64, secs : Int64) -> Bool {
   self.mesh_op_completed(d) || self.leaf_attach_completed(d, secs) || self.enroll_completed(d, now) || self.rescue_completed(d, now) || self.peer_completed(d, now, secs) ||
-  self.relay_sample_done(d, now) || self.relay_completed(d, now) || self.peer_relays_completed(d, secs) || self.storms_completed(d, now) || self.gate_completed(d, now, secs) ||
+  self.relay_sample_done(d, now) || self.relay_completed(d, now) || self.peer_relays_completed(d, secs) || self.storms_completed(d, now) || self.peer_rtt_completed(d) || self.gate_completed(d, now, secs) ||
   self.forward_completed(d, now, secs)
 }
 

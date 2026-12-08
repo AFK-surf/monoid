@@ -1,5 +1,6 @@
 import "base_codec"
 import "crypto"
+import "host_mesh"
 import "host_runtime"
 import "station_replica"
 
@@ -10,6 +11,7 @@ pub struct S3Backup {
   running : Mutex[Array[host_runtime::CancelToken]]
   status : Mutex[Map[String, station_replica::S3TargetStatus]]
   rtts : Mutex[Map[String, Double]]
+  plane : Option[host_mesh::PlaneInbox]
   wake : Channel[Bool]
   woken : AtomicInt
   closed : AtomicInt
@@ -28,10 +30,10 @@ struct S3Keeping {
   mut reason : String
 }
 
-fn S3Backup::start(w : World, owners : Scope, data : String, exports : Channel[ExportAsk], history : CopyHistory) -> S3Backup {
+fn S3Backup::start(w : World, owners : Scope, data : String, exports : Channel[ExportAsk], history : CopyHistory, plane : Option[host_mesh::PlaneInbox] = None) -> S3Backup {
   let h = S3Backup::{
     pending: Mutex::new([]), running: Mutex::new([host_runtime::CancelToken::new()]),
-    status: Mutex::new(Map::new()), rtts: Mutex::new(Map::new()), wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history,
+    status: Mutex::new(Map::new()), rtts: Mutex::new(Map::new()), plane: plane, wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history,
   }
   let real = real_data(data)
   spawn(owners, fn() -> Unit { h.run(w, data, real, exports) })
@@ -52,10 +54,21 @@ fn S3Backup::forget_peer_rtt(self : S3Backup, peer : String) -> Unit {
 }
 
 fn S3Backup::sample_rtts(self : S3Backup) -> Array[station_replica::RttSample] {
+  // Keep connection-layer (`conn:<peer>`) and app-layer `replica.hello` (`hello:<peer>`)
+  // RTT samples in separate Pace key namespaces so closing a connection never compares an
+  // app-layer RPC duration against a lower connection-layer 10-minute Pace baseline.
   let out : Array[station_replica::RttSample] = []
+  match self.plane {
+    Some(p) => {
+      for pair in p.sample_peer_rtts() {
+        out.push(station_replica::RttSample::{ key: "conn:" + pair.0, ms: pair.1 })
+      }
+    }
+    None => ()
+  }
   let m = self.rtts.lock()
   for k in m.keys() {
-    out.push(station_replica::RttSample::{ key: k, ms: m[k] })
+    out.push(station_replica::RttSample::{ key: "hello:" + k, ms: m[k] })
   }
   self.rtts.unlock()
   out
