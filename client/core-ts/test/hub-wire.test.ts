@@ -1257,14 +1257,331 @@ test("explicit 403/404 Hub token refusal revokes cached grant and closes active 
 
   await Effect.runPromise(wire.probeConnectors("ws-a", () => true));
   assert.equal(wire.hubStatus("ws-a")?.online, true);
+  const dialsBeforeRefusal = wire.linkStats(URL).dials;
 
-  // Trigger a refresh via workspace growth; Cloud explicitly refuses with 403 hub_not_enabled.
+  // Trigger a refresh via uncovered ws-b; Cloud explicitly refuses with 403 hub_not_enabled.
   accountWorkspaces = ["ws-a", "ws-b"];
   refusal = new CoreError("hub_not_enabled", "hub not enabled", 403);
-  const res = await Effect.runPromise(Effect.result(wire.probeConnectors("ws-a", () => true)));
+  const res = await Effect.runPromise(Effect.result(wire.probeConnectors("ws-b", () => true)));
   assert.equal(res._tag, "Failure");
   assert.equal(wire.hubStatus("ws-a")?.online, false, "403 refusal must evict cached token and close active link");
   assert.equal(wire.linkStats(URL).links, 0);
+
+  // An events fallback request started after refusal must not redial the retired link with the revoked token.
+  const eventsReply = await Effect.runPromise(Effect.scoped(wire.request(new StationAddr("ws-a", "st"), head("/events"), new Uint8Array())));
+  assert.equal(eventsReply.via, "iroh");
+  assert.equal(wire.linkStats(URL).links, 0);
+  assert.equal(wire.linkStats(URL).dials, 0, "no retired link remains active after 403 eviction");
+  void dialsBeforeRefusal;
+});
+
+test("online workspace A does not block on pending token expansion for newly added workspace B", async (t) => {
+  const hub = new MockHub();
+  const runner = new Runner();
+  let accountWorkspaces = ["ws-a"];
+  const gateB = Deferred.makeUnsafe<void>();
+  let fetches = 0;
+  const host = {
+    nowMs: Date.now,
+    monotonicMs: () => 0,
+    websocketDuplex: () => Effect.gen(function* () {
+      const inbox = yield* Queue.unbounded<WsFrame | null>();
+      const socket = yield* Effect.acquireRelease(
+        Effect.sync(() => hub.dial(URL, {
+          open() {},
+          message: (frame) => { Queue.offerUnsafe(inbox, frame); },
+          close: () => { Queue.offerUnsafe(inbox, null); },
+        })),
+        (s) => Effect.sync(() => s.close()),
+      );
+      return {
+        take: Queue.take(inbox),
+        send: (frame: WsFrame) => Effect.sync(() => socket.send(frame)),
+      };
+    }),
+    storageGet: () => Effect.succeed(null),
+    storageSet: () => Effect.void,
+    randomBytes: (out: Uint8Array) => out.fill(14),
+  } as unknown as Host;
+
+  const viaIroh: StationWire = { request: () => Effect.succeed({ status: 200, headers: [], body: { take: Effect.succeed(null) }, via: "iroh" }) };
+  const wire = new HubStationWire(viaIroh, {
+    host,
+    runner,
+    pqKey: makeClientHubPqKey(new Uint8Array(32).fill(14)),
+    hubFor: (ws) => accountWorkspaces.includes(ws) ? { url: URL, account: "acc-1" } : null,
+    workspacesForUrl: () => [...accountWorkspaces],
+    fetchHubToken: () => Effect.gen(function* () {
+      fetches++;
+      if (fetches === 1) {
+        return { token: fakeHubJwt("acc-1", ["ws-a"]), expiresAt: Math.floor(Date.now() / 1000) + 12 * 3600 };
+      }
+      yield* Deferred.await(gateB);
+      return { token: fakeHubJwt("acc-1", ["ws-a", "ws-b"]), expiresAt: Math.floor(Date.now() / 1000) + 12 * 3600 };
+    }),
+  });
+  t.after(() => {
+    Deferred.doneUnsafe(gateB, Effect.void);
+    wire.closeAll();
+    runner.shutdown();
+  });
+
+  await Effect.runPromise(wire.probeConnectors("ws-a", () => true));
+  assert.equal(wire.hubStatus("ws-a")?.online, true);
+
+  // Add ws-b and start its hanging expansion fetch; ws-a probe must complete immediately without blocking on gateB.
+  accountWorkspaces = ["ws-a", "ws-b"];
+  wire.reconcileWorkspaces();
+  const pendingB = Effect.runPromise(wire.probeConnectors("ws-b", () => true));
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(fetches, 2);
+
+  await Effect.runPromise(wire.probeConnectors("ws-a", () => true));
+  assert.equal(wire.hubStatus("ws-a")?.online, true);
+  assert.equal(wire.hubStatus("ws-b")?.online, false);
+
+  Deferred.doneUnsafe(gateB, Effect.void);
+  await pendingB;
+  assert.equal(wire.hubStatus("ws-b")?.online, true);
+});
+
+test("cancelling the last waiter aborts a hung shared token fetch so retry starts a fresh fetch", async (t) => {
+  const hub = new MockHub();
+  const runner = new Runner();
+  let fetches = 0;
+  let aborted = 0;
+  const host = {
+    nowMs: Date.now,
+    monotonicMs: () => 0,
+    websocketDuplex: () => Effect.gen(function* () {
+      const inbox = yield* Queue.unbounded<WsFrame | null>();
+      const socket = yield* Effect.acquireRelease(
+        Effect.sync(() => hub.dial(URL, {
+          open() {},
+          message: (frame) => { Queue.offerUnsafe(inbox, frame); },
+          close: () => { Queue.offerUnsafe(inbox, null); },
+        })),
+        (s) => Effect.sync(() => s.close()),
+      );
+      return {
+        take: Queue.take(inbox),
+        send: (frame: WsFrame) => Effect.sync(() => socket.send(frame)),
+      };
+    }),
+    storageGet: () => Effect.succeed(null),
+    storageSet: () => Effect.void,
+    randomBytes: (out: Uint8Array) => out.fill(15),
+  } as unknown as Host;
+
+  const viaIroh: StationWire = { request: () => Effect.succeed({ status: 204, headers: [], body: { take: Effect.succeed(null) }, via: "iroh" }) };
+  const wire = new HubStationWire(viaIroh, {
+    host,
+    runner,
+    pqKey: makeClientHubPqKey(new Uint8Array(32).fill(15)),
+    hubFor: (ws) => ws === "ws-a" ? { url: URL, account: "acc-1" } : null,
+    workspacesForUrl: () => ["ws-a"],
+    fetchHubToken: () => Effect.suspend(() => {
+      const n = ++fetches;
+      if (n === 1) {
+        return Effect.never.pipe(Effect.onInterrupt(() => Effect.sync(() => { aborted++; })));
+      }
+      return Effect.succeed({ token: fakeHubJwt("acc-1", ["ws-a"]), expiresAt: Math.floor(Date.now() / 1000) + 12 * 3600 });
+    }),
+  });
+  t.after(() => {
+    wire.closeAll();
+    runner.shutdown();
+  });
+
+  const fiber = runner.fork(wire.probeConnectors("ws-a", () => true));
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(fetches, 1);
+  await Effect.runPromise(Fiber.interrupt(fiber));
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(aborted, 1, "interrupting the last waiter must abort the underlying shared fetch");
+
+  await Effect.runPromise(wire.probeConnectors("ws-a", () => true));
+  assert.equal(fetches, 2, "subsequent retry must issue a fresh token fetch");
+  assert.equal(wire.hubStatus("ws-a")?.online, true);
+});
+
+test("authBoundary cancels same-account pre-logout token fetch and removing account A does not fail account B", async (t) => {
+  const hub = new MockHub();
+  const runner = new Runner();
+  let accAActive = true;
+  let fetchesB = 0;
+  let abortedB = 0;
+  const gateB1 = Deferred.makeUnsafe<void>();
+  const host = {
+    nowMs: Date.now,
+    monotonicMs: () => 0,
+    websocketDuplex: () => Effect.gen(function* () {
+      const inbox = yield* Queue.unbounded<WsFrame | null>();
+      const socket = yield* Effect.acquireRelease(
+        Effect.sync(() => hub.dial(URL, {
+          open() {},
+          message: (frame) => { Queue.offerUnsafe(inbox, frame); },
+          close: () => { Queue.offerUnsafe(inbox, null); },
+        })),
+        (s) => Effect.sync(() => s.close()),
+      );
+      return {
+        take: Queue.take(inbox),
+        send: (frame: WsFrame) => Effect.sync(() => socket.send(frame)),
+      };
+    }),
+    storageGet: () => Effect.succeed(null),
+    storageSet: () => Effect.void,
+    randomBytes: (out: Uint8Array) => out.fill(16),
+  } as unknown as Host;
+
+  const viaIroh: StationWire = { request: () => Effect.succeed({ status: 204, headers: [], body: { take: Effect.succeed(null) }, via: "iroh" }) };
+  const wire = new HubStationWire(viaIroh, {
+    host,
+    runner,
+    pqKey: makeClientHubPqKey(new Uint8Array(32).fill(16)),
+    hubFor: (ws) => {
+      if (ws === "ws-a") return accAActive ? { url: URL, account: "acc-a" } : null;
+      if (ws === "ws-b") return { url: URL, account: "acc-b" };
+      return null;
+    },
+    workspacesForUrl: (_url, account) => {
+      if (account === "acc-a") return accAActive ? ["ws-a"] : [];
+      if (account === "acc-b") return ["ws-b"];
+      return [];
+    },
+    fetchHubToken: (ws) => {
+      if (ws === "ws-a") {
+        return Effect.succeed({ token: fakeHubJwt("acc-a", ["ws-a"]), expiresAt: Math.floor(Date.now() / 1000) + 12 * 3600 });
+      }
+      const n = ++fetchesB;
+      if (n === 1) {
+        return Deferred.await(gateB1).pipe(
+          Effect.map(() => ({ token: fakeHubJwt("acc-b", ["ws-b"]), expiresAt: Math.floor(Date.now() / 1000) + 12 * 3600 })),
+          Effect.onInterrupt(() => Effect.sync(() => { abortedB++; })),
+        );
+      }
+      return Effect.succeed({ token: `${fakeHubJwt("acc-b", ["ws-b"])}-relogin`, expiresAt: Math.floor(Date.now() / 1000) + 12 * 3600 });
+    },
+  });
+  t.after(() => {
+    Deferred.doneUnsafe(gateB1, Effect.void);
+    wire.closeAll();
+    runner.shutdown();
+  });
+
+  // Connect acc-a, then start acc-b's first-connect fetch; removing acc-a must NOT fail acc-b.
+  await Effect.runPromise(wire.probeConnectors("ws-a", () => true));
+  const pendingB = Effect.runPromise(wire.probeConnectors("ws-b", () => true));
+  await new Promise((r) => setTimeout(r, 15));
+  accAActive = false;
+  wire.reconcileWorkspaces();
+  Deferred.doneUnsafe(gateB1, Effect.void);
+  await pendingB;
+  assert.equal(wire.hubStatus("ws-a"), null);
+  assert.equal(wire.hubStatus("ws-b")?.online, true, "removing acc-a must not break acc-b's in-flight first connect");
+
+  // Reset to verify same-account authBoundary cancels an in-flight pre-logout fetch even when no link exists yet.
+  wire.closeAll();
+  fetchesB = 0;
+  abortedB = 0;
+  const gateB2 = Deferred.makeUnsafe<void>();
+  const wire2 = new HubStationWire(viaIroh, {
+    host,
+    runner,
+    pqKey: makeClientHubPqKey(new Uint8Array(32).fill(17)),
+    hubFor: (ws) => ws === "ws-b" ? { url: URL, account: "acc-b" } : null,
+    workspacesForUrl: () => ["ws-b"],
+    fetchHubToken: () => {
+      const n = ++fetchesB;
+      if (n === 1) {
+        return Deferred.await(gateB2).pipe(
+          Effect.map(() => ({ token: fakeHubJwt("acc-b", ["ws-b"]), expiresAt: Math.floor(Date.now() / 1000) + 12 * 3600 })),
+          Effect.onInterrupt(() => Effect.sync(() => { abortedB++; })),
+        );
+      }
+      return Effect.succeed({ token: `${fakeHubJwt("acc-b", ["ws-b"])}-session2`, expiresAt: Math.floor(Date.now() / 1000) + 12 * 3600 });
+    },
+  });
+  t.after(() => {
+    Deferred.doneUnsafe(gateB2, Effect.void);
+    wire2.closeAll();
+  });
+
+  const beforeBoundary = Effect.runPromise(Effect.result(wire2.probeConnectors("ws-b", () => true)));
+  await new Promise((r) => setTimeout(r, 15));
+  wire2.authBoundary();
+  const r1 = await beforeBoundary;
+  assert.equal(r1._tag, "Failure", "pre-logout in-flight fetch must fail on authBoundary");
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(abortedB, 1, "authBoundary must interrupt pre-logout in-flight fetch");
+  await Effect.runPromise(wire2.probeConnectors("ws-b", () => true));
+  assert.equal(fetchesB, 2, "post-relogin probe must start a fresh token fetch");
+  assert.equal(wire2.hubStatus("ws-b")?.online, true);
+});
+
+test("narrowed Cloud grant shrinks cached grant and active link before failing revoked workspace", async (t) => {
+  const hub = new MockHub();
+  const runner = new Runner();
+  let nowMs = 1_700_000_000_000;
+  let grantWorkspaces = ["ws-a", "ws-b"];
+  const host = {
+    nowMs: () => nowMs,
+    monotonicMs: () => 0,
+    websocketDuplex: () => Effect.gen(function* () {
+      const inbox = yield* Queue.unbounded<WsFrame | null>();
+      const socket = yield* Effect.acquireRelease(
+        Effect.sync(() => hub.dial(URL, {
+          open() {},
+          message: (frame) => { Queue.offerUnsafe(inbox, frame); },
+          close: () => { Queue.offerUnsafe(inbox, null); },
+        })),
+        (s) => Effect.sync(() => s.close()),
+      );
+      return {
+        take: Queue.take(inbox),
+        send: (frame: WsFrame) => Effect.sync(() => socket.send(frame)),
+      };
+    }),
+    storageGet: () => Effect.succeed(null),
+    storageSet: () => Effect.void,
+    randomBytes: (out: Uint8Array) => out.fill(18),
+  } as unknown as Host;
+
+  const viaIroh: StationWire = { request: () => Effect.succeed({ status: 204, headers: [], body: { take: Effect.succeed(null) }, via: "iroh" }) };
+  const wire = new HubStationWire(viaIroh, {
+    host,
+    runner,
+    pqKey: makeClientHubPqKey(new Uint8Array(32).fill(18)),
+    hubFor: (ws) => (ws === "ws-a" || ws === "ws-b") ? { url: URL, account: "acc-1" } : null,
+    workspacesForUrl: () => ["ws-a", "ws-b"],
+    fetchHubToken: () => Effect.succeed({
+      token: fakeHubJwt("acc-1", grantWorkspaces),
+      expiresAt: Math.floor(nowMs / 1000) + 3600,
+      workspaces: [...grantWorkspaces],
+      hubUrl: URL,
+    }),
+  });
+  t.after(() => {
+    wire.closeAll();
+    runner.shutdown();
+  });
+
+  await Effect.runPromise(wire.probeConnectors("ws-a", () => true));
+  assert.equal(wire.hubStatus("ws-a")?.online, true);
+  assert.equal(wire.hubStatus("ws-b")?.online, true);
+
+  // Advance clock past refresh margin; Cloud returns narrowed grant covering only ws-a (ws-b revoked).
+  nowMs += 3400 * 1000;
+  grantWorkspaces = ["ws-a"];
+  const denied = await Effect.runPromise(Effect.result(wire.probeConnectors("ws-b", () => true)));
+  assert.equal(denied._tag, "Failure");
+  assert.equal(wire.hubStatus("ws-b")?.online, false, "revoked ws-b must no longer show Hub online after narrowed grant");
+
+  // Reconnecting ws-a uses the narrowed grant cleanly while ws-b remains offline.
+  await Effect.runPromise(wire.probeConnectors("ws-a", () => true));
+  assert.equal(wire.hubStatus("ws-a")?.online, true);
+  assert.equal(wire.hubStatus("ws-b")?.online, false);
 });
 
 test("ownership change during in-flight fetchHubToken discards stale grant instead of poisoning old account cache", async (t) => {

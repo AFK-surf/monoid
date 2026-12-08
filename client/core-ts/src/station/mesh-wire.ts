@@ -827,6 +827,6 @@ export function meshWire(inner: Inner): StationWire {
   inner.data.onChange((topic) => {
     if (topic.topic === "workspace" || topic.topic === "lock" || topic.topic === "*") hub.syncOnDemand();
   });
-  inner.store.authGen.onBoundary(() => hub.syncOnDemand());
+  inner.store.authGen.onBoundary(() => hub.authBoundary());
   return hub;
 }
