@@ -958,12 +958,22 @@ pub fn outbox_read_only_refusal() -> shell::ShellError {
   shell::ShellError::{ message: "database is read-only (written by a newer version)" }
 }
 
+pub fn outbox_non_durable_refusal() -> shell::ShellError {
+  shell::ShellError::{ message: "database is temporary (local storage unavailable)" }
+}
+
 /// The one gate of what the outbox keeps for the person (a message, a chat asked for, a message to it, a change of a
-/// chat): refused before anything of it is held in memory where its database is held read-only, so the person is
+/// chat): refused before anything of it is held in memory where its database is held read-only or temporary, so the person is
 /// told so and nothing is said queued that a restart would lose. Every entry that answers the person with something
 /// kept looks here first (`send_message`, `add_pending`, `pending_queue`, `apply_op`), as does `keep_pending`.
 pub fn LocalOutbox::keep_refused(self : LocalOutbox) -> Option[shell::ShellError] {
-  if self.db.is_read_only() { Some(outbox_read_only_refusal()) } else { None }
+  if self.db.is_read_only() {
+    Some(outbox_read_only_refusal())
+  } else if self.db.is_non_durable() {
+    Some(outbox_non_durable_refusal())
+  } else {
+    None
+  }
 }
 
 /// Optimistically queue a message in local SQLite `outbox` and push to `FrameOutbox` immediately.

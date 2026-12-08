@@ -907,9 +907,20 @@ function markSettled(inner: Inner, id: string): void {
   if (s.size > SETTLED_KEEP) s.delete(s.values().next().value!);
 }
 
-const requestGone = (e: CoreError): boolean =>
+// (a station's refusal with a code is taken by its key, as its words are this device's own; without one, by its English)
+export const requestGone = (e: CoreError): boolean =>
   e.code === "vault_no_request"
-  || (e.code === "vault_refused" && (/^no such .*request\b/i.test(e.message) || /^the request is (?:granted|denied|expired|withdrawn)\b/i.test(e.message)));
+  || (e.code === "vault_refused" && (e.coded !== undefined ? ["station.refused.request.gone", "station.refused.request.granted", "station.refused.request.denied", "station.refused.request.expired", "station.refused.request.withdrawn"].includes(e.coded.key) : (/^no such .*request\b/i.test(e.message) || /^the request is (?:granted|denied|expired|withdrawn)\b/i.test(e.message))));
+
+/// The station refused to put a vault because a member's devices are not in its lock.
+export const memberNotInLock = (e: CoreError): boolean =>
+  e.code === "vault_invalid" && (e.coded !== undefined ? e.coded.key === "station.refused.vault.memberNotInLock" : e.message.includes("is not in the lock"));
+
+/// The station refused a vault's key because the device it names, or the signer, is not in the lock.
+export const rootMissingRefusal = (e: CoreError): boolean =>
+  e.code === "vault_invalid" && (e.coded !== undefined
+    ? (e.coded.key === "station.refused.vault.keyDeviceGone" || e.coded.key === "station.refused.vault.signerGone")
+    : (e.message.includes("not an app device in the lock") || e.message.includes("signed by one of its owner's devices in the lock")));
 
 const EMPTY: Held = { vaults: {}, at: {}, boxes: {}, requests: {}, asked: {}, refused: {}, on: {}, keeps: [], plain: {}, plainOn: [], uses: {}, hidden: {} };
 const arr = (v: unknown): J[] => (Array.isArray(v) ? v : []);
@@ -8134,7 +8145,7 @@ export class Vaults {
       let v: Vault;
       if (put._tag === "Success") {
         v = put.success;
-      } else if (isWs && buildVault !== null && !safeMode(inner, self.ws) && put.failure.code === "vault_invalid" && put.failure.message.includes("is not in the lock")) {
+      } else if (isWs && buildVault !== null && !safeMode(inner, self.ws) && memberNotInLock(put.failure)) {
         if (opts?.members !== undefined) {
           return yield* fail("vault_invalid", t("core-misc.vault.memberNotOnStation"));
         }
@@ -8151,7 +8162,7 @@ export class Vaults {
         if (retryBuilt === null) return yield* fail("vault_invalid", t("core-misc.vault.notTrusted"));
         const retry = yield* Effect.result(self.#putVault(retryBuilt, on, vaultCap));
         if (retry._tag === "Failure") {
-          if (retry.failure.code === "vault_invalid" && retry.failure.message.includes("is not in the lock")) {
+          if (memberNotInLock(retry.failure)) {
             return yield* fail("vault_invalid", t("core-misc.vault.memberNotOnStation"));
           }
           return yield* Effect.fail(retry.failure);
@@ -8543,7 +8554,7 @@ export class Vaults {
             yield* Effect.ignore(readStation(inner, `${self.ws}/${host}`, { force: true }), { log: "Unhandled", message: "vault station read" });
             continue;
           }
-          if (!safeMode(inner, self.ws) && put.failure.code === "vault_invalid" && put.failure.message.includes("is not in the lock")) {
+          if (!safeMode(inner, self.ws) && memberNotInLock(put.failure)) {
             return yield* fail("vault_invalid", t("core-misc.vault.memberNotOnStation"));
           }
           return yield* Effect.fail(put.failure);
@@ -8613,7 +8624,7 @@ export class Vaults {
             yield* Effect.ignore(readStation(inner, `${self.ws}/${host}`, { force: true }), { log: "Unhandled", message: "vault station read" });
             continue;
           }
-          if (!safeMode(inner, self.ws) && put.failure.code === "vault_invalid" && put.failure.message.includes("is not in the lock")) {
+          if (!safeMode(inner, self.ws) && memberNotInLock(put.failure)) {
             return yield* fail("vault_invalid", t("core-misc.vault.memberNotOnStation"));
           }
           return yield* Effect.fail(put.failure);
@@ -8690,7 +8701,7 @@ export class Vaults {
             const next = sign({ ...rest, seq: v.seq + 1, members: nextMembers, keys, at: nextVaultAt(inner, v) }, TAG.vault, signer);
             const put = yield* Effect.result(self.#putVault(next, hostOf(inner, self.ws, v.id), cap));
             if (put._tag === "Failure") {
-              if (!safeMode(inner, self.ws) && put.failure.code === "vault_invalid" && put.failure.message.includes("is not in the lock")) {
+              if (!safeMode(inner, self.ws) && memberNotInLock(put.failure)) {
                 return yield* fail("vault_invalid", t("core-misc.vault.memberNotOnStation"));
               }
               return yield* Effect.fail(put.failure);
@@ -8723,7 +8734,7 @@ export class Vaults {
           );
           const put = yield* Effect.result(self.#putVault(next, hostOf(inner, self.ws, v.id), cap, { allowLocalFallback: false }));
           if (put._tag === "Failure") {
-            if (!safeMode(inner, self.ws) && put.failure.code === "vault_invalid" && put.failure.message.includes("is not in the lock")) {
+            if (!safeMode(inner, self.ws) && memberNotInLock(put.failure)) {
               return yield* fail("vault_invalid", t("core-misc.vault.memberNotOnStation"));
             }
             return yield* Effect.fail(put.failure);
@@ -9554,11 +9565,7 @@ export class Vaults {
             if (putRes._tag === "Success") {
               committed = putRes.success;
             } else if (
-              putRes.failure.code === "vault_invalid"
-              && (
-                putRes.failure.message.includes("not an app device in the lock")
-                || putRes.failure.message.includes("signed by one of its owner's devices in the lock")
-              )
+              rootMissingRefusal(putRes.failure)
             ) {
               rootMissing = true;
               continue;

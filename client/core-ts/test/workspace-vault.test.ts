@@ -75,6 +75,8 @@ function sharedStation(opts: {
   chains?: Record<string, Entry[]>;
   lockEntries?: Entry[];
   rejectUnknownMembers?: boolean;
+  /// the rejection carries its code, with words the text matcher does not know
+  rejectWithCode?: boolean;
 }) {
   const ws = opts.ws ?? "ws";
   const vaults = new Map<string, Vault>();
@@ -119,7 +121,11 @@ function sharedStation(opts: {
         if (opts.rejectUnknownMembers) {
           const known = new Set([...Object.keys(opts.roles), ...Object.keys(opts.chains ?? {})]);
           for (const m of body.members ?? []) {
-            if (!known.has(m)) return status(400, { error: `member ${m} is not in the lock`, code: "vault_invalid" });
+            if (!known.has(m)) {
+              return opts.rejectWithCode
+                ? status(400, { error: "words of the station", errorCode: { key: "station.refused.vault.memberNotInLock" }, code: "vault_invalid" })
+                : status(400, { error: `member ${m} is not in the lock`, code: "vault_invalid" });
+            }
           }
         }
         for (const key of body.keys ?? []) {
@@ -825,6 +831,39 @@ test("non-safe-mode unseen cloud member: creates with all members on new station
     assert.ok(!setErr.message.includes("is not in the lock"), `expected localized error, got: ${setErr.message}`);
   } finally {
     aliceOld.core.close();
+  }
+});
+
+test("non-safe-mode unseen cloud member: a station's rejection taken by its code, whatever its words", async () => {
+  const aliceSeed = fill(101), bobSeed = fill(102), alicePSeed = fill(111), bobPSeed = fill(112);
+  const aliceDev = "a8".repeat(32), bobDev = "b9".repeat(32);
+  const aliceKey = edKey(aliceSeed), bobKey = edKey(bobSeed);
+  const wsMembers = [
+    { sub: "alice", email: "alice@x.com", name: "Alice", role: "owner" },
+    { sub: "bob", email: "bob@x.com", name: "Bob", role: "member" },
+    { sub: "carol", email: "carol@x.com", name: "Carol", role: "member" },
+  ];
+  const aliceChain = makePersonalChain("alice", aliceDev, alicePSeed, aliceKey.id);
+  const bobChain = makePersonalChain("bob", bobDev, bobPSeed, bobKey.id);
+  const st = sharedStation({
+    safeMode: false,
+    roles: { alice: "owner", bob: "member" },
+    chains: { alice: aliceChain, bob: bobChain },
+    rejectUnknownMembers: true,
+    rejectWithCode: true,
+  });
+  const alice = await makeMemberDevice({ sub: "alice", email: "alice@x.com", devId: aliceDev, signerSeed: aliceSeed, personalSeed: alicePSeed, st, wsMembers, safeMode: false, personalChain: aliceChain });
+  try {
+    await alice.ask("vault.setup", {});
+    await alice.sync();
+    // The words never say "is not in the lock": only the code does, and it still falls back to the station's roster.
+    const created = await alice.ask("vault.create", { name: "Team", scope: "workspace" });
+    assert.deepEqual([...st.vaults.get(created.id)!.members].sort(), ["alice", "bob"]);
+    const setErr = await alice.askErr("vault.setMembers", { vault: created.id, members: ["alice", "bob", "carol"] });
+    assert.equal(setErr.code, "vault_invalid");
+    assert.ok(!setErr.message.includes("words of the station"), `expected the code's words, got: ${setErr.message}`);
+  } finally {
+    alice.core.close();
   }
 });
 

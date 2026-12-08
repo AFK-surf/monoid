@@ -142,6 +142,7 @@ pub fn board_reset() -> Unit {
   board_empty_here.clear()
   board_drafts_here.clear()
   board_writing_here.clear()
+  board_writing_failed.clear()
   board_titles_here.clear()
   board_seen_here.clear()
   board_written.v = 0
@@ -347,28 +348,56 @@ fn board_drafts_kept(src : Source, ws : String) -> Array[BoardDraft] {
 }
 
 ///|
-/// Workspace `ws`'s drafts made `drafts` (newest first): shown so at once, given to the core as the board has them.
-fn board_drafts_put(src : Source, ws : String, drafts : Array[BoardDraft]) -> Unit {
-  let here : BoardHere = BoardHere::{ drafts: drafts, seen: Option::None }
+/// Workspace `ws`'s drafts updated optimistically to `shown` while sending a merge-safe upsert (`changed`) and/or
+/// explicit deletions (`remove`) to the core so concurrent edits never tombstone another draft.
+fn board_drafts_put(
+  src : Source,
+  ws : String,
+  shown : Array[BoardDraft],
+  changed? : Array[BoardDraft],
+  remove? : Array[String],
+  on_saved? : () -> Unit,
+  on_failed? : (String) -> Unit,
+) -> Unit {
+  let here : BoardHere = BoardHere::{ drafts: shown, seen: Option::None }
   board_drafts_here.set(ws, here)
   board_rev.set(board_rev.untracked() + 1)
-  let given = codec::Json::Array(collections::arr_map(drafts, fn(d) {
+  let send_list = match changed { Some(xs) => xs; None => shown }
+  let given = codec::Json::Array(collections::arr_map(send_list, fn(d) {
     let one : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("id", codec::Json::String(d.id)), ("title", codec::Json::String(d.title)), ("station", codec::Json::String(d.station)), ("stationName", codec::Json::String(d.station_name))])
     if !d.files.is_empty() {
       one.set("files", codec::Json::Array(collections::arr_map(d.files, fn(f) { codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(f.id)), ("name", codec::Json::String(f.name))])) })))
     }
     codec::Json::Object(one)
   }))
-  (src.call)("board.drafts", codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(ws)), ("drafts", given)])), fn(r) {
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("workspace", codec::Json::String(ws)),
+    ("drafts", given),
+    ("merge", codec::Json::True),
+  ])
+  match remove {
+    Some(ids) if !ids.is_empty() => params.set("remove", codec::Json::Array(collections::arr_map(ids, fn(x) { codec::Json::String(x) })))
+    _ => ()
+  }
+  (src.call)("board.drafts", codec::Json::Object(params), fn(r) {
     match r {
       // (what the core made of it shown from its next value on)
-      // (what the core made of it shown from its next value on)
-      Ok(_) => here.seen = Some(signals::untracked(fn() { board_drafts_told(src, ws) }))
-      // (refused: what it keeps shown again)
-      // (refused: what it keeps shown again)
-      Err(_) =>
-      if collections::ordered_map_get_mapkey(board_drafts_here, ws) is Some(now) && physical_equal(now, here) {
-        board_drafts_here.remove(ws)
+      Ok(_) => {
+        here.seen = Some(signals::untracked(fn() { board_drafts_told(src, ws) }))
+        match on_saved {
+          Some(f) => f()
+          None => ()
+        }
+      }
+      // (refused: what it keeps shown again, and notify caller so user text can be restored)
+      Err(e) => {
+        if collections::ordered_map_get_mapkey(board_drafts_here, ws) is Some(now) && physical_equal(now, here) {
+          board_drafts_here.remove(ws)
+        }
+        match on_failed {
+          Some(f) => f(settings::text(Some(e), "message"))
+          None => ()
+        }
       }
     }
     board_rev.set(board_rev.untracked() + 1)
@@ -428,6 +457,48 @@ pub fn board_writing_renew(ws : String) -> String {
 }
 
 ///|
+/// Restore a draft id as the active writing slot of workspace `ws` after a rejected `board.drafts` save.
+pub fn board_writing_restore(ws : String, id : String) -> Unit {
+  board_writing_here.set(ws, id)
+}
+
+///|
+/// Queue a rejected board draft `(id, words)` when the user has already started typing another draft in the composer,
+/// so it is restored automatically once the active slot is submitted or discarded.
+pub fn board_writing_fail_push(ws : String, id : String, words : String) -> Unit {
+  let queue = match collections::ordered_map_get_mapkey(board_writing_failed, ws) {
+    Some(xs) => xs
+    Option::None => {
+      let xs : Array[(String, String)] = []
+      board_writing_failed.set(ws, xs)
+      xs
+    }
+  }
+  queue.push((id, words))
+}
+
+///|
+/// Pop the oldest queued rejected board draft `(id, words)` for workspace `ws`, if any.
+pub fn board_writing_fail_pop(ws : String) -> Option[(String, String)] {
+  match collections::ordered_map_get_mapkey(board_writing_failed, ws) {
+    Some(xs) if !xs.is_empty() => {
+      let first = xs[0]
+      let rest : Array[(String, String)] = []
+      for i in 1..<xs.length() {
+        rest.push(xs[i])
+      }
+      if rest.is_empty() {
+        board_writing_failed.remove(ws)
+      } else {
+        board_writing_failed.set(ws, rest)
+      }
+      Some(first)
+    }
+    _ => Option::None
+  }
+}
+
+///|
 /// Whether something is written in 待派发's line of workspace `ws`: words or pictures, not yet added.
 pub fn board_writing_kept(src : Source, ws : String) -> Bool {
   guard collections::ordered_map_get_mapkey(board_writing_here, ws) is Some(id) else { return false }
@@ -445,7 +516,7 @@ pub fn board_file_key(ws : String, id : String) -> String {
 
 ///|
 /// A line written down in 待派发 of workspace `ws`, to run on `station`: its key, None where nothing was written.
-pub fn board_draft_add(src : Source, ws : String, title : String, station : String, station_name : String, id? : String, files? : Array[BoardFile]) -> Option[String] {
+pub fn board_draft_add(src : Source, ws : String, title : String, station : String, station_name : String, id? : String, files? : Array[BoardFile], on_saved? : () -> Unit, on_failed? : (String) -> Unit) -> Option[String] {
   let id = match id { Some(v) => v, None => "" }
   let files = match files { Some(v) => v, None => [] }
 
@@ -454,7 +525,8 @@ pub fn board_draft_add(src : Source, ws : String, title : String, station : Stri
   let id = if id == "" { board_next_id() } else { id }
   // (newest first, as the board's chats are: where it was written, at 待派发's top)
   let was = signals::untracked(fn() { board_drafts_kept(src, ws) })
-  board_drafts_put(src, ws, collections::arr_concat([BoardDraft::{ id: id, title: words, station: station, station_name: station_name, files: files }], was))
+  let added = BoardDraft::{ id: id, title: words, station: station, station_name: station_name, files: files }
+  board_drafts_put(src, ws, collections::arr_concat([added], was), changed=[added], on_saved?=on_saved, on_failed?=on_failed)
   Some(id)
 }
 
@@ -469,7 +541,8 @@ pub fn board_draft_set(src : Source, ws : String, id : String, title : String, s
   let station_name = if station == "" { d.station_name } else { station_name }
   let station = if station == "" { d.station } else { station }
   guard d.title != title || d.station != station || d.station_name != station_name else { return }
-  board_drafts_put(src, ws, collections::arr_map(was, fn(x : BoardDraft) { if x.id == id { BoardDraft::{ ..x, title, station, station_name } } else { x } }))
+  let updated = BoardDraft::{ ..d, title, station, station_name }
+  board_drafts_put(src, ws, collections::arr_map(was, fn(x : BoardDraft) { if x.id == id { updated } else { x } }), changed=[updated])
 }
 
 ///|
@@ -487,7 +560,7 @@ pub fn board_draft_remove(src : Source, ws : String, id : String, discard_files?
       }
     }
   }
-  board_drafts_put(src, ws, collections::arr_filter(was, fn(d) { d.id != id }))
+  board_drafts_put(src, ws, collections::arr_filter(was, fn(d) { d.id != id }), changed=[], remove=[id])
 }
 
 ///|

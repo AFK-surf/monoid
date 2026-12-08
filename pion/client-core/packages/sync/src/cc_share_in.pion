@@ -248,11 +248,15 @@ fn ClientCore::call_share_in_open(self : ClientCore, id : Int64, params : base_c
   // (a link as an attachment of what is written, the words around it as words)
   let (link, words) = present::share_split(source, title)
   if words.length() > 0 {
-    let _ = self.composers.offer(key, words)
+    if self.composers.offer(key, words).is_none() {
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: "draft read failed" }))
+    }
   }
   match link {
     Some(l) => {
-      let _ = self.composers.link(key, l.url, l.title, l.site)
+      if self.composers.link(key, l.url, l.title, l.site).is_none() {
+        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: "draft read failed" }))
+      }
     }
     None => ()
   }

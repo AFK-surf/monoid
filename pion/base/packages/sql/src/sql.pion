@@ -33,6 +33,10 @@ pub struct Sql {
   /// Held read-only (a database another, newer program wrote): every `exec` and `run` is answered as done and never
   /// sent, so nothing is written through this handle; reads go as ever.
   mut read_only : Bool
+  /// Opened as a temporary in-memory fallback after the real account database on disk was unavailable:
+  /// online cache reads/writes may proceed, but durable user-authored writes (outbox) must refuse instead of
+  /// promising persistence that will vanish on restart.
+  mut non_durable : Bool
 }
 
 fn handle_of(op : String, answer : base_codec::Json) -> SqlResult[Int] {
@@ -48,7 +52,7 @@ pub fn Sql::open(sh : shell::Shell, name : String) -> SqlResult[Sql] {
     shell::AskResult::Ok(ans) =>
     match handle_of("sql.open", ans) {
       SqlResult::Err(e) => SqlResult::Err(e)
-      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), temporary: name == ":memory:", on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, closed: false, read_only: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), row_caches: Map::new(), soon_open: false, soon_ready: None, soon_losses: 0L, cancel_soon: None })
+      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), temporary: name == ":memory:", on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), row_caches: Map::new(), soon_open: false, soon_ready: None, soon_losses: 0L, cancel_soon: None })
     }
   }
 }
@@ -69,7 +73,7 @@ pub fn Sql::attach(
     shell::AskResult::Ok(ans) =>
     match handle_of("sql.attach", ans) {
       SqlResult::Err(e) => SqlResult::Err(e)
-      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), temporary: false, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, closed: false, read_only: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), row_caches: Map::new(), soon_open: false, soon_ready: None, soon_losses: 0L, cancel_soon: None })
+      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), temporary: false, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), row_caches: Map::new(), soon_open: false, soon_ready: None, soon_losses: 0L, cancel_soon: None })
     }
   }
 }
@@ -210,6 +214,14 @@ pub fn Sql::set_read_only(self : Sql, read_only : Bool) -> Unit {
 
 pub fn Sql::is_read_only(self : Sql) -> Bool {
   self.read_only
+}
+
+pub fn Sql::set_non_durable(self : Sql, non_durable : Bool) -> Unit {
+  self.non_durable = non_durable
+}
+
+pub fn Sql::is_non_durable(self : Sql) -> Bool {
+  self.non_durable
 }
 
 pub fn Sql::observe_errors(self : Sql, f : (String) -> Unit) -> Unit {

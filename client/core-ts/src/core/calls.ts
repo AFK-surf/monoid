@@ -224,7 +224,7 @@ export type Call =
   | { kind: "projects"; name: "classify" | "resolveProposal" | "updateInfo" | "rename" | "merge" | "renameTag" | "deleteTag"; scope: string; params: Record<string, unknown> }
   /// The board's drafts of 待派发 in a workspace as it has them now (views/board-drafts.ts): kept on this device at once,
   /// carried to the workspace's stations after.
-  | { kind: "boardDrafts"; workspace: string; drafts: unknown }
+  | { kind: "boardDrafts"; workspace: string; drafts: unknown; merge?: boolean; remove?: unknown }
   /// How the person's agents are asked for progress, changed (views/progress.ts): `minutes`, `strength`, one or both.
   | { kind: "progress"; workspace: string; params: Record<string, unknown> }
   /// Workspace-wide shared settings changed by an owner/admin (views/workspace-settings.ts).
@@ -536,7 +536,13 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
   }
   if (name === "board.drafts") {
     const p = read(params, [["workspace", S, "req"]]);
-    return { kind: "boardDrafts", workspace: p.workspace as string, drafts: get(params, "drafts") };
+    const rawMerge = get(params, "merge");
+    if (rawMerge !== undefined && typeof rawMerge !== "boolean") {
+      throw CoreError.invalid(t("core-misc.params.invalid", { error: "merge" }));
+    }
+    const merge = rawMerge === true;
+    const remove = get(params, "remove");
+    return { kind: "boardDrafts", workspace: p.workspace as string, drafts: get(params, "drafts"), ...(merge ? { merge: true } : {}), ...(remove !== undefined ? { remove } : {}) };
   }
   if (name === "preset.add" || name === "preset.put" || name === "preset.delete" || name === "preset.copy") {
     const p = read(params, [["station", S, "req"]]);

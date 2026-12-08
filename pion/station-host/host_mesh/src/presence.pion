@@ -45,7 +45,7 @@ pub enum PlaneMessage {
   DuplexClosed(Int64)
   Told(Int64,Int,String,String)
   // A member's answer told as it goes: its head and first part; then more of it, the last ending it.
-  Streamed(Int64,Int,String,String)
+  Streamed(Int64,Int,String,String,Option[AtomicInt])
   More(Int64,String,Bool)
   MoreMany(String,String)
   ReadyForMore(Int64)
@@ -797,7 +797,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       Ok(Some(DuplexReadAck(token))) => p.duplex_read_ack(token)
       Ok(Some(DuplexClosed(token))) => p.duplex_closed_from_app(token)
       Ok(Some(Told(token,status,kind,body))) => p.member_told(token,status,kind,body)
-      Ok(Some(Streamed(token,status,kind,first))) => p.stream_open(token,status,kind,first)
+      Ok(Some(Streamed(token,status,kind,first,gone))) => p.stream_open(token,status,kind,first,gone=gone)
       Ok(Some(More(token,text,end))) => p.stream_more(token,text,end)
       Ok(Some(MoreMany(tokens,text))) => p.hub_many(tokens,text)
       Ok(Some(ReadyForMore(token))) => p.member_ready_when_drained(token)
@@ -867,6 +867,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
                 inbox: p.inbox,
                 once: None,
                 cancel: host_runtime::CancelToken::new(),
+                gone: AtomicInt::new(0),
               }
               if queue.put(MemberNote::Asked(ask)) {
                 if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
