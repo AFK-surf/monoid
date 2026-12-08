@@ -146,6 +146,7 @@ fn ClientReports::station_span(r : ClientReports, st : String, method : String, 
   if size > 0 {
     trace.put("http.request.body.size", base_codec::json_int(size))
   }
+  r.span_paths.set(trace.span_id, None)
   trace
 }
 
@@ -163,7 +164,11 @@ pub fn ClientCore::note_request_path(self : ClientCore, headers : Array[(String,
   match header_said(headers, "traceparent") {
     Some(parent) if parent.length() == 55 => {
       let id = parent.slice(36, 52)
-      self.client_reports.span_paths.set(id, if path != "" { client_path_category(path) } else { "" })
+      // Only record transport paths for spans that are still active (registered in station_span
+      // and not yet ended/removed by end_span), so post-header stream completion callbacks never leak.
+      if self.client_reports.span_paths.contains(id) {
+        self.client_reports.span_paths.set(id, Some(if path != "" { client_path_category(path) } else { "" }))
+      }
     }
     _ => ()
   }
@@ -174,13 +179,13 @@ fn note_station_span_path(reports : ClientReports, span : ClientSpan, way : Opti
     return
   }
   match reports.span_paths.get(span.span_id) {
-    Some(actual) => {
+    Some(Some(actual)) => {
       if actual != "" {
         span.put("stillfail.path", base_codec::json_str(actual))
       }
       return
     }
-    None => ()
+    _ => ()
   }
   match way {
     Some(read) => match read() {

@@ -24,7 +24,7 @@ struct ClientReports {
   mut current : Option[ClientSpan]
   calls : Map[Int64, ClientSpan]
   file_spans : Map[String, Bool]
-  span_paths : Map[String, String]
+  span_paths : Map[String, Option[String]]
   station_traces : Map[String, StationOpeningTrace]
   mut enabled : Bool
   mut refresh_unanswered : Option[Int64]

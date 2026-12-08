@@ -1756,3 +1756,36 @@ test "hub wire station_trace records actual per-request stillfail.path for Hub, 
   hub_must(core.client_reports.span_paths.length() == 0, "span_paths cleaned up on end_span")
   h.stop()
 }
+
+test "hub wire station_trace releases span_paths after P2P events headers and completion" {
+  let h = FakeHub::new()
+  let core = ch_core(h.rt, ChStation::new())
+  core.client_reports.enabled = true
+  core.client_reports.on = Some(true)
+  let wrapped = HubWrappedStation::new(
+    h.pool, "a", "station", fn() -> Bool { false },
+    fn(_fresh, k) { k(effect::Exit::Succeeded("cred")) },
+    h.station.mesh_transport, h.station.mesh_streams,
+    StationEventStream::{
+      open_live_k: None,
+      open_k: fn(_path, _headers, head, _piece, done) {
+        head([])
+        done(effect::Exit::Succeeded(()))
+      },
+    },
+    mesh_way=Some(fn() -> Option[(Option[String], Option[String])] { Some((Some("direct"), None)) }),
+    on_path=Some(fn(hs, path) { core.note_request_path(hs, path) }),
+  )
+  let tr = wrapped.event_stream().with_client_trace("a/station", core.client_reports)
+  let completed = [0]
+  for _ in 0..<3 {
+    let _ = h.rt.fork_quiet_named("review-stream", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      (tr.open_k)("/events", [], fn(_) {}, fn(_) {}, fn(ex) { completed[0] += 1; done(ex) })
+    })
+    h.drain()
+  }
+  hub_must(completed[0] == 3, "expected three completed event streams")
+  hub_must(core.client_reports.span_paths.length() == 0,
+    "span_paths must not retain ended event streams: " + core.client_reports.span_paths.length().to_string())
+  h.stop()
+}

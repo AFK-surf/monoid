@@ -109,11 +109,11 @@ fn trace_nanos(ms : Int64) -> base_codec::Json {
 }
 
 fn ClientReports::end_span(r : ClientReports, s : ClientSpan) -> Unit {
+  r.span_paths.remove(s.span_id)
   if s.ended {
     return
   }
   s.ended = true
-  r.span_paths.remove(s.span_id)
   if !s.sampled || r.on == Some(false) || s.generation != r.generation || r.spans.length() >= CLIENT_SPANS_MOST {
     return
   }
