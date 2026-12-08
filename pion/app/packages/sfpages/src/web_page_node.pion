@@ -570,7 +570,9 @@ fn web_foot_bar_node(parent : view::View, s : sfbase::WebSession, keys : WebKeys
   let view = s.view
   parent.box(fn(b) {
     b.shrink(.Is(0.0)).padding(.By(fn() { (web_foot_in, web_foot_gap, web_foot_in, sf::dmax(web_foot_gap, foot())) })) |> ignore
-    sf::bar_pill_group_node(b, fn(row) {
+    // (all of its capsule a press of the app's, a ground's (sf's ground_node): between its keys too, never the page's
+    // under it, which a host is told covered there (ui's tell_covers))
+    let capsule = sf::bar_pill_group_node(b, fn(row) {
       row.grow(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
       sf::bar_key_node(row, fn() { "close" }, fn() { sf::t("common.close") }, on_back, tips=tips) |> ignore
       back_forward_node(row, view, tips)
@@ -593,7 +595,7 @@ fn web_foot_bar_node(parent : view::View, s : sfbase::WebSession, keys : WebKeys
       })
       |> ignore
     }, height=web_foot_h, pad=(web_foot_h - sf::theme().bars.key) / 2.0)
-    |> ignore
+    sf::ground_node(capsule) |> ignore
   })
   |> ignore
 }

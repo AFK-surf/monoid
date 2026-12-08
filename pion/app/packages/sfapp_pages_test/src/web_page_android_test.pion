@@ -262,6 +262,25 @@ test "web page: on a phone its page goes on to the window's foot, its bar's caps
       Some(k) => wpt_check(k.rect.1 > hy && k.rect.1 + k.rect.3 < hy + hh, "\{plat}: its bar over the page: \{k.rect.1}")
       Option::None => wpt_check(false, "\{plat}: no close")
     }
+    // all of its capsule (between its keys, at its ends) said to the host as covering its page, the page beside and
+    // over it not (ui's tell_covers: what of the tree's own takes a finger over its view, Tree::taken_over)
+    let (cx, cy, cw, ch) = match t.query(.Button, label=sf::t("common.close")) {
+      Some(k) => k.rect
+      Option::None => (0.0, 0.0, 0.0, 0.0)
+    }
+    let natives = t.native_nodes()
+    wpt_check(natives.length() == 1, "\{plat}: one native view: \{natives.length()}")
+    let over = collections::opt_unwrap(ui::view_tree()).taken_over(natives[0])
+    let covered = fn(x : Double, y : Double) {
+      collections::arr_iter(over).any(fn(r) { x >= r.0 && x < r.2 && y >= r.1 && y < r.3 })
+    }
+    let mid = cy + ch / 2.0
+    for p in [(cx + cw / 2.0, cy - 2.0), (cx + cw + 3.0, mid), (376.0, mid), (cx - 2.0, mid)] {
+      wpt_check(covered(p.0, p.1), "\{plat}: \{p.0},\{p.1} on its capsule: the app's")
+    }
+    for p in [(195.0, 400.0), (195.0, cy - 14.0), (4.0, mid), (387.0, mid)] {
+      wpt_check(!covered(p.0, p.1), "\{plat}: \{p.0},\{p.1} on the page: its own")
+    }
     // its capsule still takes a press: the address pressed into
     t.click(.TextField, label=sf::t("web-pages.webPage.address"))
     t.frame()
