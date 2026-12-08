@@ -61,7 +61,9 @@ pub fn composer_node_left() -> Unit {
 /// What composing_node keeps, forgotten as a run starts (composing_reset).
 fn composing_node_reset() -> Unit {
   draft_sent_counts.clear(loc="src/sfpages/composer_node.pion@stillfail")
+  composer_nodes.clear()
   composer_extra_heights.clear()
+  composer_sent_holds.clear()
   composer_departed.v = Option::None
   composing_node.held.clear(loc="src/sfpages/composer_node.pion@stillfail")
   composing_node.warmed.clear()
@@ -1333,6 +1335,16 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     }
     if spec.chat {
       composer_sent_holds.set(draft, sent_hold)
+      box.on_rest(fn() {
+        if collections::ordered_map_get_mapkey(composer_sent_holds, draft) is Some(now) && physical_equal(now, sent_hold) {
+          composer_sent_holds.remove(draft)
+        }
+      }, wake=fn() {
+        if box.alive() {
+          composer_sent_holds.set(draft, sent_hold)
+        }
+      })
+      |> ignore
     }
     // (its ground as drawn now off where it is laid out, as node `v` draws it: from its capsule to its box of one line
     // or back (`morph`), or as tall as it was as words left it (`sent_over`); what stands over it going with its top:
@@ -1389,9 +1401,11 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
           }
           composer_nodes.remove(draft)
           composer_extra_heights.remove(draft)
-          composer_sent_holds.remove(draft)
         }
         _ => ()
+      }
+      if spec.chat && collections::ordered_map_get_mapkey(composer_sent_holds, draft) is Some(now) && physical_equal(now, sent_hold) {
+        composer_sent_holds.remove(draft)
       }
     })
     |> ignore
@@ -3580,6 +3594,12 @@ fn skill_menu_node(around : view::View, box : view::View, src : sfbase::Source, 
 /// Extra height above one-line open height (multi-line text, attachments, or quotes) for draft `draft`'s composer node.
 pub fn composer_node_extra_height(draft : String) -> Double {
   collections::opt_map(collections::ordered_map_get_mapkey(composer_extra_heights, draft), fn(f) { f() }).unwrap_or(0.0)
+}
+
+///|
+/// Number of active chat composer `sent_hold` registrations (parked and evicted chats must be removed).
+pub fn composer_sent_holds_count() -> Int {
+  composer_sent_holds.length()
 }
 
 ///|
