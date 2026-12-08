@@ -271,3 +271,84 @@ test "parity(rig-bootstrap-admission): 2-chunk out-of-order BodiesOffer re-offer
 
   rm_cleanup_dir(w.s0_dir)
 }
+
+test "parity(rig-bootstrap-admission): drop_rig_add_if_matches_in_store flips vouched=false only when pin-less and build_rig_add_recovery_payload_in_store selects matching personal log" {
+  let w = rm_setup("drop-rec")
+  let add_body = form::Json::Obj([
+    ("v", form::Json::Num(1.0)),
+    ("sub", form::Json::Str("alice")),
+    ("ws", form::Json::Str(w.ws)),
+    ("rig", form::Json::Str(w.rig_id)),
+    ("at", form::Json::Num(RM_SECS.to_double())),
+    ("lock", form::Json::Str(w.first_hash)),
+  ])
+  let ws_signed = rvp_sign_add(add_body, w.alice_s)
+  let ws_signed_str = form::json_stringify(ws_signed)
+
+  // 1. Legacy pin-less `rig_adds` row: rig starts admitted (vouched=true).
+  debug_assert(take_rig_add_in_store(w.s0_store, w.ws, w.rig_id, "alice", ws_signed_str, None, RM_SECS).is_ok(), "take pin-less rig add")
+  let (adm0, wait0) = rigs_info_of(w.s0_store, w.ws, RM_SECS)
+  debug_assert(adm0.length() == 1 && wait0.length() == 0, "rig starts vouched=true")
+
+  // 2. Mismatched signed_json MUST NOT drop the row.
+  let wrong_signed = rvp_sign_add(add_body, lp_seed(99))
+  debug_assert(
+    match drop_rig_add_if_matches_in_store(w.s0_store, w.ws, w.rig_id, form::json_stringify(wrong_signed), RM_SECS) { Ok(b) => !b; Err(e) => panic(e) },
+    "mismatched signed must not drop",
+  )
+
+  // 3. Matching pin-less `signed_json` drops via RigAdds::drop_if_matches + Store::delete_rig_add_if_no_pin -> vouched flips false!
+  debug_assert(
+    match drop_rig_add_if_matches_in_store(w.s0_store, w.ws, w.rig_id, ws_signed_str, RM_SECS) { Ok(b) => b; Err(e) => panic(e) },
+    "matching pin-less rig add must drop",
+  )
+  let (adm1, wait1) = rigs_info_of(w.s0_store, w.ws, RM_SECS)
+  debug_assert(adm1.length() == 0 && wait1.length() == 1, "vouched flipped to false (rig moved to rigsWaiting)")
+
+  // 4. Add second personal log `alice_rig_log` (different from workspace-bound `w.a_gen`) and re-vouch with `pin`!
+  let alice_rig_s = lp_seed(88)
+  let alice_rig_gen = lp_person_genesis("alice", alice_rig_s, "alice-rig-dev")
+  let alice_rig_hash = station_cloud::hash_of_entry(alice_rig_gen)
+  w.s0_store.person_chains.push((alice_rig_hash, [alice_rig_gen]))
+  let pin_signed = rvp_sign_add(add_body, alice_rig_s)
+  let pin_signed_str = form::json_stringify(pin_signed)
+  debug_assert(take_rig_add_in_store(w.s0_store, w.ws, w.rig_id, "alice", ws_signed_str, Some(pin_signed_str), RM_SECS).is_ok(), "re-vouch with pin")
+
+  // 5. Guard 1 (Astra #4): stale pin-less refusal MUST NOT drop row once `pin` is present!
+  debug_assert(
+    match drop_rig_add_if_matches_in_store(w.s0_store, w.ws, w.rig_id, ws_signed_str, RM_SECS) { Ok(b) => !b; Err(e) => panic(e) },
+    "row with pin MUST NOT be dropped by pin-less refusal",
+  )
+  let (adm2, wait2) = rigs_info_of(w.s0_store, w.ws, RM_SECS)
+  debug_assert(adm2.length() == 1 && wait2.length() == 0, "vouched stays true when pin present")
+
+  // 6. `build_rig_add_recovery_payload_in_store` selects `alice_rig_log` (matching `pin.sig.key`), NOT `w.a_gen`,
+  //    and includes `signed`, `pin`, and `chain`!
+  let payload_raw = match build_rig_add_recovery_payload_in_store(w.s0_store, w.ws, w.rig_id, "alice", RM_SECS) {
+    Ok(Some(s)) => s
+    Ok(None) => panic("expected recovery payload")
+    Err(e) => panic(e)
+  }
+  let payload = match form::parse_json(payload_raw) { Ok(v) => v; Err(e) => panic(e) }
+  let has_pin = match payload {
+    form::Json::Obj(fs) => {
+      let mut hp = false
+      let mut chain_gen = ""
+      for kv in fs {
+        if kv.0 == "pin" { hp = true }
+        if kv.0 == "chain" {
+          match kv.1 {
+            form::Json::Arr(xs) if xs.length() > 0 => { chain_gen = station_cloud::hash_of_entry(xs[0]) }
+            _ => ()
+          }
+        }
+      }
+      debug_assert(chain_gen == alice_rig_hash, "recovery chain must select alice_rig_log genesis, got: " + chain_gen)
+      hp
+    }
+    _ => false
+  }
+  debug_assert(has_pin, "recovery payload must include stored pin")
+
+  rm_cleanup_dir(w.s0_dir)
+}

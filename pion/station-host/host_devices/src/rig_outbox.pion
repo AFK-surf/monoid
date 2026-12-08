@@ -38,10 +38,11 @@ struct RigOutboxState {
   order : Map[String, RigSnapshotOrderEntry]
   in_flight : Map[String, Bool]
   rescan : Map[String, Bool]
+  proof_healed : Map[String, Bool]
 }
 
 fn RigOutboxState::new() -> RigOutboxState {
-  RigOutboxState::{ carry: Map::new(), heard: Map::new(), order: Map::new(), in_flight: Map::new(), rescan: Map::new() }
+  RigOutboxState::{ carry: Map::new(), heard: Map::new(), order: Map::new(), in_flight: Map::new(), rescan: Map::new(), proof_healed: Map::new() }
 }
 
 /// 1:1 with Node `station/src/rigs/module.ts` (`RigSnapshotOrder::accept`):
@@ -101,66 +102,6 @@ fn carry_backoff_ms(step : Int) -> Int64 {
     2 => 20000L
     3 => 40000L
     _ => 60000L
-  }
-}
-
-fn is_transient_rig_rpc_err(msg : String) -> Bool {
-  let lc = ascii_lower(msg)
-  lc.contains("timeout") ||
-  lc.contains("timed out") ||
-  lc.contains("connect") ||
-  lc.contains("closed") ||
-  lc.contains("eof") ||
-  lc.contains("reset") ||
-  lc.contains("unavailable") ||
-  lc.contains("no current admitted peer") ||
-  lc.contains("not reached") ||
-  lc.contains("stopping") ||
-  lc.contains("starting") ||
-  lc.contains("not given") ||
-  lc.contains("roster is not current") ||
-  lc.contains("unreachable") ||
-  lc.contains("dial") ||
-  lc.contains("bridge") ||
-  lc.contains("busy") ||
-  lc.contains("did not answer")
-}
-
-fn rig_outbox_queue(db : sqlite_ffi::Db, ws : String, rig : String, kind : String, body_json : String) -> Bool {
-  ensure_rig_outbox_schema(db)
-  if kind == "settings" || kind == "added" {
-    match db.prepare("DELETE FROM rig_outbox WHERE ws = ?1 AND rig = ?2 AND kind = ?3") {
-      Ok(del) => {
-        let _ = del.bind_text(1, ws)
-        let _ = del.bind_text(2, rig)
-        let _ = del.bind_text(3, kind)
-        let _ = del.step()
-        let _ = del.finalize()
-      }
-      Err(_) => ()
-    }
-  }
-  let ins = match db.prepare("INSERT INTO rig_outbox (ws, rig, kind, body) VALUES (?1, ?2, ?3, ?4)") {
-    Ok(s) => s
-    Err(_) => return false
-  }
-  let _ = ins.bind_text(1, ws)
-  let _ = ins.bind_text(2, rig)
-  let _ = ins.bind_text(3, kind)
-  let _ = ins.bind_text(4, body_json)
-  let ok = ins.step() == sqlite_ffi::SQLITE_DONE
-  ins.finalize()
-  ok
-}
-
-fn rig_outbox_delete(db : sqlite_ffi::Db, n : Int64) -> Unit {
-  match db.prepare("DELETE FROM rig_outbox WHERE n = ?1") {
-    Ok(s) => {
-      let _ = s.bind_int64(1, n)
-      let _ = s.step()
-      s.finalize()
-    }
-    Err(_) => ()
   }
 }
 
@@ -285,6 +226,26 @@ fn run_rig_outbox_worker_batch(
   rows : ImmArray[(Int64, String, String)],
   grants : ImmArray[RigPendingGrant],
 ) -> (ImmArray[Int64], ImmArray[RigGrantDeliveryOutcome], Bool) {
+  run_rig_outbox_worker_batch_with(
+    ws_copy,
+    rig_copy,
+    rows,
+    grants,
+    fn(w : String, r : String, fs : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+      forward_rig_rpc_raw(Some(bridge), w, r, fs)
+    },
+    fn(w : String, r : String, s : String) -> Unit { let _ = drop_rig_add_if_matches_via_bridge(Some(bridge), w, r, s) },
+  )
+}
+
+fn run_rig_outbox_worker_batch_with(
+  ws_copy : String,
+  rig_copy : String,
+  rows : ImmArray[(Int64, String, String)],
+  grants : ImmArray[RigPendingGrant],
+  rpc_fn : (String, String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String],
+  drop_fn : (String, String, String) -> Unit,
+) -> (ImmArray[Int64], ImmArray[RigGrantDeliveryOutcome], Bool) {
   let deleted : Array[Int64] = []
   let outcomes : Array[RigGrantDeliveryOutcome] = []
   let mut had_transient = false
@@ -302,13 +263,14 @@ fn run_rig_outbox_worker_batch(
       }
       _ => ()
     }
-    match forward_rig_rpc_raw(Some(bridge), ws_copy, rig_copy, rpc_fields) {
+    match rpc_fn(ws_copy, rig_copy, rpc_fields) {
       Ok(_) => deleted.push(n)
       Err(msg) => {
         if is_transient_rig_rpc_err(msg) {
           had_transient = true
           break
         } else {
+          on_rig_outbox_permanent_refusal_with(ws_copy, rig_copy, kind, body_str, msg, drop_fn)
           deleted.push(n)
         }
       }
@@ -327,7 +289,7 @@ fn run_rig_outbox_worker_batch(
           continue
         }
       }
-      match forward_rig_rpc_raw(Some(bridge), ws_copy, rig_copy, rpc_fields) {
+      match rpc_fn(ws_copy, rig_copy, rpc_fields) {
         Ok(res) => {
           let confirmed = match base_codec::json_get(res, "until") {
             Some(Num(u, _)) if u.to_int64() > 0L => u.to_int64()
@@ -423,6 +385,7 @@ fn handle_rig_heard_async_with(
         if !rig_snapshot_order_accept(outbox, ws, rig_id, snap) { return }
         record_rig_heard(outbox, ws, rig_id, true, describe_json, now_ms)
         reconcile_rig_snapshot(store, rig_reqs, ws, rig_id, snap)
+        maybe_heal_missing_proof_on_heard(store, outbox, ws, rig_id, snap)
       }
       Err(_) => record_rig_heard(outbox, ws, rig_id, true, describe_json, now_ms)
     }
@@ -511,6 +474,7 @@ fn rig_outbox_drain_rows_with(
   ws : String,
   rig_id : String,
   rpc_fn : (String, String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String],
+  drop_fn : Option[(String, String, String) -> Unit] = None,
 ) -> Bool {
   let rows = rig_outbox_rows(store.db, ws, rig_id)
   for row in rows {
@@ -533,7 +497,10 @@ fn rig_outbox_drain_rows_with(
         if is_transient_rig_rpc_err(msg) {
           return false
         } else {
-          // Permanent refusal from rig: drop from outbox so it never blocks subsequent items.
+          match drop_fn {
+            Some(df) => on_rig_outbox_permanent_refusal_with(ws, rig_id, kind, body_str, msg, df)
+            None => on_rig_outbox_permanent_refusal(store.rig_host_bridge, ws, rig_id, kind, body_str, msg)
+          }
           rig_outbox_delete(store.db, n)
         }
       }
@@ -695,6 +662,7 @@ fn handle_rig_heard_and_flush_with(
         if !rig_snapshot_order_accept(outbox, ws, rig_id, snap) { return }
         record_rig_heard(outbox, ws, rig_id, true, describe_json, now_ms)
         reconcile_rig_snapshot(store, rig_reqs, ws, rig_id, snap)
+        maybe_heal_missing_proof_on_heard(store, outbox, ws, rig_id, snap)
       }
       Err(_) => record_rig_heard(outbox, ws, rig_id, true, describe_json, now_ms)
     }
