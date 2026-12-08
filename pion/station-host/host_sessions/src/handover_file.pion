@@ -36,10 +36,10 @@ fn handed_turn(db : sql_db::Db, key : String, turn : String) -> base_codec::Json
 // `agent`: what is said of its process, Node's agent snapshot (acp_warm.pion), "" for none: then it is taken up as one
 // found after a crash, its output read again.
 // `notices`: what the station told it and it has not taken yet (actor.ts `notices`), given to it by the next station.
-fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_codec::Json, waiting : Option[(Int64, Int64)], agent~ : String = "", notices~ : Array[String] = []) -> base_codec::Json {
+fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_codec::Json, waiting : Option[(Int64, Int64)], agent~ : String = "", notices~ : Array[String] = [], mid_waiting~ : Option[(Int64, Int64)] = None) -> base_codec::Json {
   let told : Array[base_codec::Json] = []
   for n in notices { told.push(base_codec::json_str(n)) }
-  base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("key", base_codec::json_str(key)),
     ("runtime", base_codec::json_str(runtime)),
     ("agent", match base_codec::json_parse(agent) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_null() }),
@@ -51,7 +51,15 @@ fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_co
     ("nudges", base_codec::json_int(0)),
     ("stopRequested", base_codec::json_bool(false)),
     ("idleMs", base_codec::json_int64(if idle_ms > 0L { idle_ms } else { 0L })),
-  ])
+  ]
+  match mid_waiting {
+    Some((ms, secs)) => {
+      fields.push(("midWaitingMs", base_codec::json_int64(ms)))
+      fields.push(("midWaitingSeconds", base_codec::json_int64(secs)))
+    }
+    None => ()
+  }
+  base_codec::json_obj(fields)
 }
 
 // Writes the handover naming `sessions` to `<run>/handover.json`, whole or not at all, 0600, no link followed.
@@ -70,7 +78,7 @@ fn write_handover_file(run : String, sessions : Array[base_codec::Json]) -> Resu
 // process) are looked up, one by one, each told as of its runner's runtime; then each session waiting (`waiting`) whose
 // runner is not left; then each session with notices told it and not taken (`notices`, hub.ts `handOver` snapshots every
 // actor that has any), its notices with it.
-fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(String, String, String)], handed : Map[String, String], now_mono : Int64 = 0L, waiting : Option[Map[String, WaitingTimer]] = None, notices : Map[String, Array[String]] = Map::new()) -> Array[base_codec::Json] {
+fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(String, String, String)], handed : Map[String, String], now_mono : Int64 = 0L, waiting : Option[Map[String, WaitingTimer]] = None, notices : Map[String, Array[String]] = Map::new(), mid_waiting : Option[Map[String, (Int64, Int64)]] = None) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   let told = fn(key : String) -> Array[String] {
     let raw = notices.get(key).unwrap_or([])
@@ -102,7 +110,10 @@ fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(St
           None => wait_left(db, key, now)
         }
       } else { None }
-      out.push(left_snapshot(key, runtime, now - at, turn, wait_opt, agent=agent, notices=told(key)))
+      let mid_opt = if !(turn is Null) {
+        match mid_waiting { Some(mmap) => mmap.get(key); None => None }
+      } else { None }
+      out.push(left_snapshot(key, runtime, now - at, turn, wait_opt, agent=agent, notices=told(key), mid_waiting=mid_opt))
     }
   }
   match waiting {
@@ -206,7 +217,7 @@ fn runner_keys(owner : TurnOwner, told : Map[String, String]) -> Array[(String, 
 // what was said of each warm process let go.
 fn hand_over(w : World, data : String, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], told : Map[String, String]) -> Unit {
   let _ = station_sys::mkdir_p(data + "/run")
-  match write_handover_file(data + "/run", left_running(db, data, owner.wall_ms(w), runner_keys(owner, told), handed, now_mono=owner.mono_ms(), waiting=Some(owner.waiting), notices=pending_notices(owner.notices))) {
+  match write_handover_file(data + "/run", left_running(db, data, owner.wall_ms(w), runner_keys(owner, told), handed, now_mono=owner.mono_ms(), waiting=Some(owner.waiting), notices=pending_notices(owner.notices), mid_waiting=Some(snapshot_mid_turn_waits(data, owner.mono_ms())))) {
     Ok(_) => ()
     Err(e) => io_eprintln(w, "handover: " + e)
   }
@@ -223,6 +234,8 @@ struct ClaimedHandover {
   agents : Map[String, String]
   // Sessions handed over with an active wait timer: key -> (remaining_ms, waiting_seconds).
   waiting : Map[String, (Int64, Int64)]
+  // Sessions handed over with an active mid-turn wait timer: key -> (turn_id, remaining_ms, mid_waiting_seconds).
+  mid_waiting : Map[String, (String, Int64, Int64)]
   // The notices each handed-over session was told and had not taken (`snap.notices`), given to it again here.
   notices : Map[String, Array[String]]
   // True when a valid handover snapshot was parsed (false on cold start / crash / corrupt / oversized).
@@ -234,7 +247,7 @@ struct ClaimedHandover {
 }
 
 fn ClaimedHandover::none(run : String) -> ClaimedHandover {
-  ClaimedHandover::{ run: run, claimed: "", turns: Map::new(), agents: Map::new(), waiting: Map::new(), notices: Map::new(), has_snapshot: false, found: false, superseded: [] }
+  ClaimedHandover::{ run: run, claimed: "", turns: Map::new(), agents: Map::new(), waiting: Map::new(), mid_waiting: Map::new(), notices: Map::new(), has_snapshot: false, found: false, superseded: [] }
 }
 
 // What was handed over taken up: the claimed file and the dead claims it superseded let go.
@@ -294,7 +307,34 @@ fn take_up_notices(db : sql_db::Db, owner : TurnOwner, notices : Map[String, Arr
 // taken told them again (hub.ts `takeUp`).
 fn restore_handed(db : sql_db::Db, owner : TurnOwner, handed : ClaimedHandover, now : Int64, now_mono : Int64) -> Unit {
   restore_waiting_timers(db, owner, handed.waiting, now, now_mono)
+  restore_mid_turn_waits(db, owner, handed.mid_waiting, now_mono)
   take_up_notices(db, owner, handed.notices, now)
+}
+
+// The mid-turn waiting timers each handed-over active-turn session names (key -> (turn_id, midWaitingMs, midWaitingSeconds)).
+fn handed_mid_waiting(sessions : Array[base_codec::Json]) -> Map[String, (String, Int64, Int64)] {
+  let out : Map[String, (String, Int64, Int64)] = Map::new()
+  for snap in sessions {
+    let key = match base_codec::json_get(snap, "key") { Some(Str(k)) if k != "" => k; _ => continue }
+    let turn_id = match base_codec::json_get(snap, "turn") {
+      Some(t) => match base_codec::json_get(t, "id") { Some(Str(id)) if id != "" => id; _ => continue }
+      None => continue
+    }
+    match base_codec::json_get(snap, "midWaitingMs") {
+      Some(Num(ms, _)) => {
+        let left_ms = if ms > 0.0 { ms.to_int64() } else { 0L }
+        let secs = match base_codec::json_get(snap, "midWaitingSeconds") {
+          Some(Num(s, _)) if s > 0.0 => s.to_int64()
+          _ => 0L
+        }
+        if secs > 0L {
+          out.set(key, (turn_id, left_ms, secs))
+        }
+      }
+      _ => ()
+    }
+  }
+  out
 }
 
 // The waiting timers each handed-over idle session names (key -> (waitingMs, waitingSeconds)).
@@ -360,7 +400,7 @@ fn claim_handover_file(run : String) -> (ClaimedHandover, Option[String]) {
         let _ = station_sys::publish_replace_under_nofollow(run, claimed, "handover.json.corrupt")
         (ClaimedHandover::{ ..none, found: true, superseded: superseded }, Some("handover: " + e + "; set aside, its sessions taken up as found"))
       }
-      Ok(file) => (ClaimedHandover::{ run: run, claimed: claimed, turns: handed_turns(file.sessions), agents: handed_agents(file.sessions), waiting: handed_waiting(file.sessions), notices: handed_notices(file.sessions), has_snapshot: true, found: true, superseded: superseded }, None)
+      Ok(file) => (ClaimedHandover::{ run: run, claimed: claimed, turns: handed_turns(file.sessions), agents: handed_agents(file.sessions), waiting: handed_waiting(file.sessions), mid_waiting: handed_mid_waiting(file.sessions), notices: handed_notices(file.sessions), has_snapshot: true, found: true, superseded: superseded }, None)
     }
   }
 }

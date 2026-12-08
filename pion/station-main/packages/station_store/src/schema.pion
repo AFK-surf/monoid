@@ -514,10 +514,6 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
     ("usage", "calls", "INTEGER NOT NULL DEFAULT 1"),
     ("usage", "context", "INTEGER"),
     ("usage", "context_window", "INTEGER"),
-    ("deferred_files", "thumb_url", "TEXT"),
-    ("deferred_files", "width", "INTEGER"),
-    ("deferred_files", "height", "INTEGER"),
-    ("deferred_files", "upload_name", "TEXT"),
     // the one chat a share gives, kept as the Node station keeps it (station/src/store/schema.ts addShareThreadColumn)
     ("chat_shares", "thread", "INTEGER"),
   ]
@@ -553,13 +549,12 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
     "CREATE TABLE IF NOT EXISTS active_thread_tags (" +
     "  ws TEXT NOT NULL, tag TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (ws, tag, thread)" +
     ");" +
-    "CREATE INDEX IF NOT EXISTS active_thread_tags_thread ON active_thread_tags (ws, thread);" +
-    "CREATE INDEX IF NOT EXISTS deferred_files_by_upload_name ON deferred_files (upload_name);" +
-    "CREATE INDEX IF NOT EXISTS deferred_files_by_file_id ON deferred_files (file_id);",
+    "CREATE INDEX IF NOT EXISTS active_thread_tags_thread ON active_thread_tags (ws, thread);",
   ) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
+  add_deferred_file_columns(db)?
   let pp_cols : Array[(String, String)] = [
     ("base_n", "INTEGER NOT NULL DEFAULT 0"),
     ("sending", "INTEGER NOT NULL DEFAULT 0"),

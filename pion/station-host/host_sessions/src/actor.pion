@@ -695,7 +695,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 remoting.events.gone_local(token)
               }
               Some(LiveEvent(session, payload)) => {
-                let now_wall = clock_now_ms(w)
+                let now_wall = owner.wall_ms(w)
                 remoting.events.tell_live(session, payload)
                 owner.cmft.live(owner, session, payload, now_wall)
                 active_progress_live(db, owner, session, fn() -> String { home_workspace(w, owner.data).unwrap_or("") }, payload, now_wall)
