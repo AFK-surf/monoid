@@ -272,3 +272,76 @@ test "parity(search): spotlightQuery, FileSearch personal/protected/pinned/helpe
   )
   let _ = remove_tree_under_root(station_sys::tmpdir(), sym_base)
 }
+
+test "parity(search): AT_ONCE=2 concurrency cap and queued typist cancellation in file_search_query" {
+  let home = fs_tmp("at-once")
+  let plan = fs_mkfile(home + "/plan.md", "plan content")
+  let state = FileSearchState::new()
+  let stop = host_runtime::CancelToken::new()
+
+  // 1) Fill both AT_ONCE=2 slots with two concurrent agent searches.
+  let (id_a, tok_a) = state.begin_typing(None, "alpha")
+  let (id_b, tok_b) = state.begin_typing(None, "bravo")
+  debug_assert(state.try_acquire_or_enqueue(id_a, stop, tok_a).is_none(), "slot 1 acquired immediately")
+  debug_assert(state.try_acquire_or_enqueue(id_b, stop, tok_b).is_none(), "slot 2 acquired immediately")
+  let s1 = state.slots.lock()
+  let run1 = s1.running
+  let q1 = s1.queue.length()
+  state.slots.unlock()
+  debug_assert(run1 == FILE_SEARCH_AT_ONCE && q1 == 0, "AT_ONCE=2 slots occupied")
+
+  // 2) 3rd search (typist 'pla') must queue instead of exceeding AT_ONCE=2.
+  let (id_pla, tok_pla) = state.begin_typing(Some("d1"), "pla")
+  let wake_pla = match state.try_acquire_or_enqueue(id_pla, stop, tok_pla) {
+    Some(ch) => ch
+    None => panic("3rd search must wait behind AT_ONCE=2")
+  }
+  let s2 = state.slots.lock()
+  let run2 = s2.running
+  let q2 = s2.queue.length()
+  state.slots.unlock()
+  debug_assert(run2 == 2 && q2 == 1, "peak concurrency stays capped at 2 with 1 waiter queued")
+
+  // 3) Same typist types on ('plan'): queued 'pla' is evicted immediately with false without running,
+  //    while agent searches tok_a/tok_b remain unaffected.
+  let (id_plan, tok_plan) = state.begin_typing(Some("d1"), "plan")
+  debug_assert(host_runtime::cancelled(tok_pla), "typed-on cancels prior typist token")
+  debug_assert(!host_runtime::cancelled(tok_a) && !host_runtime::cancelled(tok_b), "agent searches untouched")
+  debug_assert(wake_pla.recv() == Some(false), "cancelled queued typist waiter immediately woken with false")
+  let wake_plan = match state.try_acquire_or_enqueue(id_plan, stop, tok_plan) {
+    Some(ch) => ch
+    None => panic("latest typist search still waits while both agent slots busy")
+  }
+
+  // 4) Releasing slot 1 transfers the slot directly to queued 'plan' (running stays 2, queue drops to 0).
+  state.release_slot()
+  state.end_typing(id_a)
+  debug_assert(wake_plan.recv() == Some(true), "releasing slot wakes next live queued waiter with true")
+  let s3 = state.slots.lock()
+  let run3 = s3.running
+  let q3 = s3.queue.length()
+  state.slots.unlock()
+  debug_assert(run3 == 2 && q3 == 0, "slot transferred cleanly to queued waiter")
+
+  // 5) Release remaining slots and verify file_search_query acquires/releases cleanly on both success & cancel.
+  state.release_slot()
+  state.end_typing(id_b)
+  state.release_slot()
+  state.end_typing(id_plan)
+  state.end_typing(id_pla)
+
+  let typist = FileSearchAsker::{ workspace: "W1", home: true, scopes: ["write"], typist: Some("d1"), again: false }
+  let res_ok = file_search_query(state, home, [], [], false, ["plan"], typist, 10, stop, fn() -> Int64 { 100L }, spotlight=Some(fn(_q, _w, _m, _t) { [plan] }))
+  debug_assert(res_ok.is_some(), "file_search_query succeeds through AT_ONCE slot")
+  let cancelled_stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(cancelled_stop)
+  let res_cancel = file_search_query(state, home, [], [], false, ["other"], typist, 10, cancelled_stop, fn() -> Int64 { 100L }, spotlight=Some(fn(_q, _w, _m, _t) { [plan] }))
+  debug_assert(res_cancel.is_none(), "cancelled file_search_query returns None without leaking slot")
+
+  let s_end = state.slots.lock()
+  let end_running = s_end.running
+  let end_queued = s_end.queue.length()
+  state.slots.unlock()
+  debug_assert(end_running == 0 && end_queued == 0, "all AT_ONCE slots and queue drained cleanly")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), home)
+}

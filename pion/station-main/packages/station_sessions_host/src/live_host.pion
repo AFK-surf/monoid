@@ -276,29 +276,43 @@ pub fn LiveHost::soon(self : LiveHost, key : String, on_done : (Result[base_code
 // All 4 Bare `#live` RPCs (No `"node."` Prefix): `locate`, `page`, `state`, `tailRead`
 // ---------------------------------------------------------------------------
 
+fn live_arg_str(args : Array[base_codec::Json], idx : Int, def : String) -> String {
+  if idx < args.length() {
+    match args[idx] { base_codec::Json::Str(s) => s; _ => def }
+  } else {
+    def
+  }
+}
+
+fn live_arg_bool(args : Array[base_codec::Json], idx : Int, def : Bool) -> Bool {
+  if idx < args.length() {
+    match args[idx] { base_codec::Json::Bool(b) => b; _ => def }
+  } else {
+    def
+  }
+}
+
+fn live_arg_int(args : Array[base_codec::Json], idx : Int, def : Int) -> Int {
+  if idx < args.length() {
+    match args[idx] { base_codec::Json::Num(n, _) => n.to_int(); _ => def }
+  } else {
+    def
+  }
+}
+
 pub fn LiveHost::handle_rpc(
   self : LiveHost,
   f : String,
   args : Array[base_codec::Json],
   reply : (Result[base_codec::Json, RpcError]) -> Unit,
 ) -> Unit {
+  if self.closed {
+    reply(Err(RpcError::simple("the live view is closed")))
+    return
+  }
   if f == "locate" {
-    let key = if args.length() >= 1 {
-      match args[0] {
-        base_codec::Json::Str(s) => s
-        _ => ""
-      }
-    } else {
-      ""
-    }
-    let following = if args.length() >= 2 {
-      match args[1] {
-        base_codec::Json::Bool(b) => b
-        _ => false
-      }
-    } else {
-      false
-    }
+    let key = live_arg_str(args, 0, "")
+    let following = live_arg_bool(args, 1, false)
     let lid = self.next_locate_id
     self.next_locate_id = lid + 1
     let entry = InflightLocate::{ id: lid, aborted: false, reply: reply }
@@ -317,50 +331,15 @@ pub fn LiveHost::handle_rpc(
     return
   }
   if f == "page" {
-    let key = if args.length() >= 1 {
-      match args[0] {
-        base_codec::Json::Str(s) => s
-        _ => ""
-      }
-    } else {
-      ""
-    }
-    let before = if args.length() >= 2 {
-      match args[1] {
-        base_codec::Json::Num(n, _) => n.to_int()
-        _ => 0
-      }
-    } else {
-      0
-    }
-    let limit = if args.length() >= 3 {
-      match args[2] {
-        base_codec::Json::Num(n, _) => n.to_int()
-        _ => 0
-      }
-    } else {
-      0
-    }
-    let in_brief = if args.length() >= 4 {
-      match args[3] {
-        base_codec::Json::Bool(b) => b
-        _ => false
-      }
-    } else {
-      false
-    }
+    let key = live_arg_str(args, 0, "")
+    let before = live_arg_int(args, 1, 0)
+    let limit = live_arg_int(args, 2, 0)
+    let in_brief = live_arg_bool(args, 3, false)
     (self.ports.page)(key, before, limit, in_brief, reply)
     return
   }
   if f == "state" {
-    let key = if args.length() >= 1 {
-      match args[0] {
-        base_codec::Json::Str(s) => s
-        _ => ""
-      }
-    } else {
-      ""
-    }
+    let key = live_arg_str(args, 0, "")
     match self.begun.get(key) {
       Some(true) => {
         let _ = self.begun.remove(key)
@@ -373,14 +352,7 @@ pub fn LiveHost::handle_rpc(
     return
   }
   if f == "tailRead" {
-    let runtime = if args.length() >= 1 {
-      match args[0] {
-        base_codec::Json::Str(s) => s
-        _ => "claude"
-      }
-    } else {
-      "claude"
-    }
+    let runtime = live_arg_str(args, 0, "claude")
     let st = if args.length() >= 2 { args[1] } else { base_codec::json_null() }
     (self.ports.tail_read)(runtime, st, reply)
     return

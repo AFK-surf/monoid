@@ -256,7 +256,7 @@
     },
     {
       "ts_file": "station/test/card-posts-builder.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/card_parity_index_test.pion",
@@ -283,6 +283,10 @@
           "test": "parity(card-posts-builder): chats and chatMarks batch old card threads in one request and route through ReadIndexBuilder"
         },
         {
+          "file": "pion/station-host/host_sessions/src/card_posts_builder_parity_test.pion",
+          "test": "parity(card-posts-builder): stopped builder mid-flight resumes from persisted cursor on fresh builder"
+        },
+        {
           "file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs",
           "test": "hub-rig(wave6-card-posts-live): live multi-threaded ReadIndexBuilder batches chats and chatMarks without manual stepping"
         }
@@ -290,10 +294,8 @@
       "bugs_fixed": [
         "host_sessions/src/read_index_builder.pion, read_index_search_cards.pion, member_reads.pion: wired CARD_POSTS_PENDING into ReadIndexBuilder with exact 64-bit Int64 thread-ID parsing, handover gating, short-before-long round-robin scheduling, per-waiter cancellation, and SQLITE_BUSY recovery."
       ],
-      "missing_assertions": [
-        "station/test/card-posts-builder.test.ts:71-83: Node worker_threads crash/respawn (endsOnce; Pion runs ReadIndexBuilder as an in-process actor thread with no JS worker subprocess)"
-      ],
-      "notes": "Verified answers_since 503 pending, multi-thread card_posts_step, single-snapshot isolation, exact 64-bit thread ID parsing (>2^53), ReadIndexBuilder handover gating, short-before-long scheduling, per-waiter cancel, SQLITE_BUSY retry recovery, cardless zero card_post_* lookup count, and live multi-threaded ReadIndexBuilder::start_with_gate chats & chatMarks batching; kept partial solely for Node worker_threads crash/respawn (endsOnce)."
+      "missing_assertions": [],
+      "notes": "Promoted to ported_new: answers_since 503 pending, multi-thread card_posts_step, single-snapshot isolation, exact 64-bit thread ID parsing (>2^53), ReadIndexBuilder handover gating, short-before-long scheduling, per-waiter cancel, SQLITE_BUSY retry recovery, stopped builder mid-flight cursor resume on fresh builder, cardless zero card_post_* lookup count, and live multi-threaded ReadIndexBuilder::start_with_gate chats & chatMarks batching all verified."
     },
     {
       "ts_file": "station/test/plugin-cards.test.ts",

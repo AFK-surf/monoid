@@ -414,3 +414,43 @@ test "parity(card-posts-builder): chats and chatMarks batch old card threads in 
     cpb_cleanup(dir)
   }
 }
+
+test "parity(card-posts-builder): stopped builder mid-flight resumes from persisted cursor on fresh builder" {
+  // Mirrors station/test/card-posts-builder.test.ts:71-83 ("a stopped card post worker resumes the requested thread"):
+  // first ReadIndexBuilder steps partially on a 513-entry thread and stops; a fresh ReadIndexBuilder on the same DB
+  // resumes from persisted card_post_scopes cursor and completes card_posts_ready == true.
+  let dir = cpb_tmp("resume")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  let (long_t, _) = cpb_seed_old_threads(db)
+
+  let stop1 = host_runtime::CancelToken::new()
+  let b1 = ReadIndexBuilder::new(path, stop1, handover_open=true)
+  let ch1 = b1.register_waiter(card_posts_key(long_t), host_runtime::CancelToken::new())
+  let cc1 = builders_requested::Cc::new()
+  // Run exactly 1 step on the 513-entry thread (partial progress), then stop b1 mid-flight.
+  debug_assert(b1.step_one_with(db, cc1) is Ok(true), "first builder completes 1 partial step")
+  debug_assert(!cpb_card_ready(db, long_t), "513-entry thread still incomplete after 1 step")
+  b1.stop()
+  // Stopped waiter receives stop error; DB keeps partial progress cursor.
+  debug_assert(ch1.try_recv() is Ok(Some(Err(_))), "stopped builder wakes pending waiter with error")
+
+  // Fresh ReadIndexBuilder on the same DB resumes and completes the thread.
+  let stop2 = host_runtime::CancelToken::new()
+  let b2 = ReadIndexBuilder::new(path, stop2, handover_open=true)
+  let ch2 = b2.register_waiter(card_posts_key(long_t), host_runtime::CancelToken::new())
+  let cc2 = builders_requested::Cc::new()
+  let mut done = false
+  for _ in 0..<40 {
+    match b2.step_one_with(db, cc2) {
+      Ok(true) => ()
+      Ok(false) => { done = true; break }
+      Err(_) => panic("resumed builder step_one_with failed")
+    }
+  }
+  debug_assert(done || ch2.try_recv() is Ok(Some(Ok(_))), "resumed builder finished")
+  debug_assert(cpb_card_ready(db, long_t), "fresh builder resumed from persisted cursor and completed card_post_scopes")
+  b2.stop()
+  db.close()
+  cpb_cleanup(dir)
+}

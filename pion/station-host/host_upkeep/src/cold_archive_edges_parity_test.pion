@@ -139,3 +139,48 @@ test "parity(cold-archive): interrupted workspace.retiring overlay and read-only
   debug_assert(remove_tree_under_root(cae_tmp_root(), root).is_ok(), "cleanup root including 0555 dirs")
   debug_assert(stat(root).kind == 0, "root removed")
 }
+
+test "parity(cold-archive): refused symlinks during restore materialize as junction/copy stand-ins at final workspace path" {
+  if station_sys::os_name() == "win32" { return }
+  let root = cae_tmp("refused-links")
+  let data = root + "/data"
+  let room = data + "/sessions/chat/c-refused"
+  let ws = room + "/workspace"
+  let archive = room + "/workspace.tar.zst"
+  let tok = host_runtime::CancelToken::new()
+  cold_test_write(ws + "/project/main.rs", "fn main() {}")
+  let (tar_rc, _) = cc_run(["env", "-u", "TAR_OPTIONS", "tar", "--zstd", "-C", ws, "-cf", archive, "."], root)
+  debug_assert(tar_rc == 0 && stat(archive).kind == 2, "tar workspace.tar.zst created")
+  debug_assert(remove_tree_under_root(root, ws).is_ok(), "clear live ws")
+  debug_assert(station_sys::mkdir_p(ws), "recreate live ws for overlay")
+  debug_assert(station_sys::symlink("project", ws + "/z-lib"), "create dir symlink z-lib in overlay")
+  debug_assert(station_sys::symlink("project/main.rs", ws + "/entry"), "create file symlink entry in overlay")
+  debug_assert(station_sys::symlink("no/such/target", ws + "/dangling"), "create dangling symlink in overlay")
+
+  let stand_in_paths : Array[String] = []
+  let res = restore_workspace_body(
+    tok,
+    data,
+    room,
+    [room],
+    fn(arch : String, stg : String) -> Result[Unit, String] {
+      let (rc, _) = cc_run(["env", "-u", "TAR_OPTIONS", "tar", "--zstd", "--no-same-owner", "-p", "-C", stg, "-xf", arch], root)
+      if rc == 0 { Ok(()) } else { Err("tar extract failed: " + rc.to_string()) }
+    },
+    fn(from : String, to : String) -> Bool { station_sys::rename(from, to) },
+    fn(r : String, target : String) -> Result[Unit, String] { remove_tree_under_root(r, target) },
+    fn(target : String, at : String, stand_ins : station_ops::StandIns) -> Result[station_ops::Made, station_ops::LinkErr] {
+      if stand_ins.junction || stand_ins.copy { stand_in_paths.push(at) }
+      station_ops::link_with(target, at, stand_ins, links_os_refusing_maker)
+    },
+  )
+  debug_assert(res.is_ok(), "restore_workspace_body succeeded under symlink EPERM")
+  debug_assert(stat(room + "/workspace.restoring").kind == 0, "workspace.restoring removed")
+  debug_assert(stat(archive).kind == 0, "workspace.tar.zst removed")
+  debug_assert(stand_in_paths.contains(ws + "/z-lib") && stand_in_paths.contains(ws + "/entry"), "stand-ins created at final ws path, not staging")
+  debug_assert(station_sys::realpath(ws + "/z-lib") == station_sys::realpath(ws + "/project"), "dir stand-in resolves to final ws/project")
+  debug_assert(cae_read(ws + "/z-lib/main.rs") == "fn main() {}", "dir stand-in reads project/main.rs")
+  debug_assert(cae_read(ws + "/entry") == "fn main() {}", "file stand-in copied project/main.rs")
+  debug_assert(station_sys::lstat_raw(ws + "/dangling").is_none(), "dangling refused symlink is not restored")
+  debug_assert(remove_tree_under_root(cae_tmp_root(), root).is_ok(), "cleanup refused-links fixture")
+}

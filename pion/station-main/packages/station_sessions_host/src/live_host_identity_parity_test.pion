@@ -215,3 +215,122 @@ test "parity(live-follow-order,live-locate-lifecycle): LiveHost cancels in-fligh
   (pending_replies[4].2)(Ok(base_codec::json_null()))
   debug_assert(other_init.length() == 1, "late reply after close ignored")
 }
+
+test "parity(live-reader-close): closed LiveHost settles pending requests, refuses new RPCs, and leaves zero watchers/subs across 8 rounds" {
+  // 1) 8 rounds of read + immediate close leave zero watches/subs/in-flight locates (live-reader-close.test.ts:18-40).
+  for round in 0..<8 {
+    let mut open_watches = 0
+    let mut closed_watches = 0
+    let mem_tr = InProcessMemTransport::new()
+    let actors = ActorsHost::new(mem_tr.as_transport(), fn() -> Int64 { 1000L })
+    let mut tail_reads = 0
+    let ports = LiveHostPorts::{
+      locate: fn(_k, _fol, r) -> Unit { r(Ok(base_codec::json_obj([("runtime", base_codec::json_str("claude"))]))) },
+      page: fn(_k, _b, _l, _br, r) -> Unit { r(Ok(base_codec::json_obj([]))) },
+      state: fn(_k, r) -> Unit { r(Ok(base_codec::json_null())) },
+      tail_read: fn(_rt, _st, r) -> Unit {
+        tail_reads += 1
+        r(Ok(base_codec::json_obj([("count", base_codec::json_int(3))])))
+      },
+      on_held_told: fn(_k, _m) -> Unit { () },
+      on_length: fn(_k, _n) -> Unit { () },
+      on_count: fn(_k) -> Unit { () },
+      on_log: fn(_k, _m, _d) -> Unit { () },
+      usage_of: fn(_k) -> Option[base_codec::Json] { None },
+      identity_of: fn(_k) -> Option[base_codec::Json] { None },
+    }
+    let hub = LiveFsWatchHub::new_with(
+      100L,
+      fn(_p) -> Bool { true },
+      fn(_ev, _p) -> Option[Int64] { open_watches += 1; Some(open_watches.to_int64()) },
+      fn(_h) -> Bool { closed_watches += 1; true },
+    )
+    let host = LiveHost::new(actors, ports, hub.as_port())
+    host.subs.set(1, LiveSub::{ id: 1, key: "s", brief: false, listener: fn(_m) -> Unit { () } })
+    host.handle_tell("arm", [base_codec::json_str("s"), base_codec::json_str("/tmp/x.jsonl")])
+    let mut got_count = 0
+    host.handle_rpc("tailRead", [base_codec::json_str("claude"), base_codec::json_null()], fn(res) {
+      if let Ok(doc) = res {
+        if let Some(base_codec::Json::Num(n, _)) = base_codec::json_get(doc, "count") { got_count = n.to_int() }
+      }
+    })
+    debug_assert(got_count == 3 && tail_reads == 1, "round " + round.to_string() + ": tailRead answered 3")
+    host.close()
+    debug_assert(host.watchers.keys().length() == 0 && hub.active_count() == 0, "round " + round.to_string() + ": all watches closed")
+    debug_assert(open_watches == closed_watches && host.subs.keys().length() == 0, "round " + round.to_string() + ": zero leaked resources")
+  }
+
+  // 2) Close while request pending settles it and refuses every subsequent RPC without invoking ports (live-reader-close.test.ts:42-59).
+  let mut port_calls = 0
+  let pending : Array[(Result[base_codec::Json, RpcError]) -> Unit] = []
+  let mem_tr2 = InProcessMemTransport::new()
+  let actors2 = ActorsHost::new(mem_tr2.as_transport(), fn() -> Int64 { 1000L })
+  let ports2 = LiveHostPorts::{
+    locate: fn(_k, _fol, r) -> Unit { port_calls += 1; pending.push(r) },
+    page: fn(_k, _b, _l, _br, r) -> Unit { port_calls += 1; pending.push(r) },
+    state: fn(_k, r) -> Unit { port_calls += 1; pending.push(r) },
+    tail_read: fn(_rt, _st, r) -> Unit { port_calls += 1; pending.push(r) },
+    on_held_told: fn(_k, _m) -> Unit { () },
+    on_length: fn(_k, _n) -> Unit { () },
+    on_count: fn(_k) -> Unit { () },
+    on_log: fn(_k, _m, _d) -> Unit { () },
+    usage_of: fn(_k) -> Option[base_codec::Json] { None },
+    identity_of: fn(_k) -> Option[base_codec::Json] { None },
+  }
+  let fs_watch2 = FsWatchPort::{ exists: fn(_p) -> Bool { false }, open_watch: fn(_p, _cb) -> Option[Int64] { None }, close_watch: fn(_h) -> Bool { true } }
+  let host2 = LiveHost::new(actors2, ports2, fs_watch2)
+  let pending_errs : Array[String] = []
+  host2.handle_rpc("locate", [base_codec::json_str("s-close"), base_codec::json_bool(false)], fn(res) {
+    if let Err(e) = res { pending_errs.push(e.message) }
+  })
+  debug_assert(port_calls == 1, "initial locate started")
+  host2.close()
+  debug_assert(pending_errs.length() == 1 && pending_errs[0] == "aborted", "pending locate settled on close")
+  // Every RPC after close is refused with 'the live view is closed' and starts zero new readers.
+  for method in ["locate", "page", "state", "tailRead"] {
+    let mut err_msg = ""
+    host2.handle_rpc(method, [base_codec::json_str("s-after")], fn(res) {
+      if let Err(e) = res { err_msg = e.message }
+    })
+    debug_assert(err_msg == "the live view is closed", method + " refused after close: " + err_msg)
+  }
+  debug_assert(port_calls == 1, "no port callbacks invoked after close")
+}
+
+test "parity(live-locator): cancelling a blocked locate settles immediately and lets another session proceed" {
+  let pending : Map[String, (Result[base_codec::Json, RpcError]) -> Unit] = Map::new()
+  let mem_tr = InProcessMemTransport::new()
+  let actors = ActorsHost::new(mem_tr.as_transport(), fn() -> Int64 { 1000L })
+  let ports = LiveHostPorts::{
+    locate: fn(k, _fol, r) -> Unit { pending.set(k, r) },
+    page: fn(_k, _b, _l, _br, _r) -> Unit { () },
+    state: fn(_k, _r) -> Unit { () },
+    tail_read: fn(_rt, _st, _r) -> Unit { () },
+    on_held_told: fn(_k, _m) -> Unit { () },
+    on_length: fn(_k, _n) -> Unit { () },
+    on_count: fn(_k) -> Unit { () },
+    on_log: fn(_k, _m, _d) -> Unit { () },
+    usage_of: fn(_k) -> Option[base_codec::Json] { None },
+    identity_of: fn(_k) -> Option[base_codec::Json] { None },
+  }
+  let fs_watch = FsWatchPort::{ exists: fn(_p) -> Bool { false }, open_watch: fn(_p, _cb) -> Option[Int64] { None }, close_watch: fn(_h) -> Bool { true } }
+  let host = LiveHost::new(actors, ports, fs_watch)
+  let slow_res : Array[String] = []
+  let quick_res : Array[String] = []
+  host.handle_rpc("locate", [base_codec::json_str("slow"), base_codec::json_bool(false)], fn(res) {
+    match res { Ok(_) => slow_res.push("ok"); Err(e) => slow_res.push("err:" + e.message) }
+  })
+  host.handle_rpc("locate", [base_codec::json_str("quick"), base_codec::json_bool(false)], fn(res) {
+    match res { Ok(_) => quick_res.push("ok"); Err(e) => quick_res.push("err:" + e.message) }
+  })
+  debug_assert(pending.contains("slow") && pending.contains("quick"), "both locates in flight")
+  // Cancel blocked 'slow' session: settles immediately without blocking 'quick'.
+  host.handle_tell("watching", [base_codec::json_str("slow"), base_codec::json_bool(false)])
+  debug_assert(slow_res.length() == 1 && slow_res[0] == "err:aborted", "cancelled slow locate settles immediately")
+  debug_assert(quick_res.length() == 0, "quick locate unaffected by slow cancel")
+  // 'quick' finishes cleanly; late reply from 'slow' is ignored.
+  match pending.get("quick") { Some(cb) => cb(Ok(base_codec::json_null())); None => panic("missing quick") }
+  match pending.get("slow") { Some(cb) => cb(Ok(base_codec::json_null())); None => panic("missing slow") }
+  debug_assert(quick_res.length() == 1 && quick_res[0] == "ok", "quick locate proceeds and completes")
+  debug_assert(slow_res.length() == 1, "late slow reply dropped")
+}

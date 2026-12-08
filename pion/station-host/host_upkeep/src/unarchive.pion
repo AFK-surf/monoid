@@ -289,44 +289,94 @@ pub fn unlock_worktrees(w : World, room : String, rooms : Array[String]) -> Resu
 // put at its path; only then are the archive and the trees beside it removed. An interrupted restore is done again from
 // the start, losing nothing. The caller holds the room's lease and its `archive.lock`.
 pub fn restore_workspace(w : World, t : host_runtime::CancelToken, data : String, room : String, rooms : Array[String]) -> Result[Unit,String] {
+  restore_workspace_body(
+    t,
+    data,
+    room,
+    rooms,
+    fn(archive : String, stage : String) -> Result[Unit,String] {
+      match command(w,t,["env","-u","TAR_OPTIONS","tar","--zstd","--no-same-owner","-p","-C",stage,"-xf",archive],600000) {
+        Ok(_) => Ok(())
+        Err(e) => Err("restoring the archived workspace: " + e)
+      }
+    },
+    fn(from : String, to : String) -> Bool { rename_workspace_retrying(w,t,from,to) },
+    fn(root : String, target : String) -> Result[Unit,String] { remove_tree_under_root_cancellable(w,t,root,target,600000) },
+    fn(target : String, at : String, stand_ins : station_ops::StandIns) -> Result[station_ops::Made,station_ops::LinkErr] {
+      station_ops::link_os(target,at,stand_ins)
+    },
+  )
+}
+
+fn restore_workspace_body(
+  t : host_runtime::CancelToken,
+  data : String,
+  room : String,
+  rooms : Array[String],
+  unpack_archive : (String, String) -> Result[Unit,String],
+  rename_fn : (String, String) -> Bool,
+  rm_tree_fn : (String, String) -> Result[Unit,String],
+  link_fn : (String, String, station_ops::StandIns) -> Result[station_ops::Made,station_ops::LinkErr],
+) -> Result[Unit,String] {
   let archive = room + "/workspace.tar.zst"
-  if stat(archive).kind == 0 { return unlock_worktrees(w,room,rooms) }
+  if stat(archive).kind == 0 { return unlock_worktrees_direct(room,rooms) }
   // (tar and zstd are POSIX programs: what pack_workspace does not make on Windows it does not take apart there either)
   if station_sys::os_name() == "win32" { return Err("workspace archives are not restored on Windows yet") }
   let trusted = real(data).unwrap_or(data)
   let stage = room + "/workspace.restoring"
-  if stat(stage).kind != 0 { remove_tree_under_root_cancellable(w,t,trusted,stage,600000)? }
+  if stat(stage).kind != 0 { rm_tree_fn(trusted,stage)? }
   match station_sys::mkdir_mode(stage,448) { Ok => (); _ => return Err("cannot create " + stage) }
   let _ = station_sys::chmod(stage,448)
   // (each entry with its mode, as the tar crate's Archive::unpack makes it; read to the end of the zstd stream, its
   // checksum checked)
-  match command(w,t,["env","-u","TAR_OPTIONS","tar","--zstd","--no-same-owner","-p","-C",stage,"-xf",archive],600000) {
-    Ok(_) => ()
-    Err(e) => return Err("restoring the archived workspace: " + e)
-  }
+  unpack_archive(archive,stage)?
   let refused : Map[String,String] = Map::new()
   let ws = room + "/workspace"
   let retiring = room + "/workspace.retiring"
   let old = room + "/workspace.restored-old"
   for live in [retiring,old,ws] {
-    if stat(live).kind == 1 { overlay(w,t,live,stage,refused)? }
+    if stat(live).kind == 1 { overlay_dir(t,live,stage,refused,link_fn=link_fn)? }
   }
-  if stat(old).kind != 0 { remove_tree_under_root_cancellable(w,t,trusted,old,600000)? }
-  if stat(ws).kind != 0 && !rename_workspace_retrying(w,t,ws,old) { return Err("cannot move the workspace aside for its restore") }
-  if !rename_workspace_retrying(w,t,stage,ws) { return Err("cannot put the restored workspace in place") }
+  if stat(old).kind != 0 { rm_tree_fn(trusted,old)? }
+  if stat(ws).kind != 0 && !rename_fn(ws,old) { return Err("cannot move the workspace aside for its restore") }
+  if !rename_fn(stage,ws) { return Err("cannot put the restored workspace in place") }
   // (the links refused on the way, at their final path now: a link, or a copy standing in; a dangling one is not
   // restored)
   for path in refused.keys() {
     let at = ws + path.slice(stage.length(),path.length())
-    if station_sys::lstat_raw(at).is_none() { stand_in(w,t,refused[path],at) }
+    if station_sys::lstat_raw(at).is_none() { let _ = link_fn(refused[path],at,station_ops::StandIns::both()) }
   }
   if upkeep_sync(room.as_cstr()) != 0 { return Err("cannot sync the restored room") }
   // (everything is back at its path: an interrupted removal is harmless on the next restore)
-  if stat(retiring).kind != 0 { remove_tree_under_root_cancellable(w,t,trusted,retiring,600000)? }
-  if stat(old).kind != 0 { remove_tree_under_root_cancellable(w,t,trusted,old,600000)? }
+  if stat(retiring).kind != 0 { rm_tree_fn(trusted,retiring)? }
+  if stat(old).kind != 0 { rm_tree_fn(trusted,old)? }
   if !station_sys::unlink(archive) && stat(archive).kind != 0 { return Err("cannot remove the workspace archive") }
-  readings_gone(w,room)
-  unlock_worktrees(w,room,rooms)
+  for name in station_sys::read_dir(room).unwrap_or([]) {
+    if name.starts_with("workspace.tar.zst.reading-") { let _ = station_sys::unlink(room + "/" + name) }
+  }
+  unlock_worktrees_direct(room,rooms)
+}
+
+fn unlock_worktrees_direct(room : String, rooms : Array[String]) -> Result[Unit,String] {
+  let path = room + "/workspace-locks.json"
+  if stat(path).kind == 0 { return Ok(()) }
+  let raw = match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => return Err("cannot read " + path) }
+  let locks = match base_codec::json_parse(raw) {
+    Ok(Arr(xs)) => xs
+    _ => return Err("workspace-locks.json is not a list of lock files")
+  }
+  for item in locks {
+    let locked = match item { Str(s) => s; _ => continue }
+    let there = match station_sys::read_file_strict(locked) { Ok(b) => b.to_string(); Err(_) => "" }
+    for r in rooms {
+      if there == ARCHIVE_MARKER + r + "\n" {
+        if !station_sys::unlink(locked) && stat(locked).kind != 0 { return Err("cannot unlock worktree " + locked) }
+        break
+      }
+    }
+  }
+  if !station_sys::unlink(path) && stat(path).kind != 0 { return Err("cannot remove workspace-locks.json") }
+  Ok(())
 }
 
 // What a read of one file out of the archive left beside it as its process ended (archive.ts `readingsGone`).
@@ -353,20 +403,39 @@ fn mode_of(fields : Array[String]) -> Int {
 
 // Files written since the snapshot copied into the restored tree (archive.ts `overlay`): the archive's directories come
 // back with their modes, a read-only one too, written into for the overlay only.
-fn overlay(_w : World, t : host_runtime::CancelToken, source : String, dest : String, refused : Map[String,String]) -> Result[Unit,String] {
-  overlay_dir(t,source,dest,refused)
+fn overlay(
+  _w : World,
+  t : host_runtime::CancelToken,
+  source : String,
+  dest : String,
+  refused : Map[String,String],
+  link_fn : (String, String, station_ops::StandIns) -> Result[station_ops::Made,station_ops::LinkErr] = fn(target, at, stand_ins) { station_ops::link_os(target,at,stand_ins) },
+) -> Result[Unit,String] {
+  overlay_dir(t,source,dest,refused,link_fn=link_fn)
 }
 
-fn overlay_dir(t : host_runtime::CancelToken, source : String, dest : String, refused : Map[String,String]) -> Result[Unit,String] {
+fn overlay_dir(
+  t : host_runtime::CancelToken,
+  source : String,
+  dest : String,
+  refused : Map[String,String],
+  link_fn : (String, String, station_ops::StandIns) -> Result[station_ops::Made,station_ops::LinkErr] = fn(target, at, stand_ins) { station_ops::link_os(target,at,stand_ins) },
+) -> Result[Unit,String] {
   let mode = match lstat_fields(dest) { Some(f) => mode_of(f); None => return Err("restore path vanished: " + dest) }
   let opened = (mode & 448) != 448
   if opened && !station_sys::chmod(dest,mode | 448) { return Err("cannot open " + dest + " for the restore") }
-  let result = overlay_entries(t,source,dest,refused)
+  let result = overlay_entries(t,source,dest,refused,link_fn=link_fn)
   if opened { let _ = station_sys::chmod(dest,mode) }
   result
 }
 
-fn overlay_entries(t : host_runtime::CancelToken, source : String, dest : String, refused : Map[String,String]) -> Result[Unit,String] {
+fn overlay_entries(
+  t : host_runtime::CancelToken,
+  source : String,
+  dest : String,
+  refused : Map[String,String],
+  link_fn : (String, String, station_ops::StandIns) -> Result[station_ops::Made,station_ops::LinkErr] = fn(target, at, stand_ins) { station_ops::link_os(target,at,stand_ins) },
+) -> Result[Unit,String] {
   let names = match station_sys::read_dir(source) { Some(n) => n; None => return Err("cannot read " + source) }
   names.sort()
   for name in names {
@@ -382,7 +451,7 @@ fn overlay_entries(t : host_runtime::CancelToken, source : String, dest : String
     if entry[0] == "dir" {
       match there { Some(f) if f[0] != "dir" => return Err("restore path conflict: " + into); _ => () }
       if there.is_none() && !station_sys::mkdir_p(into) { return Err("cannot create " + into) }
-      overlay_dir(t,from,into,refused)?
+      overlay_dir(t,from,into,refused,link_fn=link_fn)?
     } else {
       match there {
         Some(f) if f[0] == "dir" => return Err("restore path conflict: " + into)
@@ -391,7 +460,7 @@ fn overlay_entries(t : host_runtime::CancelToken, source : String, dest : String
       }
       if entry[0] == "link" {
         let target = match station_sys::readlink(from) { Some(s) => s; None => return Err("cannot read link " + from) }
-        match station_ops::link_os(target, into, station_ops::StandIns::none()) {
+        match link_fn(target, into, station_ops::StandIns::none()) {
           Ok(station_ops::Made::Refused) => refused.set(into, target)
           Ok(_) => ()
           Err(_) => return Err("cannot restore link " + into)
@@ -407,8 +476,14 @@ fn overlay_entries(t : host_runtime::CancelToken, source : String, dest : String
 
 // What stands in for a link the machine refused to make (links.ts `link` with `junction`, `copy`): the link once more,
 // else a junction (directory) or copy (file) of what it names; nothing for one that names nothing.
-fn stand_in(_w : World, _t : host_runtime::CancelToken, target : String, at : String) -> Unit {
-  let _ = station_ops::link_os(target, at, station_ops::StandIns::both())
+fn stand_in(
+  _w : World,
+  _t : host_runtime::CancelToken,
+  target : String,
+  at : String,
+  link_fn : (String, String, station_ops::StandIns) -> Result[station_ops::Made,station_ops::LinkErr] = fn(target, at, stand_ins) { station_ops::link_os(target,at,stand_ins) },
+) -> Unit {
+  let _ = link_fn(target, at, station_ops::StandIns::both())
 }
 
 // Where code unit `c` last is in `s`, -1 where it is not.
