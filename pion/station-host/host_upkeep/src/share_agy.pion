@@ -163,7 +163,7 @@ fn Sharing::lend_agy(self : Sharing, w : Option[World], req : host_mesh::PeerReq
   let id = jstr(p,"id")
   if !self.renew_agy_once(w,id,home) { self.lend_agy_now(w,req,home,now); return }
   let bounded = expires - now >= AGY_MIN_MS
-  self.lending.waiting.push(PendingLend::{req:req,share:jstr(jget(p,"share"),"id"),id:id,runtime:"agy",began:now,deadline:now + (if bounded { LEND_BOUND_MS } else { LEND_MOST_MS }),bounded:bounded})
+  self.lending.waiting.push(PendingLend::{req:req,share:jstr(jget(p,"share"),"id"),id:id,runtime:"agy",rejected:"",began:now,deadline:now + (if bounded { LEND_BOUND_MS } else { LEND_MOST_MS }),bounded:bounded})
 }
 
 // What is lent of the sign-in as it is now. `since`: when the lend was asked, for one that lasted AGY_MIN_MS then and

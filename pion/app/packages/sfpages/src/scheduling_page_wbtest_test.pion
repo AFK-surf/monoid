@@ -1,0 +1,334 @@
+import "codec"
+import "collections"
+import "dmath"
+import "settings"
+import "sfbase"
+import "ui"
+
+// The workspace's scheduling policy (scheduling_page.pion): its row on the stations' list with its mode, its page in
+// the order one reads a policy (its state, its rules, its pools, the live check and how it was decided, its shadow),
+// and the states where none is read (stations from before it, none kept, a check none serves), at narrow and wide
+// widths. The made-up workspace's, its check's answers as pion/sched gives them (settings' fixture_scheduling.pion).
+
+///|
+/// Whether `words` are drawn whole (none cut short) where the page shows them.
+fn sc_drawn(t : ui::Tester, words : String) -> Bool {
+  collections::arr_iter(t.words()).any(fn(w) { w.0 == words && w.5 > 0.5 })
+}
+
+///|
+fn sc_drawn_all(t : ui::Tester) -> String {
+  collections::arr_map(t.words(), fn(x) { x.0 }).join(" | ")
+}
+
+///|
+test "the stations' list asks nothing of the policy: its page reads it, and the row says the mode its page read" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let t = setting_tester(.Stations, w, platform=platform, mode="settings-scheduling")
+    if !sc_drawn(t, "调度策略") { panic("the policy's row: " + at) }
+    // (the list shown, no scheduling.policy asked: a run recorded before the policy's page had none to answer)
+    if sched.v.asked.v != "" { panic("the list asked for the policy: " + at) }
+    if sc_drawn(t, "试运行对比中") { panic("a mode not read said: " + at) }
+    let faults = t.audit()
+    if !faults.is_empty() { panic(at + ": " + faults.join(" | ")) }
+    (match tap_words(t, "调度策略") { Ok(v) => v, Err(e) => panic(e.to_string()) })
+    t.run_for(ui::move_most_ms)
+    if !(sfbase::app.nav.top() == sfbase::Page::Setting(.Scheduling)) { panic("pressed, its page: " + at) }
+    if sched.v.asked.v == "" { panic("its page asked nothing: " + at) }
+    if !sc_drawn(t, "目前仍按原方式分配，后台同步对比新策略结果。") { panic("the page's state: " + at) }
+    t.back()
+    t.run_for(ui::move_most_ms)
+    if !sc_drawn(t, "试运行对比中") { panic("back on the list, the mode its page read: " + at) }
+    let after = t.audit()
+    if !after.is_empty() { panic(at + " back: " + after.join(" | ")) }
+  }
+}
+
+///|
+test "the policy's page: a short state, then a flowchart of where a new chat goes, the live check drawn on it" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let t = setting_tester(.Scheduling, w, platform=platform, mode="settings-scheduling")
+    for words in ["试运行对比中", "目前仍按原方式分配，后台同步对比新策略结果。", "单人上限 40%", "一致 93%（119 / 128），共 9 次不同", "查看最近 3 次不同", "分配流程图", "新对话"] {
+      if t.find(words) is Option::None { panic(words + ": " + at + " drawn: " + sc_drawn_all(t)) }
+    }
+    let faults = t.audit()
+    if !faults.is_empty() { panic(at + ": " + faults.join(" | ")) }
+    scrolled_to(t, w, "其他新对话")
+    // (each rule a question, 是 into its tiers and 否 to the next; the check's result under the tier it took)
+    for words in ["来自 星火助手？", "是", "否", "其他新对话", "离线或满载", "无可用", "任意在线站", "1/2 在线", "唤醒休眠站", "Willow", "Maple", "38 ms", "离线", "已选中", "Claude 主账号", "跳过 Maple（已离线）"] {
+      if t.find(words) is Option::None { panic(words + ": " + at + " drawn: " + sc_drawn_all(t)) }
+    }
+    // (no code, no tier's, pool's or rule's own name, no version or hash, no compute task's rule for a new chat)
+    for raw in ["target.kind", "primary", "general 池", "gpu-tasks", "general-chat", "GPU 站", "3f9a2c71", "第 7 版", "读自", "此刻新对话", "TARGET_OFFLINE", "admit_now", "判断过程", "资源池定义"] {
+      if collections::arr_iter(t.words()).any(fn(x) { x.0 == raw || x.0.contains(raw + " ") || x.0.contains("：" + raw) }) { panic(raw + " on the page: " + at) }
+    }
+    let after = t.audit()
+    if !after.is_empty() { panic(at + " scrolled: " + after.join(" | ")) }
+  }
+}
+
+///|
+test "the latest differences open under a head saying which is which" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let t = setting_tester(.Scheduling, w, platform=platform, mode="settings-scheduling")
+    if t.find("没有符合硬件要求的 station") is Some(_) { panic("shut till asked: " + at) }
+    (match tap_words(t, "查看最近 3 次不同") { Ok(v) => v, Err(e) => panic(e.to_string()) })
+    t.run_for(ui::move_most_ms)
+    for words in ["原方式分给", "新策略会分给", "Maple", "Willow", "无法分配", "没有符合硬件要求的 station", "收起"] {
+      if t.find(words) is Option::None { panic(words + ": " + at + " drawn: " + sc_drawn_all(t)) }
+    }
+    let faults = t.audit()
+    if !faults.is_empty() { panic(at + ": " + faults.join(" | ")) }
+  }
+}
+
+///|
+test "switched to compute tasks, the chart is theirs: their rule, its split's branches, the check queued on Willow" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let t = setting_tester(.Scheduling, w, platform=platform, mode="settings-scheduling")
+    (match tap_words(t, "计算任务") { Ok(v) => v, Err(e) => panic(e.to_string()) })
+    t.run_for(ui::move_most_ms)
+    scrolled_to(t, w, "全部计算任务")
+    for words in ["全部计算任务", "GPU 站", "rtx-6000", "tokyo", "分流", "70%", "30%", "可唤醒", "排队等待", "CPU 槽位已满，排在队列中", "0 台匹配", "跳过 Maple（已离线）"] {
+      if t.find(words) is Option::None { panic(words + ": " + at + " drawn: " + sc_drawn_all(t)) }
+    }
+    if t.find("来自 星火助手？") is Some(_) || t.find("Claude 主账号") is Some(_) { panic("the new chat's chart let go: " + at) }
+    // (queued is no choice made: no tick, and the station it waits on not among those passed over)
+    if t.find("已选中") is Some(_) || t.find("跳过 Willow（CPU 槽位已满），Maple（已离线）") is Some(_) { panic("queued said as chosen, or its station as passed over: " + at) }
+    let faults = t.audit()
+    if !faults.is_empty() { panic(at + ": " + faults.join(" | ")) }
+  }
+}
+
+///|
+/// The chart as the page lays it out now, at `w`: its policy, kind and the check's answer as the window holds them.
+fn sc_chart_now(w : Double, wide : Bool) -> Chart {
+  let read = sched_of(sched.v.ws.untracked())
+  sched_chart(ChartIn::{ policy: settings::field(read, "policy"), kind: sched.v.kind.untracked(), got: sched.v.explained.untracked(), station: fn(id) { (id, "up") }, counts: (1, 2), up_names: "", named: fn(_, v) { v }, account: fn(id) { id }, load: fn(_) { "" } }, w, wide)
+}
+
+///|
+test "the check is tried as each scene the policy's rules make: a new chat from 星火助手 takes the first rule, a task needing a GPU is refused for its hardware" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let t = setting_tester(.Scheduling, w, platform=platform, mode="settings-scheduling")
+    for words in ["普通新对话", "来自 星火助手"] {
+      if t.find(words) is Option::None { panic(words + ": " + at + " drawn: " + sc_drawn_all(t)) }
+    }
+    if settings::text(settings::field(sched.v.explained.untracked(), "trace"), "matchedRuleId") != "general-chat" { panic("a plain new chat first: " + at) }
+    (match tap_words(t, "来自 星火助手") { Ok(v) => v, Err(e) => panic(e.to_string()) })
+    t.run_for(ui::move_most_ms)
+    if sched.v.explain_kind.untracked() != "chat_placement\nrule:edge-connect" { panic("asked as the connect's: " + at + " " + sched.v.explain_kind.untracked()) }
+    if settings::text(settings::field(sched.v.explained.untracked(), "trace"), "matchedRuleId") != "edge-connect" { panic("the first rule took it: " + at) }
+    scrolled_to(t, w, "来自 星火助手？")
+    for words in ["已选中", "Claude 主账号"] {
+      if t.find(words) is Option::None { panic(words + ": " + at + " drawn: " + sc_drawn_all(t)) }
+    }
+    let faults = t.audit()
+    if !faults.is_empty() { panic(at + ": " + faults.join(" | ")) }
+    let t2 = setting_tester(.Scheduling, w, platform=platform, mode="settings-scheduling")
+    (match tap_words(t2, "计算任务") { Ok(v) => v, Err(e) => panic(e.to_string()) })
+    t2.run_for(ui::move_most_ms)
+    (match tap_words(t2, "需要 GPU") { Ok(v) => v, Err(e) => panic(e.to_string()) })
+    t2.run_for(ui::move_most_ms)
+    scrolled_to(t2, w, "全部计算任务")
+    for words in ["无法分配", "没有符合硬件要求的 station", "0 台匹配"] {
+      if t2.find(words) is Option::None { panic(words + ": " + at + " drawn: " + sc_drawn_all(t2)) }
+    }
+    let faults2 = t2.audit()
+    if !faults2.is_empty() { panic(at + " gpu: " + faults2.join(" | ")) }
+  }
+}
+
+///|
+test "a pool says how many it found only where the check tried it: not in a rule it did not match, not in a tier it skipped" {
+  let _ = setting_tester(.Scheduling, 390.0, platform=2, mode="settings-scheduling")
+  let policy = match codec::parse_json("{\"version\":1,\"mode\":\"shadow\",\"pools\":[{\"name\":\"gpu\",\"labels\":{\"gpu\":\"rtx-6000\"},\"expr\":\"\"}],\"rules\":[{\"id\":\"a\",\"match\":{\"kind\":[\"compute_task\"],\"project\":[\"p\"]},\"tiers\":[{\"name\":\"gpu\",\"pool\":\"gpu\",\"split\":[]}]},{\"id\":\"b\",\"match\":{\"kind\":[\"compute_task\"]},\"tiers\":[{\"name\":\"gpu\",\"pool\":\"gpu\",\"split\":[]}]}]}") {
+    Ok(j) => Some(j)
+    Err(_) => panic("the policy")
+  }
+  let found = fn(outcome : String) -> Array[String] {
+    let got = match codec::parse_json("{\"ok\":true,\"decision\":{\"action\":\"reject\",\"selected\":null,\"why\":\"no_hardware\"},\"trace\":{\"matchedRuleId\":\"b\",\"evaluatedTiers\":[{\"name\":\"gpu\",\"outcome\":\"" + outcome + "\"}],\"filteredOut\":[],\"scored\":[]}}") {
+      Ok(j) => Some(j)
+      Err(_) => panic("the check")
+    }
+    let c = sched_chart(ChartIn::{ policy, kind: "compute_task", got, station: fn(id) { (id, "up") }, counts: (1, 2), up_names: "", named: fn(_, v) { v }, account: fn(id) { id }, load: fn(_) { "" } }, 390.0, false)
+    collections::arr_map(collections::arr_filter(c.nodes, fn(n) { n.sub.contains("0 台匹配") }), fn(n) { n.key })
+  }
+  // (skipped: none says it; tried and found none: the matched rule's alone, never the other rule's tier of that name)
+  if !found("skipped").is_empty() { panic("a skipped tier said 0: " + found("skipped").join(",")) }
+  if found("spilled") != ["t1-0"] { panic("the tried tier alone: " + found("spilled").join(",")) }
+}
+
+///|
+test "refused after the rule matched: the way to the rule in no tone, only the tiers that failed and the result red" {
+  let t = setting_tester(.Scheduling, 1280.0, platform=0, mode="settings-scheduling-refused")
+  (match tap_words(t, "来自 星火助手") { Ok(v) => v, Err(e) => panic(e.to_string()) })
+  t.run_for(ui::move_most_ms)
+  for wide in [false, true] {
+    let c = sc_chart_now(760.0, wide)
+    if c.tone != "miss" || c.lead.is_empty() { panic("refused, its way to the rule apart: " + c.tone) }
+    for n in c.nodes {
+      if (n.kind == "ask" || n.kind == "entry") && n.ring != "" { panic("the rule it matched said as failing: " + n.key) }
+    }
+    if !collections::arr_iter(c.nodes).any(fn(n) { n.kind == "tier" && n.ring == "miss" }) { panic("the tiers that failed") }
+    if !collections::arr_iter(c.nodes).any(fn(n) { n.kind == "result" && n.ring == "miss" }) { panic("its result refused") }
+  }
+}
+
+///|
+test "no station that serves the policy, no row offering it: on the stations' list and on the stations' sidebar alike" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let t = setting_tester(.Stations, w, platform=platform, mode="settings-stations")
+    if t.find("调度策略") is Some(_) { panic("offered with none serving it: " + at) }
+    if sched.v.asked.v != "" { panic("asked: " + at) }
+  }
+}
+
+///|
+test "the technical details, shut till asked: how the check was decided, the pools as written, the version, hash and rules" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let t = setting_tester(.Scheduling, w, platform=platform, mode="settings-scheduling")
+    scrolled_to(t, w, "排障与技术明细")
+    (match tap_words(t, "排障与技术明细") { Ok(v) => v, Err(e) => panic(e.to_string()) })
+    t.run_for(ui::move_most_ms)
+    scrolled_to(t, w, "各级结果")
+    for words in ["重新试算", "各级结果", "1 main", "2 wake", "已离线", "候选得分", "Willow / Claude 主账号", "胜出", "230.3 分", "172.3 分", "本机账号 +100"] {
+      if t.find(words) is Option::None { panic(words + ": " + at + " drawn: " + sc_drawn_all(t)) }
+    }
+    scrolled_to(t, w, "查看原始判断日志")
+    if collections::arr_iter(t.words()).any(fn(x) { x.0.contains("rule general-chat (mode shadow)") }) { panic("raw lines shut: " + at) }
+    (match tap_words(t, "查看原始判断日志") { Ok(v) => v, Err(e) => panic(e.to_string()) })
+    t.run_for(ui::move_most_ms)
+    scrolled_to(t, w, "收起原始判断日志")
+    if !collections::arr_iter(t.words()).any(fn(x) { x.0.contains("rule general-chat (mode shadow)") }) { panic("raw lines once asked: " + at) }
+    scrolled_to(t, w, "资源池定义")
+    for words in ["edge", "2 台", "gpu: rtx-6000", "target.kind == \"station\""] {
+      if t.find(words) is Option::None { panic(words + ": " + at + " drawn: " + sc_drawn_all(t)) }
+    }
+    scrolled_to(t, w, "策略信息")
+    for words in ["版本", "7", "指纹", "3f9a2c71", "规则", "edge-connect，gpu-tasks，general-chat", "读自", "单人上限", "40%"] {
+      if t.find(words) is Option::None { panic(words + ": " + at + " drawn: " + sc_drawn_all(t)) }
+    }
+    let faults = t.audit()
+    if !faults.is_empty() { panic(at + ": " + faults.join(" | ")) }
+  }
+}
+
+///|
+test "a new chat that would not be placed: the chart says so and why, under the tiers it tried" {
+  let t = setting_tester(.Scheduling, 390.0, platform=2, mode="settings-scheduling-refused")
+  scrolled_to(t, 390.0, "来自 星火助手？")
+  for words in ["无法分配", "候选都已满载", "跳过 Willow（会话已满），Maple（已离线）"] {
+    if t.find(words) is Option::None { panic(words + " drawn: " + sc_drawn_all(t)) }
+  }
+  let faults = t.audit()
+  if !faults.is_empty() { panic(faults.join(" | ")) }
+}
+
+///|
+test "stations from before it, and none kept, say so in place; none kept says where a new chat goes in its state" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let old = setting_tester(.Scheduling, w, platform=platform, mode="settings-scheduling-old")
+    if !sc_drawn(old, "这些 station 还看不到调度策略") { panic("from before: " + at) }
+    if old.find("此刻新对话") is Some(_) { panic("no check where none serves it: " + at) }
+    let none = setting_tester(.Scheduling, w, platform=platform, mode="settings-scheduling-none")
+    if !sc_drawn(none, "默认分配") || !sc_drawn(none, "未配置自定义策略，系统自动选择在线且负载最低的 station。") { panic("none kept: " + at) }
+    if none.find("分配流程图") is Some(_) || none.find("一致 ") is Some(_) { panic("no chart, no trial where none is kept: " + at) }
+    if none.find("此刻新对话") is Option::None { panic("where a new chat goes, in its state: " + at) }
+    let faults = none.audit()
+    if !faults.is_empty() { panic(at + ": " + faults.join(" | ")) }
+  }
+}
+
+///|
+test "a check no station up serves now says so in the state" {
+  for case in page_cases {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let t = setting_tester(.Scheduling, w, platform=platform, mode="settings-scheduling-explain-old")
+    if t.find("诊断失败：这些 station 还看不到调度策略") is Option::None { panic("said: " + at + " drawn: " + sc_drawn_all(t)) }
+    if t.find("已选中") is Some(_) { panic("nothing decided shown: " + at) }
+    let faults = t.audit()
+    if !faults.is_empty() { panic(at + ": " + faults.join(" | ")) }
+  }
+}
+
+///|
+test "the chart is laid out in any room, however narrow: no node of no size, no edge that is not a number" {
+  let _ = setting_tester(.Scheduling, 390.0, platform=2, mode="settings-scheduling")
+  let policy = match codec::parse_json("{\"version\":1,\"mode\":\"shadow\",\"pools\":[{\"name\":\"edge\",\"members\":[\"st1\",\"st2\"],\"labels\":{},\"expr\":\"\"}],\"rules\":[{\"id\":\"a\",\"match\":{\"kind\":[\"chat_placement\"],\"connectId\":[\"c\"]},\"tiers\":[{\"name\":\"one\",\"pool\":\"edge\",\"split\":[]},{\"name\":\"two\",\"pool\":\"\",\"split\":[{\"pool\":\"edge\",\"weight\":1},{\"pool\":\"edge\",\"weight\":0}]}]}]}") {
+    Ok(j) => Some(j)
+    Err(_) => panic("the policy")
+  }
+  for w in [1.0, 40.0, 120.0, 390.0, 1100.0] {
+    for wide in [false, true] {
+      let c = sched_chart(ChartIn::{ policy, kind: "chat_placement", got: Option::None, station: fn(id) { (id, "up") }, counts: (1, 2), up_names: "", named: fn(_, v) { v }, account: fn(id) { id }, load: fn(_) { "" } }, w, wide)
+      for n in c.nodes {
+        if !(n.w >= 1.0 && n.h > 0.0) { panic("a node of no size at \{dmath::format_double_shortest(w)}: " + n.key) }
+      }
+      for e in c.edges {
+        for v in e {
+          if v != v { panic("an edge not a number at \{dmath::format_double_shortest(w)}") }
+        }
+      }
+    }
+  }
+}
+
+///|
+test "a split taken by none of its branches (each spilled, then queued at the split): the check's line to its result goes straight down the branches' middle, never round their left" {
+  let _ = setting_tester(.Scheduling, 390.0, platform=2, mode="settings-scheduling")
+  let policy = match codec::parse_json("{\"version\":1,\"mode\":\"shadow\",\"pools\":[{\"name\":\"gpu\",\"members\":[],\"labels\":{\"gpu\":\"rtx-6000\"},\"expr\":\"\"},{\"name\":\"general\",\"members\":[],\"labels\":{},\"expr\":\"target.kind == \\\"station\\\"\"},{\"name\":\"edge\",\"members\":[\"st1\",\"st2\"],\"labels\":{},\"expr\":\"\"}],\"rules\":[{\"id\":\"gpu-tasks\",\"match\":{\"kind\":[\"compute_task\"]},\"tiers\":[{\"name\":\"gpu\",\"pool\":\"gpu\",\"split\":[]},{\"name\":\"any\",\"pool\":\"\",\"split\":[{\"pool\":\"general\",\"weight\":70},{\"pool\":\"edge\",\"weight\":30}]}]}]}") {
+    Ok(j) => Some(j)
+    Err(_) => panic("the policy")
+  }
+  let got = match codec::parse_json("{\"ok\":true,\"decision\":{\"action\":\"queue\",\"selected\":{\"targetId\":\"st1\",\"accountId\":null,\"tier\":\"any\"},\"why\":\"cpu_slots\"},\"trace\":{\"matchedRuleId\":\"gpu-tasks\",\"evaluatedTiers\":[{\"name\":\"gpu\",\"outcome\":\"spilled\"},{\"name\":\"any\",\"branch\":\"general\",\"outcome\":\"spilled\"},{\"name\":\"any\",\"branch\":\"edge\",\"outcome\":\"spilled\"}],\"filteredOut\":[]}}") {
+    Ok(j) => Some(j)
+    Err(_) => panic("the check")
+  }
+  for w in [390.0, 760.0, 1100.0] {
+    for wide in [false, true] {
+      let c = sched_chart(ChartIn::{ policy, kind: "compute_task", got, station: fn(id) { (id, "up") }, counts: (1, 2), up_names: "", named: fn(_, v) { v }, account: fn(id) { id }, load: fn(_) { "" } }, w, wide)
+      let at = "\{dmath::format_double_shortest(w)} \{wide}"
+      if !collections::arr_iter(c.nodes).any(fn(n) { n.kind == "result" }) { panic("its result: " + at) }
+      let left = collections::arr_fold(c.nodes, w, fn(a, n) { if n.kind == "label" { a } else { collections::cmp_minimum(a, n.x) } })
+      for e in c.hot {
+        let mut k = 0
+        while k < e.length() {
+          if e[k] < left - 0.5 { panic("the check's line left of every node at " + at) }
+          k += 2
+        }
+      }
+    }
+  }
+}
+
+///|
+test "each window keeps its own read of the policy: a shell made anew starts with none" {
+  sched.v = sched_state_new()
+  sched.v.ws.set("ws1")
+  sched.v.value.set(Some(settings::obj([("supported", codec::Json::True)])))
+  let mine = sched.v
+  // (another shell's state put in place, as a second window's binding runs, then this one's back)
+  sched.v = sched_state_new()
+  if sched_of("ws1") is Some(_) { panic("a fresh shell read another's policy") }
+  sched.v = mine
+  if sched_of("ws1") is Option::None { panic("its own read kept") }
+  sched_reset()
+}

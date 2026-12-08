@@ -55,7 +55,7 @@ fn resolve_chat_opener(db : sql_db::Db, session : String, fallback_created_by : 
   }
 }
 
-fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args : base_codec::Json) -> Result[String,sql_db::SqlError] {
+fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args : base_codec::Json, made~ : Array[String] = []) -> Result[String,sql_db::SqlError] {
   let now = clock_now_ms(w)
   let lang = host_upkeep::config_lang(w,data)
   let cloud = disk_json(w,data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
@@ -67,6 +67,7 @@ fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args
     fn(wd : String) -> Bool { fs_mkdir_p(w,wd) },
     cfg=cfg,
     statuses=statuses,
+    made~,
   )
 }
 
@@ -83,6 +84,8 @@ fn create_chat_in_db(
   mkdir_fn : (String) -> Bool,
   cfg : base_codec::Json = base_codec::json_null(),
   statuses : Map[String, (base_codec::Json, base_codec::Json)] = Map::new(),
+  // (the chat it made, where it made one)
+  made~ : Array[String] = [],
 ) -> Result[String,sql_db::SqlError] {
   if is_external_plugin_session(db,session) { return Err(reject(PLUGIN_EXTERNAL_REFUSAL)) }
   let text = field(args,"text").trim()
@@ -192,6 +195,7 @@ fn create_chat_in_db(
     let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"agent",author:session,agent_identity:None,text:Some(first),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:now}
     let _ = station_store::insert_message_in_tx(t,msg,deliver_to=[key])?
 
+    made.push(key)
     Ok("Opened " + key + "; its agent is " + key + ".")
   })
 }

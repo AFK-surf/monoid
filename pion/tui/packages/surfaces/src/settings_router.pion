@@ -18,6 +18,8 @@ pub enum Route {
   Stations
   StationsOverview
   Hub
+  // the workspace's scheduling policy, read-only (settings_lists.pion scheduling_rows)
+  Scheduling
   Station(String)
   Profiles(String)
   ProfilesOverview
@@ -78,6 +80,7 @@ pub fn Route::name(self : Route) -> String {
     Route::Stations => "Stations"
     Route::StationsOverview => "StationsOverview"
     Route::Hub => "Hub"
+    Route::Scheduling => "Scheduling"
     Route::Station(_) => "Station"
     Route::Profiles(_) => "Profiles"
     Route::ProfilesOverview => "ProfilesOverview"
@@ -150,6 +153,7 @@ pub fn Route::title(self : Route) -> String {
     Route::Stations => "Stations"
     Route::StationsOverview => "Station fleet"
     Route::Hub => "Monoid Hub"
+    Route::Scheduling => "Scheduling policy"
     Route::Station(_) => "Station"
     Route::Profiles(_) => "Model accounts"
     Route::ProfilesOverview => "Account pools"
@@ -204,7 +208,7 @@ fn Route::prototype(self : Route) -> SettingsPrototype {
     Route::Connect(_, id) if id == "" => SettingsPrototype::Form
     Route::MemoryDoc(_, _, _) | Route::KeptChat(_, _) | Route::Changelog | Route::About |
     Route::Fonts | Route::BarSettings | Route::AdbShare(_) | Route::WorkspacePluginView(_, _) | Route::Permissions | Route::General => SettingsPrototype::Doc
-    Route::Home | Route::Projects | Route::Security | Route::Vault | Route::Stations | Route::StationsOverview | Route::Hub |
+    Route::Home | Route::Projects | Route::Security | Route::Vault | Route::Stations | Route::StationsOverview | Route::Hub | Route::Scheduling |
     Route::Station(_) | Route::Profiles(_) | Route::ProfilesOverview | Route::ProfilesManage(_) |
     Route::Profile(_, _) | Route::Connects(_) | Route::Connect(_, _) | Route::Memories | Route::McpServers |
     Route::Memory(_) | Route::Usage | Route::Archive | Route::Plugins | Route::Plugin(_) |
@@ -292,6 +296,8 @@ fn Route::reads(self : Route, ctx : SettingsContext) -> Array[SurfaceEffect] {
     Route::Stations => [area_topic("stations", ws), area_topic("stationUpdates", ws), area_topic("hub", ws)]
     Route::StationsOverview => [area_topic("stations", ws), area_topic("fleet", ws), topic("usage", [("scope", str(ws)), ("days", num(7))])]
     Route::Hub => [area_topic("hub", ws), area_topic("stations", ws), topic("connects", [("scope", str(ws)), ("mine", yes(false))])]
+    // (the policy asked of the stations up once they are listed: Settings::receive)
+    Route::Scheduling => [area_topic("stations", ws)]
     Route::Station(station) => [
       topic("station", [("scope", str(ws)), ("station", str(station))]),
       station_topic("stationResources", station), station_part(ctx, station, "updates"),
@@ -423,6 +429,16 @@ pub fn Settings::close(self : Settings) -> Array[SurfaceEffect] {
 
 pub fn Settings::receive(self : Settings, name : String, value : codec::Json) -> Array[SurfaceEffect] {
   self.values.set(name, value)
+  // (the scheduling policy asked once of the workspace's stations up, the first that serves it answering, as the
+  // app's page asks it: client/core-ts/src/scheduling.ts)
+  if self.route is Route::Scheduling && name == "stations" && !self.values.contains("schedulingAsked") {
+    let up = scheduling_up(value)
+    if up.length() > 0 {
+      self.values.set("schedulingAsked", codec::Json::True)
+      self.rebuild()
+      return [SurfaceEffect::Request("scheduling", "scheduling.policy", obj([("stations", codec::Json::Array(up))]))]
+    }
+  }
   let mut changed_vault = false
   if self.route is Route::VaultItems && name == "vaults" && self.selected_vault == "" {
     let vaults = array(get(value, "vaults"))
@@ -440,6 +456,7 @@ pub fn Settings::answered(self : Settings, call : String, value : codec::Json, f
   if self.form.pending { self.form.finish(failure) }
   else if failure != "" { self.form.message = failure }
   if call == "cache.usage" && failure == "" { return self.receive("cacheUsage", value) }
+  if call == "scheduling.policy" { return self.receive("scheduling", if failure == "" { value } else { obj([("failed", str(failure))]) }) }
   if call == "vault.open" && self.plain_pending {
     self.plain_pending = false
     if failure == "" { self.plain = get(value, "shown") }
@@ -670,6 +687,7 @@ pub fn route_from_params(params : codec::Json) -> Option[Route] {
     "Stations" => Some(Route::Stations)
     "StationsOverview" => Some(Route::StationsOverview)
     "Hub" => Some(Route::Hub)
+    "Scheduling" => Some(Route::Scheduling)
     "Station" => Some(Route::Station(station))
     "Profiles" => Some(Route::Profiles(station))
     "ProfilesOverview" => Some(Route::ProfilesOverview)

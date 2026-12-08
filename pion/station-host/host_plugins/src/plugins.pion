@@ -198,9 +198,12 @@ fn run_sync(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncB
     }
     // (what a plugin's calls saw is kept on or off the mesh)
     while true {
-      match box.claim_traps() {
-        Some((ws, recs)) => {
-          keep_traps(data, ws, recs)
+      match box.claim_traps(now_ms=host_shim::wall_ms()) {
+        Some(ws) => {
+          // (one that could not be written now is taken again after a backoff, never dropped nor spun on)
+          if !flush_traps(data, ws) {
+            box.traps_retry(ws, host_shim::wall_ms())
+          }
           // (a plugin quarantined lets its schedule signals go at once)
           settle_gates(w, data, signals, ws)
           box.release(ws)

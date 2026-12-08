@@ -420,6 +420,10 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     made("hub", fn(a, core, here, _stint, frame, width) {
       sfpages::hub_page_node(a, core, here, on_back=core.pop, frame=frame, width=width)
     })
+    .Setting(.Scheduling) =>
+    made("scheduling", fn(a, core, here, _stint, frame, width) {
+      sfpages::scheduling_page_node(a, core, here, on_back=core.pop, frame=frame, width=width)
+    })
     .Setting(.Profiles("")) =>
     made("profiles/", fn(a, core, here, _stint, frame, width) {
       sfpages::profiles_list_node(a, core, here, "", on_back=core.pop, frame=frame, width=width, tips=tips)

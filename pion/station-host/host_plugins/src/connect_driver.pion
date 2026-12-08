@@ -223,6 +223,10 @@ pub fn ConnectDriver::next_due(self : ConnectDriver) -> Int64 {
 
 // One op of the plugin; what it came to (a trap counted, the plugin's own error said).
 fn ConnectDriver::op(self : ConnectDriver, op : Int, req : proto::Json, budget : Int64) -> Result[proto::Json, String] {
+  // (quarantined by its own traps here, or by those of the plugin's other surfaces: no op of it runs)
+  if !self.quarantined && is_quarantined_here(self.tools.data, self.ws, self.id, self.sha) {
+    self.quarantine()
+  }
   if self.quarantined {
     return Err("the plugin is quarantined here")
   }
@@ -233,7 +237,7 @@ fn ConnectDriver::op(self : ConnectDriver, op : Int, req : proto::Json, budget :
   match self.tools.kept(self.ws, self.id, self.sha, run.go(self.wasm, req)) {
     Ran::Trapped(why) => {
       self.traps = self.traps + 1
-      if self.traps >= QUARANTINE_THRESHOLD {
+      if self.traps >= QUARANTINE_THRESHOLD || is_quarantined_here(self.tools.data, self.ws, self.id, self.sha) {
         self.quarantine()
       }
       Err("the plugin failed: " + why)
@@ -588,7 +592,13 @@ pub fn ConnectDriver::run(self : ConnectDriver, inbox : ConnectInbox, stop : hos
   if !self.started && !host_runtime::cancelled(stop) {
     let _ = self.start()
   }
-  while !host_runtime::cancelled(stop) {
+  // (one quarantined here, by its own traps or another surface's, runs no more: it ends, so that once lifted a new
+  // driver is started for it)
+  while !host_runtime::cancelled(stop) && !self.quarantined {
+    if is_quarantined_here(self.tools.data, self.ws, self.id, self.sha) {
+      self.quarantine()
+      break
+    }
     let due = self.next_due()
     let wait = if due < 0L { -1L } else if due <= self.now() { 0L } else { due - self.now() }
     if wait < 0L {
@@ -615,7 +625,7 @@ pub fn ConnectDriver::run(self : ConnectDriver, inbox : ConnectInbox, stop : hos
       }
       self.take(it)
     }
-    if host_runtime::cancelled(stop) {
+    if host_runtime::cancelled(stop) || self.quarantined {
       break
     }
     self.fire_due(stop=stop)
@@ -685,14 +695,26 @@ pub fn connect_runs(w : World, data : String, ws : String, id : String) -> Bool 
   if !is_full_here(store, ws) {
     return false
   }
-  match load_plugin(data, ws, id, policy_of(store, ws, now_secs())) {
-    Ok((e, _)) =>
+  connect_runs_under(data, ws, id, policy_of(store, ws, now_secs()))
+}
+
+/// `connect_runs` under `policy`: whether the effective manifest's connect runs here (`connect_here`: granted, at a
+/// version this station speaks, experiments on for an alpha) is asked of the registry alone first, so one that does not
+/// has no module read, hashed or audited; then its module is checked (`load_entry`).
+pub fn connect_runs_under(data : String, ws : String, id : String, policy : reg::SafeModePolicy, tally~ : Option[DiskTally] = None) -> Bool {
+  let rk = match reckon(data, ws, policy, tally~) {
+    Ok(rk) => rk
+    Err(_) => return false
+  }
+  let runs = match rk.usable(id) {
+    Ok(e) =>
     match effective_of(e) {
       Some(m) => connect_here(m)
       None => false
     }
     Err(_) => false
   }
+  runs && load_entry(data, rk, id) is Ok(_)
 }
 
 // Woken as anything that decides which connects run here may have changed: a registry or a plugin's local state

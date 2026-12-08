@@ -234,6 +234,9 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
   if views::is_words_call(call_name) {
     return self.call_words(id, call_name, params)
   }
+  if is_scheduling_call(call_name) {
+    return self.call_scheduling(id, call_name, params)
+  }
   if is_choose_call(call_name) {
     return self.call_choose(id, call_name, params)
   }

@@ -20,6 +20,44 @@ pub struct PhoneControlReply {
   pub body : String
 }
 
+fn sanitize_phone_text(raw : String, max_chars : Int) -> String {
+  if max_chars <= 0 || raw.length() == 0 { return "" }
+  let b = raw.to_bytes()
+  let n = b.length()
+  let sb = StringBuilder()
+  let mut i = 0
+  let mut count = 0
+  while i < n && count < max_chars {
+    let b0 = b[i].to_int() & 255
+    if b0 < 0x80 {
+      if b0 >= 0x20 && b0 != 0x7f {
+        sb.write_string(raw.slice(i, i + 1))
+        count = count + 1
+      }
+      i = i + 1
+    } else if (b0 & 0xe0) == 0xc0 && i + 1 < n {
+      let b1 = b[i + 1].to_int() & 255
+      let cp = ((b0 & 0x1f) << 6) | (b1 & 0x3f)
+      if cp < 0x80 || cp > 0x9f {
+        sb.write_string(raw.slice(i, i + 2))
+        count = count + 1
+      }
+      i = i + 2
+    } else if (b0 & 0xf0) == 0xe0 && i + 2 < n {
+      sb.write_string(raw.slice(i, i + 3))
+      count = count + 1
+      i = i + 3
+    } else if (b0 & 0xf8) == 0xf0 && i + 3 < n {
+      sb.write_string(raw.slice(i, i + 4))
+      count = count + 1
+      i = i + 4
+    } else {
+      i = i + 1
+    }
+  }
+  sb.to_string()
+}
+
 pub fn is_valid_android_package(name : String) -> Bool {
   if name.length() == 0 || name.length() > 200 { return false }
   for i in 0..<name.length() {
@@ -308,14 +346,16 @@ fn handle_share_phone_reverse(
     adb_proto::AdbStateEvent::{ serial: "", adb: "off", message: "wireless debugging is off on the phone", screens: None }
   }
   let initial_json = initial_state.to_json()
+  let clean_dev = sanitize_phone_text(ask.device.unwrap_or(""), 80)
+  let clean_android = sanitize_phone_text(ask.android.unwrap_or(""), 20)
   let entry = ActivePhone::{
     key: phone_key,
     offer_id: offer_id,
     workspace: workspace,
     owner_email: owner_email,
     owner_name: owner_name,
-    device_name: ask.device.unwrap_or("android"),
-    android: ask.android.unwrap_or(""),
+    device_name: if clean_dev != "" { clean_dev } else { "android" },
+    android: clean_android,
     package_name: ask.package_name.unwrap_or(""),
     pair_open: ask.pair.unwrap_or(false),
     serial: "",

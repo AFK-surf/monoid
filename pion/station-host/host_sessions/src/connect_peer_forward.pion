@@ -856,9 +856,13 @@ fn settle_connect_route_in_actor(
           handle_slack_login_code_local(db, remoting, connect_pool, slc)
         }
         PendingInboundItem::Group(gl) => {
-          match handle_group_inbound_message(w, db, data, gl.connect_id, gl.cws, gl.server, gl.key_hex, gl.space, gl.topic, gl.ts, gl.author, gl.text, gl.addressed, gl.files_j, gl.quoted, gl.q_text, gl.q_files_j, gl.brt, gl.bprof, account=Some(connect_account_of(w, db, owner))) {
-            Ok(true) => notify_delivered()
-            Ok(false) => ()
+          let made : Array[String] = []
+          match handle_group_inbound_message(w, db, data, gl.connect_id, gl.cws, gl.server, gl.key_hex, gl.space, gl.topic, gl.ts, gl.author, gl.text, gl.addressed, gl.files_j, gl.quoted, gl.q_text, gl.q_files_j, gl.brt, gl.bprof, account=Some(connect_account_of(w, db, owner)), made~) {
+            Ok(true) => {
+              for k in made { chat_made(owner, k, clock_now_ms(w)) }
+              notify_delivered()
+            }
+            Ok(false) => { for k in made { chat_made(owner, k, clock_now_ms(w)) } }
             Err(e) => {
               if e.starts_with(CONNECT_REFUSED) && connect_placed_again(connect_pool, waits, placed, e) { return true }
               io_eprintln(w, e)

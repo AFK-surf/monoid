@@ -23,7 +23,7 @@ fn pat_package(size : Int) -> PatPackage {
   for i in 0..<size {
     wasm[i] = ((i * 31 + 7) % 256) as Byte
   }
-  let manifest = "{\"schema\":1,\"id\":\"" + PAT_PLUGIN + "\",\"version\":\"1.2.0\",\"name\":\"Ask demo\",\"abi\":\"monoid-plugin-v1\",\"wasm\":{\"sha256\":\"" + crypto::sha256_hex(wasm) + "\"}}"
+  let manifest = "{\"schema\":1,\"id\":\"" + PAT_PLUGIN + "\",\"version\":\"1.2.0\",\"name\":\"Ask demo\",\"abi\":\"monoid-plugin-v1\",\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" + crypto::sha256_hex(wasm) + "\"},\"contributes\":{\"sched\":{\"hooks\":[\"filter\",\"score\"],\"protocol\":2}}}"
   PatPackage::{ wasm, manifest }
 }
 

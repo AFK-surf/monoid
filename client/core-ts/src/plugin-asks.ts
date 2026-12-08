@@ -135,11 +135,69 @@ export function grantsOk(caps: string): boolean {
   }
 }
 
+/// The extension points a manifest may contribute and what each names, as this core knows them (`plugin_proto`
+/// `manifest.pion`: `contributes`' keys, `VIEW_SLOTS`, `HOOK_EVENTS`, `PROVIDER_KINDS`).
+const POINTS = ["sched", "views", "tools", "connect", "hooks", "provider"];
+const VIEW_SLOTS = ["message_card", "sidebar_applet", "settings_panel"];
+const HOOK_EVENTS = ["chat.created", "chat.state_changed", "turn.started", "turn.completed", "job.ended", "card.answered"];
+const PROVIDER_KINDS = ["credentials", "signal"];
+/// A manifest's keys, its capabilities' and what `workspaceRead` names, as this core knows them (`manifest.pion`).
+const MANIFEST_KEYS = ["schema", "id", "version", "name", "summary", "abi", "wasm", "contributes", "capabilities", "limits", "apiVersions"];
+const CAPABILITY_KEYS = ["http", "ws", "kv", "secrets", "workspaceRead", "schedSignal", "identityClaim"];
+const WORKSPACE_READ = ["projects", "chats.meta", "members.public", "stations.meta"];
+/// The ABI every plugin of schema 1 speaks (`manifest.pion` `ABI_V1`).
+const ABI_V1 = "monoid-plugin-v1";
+/// The keys of what a manifest's parts hold, as this core knows them (`manifest.pion` `parse_wasm`, `parse_net`,
+/// `parse_capabilities`, `parse_limits`), and the most a plugin's store may hold (`MAX_KV_BYTES`).
+const WASM_KEYS = ["file", "sha256", "profile"];
+const NET_KEYS = ["outbound", "allowPrivateIp"];
+const KV_KEYS = ["scope", "maxBytes"];
+const SECRET_KEYS = ["key", "label", "mode", "inject"];
+const INJECT_KEYS = ["hosts", "header", "prefix"];
+const LIMIT_KEYS = ["maxMemoryPages", "fuelPerCall", "maxAsyncSteps", "maxConcurrentOps"];
+const MAX_KV_BYTES = 16777216;
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+/// Whether `v` is absent, or an object of `keys` alone.
+const keysIn = (v: unknown, keys: string[]): boolean => v === undefined || (isObj(v) && Object.keys(v).every((k) => keys.includes(k)));
+
+// Whether capabilities `caps` name only what this core knows, each part with the keys and values it takes.
+function knowsCapabilities(caps: Record<string, unknown>): boolean {
+  if (!keysIn(caps, CAPABILITY_KEYS) || !keysIn(caps.http, NET_KEYS) || !keysIn(caps.ws, NET_KEYS) || !keysIn(caps.kv, KV_KEYS)) return false;
+  if (isObj(caps.kv) && (!["station", "workspace"].includes(caps.kv.scope as string) || !Number.isInteger(caps.kv.maxBytes) || (caps.kv.maxBytes as number) <= 0 || (caps.kv.maxBytes as number) > MAX_KV_BYTES)) return false;
+  if (caps.secrets !== undefined && (!Array.isArray(caps.secrets) || !caps.secrets.every((s) => keysIn(s, SECRET_KEYS) && isObj(s) && (s.mode === undefined || s.mode === "inject" || s.mode === "raw") && keysIn(s.inject, INJECT_KEYS)))) return false;
+  if (!keysIn(caps.schedSignal, ["taintPrefix"]) || (isObj(caps.schedSignal) && typeof caps.schedSignal.taintPrefix !== "string")) return false;
+  if (caps.identityClaim !== undefined && typeof caps.identityClaim !== "boolean") return false;
+  return caps.workspaceRead === undefined || (Array.isArray(caps.workspaceRead) && caps.workspaceRead.every((w) => typeof w === "string" && WORKSPACE_READ.includes(w)));
+}
+
+/// Whether manifest `text` contributes only what this core knows (`unknown_points` empty in the Pion core's reading); a
+/// manifest it cannot read, of a schema or ABI other than this core's, or naming a key or capability it does not know,
+/// is none.
+export function knowsEveryPoint(text: string): boolean {
+  let m: unknown;
+  try {
+    m = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  if (!isObj(m) || m.schema !== 1 || m.abi !== ABI_V1 || !Object.keys(m).every((k) => MANIFEST_KEYS.includes(k)) || !isObj(m.contributes)) return false;
+  if (!keysIn(m.wasm, WASM_KEYS) || !keysIn(m.limits, LIMIT_KEYS)) return false;
+  if (m.capabilities !== undefined && (!isObj(m.capabilities) || !knowsCapabilities(m.capabilities))) return false;
+  const c = m.contributes;
+  if (!Object.keys(c).every((k) => POINTS.includes(k))) return false;
+  if (c.views !== undefined && (!Array.isArray(c.views) || !c.views.every((v) => isObj(v) && typeof v.slot === "string" && VIEW_SLOTS.includes(v.slot)))) return false;
+  if (c.hooks !== undefined && (!isObj(c.hooks) || !Array.isArray(c.hooks.events) || !c.hooks.events.every((e) => typeof e === "string" && HOOK_EVENTS.includes(e)))) return false;
+  if (c.provider !== undefined && (!isObj(c.provider) || typeof c.provider.kind !== "string" || !PROVIDER_KINDS.includes(c.provider.kind))) return false;
+  return true;
+}
+
 /// The registry an approved ask makes of `reg` (`install_entry`): the plugin's entry (a new one, or the installed one
 /// approved again) one epoch on, made of the manifest's text read here and of the module's size, `by` its installer,
 /// its approval and the head left to be signed. Why not: `plugin_stale` where the registry is at its last epoch, holds
 /// no such plugin to approve again or another one than the ask names, or holds 128 others; `plugin_grants` where the
-/// approval names grants or a tier no registry holds (or, approving one again, other grants than it has).
+/// approval names grants or a tier no registry holds (or, approving one again, other grants than it has, or of a
+/// manifest naming an extension point this core does not know: what a newer host granted of it cannot be shown here).
 export function approvedRegistry(reg: PluginRegistry, row: AskRow, manifest: string, approval: Approval, by: string): PluginRegistry | "plugin_stale" | "plugin_grants" {
   if (reg.epoch >= MAX_EPOCH) return "plugin_stale";
   const old = reg.entries.find((e) => e.id === row.pluginId);
@@ -147,7 +205,7 @@ export function approvedRegistry(reg: PluginRegistry, row: AskRow, manifest: str
   let entry: InstalledPlugin;
   if (row.kind === "reapprove") {
     if (old === undefined || old.manifest_sha256 !== row.manifestSha256 || old.wasm_sha256 !== row.wasmSha256 || old.version !== row.version || old.wasm_size !== row.wasmSize) return "plugin_stale";
-    if (approval.grantedCaps !== old.granted_caps) return "plugin_grants";
+    if (approval.grantedCaps !== old.granted_caps || !knowsEveryPoint(old.manifest_json)) return "plugin_grants";
     entry = { ...old, installed_by: by, installed_epoch: epoch, approval_sig: null };
   } else {
     if (!grantsOk(approval.grantedCaps) || approval.tier === null || !TIERS.includes(approval.tier)) return "plugin_grants";

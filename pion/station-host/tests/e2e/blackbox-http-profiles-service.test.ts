@@ -150,7 +150,8 @@ test("blackbox HTTP: service profiles preserve runtime:null in /overview and dis
     assert.deepEqual(quota.json.windows, []);
     assert.deepEqual(quota.json.credits, { hasCredits: true, unlimited: false, balance: "2489.95 CU" });
 
-    // 5. Revoked refresh-token-only colab-auth.json -> check returns state: "login", quota returns state: "unavailable" + signedOut: true.
+    // 5. Revoked refresh-token-only colab-auth.json -> check returns state: "login", quota returns state: "unavailable"
+    //    with internal signedOut stripped, and /overview keeps the profile's check state as "login".
     revokeColab = true;
     writeFileSync(join(a.data, "homes/colab-svc/colab-auth.json"), JSON.stringify({ refresh_token: "rt-revoked" }));
     const chkRevoked = await ask(owner, "POST", "/profiles/colab-svc/check", {});
@@ -160,7 +161,12 @@ test("blackbox HTTP: service profiles preserve runtime:null in /overview and dis
     const quotaRevoked = await ask(owner, "POST", "/profiles/colab-svc/quota", {});
     assert.equal(quotaRevoked.status, 200, quotaRevoked.text);
     assert.equal(quotaRevoked.json.state, "unavailable", quotaRevoked.text);
-    assert.equal(quotaRevoked.json.signedOut, true, quotaRevoked.text);
+    assert.equal(quotaRevoked.json.signedOut, undefined, quotaRevoked.text);
+
+    const ovAfter = await ask(owner, "GET", "/overview");
+    assert.equal(ovAfter.status, 200, ovAfter.text);
+    const svcAfter = (ovAfter.json.profiles as any[]).find((x) => x.id === "colab-svc");
+    assert.equal(svcAfter?.check?.state, "login", JSON.stringify(svcAfter));
 
     // 6. POST /profiles/colab-svc/login-token -> 400 (claude-only refusal); unknown profile -> 404.
     assert.equal((await ask(owner, "POST", "/profiles/colab-svc/login-token", { token: "sk-ant-oat01-ABCDEFGH1234567890_valid" })).status, 400);

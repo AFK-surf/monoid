@@ -286,7 +286,7 @@ pub fn settings_row_of(r : settings::Route) -> settings::Route {
     .VaultItems | .VaultItem(_, _) => settings::Route::Vault
     .AdbShare(_) => .AdbShare("")
     .Plugin(_) | .WorkspacePluginView(_, _) => .Plugins
-    .Station(_) | .StationMove(_) | .StationsOverview | .Hub => .Stations
+    .Station(_) | .StationMove(_) | .StationsOverview | .Hub | .Scheduling => .Stations
     .Profile(_, _) | .NewProfile(_) | .ProfileAccount(_) | .ProfilesOverview | .ProfilesManage(_) => .Profiles("")
     .Connects(_) | .Connect(_, _) => .Connects("")
     .Memory(_) | .MemoryDoc(_, _, _) => .Memories

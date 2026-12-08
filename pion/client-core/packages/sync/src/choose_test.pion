@@ -14,16 +14,19 @@ import "store"
 struct ChStation {
   asked : Array[(String, String, String, (effect::Exit[HttpReply]) -> Unit)]
   answered : Array[Bool]
+  /// What each request said in its head, in the order asked.
+  heads : Array[Array[(String, String)]]
 }
 
 fn ChStation::new() -> ChStation {
-  ChStation::{ asked: [], answered: [] }
+  ChStation::{ asked: [], answered: [], heads: [] }
 }
 
 fn ChStation::transport(self : ChStation) -> StationTransport {
   StationTransport::{
-    request_k: fn(m : String, p : String, _h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
       self.asked.push((m, p, bytes_to_str(b), k))
+      self.heads.push(h)
       self.answered.push(false)
     },
     stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {

@@ -140,7 +140,7 @@ fn ClientCore::station_presets_forget(self : ClientCore, ws : Option[String]) ->
 
 // ── the person's starred models, carried ──
 
-/// One request of station `st` with a body (`requests.call`), sent only where the station may be read and written now
+/// One request of station `st` with a body (`requests.call`), sent only where the station may be read and written now (read, `reads`)
 /// and its transport mounted (false returned, nothing sent, otherwise); `k` called only while what it was asked under
 /// stands, `on_drop` where it moved on before the answer came or before it went (`may` false as its task runs).
 fn ClientCore::station_send_k(
@@ -154,8 +154,11 @@ fn ClientCore::station_send_k(
   on_drop : () -> Unit = fn() -> Unit { () },
   may : () -> Bool = fn() -> Bool { true },
   bare : Bool = false,
+  reads : Bool = false,
+  require_json : Bool = false,
 ) -> Bool {
-  if !self.station_read_open(st) || self.write_refused(st).is_some() {
+  // (`reads`: a request that changes nothing there, a read-only member's too, as `requests.call` sends it)
+  if !self.station_read_open(st) || (!reads && self.write_refused(st).is_some()) {
     return false
   }
   let tr = match self.station_transport_of(st) {
@@ -168,6 +171,9 @@ fn ClientCore::station_send_k(
   // (`bare`: no body, as `requests.call` sends a `null` one)
   let bytes = if bare { Bytes::new(0) } else { base_codec::json_stringify(body).to_bytes() }
   let headers = if bare { [("accept", "application/json")] } else { [("accept", "application/json"), ("content-type", "application/json")] }
+  // (`reads`: said as a read, as `requests.call` with `READS` says one: never waking a sleeping station, never kept as
+  // a write there)
+  if reads { headers.push(("stillfail-reads", "1")) }
   let headers = self.trace_call_headers(headers)
   let _ = self.rt.fork_quiet_named(label + ":" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     // (looked at again as its task runs: what moved on before it went sends nothing, `on_drop` told)
@@ -181,15 +187,21 @@ fn ClientCore::station_send_k(
       if stands {
         match station_http_outcome(ex) {
           effect::Exit::Succeeded(reply) => {
+            let ok = reply.status >= 200 && reply.status < 300
             let said = if reply.body.length() == 0 {
-              base_codec::json_obj([])
+              // (`require_json`: an empty answer said done is no JSON either, as `station_get_k` and `requests.call` read it)
+              if ok && require_json { None } else { Some(base_codec::json_obj([])) }
             } else {
               match base_codec::json_parse(bytes_to_str(reply.body)) {
-                base_codec::JsonParseResult::Ok(j) => j
-                base_codec::JsonParseResult::Err(_) => base_codec::json_obj([("error", base_codec::json_str(bytes_to_str(reply.body)))])
+                base_codec::JsonParseResult::Ok(j) => Some(j)
+                // (`require_json`: an answer said done that is no JSON is none, as `requests.call` fails it)
+                base_codec::JsonParseResult::Err(_) => if ok && require_json { None } else { Some(base_codec::json_obj([("error", base_codec::json_str(bytes_to_str(reply.body)))])) }
               }
             }
-            k(StationGot::Answered(reply.status, said))
+            match said {
+              Some(s) => k(StationGot::Answered(reply.status, s))
+              None => k(StationGot::NotAnswered("bad_response"))
+            }
           }
           effect::Exit::Failed(e) => k(StationGot::NotAnswered(effect_error_text(e)))
           effect::Exit::Interrupted => k(StationGot::NotAnswered("interrupted"))

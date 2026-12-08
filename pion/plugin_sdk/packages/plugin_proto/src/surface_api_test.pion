@@ -224,3 +224,13 @@ test "surface api: experiments off and a host of alphas alone, the newest it spe
   let m3 = sa_m(with_api(full_manifest(), "{\"views.sidebar_applet\":\"v1alpha3\"}"))
   ck(compat_text(check_surface_api(m3, "views.sidebar_applet", a0, false)) == "host_too_old views.sidebar_applet v1alpha3 [v1alpha1]", "v1alpha3 on v1alpha1, experiments off")
 }
+
+test "surface api: each point a manifest names that this build does not know is said, to every host, as unsupported" {
+  let m = sa_m(full_manifest().replace("\"hooks\":{\"events\":[\"turn.completed\"]}}", "\"hooks\":{\"events\":[\"turn.completed\",\"chat.archived\"]},\"future_panel\":{\"x\":1}}"))
+  ck(m.unknown_points == ["future_panel", "hooks.chat.archived"], "kept")
+  let station = plugin_api_issues(m, station_api_points(), true)
+  ck(sa_codes(station) == "contributes.future_panel#api_unsupported_point contributes.hooks.chat.archived#api_unsupported_point ", "station: " + sa_codes(station))
+  ck(sa_codes(plugin_api_issues(m, ["views.sidebar_applet"], true)) == sa_codes(station), "the app says them too")
+  ck(station[0].message.contains("`future_panel`") && station[0].message.contains("granted nothing") && station[0].message.contains("other surfaces running on"), "readable: " + station[0].message)
+  ck(!api_points_used(m).contains("future_panel"), "never a point used")
+}

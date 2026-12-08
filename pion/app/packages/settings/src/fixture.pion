@@ -376,6 +376,8 @@ fn fx_git_identity_json(ws : String) -> codec::Json {
 ///|
 /// The made-up settings as a run starts (reset): none changed, no sheet or scroll to put up.
 fn fixture_reset() -> Unit {
+  fx_sched.v = ""
+  fx_sched_on.v = false
   fx_progress.v = (10.0, "require", false)
   fx_git_identities.clear()
   fx_git_identities.set("ws1", ("Lin", "lin@spark.example.com"))
@@ -1553,6 +1555,11 @@ pub fn fixture_page(mode : String) -> String {
     "settings-security-elsewhere" | "settings-security-join" | "settings-security-off" | "settings-security-protecting" | "settings-security-pending" | "settings-security-confirm" | "settings-security-root" | "settings-security-root-off" | "settings-security-again" | "settings-security-own-outside" | "settings-security-own-off" | "settings-security-own-off-replaced" | "settings-security-off-owner" | "settings-security-mixed" | "settings-security-mixed-monoid" => "security"
     m if m.starts_with("settings-security-upgrade-") => "security"
     "settings-stations-tasks" | "settings-stations-tasks-outside" | "settings-stations-tasks-theirs" | "settings-stations-tasks-doing" | "settings-stations-devices" => "stations"
+    m if m.starts_with("settings-scheduling") => {
+      fx_sched.v = if utf16::len(m) > 20 { utf16::substr(m, start=20, end=utf16::len(m)) } else { "" }
+      fx_sched_on.v = fx_sched.v != "old"
+      "scheduling"
+    }
     "settings-station-devices" => "station:ws1/st1"
     "settings-station-tasks" | "settings-station-tasks-locked" => "station:ws1/aa11"
     "settings-station-tasks-other" => "station:ws1/bb22"
@@ -3438,6 +3445,10 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
 /// take.
 pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec::Json, codec::Json]] {
   let p = Some(params)
+  match fx_scheduling_call(name, params) {
+    Some(r) => return Some(r)
+    Option::None => ()
+  }
   // (a device waiting on its person's own lock: made their only trusted device, or the lock begun anew elsewhere said
   // theirs, as the core then says it: waiting_lock)
   // (重新验证此设备 on a device whose workspace's safe mode was reset under it: its try begun, a trusted device of

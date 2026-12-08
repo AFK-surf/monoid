@@ -368,6 +368,14 @@ let fx_memory_texts : collections::OrderedMap[String, String] = collections::ord
 // origin: fixture.mbt:7438:1:38:50
 let fx_memory_conflict : signals::Ref[Bool] = signals::ref_new(false)
 
+// origin: fixture_scheduling.pion
+// (which of the made-up workspace's scheduling policies its stations answer: fixture_scheduling.pion)
+let fx_sched : signals::Ref[String] = signals::ref_new("")
+
+// (whether the made-up workspace's stations serve the scheduling policy: settings-scheduling's modes but its
+// stations from before it)
+let fx_sched_on : signals::Ref[Bool] = signals::ref_new(false)
+
 // origin: fixture.mbt:7458:1:32:44
 let fx_many_kept : signals::Ref[Bool] = signals::ref_new(false)
 
@@ -410,7 +418,7 @@ let row_fields : Array[String] = ["station", "id", "name", "emoji", "icon", "osI
 let row_host_fields : Array[String] = ["identity", "os", "meters", "egressText"]
 
 // origin: fixture_stations.mbt:23:1:43:43
-let row_overview_fields : Array[String] = ["viewer", "counts", "disk", "drive"]
+let row_overview_fields : Array[String] = ["viewer", "counts", "disk", "drive", "features"]
 
 // origin: fixture_stations.mbt:109:1:36:36
 let page_dropped : Array[String] = ["models", "face", "line", "lastSeen", "time"]

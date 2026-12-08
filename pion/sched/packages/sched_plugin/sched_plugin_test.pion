@@ -713,3 +713,21 @@ test "shadow replay compares the two sets" {
   let same = shadow_decide_json(input, runtime([vn_plugin()]), runtime([vn_plugin(), test_plugin("loop")]))
   plugin_must(sched_core::jfield(same, "sameDecision") is form::Json::Bool(true), "a faulty shadow plugin changes nothing")
 }
+
+test "each plugin's outcome is said apart from the faults told: called or not, its first fault, a new decision clean" {
+  let rt = runtime([test_plugin("trap_filter"), test_plugin("keep_all")])
+  rt.begin()
+  let _ = rt.filter(ctx("vn", false, VN_REQ))
+  let o = rt.outcomes()
+  plugin_must(o.length() == 2 && o[0].0 == "test.sched.keep-all" && o[0].1 && o[0].2 == "", "a sound one called, no fault")
+  plugin_must(o[1].0 == "test.sched.trap-filter" && o[1].1 && o[1].2.starts_with("trap: "), "the first fault: " + o[1].2)
+  // (past MAX_FAULTS told, the outcome still says it)
+  for _ in 0..<(MAX_FAULTS + 4) {
+    rt.note(HookFault::{ plugin: "", op: "filter", kind: "candidate_skipped", message: "x", fuel_used: 0L })
+  }
+  plugin_must(rt.faults().length() == MAX_FAULTS && rt.outcomes()[1].2.starts_with("trap: "), "kept apart from the faults told")
+  rt.begin()
+  for x in rt.outcomes() {
+    plugin_must(!x.1 && x.2 == "", "a new decision: none called yet")
+  }
+}

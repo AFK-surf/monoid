@@ -23,6 +23,9 @@ pub struct LocalPlugin {
   /// When the traps still in the window happened (oldest first, at most `QUARANTINE_TRAPS`).
   pub traps : Array[Int64]
   pub quarantined : Option[Quarantine]
+  /// The module these traps and this quarantine are of ("": said by a station from before, taken for whichever is
+  /// installed): another module of the plugin inherits none of them.
+  pub wasm_sha256 : String
 }
 
 pub struct LocalState {
@@ -43,7 +46,11 @@ fn plugin_json(p : LocalPlugin) -> proto::Json {
     None => proto::Json::Null
     Some(q) => proto::obj([("reason", proto::js(q.reason)), ("trap_count", proto::ji(q.trap_count)), ("at_ms", proto::ji(q.at_ms))])
   }
-  proto::obj([("id", proto::js(p.id)), ("traps", proto::Json::Arr(traps)), ("quarantined", q)])
+  if p.wasm_sha256 == "" {
+    proto::obj([("id", proto::js(p.id)), ("traps", proto::Json::Arr(traps)), ("quarantined", q)])
+  } else {
+    proto::obj([("id", proto::js(p.id)), ("traps", proto::Json::Arr(traps)), ("quarantined", q), ("wasm_sha256", proto::js(p.wasm_sha256))])
+  }
 }
 
 pub fn local_json(st : LocalState) -> String {
@@ -83,8 +90,12 @@ pub fn parse_local(text : String) -> Result[LocalState, String] {
   }
   let plugins : Array[LocalPlugin] = []
   for x in raw {
-    if !keys_exactly(x, ["id", "traps", "quarantined"]) {
+    if !keys_exactly(x, ["id", "traps", "quarantined"]) && !keys_exactly(x, ["id", "traps", "quarantined", "wasm_sha256"]) {
       return Err("a local plugin's fields are unknown")
+    }
+    let wasm_sha256 = proto::jstr(x, "wasm_sha256").unwrap_or("")
+    if proto::jget(x, "wasm_sha256").is_some() && !proto::is_sha256_hex(wasm_sha256) {
+      return Err("a local plugin's module is not a SHA-256")
     }
     let id = proto::jstr(x, "id").unwrap_or("")
     if !proto::is_valid_plugin_id(id) {
@@ -114,7 +125,7 @@ pub fn parse_local(text : String) -> Result[LocalState, String] {
       }
       None => return Err(id + ": `quarantined` is missing")
     }
-    plugins.push(LocalPlugin::{ id, traps, quarantined })
+    plugins.push(LocalPlugin::{ id, traps, quarantined, wasm_sha256 })
   }
   let st = LocalState::{ workspace, plugins }
   if local_json(st) != text {
@@ -129,7 +140,7 @@ pub fn local_of(st : LocalState, id : String) -> LocalPlugin {
       return p
     }
   }
-  LocalPlugin::{ id, traps: [], quarantined: None }
+  LocalPlugin::{ id, traps: [], quarantined: None, wasm_sha256: "" }
 }
 
 pub fn quarantine_of(st : LocalState, id : String) -> Option[Quarantine] {
@@ -156,19 +167,30 @@ fn with_plugin(st : LocalState, p : LocalPlugin) -> LocalState {
 }
 
 /// A trap of plugin `id` at `now_ms`: the third within `TRAP_WINDOW_MS` quarantines it here. A quarantined plugin
-/// counts no more traps.
-pub fn record_trap(st : LocalState, id : String, now_ms : Int64, reason : String) -> LocalState {
+/// counts no more traps. Traps may be told out of order (runs ending on several threads): the window is judged from
+/// the latest of them, so one told a moment late still counts, and one past the window of the latest does not.
+/// `wasm_sha256` names the module that trapped (none: the one kept stays).
+pub fn record_trap(st : LocalState, id : String, now_ms : Int64, reason : String, wasm_sha256~ : String = "") -> LocalState {
   let p = local_of(st, id)
+  let sha = if wasm_sha256 != "" { wasm_sha256 } else { p.wasm_sha256 }
   if p.quarantined.is_some() {
     return st
   }
+  let mut latest = now_ms
+  for t in p.traps {
+    if t > latest {
+      latest = t
+    }
+  }
   let recent : Array[Int64] = []
   for t in p.traps {
-    if t <= now_ms && now_ms - t < TRAP_WINDOW_MS {
+    if latest - t < TRAP_WINDOW_MS {
       recent.push(t)
     }
   }
-  recent.push(now_ms)
+  if latest - now_ms < TRAP_WINDOW_MS {
+    recent.push(now_ms)
+  }
   let kept : Array[Int64] = []
   let from = if recent.length() > QUARANTINE_TRAPS { recent.length() - QUARANTINE_TRAPS } else { 0 }
   for i in from..<recent.length() {
@@ -177,9 +199,9 @@ pub fn record_trap(st : LocalState, id : String, now_ms : Int64, reason : String
   let recent = kept
   if recent.length() >= QUARANTINE_TRAPS {
     let why = if is_field(reason) { reason } else { "trap" }
-    with_plugin(st, LocalPlugin::{ id, traps: [], quarantined: Some(Quarantine::{ reason: why, trap_count: recent.length().to_int64(), at_ms: now_ms }) })
+    with_plugin(st, LocalPlugin::{ id, traps: [], quarantined: Some(Quarantine::{ reason: why, trap_count: recent.length().to_int64(), at_ms: now_ms }), wasm_sha256: sha })
   } else {
-    with_plugin(st, LocalPlugin::{ id, traps: recent, quarantined: None })
+    with_plugin(st, LocalPlugin::{ id, traps: recent, quarantined: None, wasm_sha256: sha })
   }
 }
 
@@ -198,7 +220,12 @@ pub fn clear_quarantine(st : LocalState, id : String) -> Result[LocalState, Stri
   if quarantine_of(st, id).is_none() {
     return Err(id + " is not quarantined on this station")
   }
-  Ok(with_plugin(st, LocalPlugin::{ id, traps: [], quarantined: None }))
+  Ok(with_plugin(st, LocalPlugin::{ id, traps: [], quarantined: None, wasm_sha256: "" }))
+}
+
+/// Forgets what is kept of plugin `id` (its module replaced: what the old one came to is not the new one's).
+pub fn forget_local(st : LocalState, id : String) -> LocalState {
+  with_plugin(st, LocalPlugin::{ id, traps: [], quarantined: None, wasm_sha256: "" })
 }
 
 /// Forgets what is kept of plugins the registry no longer names.

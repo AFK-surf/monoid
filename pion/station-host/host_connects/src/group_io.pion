@@ -105,7 +105,7 @@ pub enum GroupOutboundCmd {
   Edit(String, String, String, String, String, GroupPostMeta, Int64, AtomicInt, Channel[Result[Unit, String]])
   CardEnded(String, String, String, String)
   Live(String, String, String, String, Option[String])
-  DownloadFile(String, String, String, String, String, Channel[Result[String, String]])
+  DownloadFile(String, String, String, String, String, String, Channel[Result[String, String]])
   FindNotice(String, String, String, String, Option[String], Int, Int64, Channel[Result[(Option[String], Option[String], Bool), String]])
   Disconnect(String)
   // Where a chat may be relayed (group/surface.ts `places`, `peopleIn`, `begin`): the spaces it is in (a JSON list of

@@ -193,7 +193,7 @@ const registries = [
   const ASK = `pa_${"0123456789abcdef".repeat(2)}`;
   const wasm = Uint8Array.from({ length: 2 * asks.MAX_CHUNK + 1000 }, (_, i) => (i * 31 + 7) & 255);
   const wasmSha = hex(sha(wasm));
-  const manifest = JSON.stringify({ schema: 1, id: "dev.example.ask", version: "1.2.0", name: "Ask demo", wasm: { sha256: wasmSha } });
+  const manifest = JSON.stringify({ schema: 1, id: "dev.example.ask", version: "1.2.0", name: "Ask demo", abi: "monoid-plugin-v1", wasm: { file: "p.wasm", sha256: wasmSha }, contributes: { sched: { hooks: ["filter", "score"], protocol: 2 } } });
   const mSha = hex(sha(Buffer.from(manifest)));
   const row = (o = {}) => ({ id: ASK, ws: fx.WS, kind: "install", pluginId: "dev.example.ask", version: "1.2.0", manifestSha256: mSha, wasmSha256: wasmSha, wasmSize: wasm.length, reason: "why", expiresAt: 90000, expectedEpoch: 3, status: "pending", ...o });
   const listed = (rows, ws = fx.WS) => ({ ok: true, workspace: ws, epoch: 3, asks: rows });
@@ -270,6 +270,23 @@ const registries = [
         if (ri > 2) break;
       }
     }
+  }
+  // (approved again where its manifest names a point this core does not know, or is of another schema: refused,
+  // whatever it was granted)
+  for (const future of [
+    JSON.stringify({ ...JSON.parse(manifest), contributes: { sched: { hooks: ["filter", "score"], protocol: 2 }, future_panel: { x: 1 } } }),
+    JSON.stringify({ ...JSON.parse(manifest), schema: 2 }),
+    JSON.stringify({ ...JSON.parse(manifest), abi: "monoid-plugin-v2" }),
+    JSON.stringify({ ...JSON.parse(manifest), capabilities: { gpu: { cores: 1 } } }),
+    JSON.stringify({ ...JSON.parse(manifest), capabilities: { kv: { scope: "workspace", maxBytes: 64, futureMode: 1 } } }),
+    JSON.stringify({ ...JSON.parse(manifest), capabilities: { kv: { scope: "region", maxBytes: 64 } } }),
+  ]) {
+    const fSha = hex(sha(Buffer.from(future)));
+    const fAgain = { ...again, manifest_json: future, manifest_sha256: fSha };
+    const r = fx.registryOf([fx.entryOf(1), fAgain], 3);
+    const ans = listed([row({ kind: "reapprove", manifestSha256: fSha })]);
+    const out = asks.approvedRegistry(r, asks.askRowOf(ans, fx.WS, ASK), future, { grantedCaps: again.granted_caps, tier: null }, fx.SUB);
+    arows.push([reg.canonicalJson(r), JSON.stringify(ans), future, again.granted_caps, "", typeof out === "string" ? `err ${out}` : reg.canonicalJson(out), typeof out === "string" ? "" : hex(asks.entryPayload(out, "dev.example.ask"))]);
   }
   table("plp_approved", arows);
   // (an approval this core signed as an owner's own device: its install's and its head's, each taken for its owner)

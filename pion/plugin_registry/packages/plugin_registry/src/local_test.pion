@@ -43,3 +43,29 @@ test "local: its text round-trips and every other spelling is refused" {
   refused(parse_local(text.replace("\"traps\":[5]", "\"traps\":[5,6,7,8]")), "too many", "too many traps")
   refused(parse_local(text.replace("\"traps\":[5]", "\"traps\":[-5]")), "natural", "negative time")
 }
+
+test "local: traps told out of order are judged from the latest of them, the window's edge alike" {
+  let near = record_trap(record_trap(record_trap(empty_local(WS), ID, 1002L, "x"), ID, 1001L, "x"), ID, 1003L, "x")
+  ck(quarantine_of(near, ID).is_some(), "1002, 1001, 1003: three within the window")
+  let edge = record_trap(record_trap(record_trap(empty_local(WS), ID, 1002L, "x"), ID, 1001L, "x"), ID, 61001L, "x")
+  ck(quarantine_of(edge, ID).is_none() && local_of(edge, ID).traps == [1002L, 61001L], "1002, 1001, 61001: 1001 is past the latest's window")
+  let late = record_trap(record_trap(empty_local(WS), ID, 61001L, "x"), ID, 1001L, "x")
+  ck(local_of(late, ID).traps == [61001L], "one told past the window of one kept counts nothing")
+  let st = forget_local(near, ID)
+  ck(quarantine_of(st, ID).is_none() && local_of(st, ID).traps.length() == 0, "forgotten")
+}
+
+test "local: what is kept names the module it is of, read back as written; a station from before names none" {
+  let sha = "ab00000000000000000000000000000000000000000000000000000000000000"
+  let st = record_trap(empty_local(WS), ID, 1000L, "x", wasm_sha256=sha)
+  ck(local_of(st, ID).wasm_sha256 == sha && local_json(st).contains("\"wasm_sha256\":\"" + sha + "\""), "named")
+  match parse_local(local_json(st)) {
+    Ok(back) => ck(local_of(back, ID).wasm_sha256 == sha && local_json(back) == local_json(st), "read back")
+    Err(e) => panic(e)
+  }
+  let old = record_trap(empty_local(WS), ID, 1000L, "x")
+  ck(!local_json(old).contains("wasm_sha256") && parse_local(local_json(old)) is Ok(_), "none named: as before")
+  ck(local_of(record_trap(st, ID, 1001L, "x"), ID).wasm_sha256 == sha, "kept when not said again")
+  ck(local_of(record_ok(st, ID), ID).wasm_sha256 == sha || local_of(record_ok(st, ID), ID).traps.length() == 0, "a clean run")
+  ck(parse_local(local_json(st).replace(sha, "nothex")) is Err(_), "a module that is no SHA-256 is refused")
+}
