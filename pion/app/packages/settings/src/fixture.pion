@@ -4266,6 +4266,9 @@ fn waiting_lock(mode : String) -> codec::Json {
     "rebound"
   } else if mode.starts_with("lock-replaced") {
     "replaced"
+  } else if mode.starts_with("lock-adopt-stale") {
+    // (off its person's own lock, `ownLock`: 发送批准请求 is the page's)
+    "asked"
   } else {
     ""
   }
@@ -4285,6 +4288,10 @@ fn waiting_lock(mode : String) -> codec::Json {
     // the root's, which its page must not take it for)
     _ if mode.starts_with("lock-root-reset-code") =>
     obj([("state", str("code")), ("left", codec::Json::Number(3.0, Option::None)), ("untilText", str("14:05 前有效")), ("approvers", waiting_approvers(true))])
+    // (lock-adopt-stale: a try that verifies a root still under way, its code asked for, the root it was begun for
+    // offered no more: no try of the device's own approval, which its page must not take it for)
+    _ if mode.starts_with("lock-adopt-stale") =>
+    obj([("state", str("code")), ("left", codec::Json::Number(3.0, Option::None)), ("untilText", str("14:05 前有效")), ("approvers", waiting_approvers(true)), ("adoptRoot", str(fixture_replaced_root))])
     _ if own == "restart" => obj([("state", str("none")), ("approvers", waiting_approvers(false))])
     _ if own != "" => codec::Json::Null
     // (the devices it dials, the core's rows; one showing the code, once it does)

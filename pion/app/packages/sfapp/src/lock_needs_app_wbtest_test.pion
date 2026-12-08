@@ -330,3 +330,26 @@ test "made its person's only trusted device, the workspace's root replaced since
   }
   if !(faults == []) { panic("rebound with a replaced root: the audit's faults") }
 }
+
+///|
+test "a try that verifies a root still under way, the root it was begun for offered no more: the page is the ask's again, and no code of that try is typed under it, on every screen" {
+  let faults : Array[String] = []
+  for mode in ["lock-adopt-stale", "lock-adopt-stale-security"] {
+    for win in corner_windows {
+      let t = screen_in(mode, win, "zh", loc="src/sfapp/lock_needs_app_wbtest.mbt:330:15-330:41@stillfail")
+      let at = "\{mode} \{win.0}"
+      let words = collections::arr_map(t.words(), fn(w) { w.0 }).join("")
+      // (its stations say no other record now: nothing of a root to verify shown)
+      if !(!words.contains(sf::t("web-pages.security.rootResetTitle")) && !words.contains(sf::t("web-pages.security.rootResetGo"))) { panic("\{at}: no root offered (\{words})") }
+      // (the try's code would verify a root while its title says the device is approved: no field of it, none of its steps)
+      if !(!words.contains(sf::t("web-pages.security.pairEnter")) && !words.contains(sf::t("web-pages.security.pairAgain"))) { panic("\{at}: no code of the root's try under the ask (\{words})") }
+      scroll_seen(t, win, sf::t("web-pages.security.request"))
+      if !(t.find(sf::t("web-pages.security.request")) is Some(_)) { panic("\{at}: the device's own ask offered (\{words})") }
+      lock_own_faults(t, at, faults)
+    }
+  }
+  if faults.length() > 0 {
+    halt::println((faults.join("\n")).to_string())
+  }
+  if !(faults == []) { panic("a stale root's try under the ask: the audit's faults") }
+}
