@@ -5,6 +5,7 @@ import "base_codec"
 import "effect"
 import "mesh"
 import "protocol"
+import "store"
 import "sync"
 
 extern "C" fn pion_core_e2e_trace_requests() -> Int
@@ -136,7 +137,20 @@ fn station_mesh_of(sess : RuntimeSession) -> sync::StationMesh {
   let app = dev.core.device_kind == "app"
   dev.slots.station_mesh_gen += 1
   let gen = dev.slots.station_mesh_gen
-  let sm = sync::StationMesh::new(dev.sh, runtime_mesh_store(dev), takes=if app { [sync::pair_alpn_text()] } else { [] }, recorder=runtime_connection_recorder(), trace=dev.core.client_mesh_trace(), backup_timing=sync::channel_backup_timing())
+  let sm = sync::StationMesh::new(
+    dev.sh,
+    runtime_mesh_store(dev),
+    takes=if app { [sync::pair_alpn_text()] } else { [] },
+    recorder=runtime_connection_recorder(),
+    trace=dev.core.client_mesh_trace(),
+    backup_timing=sync::channel_backup_timing(),
+    dht=Some(fn() -> Bool { store::prefs_dht_on(slot_dev(dev).db) }),
+    dscp=if pion_core_dscp_supported() != 0 {
+      Some(fn() -> Option[Int] { store::prefs_mesh_dscp(slot_dev(dev).db) })
+    } else {
+      None
+    },
+  )
   sm.set_on_made(fn(m : mesh::Mesh) -> Unit {
     let d = slot_dev(dev)
     // (its id is this device's base key: known now even before a station is linked)

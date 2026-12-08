@@ -85,6 +85,10 @@ pub struct Options {
   pub idle_bg_ms : Int
   // slower keep-alive and idle timeout on `Backup` paths while an `Available` path is open (`mesh.ts` `backupTiming`)
   pub backup_timing : Option[BackupTiming]
+  // whether lookup also queries the Mainline DHT (None: true; re-read on `relook`: `mesh.ts` `MeshEnv.dht`)
+  pub dht : Option[() -> Bool]
+  // DSCP mark (1..63) or None to clear on platforms that support socket DSCP; outer None omits the field (`MeshEnv.dscp`)
+  pub dscp : Option[() -> Option[Int]]
 }
 
 pub fn Options::new(
@@ -102,6 +106,8 @@ pub fn Options::new(
   idle_fg_ms : Int = on_demand_idle_fg_ms,
   idle_bg_ms : Int = on_demand_idle_bg_ms,
   backup_timing : Option[BackupTiming] = Some(BackupTiming::default()),
+  dht : Option[() -> Bool] = None,
+  dscp : Option[() -> Option[Int]] = None,
 ) -> Options {
   Options::{
     alpn: alpn,
@@ -118,6 +124,25 @@ pub fn Options::new(
     idle_fg_ms: idle_fg_ms,
     idle_bg_ms: idle_bg_ms,
     backup_timing: backup_timing,
+    dht: dht,
+    dscp: dscp,
+  }
+}
+
+fn options_dht(options : Options) -> Bool {
+  match options.dht {
+    Some(f) => f()
+    None => true
+  }
+}
+
+fn options_dscp(options : Options) -> DscpSetting {
+  match options.dscp {
+    Some(f) => match f() {
+      Some(v) => DscpSetting::Value(v)
+      None => DscpSetting::Clear
+    }
+    None => DscpSetting::Unchanged
   }
 }
 
@@ -199,6 +224,7 @@ pub struct Mesh {
   mut relays_ver : Int
   mut entries : Array[RelayEntry]
   mut entries_ver : Int
+  mut look_ver : Int
   binding : Binding
   mut retuned : Bool
   tuning : effect::Semaphore
@@ -358,7 +384,7 @@ pub fn Mesh::make_k(
               None => WallClock::of(sh.rt)
             }
             let bound_token = relay_token_now(kept_token, kept_expires, (now_clk.now_ms)())
-            bind_k(sh, relays, options.relay_only, binding, entries, secret, backup_timing=options.backup_timing, fn(bex : effect::Exit[base_codec::Json]) -> Unit {
+            bind_k(sh, relays, options.relay_only, binding, entries, secret, dht=options_dht(options), dscp=options_dscp(options), backup_timing=options.backup_timing, fn(bex : effect::Exit[base_codec::Json]) -> Unit {
               match bex {
                 effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                 effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
@@ -392,6 +418,7 @@ pub fn Mesh::make_k(
                     relays_ver: 0,
                     entries: entries,
                     entries_ver: 0,
+                    look_ver: 0,
                     binding: binding,
                     retuned: false,
                     tuning: effect::Semaphore::new(1),

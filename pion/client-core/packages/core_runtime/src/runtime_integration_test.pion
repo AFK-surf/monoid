@@ -1749,3 +1749,29 @@ test "runtime: 12 stations concurrently requesting fresh=true member credential 
   runtime_integration_must(succeeded[0] == 12 && failed.length() == 0,
     "all 12 concurrent fresh=true callers must succeed (got ok=" + succeeded[0].to_string() + ", failed=" + failed.join(",") + ")")
 }
+
+test "runtime: otherWorkspaces off keeps every focused window workspace linked and unlinks when the second window closes" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS2, [IT_ST2])
+  runtime_integration_must(linked(sess, IT_WS1, IT_ST1) && linked(sess, IT_WS2, IT_ST2), "both initially linked")
+
+  // Turn off otherWorkspaces with default prefs.workspace = IT_WS1; window 0 shows IT_WS1, window 1 pins IT_WS2.
+  send(h, sess, "{\"id\":20,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"off\",\"workspace\":\"" + IT_WS1 + "\"}}")
+  runtime_integration_must(linked(sess, IT_WS1, IT_ST1) && !linked(sess, IT_WS2, IT_ST2), "only prefs.workspace linked before window 1 reports focus")
+
+  send(h, sess, "{\"id\":21,\"call\":\"client.focus\",\"params\":{\"window\":0,\"visible\":true,\"focused\":true,\"workspace\":\"" + IT_WS1 + "\"}}")
+  send(h, sess, "{\"id\":22,\"call\":\"client.focus\",\"params\":{\"window\":1,\"visible\":true,\"focused\":false,\"workspace\":\"" + IT_WS2 + "\"}}")
+  runtime_integration_must(linked(sess, IT_WS1, IT_ST1) && linked(sess, IT_WS2, IT_ST2), "second window workspace B stays linked under otherWorkspaces off")
+
+  // Reconciling again must not drop window 1's workspace B.
+  let _ = reconcile_station_autodial(sess)
+  runtime_integration_must(linked(sess, IT_WS1, IT_ST1) && linked(sess, IT_WS2, IT_ST2), "reconcile preserves both focused window workspaces")
+
+  // Closing window 1 drops IT_WS2 while keeping window 0's IT_WS1 linked.
+  send(h, sess, "{\"id\":23,\"call\":\"client.focus\",\"params\":{\"window\":1,\"closed\":true}}")
+  runtime_integration_must(linked(sess, IT_WS1, IT_ST1) && !linked(sess, IT_WS2, IT_ST2), "closing window 1 unlinks IT_WS2 while keeping IT_WS1")
+}

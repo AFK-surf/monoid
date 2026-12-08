@@ -18,6 +18,9 @@
 #include <string.h>
 #include <time.h>
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -657,6 +660,14 @@ int64_t pion_core_wall_now_ms(void) {
         return 0;
     }
     return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+}
+
+int32_t pion_core_dscp_supported(void) {
+#if defined(__linux__) || defined(__ANDROID__) || (defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX)
+    return 1;
+#else
+    return 0;
+#endif
 }
 
 int32_t pion_core_utc_offset_min(int64_t ms) {

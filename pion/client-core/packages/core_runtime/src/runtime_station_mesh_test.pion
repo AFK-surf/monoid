@@ -413,6 +413,8 @@ test "runtime station mesh: a runtime subscription naming a station tells it sho
   rsm_must(!sess.core.station_hooks_held(), "the hooks let go of")
 }
 
+extern "C" fn pion_rt_test_set_dscp_supported(on : Int) -> Unit
+
 test "runtime station mesh: newly kept ways retune every linked member without a request" {
   let h = Harness::new()
   let sess = signed_in_session(h)
@@ -446,4 +448,41 @@ test "runtime station mesh: newly kept ways retune every linked member without a
     let current = sess.autodialed.get(addr).unwrap_or("")
     rsm_must(current.contains("lan") && !current.contains("direct"), "older policy did not retune a link")
   }
+}
+
+test "runtime station mesh: initial bind and prefs.set relook apply dht and meshDscp preferences" {
+  pion_rt_test_set_dscp_supported(1)
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  send(h, sess, "{\"id\":30,\"call\":\"prefs.set\",\"params\":{\"dht\":\"off\",\"meshDscp\":\"46\"}}")
+  rsm_three(h, sess)
+  let binds0 = rsm_station_binds(h)
+  rsm_must(binds0.length() == 1, "one initial bind: " + binds0.length().to_string())
+  rsm_must(binds0[0].contains("\"dht\":false") && binds0[0].contains("\"dscp\":46"), "initial bind carries dht:false and dscp:46: " + binds0[0])
+
+  // Clearing meshDscp and turning DHT back on triggers relook rebind with dscp:null and dht omitted.
+  send(h, sess, "{\"id\":31,\"call\":\"prefs.set\",\"params\":{\"dht\":null,\"meshDscp\":null}}")
+  pr_answer_store_and_binds(h)
+  let binds1 = rsm_station_binds(h)
+  rsm_must(binds1.length() == 2, "prefs.set triggered relook rebind: " + binds1.length().to_string())
+  rsm_must(!binds1[1].contains("\"dht\"") && binds1[1].contains("\"dscp\":null"), "relook bind restores dht and clears dscp: " + binds1[1])
+
+  // Invalid meshDscp is rejected and must not trigger a relook rebind.
+  send(h, sess, "{\"id\":32,\"call\":\"prefs.set\",\"params\":{\"meshDscp\":\"999\"}}")
+  pr_answer_store_and_binds(h)
+  rsm_must(rsm_station_binds(h).length() == 2, "invalid meshDscp must not trigger relook rebind")
+
+  // On an OS without DSCP support, iroh.bind omits dscp and changing meshDscp alone does not rebind.
+  pion_rt_test_set_dscp_supported(0)
+  let h2 = Harness::new()
+  let sess2 = signed_in_session(h2)
+  send(h2, sess2, "{\"id\":33,\"call\":\"prefs.set\",\"params\":{\"meshDscp\":\"46\"}}")
+  rsm_three(h2, sess2)
+  let binds2 = rsm_station_binds(h2)
+  rsm_must(binds2.length() == 1 && !binds2[0].contains("\"dscp\""), "unsupported OS omits dscp: " + binds2[0])
+  send(h2, sess2, "{\"id\":34,\"call\":\"prefs.set\",\"params\":{\"meshDscp\":\"24\"}}")
+  pr_answer_store_and_binds(h2)
+  let binds2_after = rsm_station_binds(h2)
+  pion_rt_test_set_dscp_supported(1)
+  rsm_must(binds2_after.length() == 1, "unsupported OS meshDscp change must not trigger relook rebind")
 }

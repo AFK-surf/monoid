@@ -793,13 +793,23 @@ export function meshWire(inner: Inner): StationWire {
     connectorsChanged: (workspace, available) => inner.hubConnectors?.changed(workspace, available),
     hubChanged: () => inner.hubShown?.changed(),
     hubFor: (workspace) => inner.cloudSync.workspaceHub(workspace),
-    workspacesForUrl: (url) => inner.cloudSync.workspacesForHubUrl(url).filter((ws) => inner.stations.linksWorkspace(ws)),
+    workspacesForUrl: (url, account) => inner.cloudSync.workspacesForHubUrl(url, account).filter((ws) => inner.stations.linksWorkspace(ws)),
     fetchHubToken: (workspace, pkSha256) =>
       Effect.gen(function* () {
         const sub = yield* inner.cloudSync.owner(workspace);
         const ans = yield* inner.provider.request(sub, "POST", "/v1/hub/token", { pk_sha256: pkSha256 });
         if (ans !== null && typeof ans === "object" && typeof (ans as J).token === "string" && typeof (ans as J).expires_at === "number") {
-          return { token: (ans as J).token as string, expiresAt: (ans as J).expires_at as number };
+          const rec = ans as J;
+          const workspaces = Array.isArray(rec.workspaces) && rec.workspaces.every((w: unknown) => typeof w === "string")
+            ? rec.workspaces as string[]
+            : undefined;
+          const hubUrl = typeof rec.hub_url === "string" ? rec.hub_url : undefined;
+          return {
+            token: rec.token as string,
+            expiresAt: rec.expires_at as number,
+            ...(workspaces !== undefined ? { workspaces } : {}),
+            ...(hubUrl !== undefined ? { hubUrl } : {}),
+          };
         }
         return null;
       }),

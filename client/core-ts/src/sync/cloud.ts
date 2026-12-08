@@ -24,6 +24,7 @@ import { CARRY_BYTES, type LockClaim } from "../lock.ts";
 import * as prefs from "../prefs.ts";
 import { Priority } from "./scheduler.ts";
 import { keptMarks, overlaid } from "../station-marks-kept.ts";
+import { normalizeHubUrl } from "../station/hub-wire.ts";
 
 /// The first wait before an events socket is opened again; it doubles up to a minute, back to the first after one
 /// held a minute.
@@ -2258,18 +2259,24 @@ export class CloudSync {
     return null;
   }
 
-  /// All workspaces of signed-in accounts whose `/v1/me` points at the same Hub URL (multiplexed onto 1 WebSocket).
-  workspacesForHubUrl(normalizedUrl: string): string[] {
+  /// All workspaces owned by `accountSub` (or every signed-in account when omitted) whose `/v1/me` points at the same
+  /// Hub URL, multiplexed onto that account's single Hub WebSocket.
+  workspacesForHubUrl(normalizedUrl: string, accountSub?: string): string[] {
     const out: string[] = [];
+    const seen = new Set<string>();
     for (const account of this.#core.accounts.list()) {
       const me = this.#meOf(account.sub);
       if (!isObject(me) || !Array.isArray(me.workspaces)) continue;
       for (const w of me.workspaces) {
         if (!isObject(w) || typeof w.id !== "string" || w.id === "") continue;
+        // First signed-in account listing a workspace owns its Hub routing (`workspaceHub`).
+        if (seen.has(w.id)) continue;
+        seen.add(w.id);
+        if (accountSub !== undefined && account.sub !== accountSub) continue;
         const raw = typeof w.hub_url === "string" && w.hub_url.trim() !== ""
           ? w.hub_url.trim()
           : (typeof me.hub_url === "string" && me.hub_url.trim() !== "" ? me.hub_url.trim() : "");
-        if (raw !== "" && (raw === normalizedUrl || raw.replace(/^https:/, "wss:").replace(/^http:/, "ws:") === normalizedUrl || `${raw.replace(/\/$/, "").replace(/^https:/, "wss:").replace(/^http:/, "ws:")}/v1/hub/ws` === normalizedUrl)) {
+        if (raw !== "" && normalizeHubUrl(raw) === normalizedUrl) {
           if (!out.includes(w.id)) out.push(w.id);
         }
       }

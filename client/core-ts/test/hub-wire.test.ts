@@ -25,6 +25,10 @@ import { HubStationWire, isClientHubIrohOnly, makeClientHubPqKey, normalizeHubUr
 import { BULK, WAKE } from "../src/station/requests.ts";
 import { readAll, replyHeader, type RequestHead, type StationWire, type WireReply } from "../src/station/wire.ts";
 import { utf8 } from "../src/util.ts";
+import { STORAGE_KEY } from "../src/accounts.ts";
+import { Core } from "../src/core.ts";
+import { FakeHost, jsonResponse } from "../src/testing.ts";
+import { account as storedAccount } from "./helpers.ts";
 
 const WS = "workspace";
 const URL = "ws://127.0.0.1/v1/hub/ws";
@@ -878,4 +882,295 @@ test("only an offline serverless station can be woken by a write", async (t) => 
   assert.equal(reply.status, 200);
   assert.equal(reply.via, "hub");
   assert.equal(f.hub.frames("in", "client.wake"), 2);
+});
+
+function fakeHubJwt(account: string, workspaces: readonly string[]): string {
+  const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
+  return `${b64({ alg: "ML-DSA-87", typ: "monoid-hub+jwt" })}.${b64({ role: "client", sub: `cli-${account}`, account, workspaces })}.sig`;
+}
+
+test("multi-account workspaces sharing a Hub URL use isolated links, tokens, and handshakes", async (t) => {
+  const hub = new MockHub();
+  const hellos: { account?: string; token?: string; workspaces?: string[] }[] = [];
+  const runner = new Runner();
+  let accAActive = true;
+  const host = {
+    nowMs: Date.now,
+    monotonicMs: () => 0,
+    websocketDuplex: () => Effect.gen(function* () {
+      const inbox = yield* Queue.unbounded<WsFrame | null>();
+      const socket = yield* Effect.acquireRelease(
+        Effect.sync(() => hub.dial(URL, {
+          open() {},
+          message: (frame) => { Queue.offerUnsafe(inbox, frame); },
+          close: () => { Queue.offerUnsafe(inbox, null); },
+        })),
+        (s) => Effect.sync(() => s.close()),
+      );
+      return {
+        take: Queue.take(inbox),
+        send: (frame: WsFrame) => Effect.sync(() => {
+          if (typeof frame === "string") {
+            try {
+              const parsed = JSON.parse(frame);
+              if (parsed.type === "hello") {
+                hellos.push({ account: parsed.account, token: parsed.token, workspaces: parsed.workspaces });
+              }
+            } catch {}
+          }
+          socket.send(frame);
+        }),
+      };
+    }),
+    storageGet: () => Effect.succeed(null),
+    storageSet: () => Effect.void,
+    randomBytes: (out: Uint8Array) => out.fill(9),
+  } as unknown as Host;
+
+  const tokenCalls: string[] = [];
+  const viaIroh: StationWire = { request: () => Effect.succeed({ status: 204, headers: [], body: { take: Effect.succeed(null) }, via: "iroh" }) };
+  const wire = new HubStationWire(viaIroh, {
+    host,
+    runner,
+    pqKey: makeClientHubPqKey(new Uint8Array(32).fill(5)),
+    hubFor: (ws) => {
+      if (ws === "ws-a") return accAActive ? { url: URL, account: "acc-a" } : null;
+      if (ws === "ws-b") return { url: URL, account: "acc-b" };
+      return null;
+    },
+    workspacesForUrl: (_url, account) => {
+      if (account === "acc-a") return accAActive ? ["ws-a"] : [];
+      if (account === "acc-b") return ["ws-b"];
+      return ["ws-a", "ws-b"];
+    },
+    fetchHubToken: (ws) => Effect.sync(() => {
+      tokenCalls.push(ws);
+      const now = Math.floor(Date.now() / 1000);
+      if (ws === "ws-a") return { token: fakeHubJwt("acc-a", ["ws-a"]), expiresAt: now + 3600, workspaces: ["ws-a"], hubUrl: URL };
+      if (ws === "ws-b") return { token: fakeHubJwt("acc-b", ["ws-b"]), expiresAt: now + 3600, workspaces: ["ws-b"], hubUrl: URL };
+      return null;
+    }),
+  });
+  t.after(() => {
+    wire.closeAll();
+    runner.shutdown();
+  });
+
+  await Effect.runPromise(wire.probeConnectors("ws-a", () => true));
+  await Effect.runPromise(wire.probeConnectors("ws-b", () => true));
+  assert.equal(wire.linkStats(URL).links, 2, "each account gets its own Hub WebSocket");
+  assert.deepEqual(tokenCalls, ["ws-a", "ws-b"], "each account fetches its own Hub token");
+  assert.equal(hellos.length, 2);
+  assert.equal(hellos[0]!.account, "acc-a");
+  assert.deepEqual(hellos[0]!.workspaces, ["ws-a"]);
+  assert.equal(hellos[0]!.token, fakeHubJwt("acc-a", ["ws-a"]));
+  assert.equal(hellos[1]!.account, "acc-b");
+  assert.deepEqual(hellos[1]!.workspaces, ["ws-b"]);
+  assert.equal(hellos[1]!.token, fakeHubJwt("acc-b", ["ws-b"]));
+
+  // Signing out or unlinking acc-a via reconcileWorkspaces tears down only acc-a's Hub link while acc-b stays connected.
+  accAActive = false;
+  wire.reconcileWorkspaces();
+  assert.equal(wire.linkStats(URL).links, 1, "unlinked account link pruned while acc-b remains");
+  assert.equal(wire.hubStatus("ws-a"), null);
+  assert.equal(wire.hubStatus("ws-b")?.online, true);
+});
+
+test("adding a workspace on the same Hub refreshes a 12h cached token whose scope omits the new workspace", async (t) => {
+  const hub = new MockHub();
+  const hellos: { token?: string; workspaces?: string[] }[] = [];
+  const runner = new Runner();
+  let accountWorkspaces = ["ws-a"];
+  let grantWorkspaces = ["ws-a"];
+  let tokenFetches = 0;
+  const host = {
+    nowMs: Date.now,
+    monotonicMs: () => 0,
+    websocketDuplex: () => Effect.gen(function* () {
+      const inbox = yield* Queue.unbounded<WsFrame | null>();
+      const socket = yield* Effect.acquireRelease(
+        Effect.sync(() => hub.dial(URL, {
+          open() {},
+          message: (frame) => { Queue.offerUnsafe(inbox, frame); },
+          close: () => { Queue.offerUnsafe(inbox, null); },
+        })),
+        (s) => Effect.sync(() => s.close()),
+      );
+      return {
+        take: Queue.take(inbox),
+        send: (frame: WsFrame) => Effect.sync(() => {
+          if (typeof frame === "string") {
+            try {
+              const parsed = JSON.parse(frame);
+              if (parsed.type === "hello") hellos.push({ token: parsed.token, workspaces: parsed.workspaces });
+            } catch {}
+          }
+          socket.send(frame);
+        }),
+      };
+    }),
+    storageGet: () => Effect.succeed(null),
+    storageSet: () => Effect.void,
+    randomBytes: (out: Uint8Array) => out.fill(7),
+  } as unknown as Host;
+
+  const viaIroh: StationWire = { request: () => Effect.succeed({ status: 204, headers: [], body: { take: Effect.succeed(null) }, via: "iroh" }) };
+  const wire = new HubStationWire(viaIroh, {
+    host,
+    runner,
+    pqKey: makeClientHubPqKey(new Uint8Array(32).fill(6)),
+    hubFor: (ws) => accountWorkspaces.includes(ws) ? { url: URL, account: "acc-1" } : null,
+    workspacesForUrl: () => [...accountWorkspaces],
+    fetchHubToken: () => Effect.sync(() => {
+      tokenFetches++;
+      const now = Math.floor(Date.now() / 1000);
+      return { token: fakeHubJwt("acc-1", grantWorkspaces), expiresAt: now + 12 * 3600 };
+    }),
+  });
+  t.after(() => {
+    wire.closeAll();
+    runner.shutdown();
+  });
+
+  await Effect.runPromise(wire.probeConnectors("ws-a", () => true));
+  assert.equal(tokenFetches, 1);
+  assert.equal(hellos.length, 1);
+  assert.deepEqual(hellos[0]!.workspaces, ["ws-a"]);
+  assert.equal(hellos[0]!.token, fakeHubJwt("acc-1", ["ws-a"]));
+
+  // Add ws-b on the same Hub: cached 12h token only covers ws-a, so HubStationWire must refresh before reconnecting.
+  accountWorkspaces = ["ws-a", "ws-b"];
+  grantWorkspaces = ["ws-a", "ws-b"];
+  await Effect.runPromise(wire.probeConnectors("ws-b", () => true));
+  assert.equal(tokenFetches, 2, "must refetch token when workspace set grows past cached grant");
+  assert.equal(hellos.length, 2);
+  assert.deepEqual(hellos[1]!.workspaces, ["ws-a", "ws-b"]);
+  assert.equal(hellos[1]!.token, fakeHubJwt("acc-1", ["ws-a", "ws-b"]));
+
+  // If Cloud returns a grant still missing a newly added workspace ws-c, fail closed without sending an uncovered hello.
+  accountWorkspaces = ["ws-a", "ws-b", "ws-c"];
+  grantWorkspaces = ["ws-a", "ws-b"];
+  const denied = await Effect.runPromise(Effect.result(wire.probeConnectors("ws-c", () => true)));
+  assert.equal(denied._tag, "Failure");
+  if (denied._tag === "Failure") assert.equal(denied.failure.code, "hub_down");
+  assert.equal(tokenFetches, 3);
+  assert.equal(hellos.length, 2, "must not send a hello requesting a workspace outside the grant");
+
+  // Revoking ws-b and ws-c shrinks the link via syncOnDemand so reconnect only claims ws-a.
+  accountWorkspaces = ["ws-a"];
+  wire.syncOnDemand();
+  await Effect.runPromise(wire.probeConnectors("ws-a", () => true));
+  assert.equal(hellos.length, 3, "shrinking workspaces reconnects with the remaining workspace set");
+  assert.deepEqual(hellos[2]!.workspaces, ["ws-a"]);
+});
+
+test("transient /v1/hub/token outage keeps already-covered workspace working while failing closed on newly added workspace", async (t) => {
+  const hub = new MockHub();
+  const hellos: { token?: string; workspaces?: string[] }[] = [];
+  const runner = new Runner();
+  let accountWorkspaces = ["ws-a"];
+  let tokenDown = false;
+  const host = {
+    nowMs: Date.now,
+    monotonicMs: () => 0,
+    websocketDuplex: () => Effect.gen(function* () {
+      const inbox = yield* Queue.unbounded<WsFrame | null>();
+      const socket = yield* Effect.acquireRelease(
+        Effect.sync(() => hub.dial(URL, {
+          open() {},
+          message: (frame) => { Queue.offerUnsafe(inbox, frame); },
+          close: () => { Queue.offerUnsafe(inbox, null); },
+        })),
+        (s) => Effect.sync(() => s.close()),
+      );
+      return {
+        take: Queue.take(inbox),
+        send: (frame: WsFrame) => Effect.sync(() => {
+          if (typeof frame === "string") {
+            try {
+              const parsed = JSON.parse(frame);
+              if (parsed.type === "hello") hellos.push({ token: parsed.token, workspaces: parsed.workspaces });
+            } catch {}
+          }
+          socket.send(frame);
+        }),
+      };
+    }),
+    storageGet: () => Effect.succeed(null),
+    storageSet: () => Effect.void,
+    randomBytes: (out: Uint8Array) => out.fill(8),
+  } as unknown as Host;
+
+  const viaIroh: StationWire = { request: () => Effect.succeed({ status: 204, headers: [], body: { take: Effect.succeed(null) }, via: "iroh" }) };
+  const wire = new HubStationWire(viaIroh, {
+    host,
+    runner,
+    pqKey: makeClientHubPqKey(new Uint8Array(32).fill(8)),
+    hubFor: (ws) => accountWorkspaces.includes(ws) ? { url: URL, account: "acc-1" } : null,
+    workspacesForUrl: () => [...accountWorkspaces],
+    fetchHubToken: () => tokenDown
+      ? Effect.fail(new CoreError("offline", "token endpoint temporarily down"))
+      : Effect.sync(() => ({ token: fakeHubJwt("acc-1", ["ws-a"]), expiresAt: Math.floor(Date.now() / 1000) + 12 * 3600 })),
+  });
+  t.after(() => {
+    wire.closeAll();
+    runner.shutdown();
+  });
+
+  await Effect.runPromise(wire.probeConnectors("ws-a", () => true));
+  assert.equal(hellos.length, 1);
+  assert.deepEqual(hellos[0]!.workspaces, ["ws-a"]);
+
+  accountWorkspaces = ["ws-a", "ws-b"];
+  tokenDown = true;
+  await Effect.runPromise(wire.probeConnectors("ws-a", () => true));
+  assert.equal(hellos.length, 1, "ws-a stays on its existing link without claiming uncovered ws-b");
+  const denied = await Effect.runPromise(Effect.result(wire.probeConnectors("ws-b", () => true)));
+  assert.equal(denied._tag, "Failure");
+  assert.equal(hellos.length, 1);
+});
+
+test("CloudSync.workspacesForHubUrl scopes workspaces by account and respects first-account ownership", async () => {
+  const host = new FakeHost();
+  const exp = Math.floor(host.nowMs() / 1000) + 3600;
+  host.store(STORAGE_KEY, [
+    storedAccount("acc-a", "a@example.com", "", "tok-a", "ref-a", exp),
+    storedAccount("acc-b", "b@example.com", "", "tok-b", "ref-b", exp),
+  ]);
+  host.onFetch((req) => {
+    const auth = req.headers.find(([k]) => k.toLowerCase() === "authorization")?.[1];
+    if (req.url.endsWith("/v1/me")) {
+      if (auth === "Bearer tok-a") {
+        return jsonResponse(200, {
+          hub_url: "https://hub.example.test/",
+          workspaces: [
+            { id: "ws-a", name: "A" },
+            { id: "ws-shared", name: "Shared" },
+          ],
+          invitations: [],
+        });
+      }
+      if (auth === "Bearer tok-b") {
+        return jsonResponse(200, {
+          hub_url: "https://hub.example.test",
+          workspaces: [
+            { id: "ws-shared", name: "Shared" },
+            { id: "ws-b", name: "B" },
+          ],
+          invitations: [],
+        });
+      }
+    }
+    return jsonResponse(200, { stations: [] });
+  });
+  const core = await Core.create(host, { clock: host.time.clock });
+  try {
+    await host.time.pass(200, 10);
+    const normalized = normalizeHubUrl("https://hub.example.test")!;
+    assert.equal(core.inner.cloudSync.workspaceHub("ws-shared")?.account, "acc-a");
+    assert.deepEqual(core.inner.cloudSync.workspacesForHubUrl(normalized, "acc-a"), ["ws-a", "ws-shared"]);
+    assert.deepEqual(core.inner.cloudSync.workspacesForHubUrl(normalized, "acc-b"), ["ws-b"]);
+  } finally {
+    core.close();
+  }
 });
