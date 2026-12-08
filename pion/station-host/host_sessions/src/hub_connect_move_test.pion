@@ -35,7 +35,7 @@ test "hub_move_export normalizes legacy mode, bind, allowlist, and settings" {
   debug_assert(base_codec::json_stringify(prop(exported, "allowlist")) == "[\"st_here\"]", "allowlist stripped and filtered")
   debug_assert(field(prop(prop(exported, "settings"), "team"), "id") == "T9", "slack team preserved")
 
-  let empty_stations = match base_codec::json_parse("{\"id\":\"f1\",\"kind\":\"feishu\",\"mode\":\"single-session\",\"requireMention\":false,\"stations\":[],\"feishu\":{\"appId\":\"cli_1\",\"appSecret\":\"sec_1\",\"domain\":\"lark\",\"threads\":true}}") {
+  let empty_stations = match base_codec::json_parse("{\"id\":\"f1\",\"kind\":\"feishu\",\"mode\":\"single-session\",\"requireMention\":false,\"stations\":[],\"feishu\":{\"appId\":\"cli_1\",\"appSecret\":\"sec_1\",\"domain\":\"lark\",\"threads\":true,\"botName\":\"Ops Bot\",\"botImage\":\"https://example.com/ops.png\",\"tenant\":{\"key\":\"tenant_1\",\"name\":\"Example Org\"}}}") {
     Ok(j) => j
     Err(e) => panic(e)
   }
@@ -45,6 +45,17 @@ test "hub_move_export normalizes legacy mode, bind, allowlist, and settings" {
   debug_assert(prop(fexp, "requireMention") is Bool(false), "single-session requireMention preserved")
   debug_assert(base_codec::json_stringify(prop(fexp, "allowlist")) == "[\"st_here\"]", "empty stations falls back to here")
   debug_assert(field(prop(fexp, "settings"), "domain") == "lark", "feishu domain preserved")
+  debug_assert(field(prop(fexp, "settings"), "botName") == "Ops Bot", "feishu botName preserved")
+  debug_assert(field(prop(fexp, "settings"), "botImage") == "https://example.com/ops.png", "feishu botImage preserved")
+  debug_assert(field(prop(prop(fexp, "settings"), "team"), "id") == "tenant_1", "feishu tenant key exported as team.id")
+  debug_assert(field(prop(prop(fexp, "settings"), "team"), "name") == "Example Org", "feishu tenant name exported as team.name")
+
+  let fimp = hub_import_own("feishu", field(fexp, "kind"), prop(fexp, "credentials"), prop(fexp, "settings"))
+  debug_assert(field(fimp, "domain") == "lark", "feishu domain round-trips")
+  debug_assert(field(fimp, "botName") == "Ops Bot", "feishu botName round-trips")
+  debug_assert(field(fimp, "botImage") == "https://example.com/ops.png", "feishu botImage round-trips")
+  debug_assert(field(prop(fimp, "tenant"), "key") == "tenant_1", "feishu tenant key round-trips")
+  debug_assert(field(prop(fimp, "tenant"), "name") == "Example Org", "feishu tenant name round-trips")
 }
 
 test "hub_move_routes sanitizes station tokens and collapses single-session routes" {
