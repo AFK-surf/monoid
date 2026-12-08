@@ -2275,3 +2275,104 @@ test("reconcileWorkspaces after shared-workspace authBoundary does not expand un
   assert.equal(wire.hubStatus("ws-x")?.online, true, "ws-x must remain online while ws-y awaits grant confirmation");
   assert.equal(wire.hubStatus("ws-y")?.online, false, "unconfirmed ws-y must not report Hub online");
 });
+
+test("shared-workspace authBoundary keeps unaffected account's live Hub link readable during transient Cloud 503, while 403/expiry still fail closed", async (t) => {
+  const runner = new Runner();
+  let nowMs = 1_700_000_000_000;
+  let cloudMode: "ok" | "503" | "403" = "ok";
+  let fetches = 0;
+  let hellos = 0;
+  let listCalls = 0;
+  const host = {
+    nowMs: () => nowMs,
+    monotonicMs: () => 0,
+    websocketDuplex: () => Effect.gen(function* () {
+      const inbox = yield* Queue.unbounded<WsFrame | null>();
+      const say = (frame: object) => { Queue.offerUnsafe(inbox, JSON.stringify(frame)); };
+      say({ type: "challenge", nonce: "n-503" });
+      return {
+        take: Queue.take(inbox),
+        send: (raw: WsFrame) => Effect.sync(() => {
+          if (typeof raw !== "string") return;
+          const frame = JSON.parse(raw);
+          if (frame.type === "hello") {
+            hellos++;
+            say({ type: "welcome", caps: ["streams-v1", "connectors"] });
+          } else if (frame.type === "client.stations") {
+            say({ type: "client.stations.ok", id: frame.id, workspace: frame.workspace, stations: [] });
+          } else if (frame.type === "connect.list") {
+            listCalls++;
+            say({ type: "connect.list.ok", id: frame.id, connects: [{ connectId: "c1", kind: "slack" }] });
+          }
+        }),
+      };
+    }),
+    storageGet: () => Effect.succeed(null),
+    storageSet: () => Effect.void,
+    randomBytes: (out: Uint8Array) => out.fill(29),
+  } as unknown as Host;
+
+  const makeJwt = (exp: number) => {
+    const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
+    return `${b64({ alg: "ML-DSA-87" })}.${b64({ role: "client", account: "acc-b", workspaces: ["ws-x", "ws-shared"], readOnly: false, exp })}.sig`;
+  };
+
+  const viaIroh: StationWire = { request: () => Effect.succeed({ status: 204, headers: [], body: { take: Effect.succeed(null) }, via: "iroh" }) };
+  const wire = new HubStationWire(viaIroh, {
+    host,
+    runner,
+    pqKey: makeClientHubPqKey(new Uint8Array(32).fill(29)),
+    hubFor: (ws) => ws === "ws-shared"
+      ? { url: URL, account: "acc-a", session: "s-a" }
+      : ws === "ws-x" ? { url: URL, account: "acc-b", session: "s-b" } : null,
+    workspacesForUrl: (_url, account) => account === "acc-a" ? ["ws-shared"] : ["ws-x"],
+    fetchHubToken: () => {
+      fetches++;
+      if (cloudMode === "503") return Effect.fail(new CoreError("offline", "temporary 503", 503));
+      if (cloudMode === "403") return Effect.fail(new CoreError("forbidden", "revoked", 403));
+      const exp = Math.floor(nowMs / 1000) + 3600;
+      return Effect.succeed({
+        token: makeJwt(exp),
+        expiresAt: exp,
+        workspaces: ["ws-x", "ws-shared"],
+        hubUrl: URL,
+      });
+    },
+  });
+  t.after(() => {
+    wire.closeAll();
+    runner.shutdown();
+  });
+
+  const first = await Effect.runPromise(wire.connector("ws-x", "connect.list"));
+  assert.ok(Array.isArray(first.connects));
+  assert.equal(fetches, 1);
+  assert.equal(listCalls, 1);
+
+  cloudMode = "503";
+  wire.authBoundary("ws-shared");
+  assert.equal(wire.hubStatus("ws-x")?.online, true);
+  // Transient 503 must reuse acc-b's live, unexpired ws-x link rather than failing hub_down.
+  const during503 = await Effect.runPromise(wire.connector("ws-x", "connect.list"));
+  assert.ok(Array.isArray(during503.connects));
+  assert.equal(hellos, 1);
+  assert.equal(listCalls, 2);
+
+  // Explicit 403 refusal must evict the live link and fail closed.
+  cloudMode = "403";
+  const during403 = await Effect.runPromise(Effect.result(wire.connector("ws-x", "connect.list")));
+  assert.equal(during403._tag, "Failure");
+  assert.equal(during403.failure.code, "hub_down");
+  assert.equal(wire.hubStatus("ws-x")?.online, false);
+
+  // Reconnect fresh, then expire the handshaked token and verify 503 fails closed once expired.
+  cloudMode = "ok";
+  await Effect.runPromise(wire.connector("ws-x", "connect.list"));
+  assert.equal(hellos, 2);
+  cloudMode = "503";
+  wire.authBoundary("ws-shared");
+  nowMs += 3601_000;
+  const expired = await Effect.runPromise(Effect.result(wire.connector("ws-x", "connect.list")));
+  assert.equal(expired._tag, "Failure");
+  assert.equal(expired.failure.code, "hub_down");
+});

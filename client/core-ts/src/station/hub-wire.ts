@@ -258,6 +258,12 @@ function jwtHubReadOnly(token: string | undefined): boolean | undefined {
   return parsed !== null && typeof parsed.readOnly === "boolean" ? parsed.readOnly : undefined;
 }
 
+function jwtHubExp(token: string | undefined): number | undefined {
+  if (token === undefined) return undefined;
+  const parsed = decodeHubJwtPayload(token);
+  return parsed !== null && typeof parsed.exp === "number" ? parsed.exp : undefined;
+}
+
 /// Whether `nextToken` grants the exact same effective Hub identity and permissions for `negotiatedWorkspaces`
 /// as `prevToken` while `prevToken` is still well within its validity window (so an online socket does not need
 /// to tear down in-flight streams solely because Cloud re-signed a fresh JWT with identical claims).
@@ -653,6 +659,17 @@ class SharedHubLink {
 
   retired(): boolean {
     return this.#retired;
+  }
+
+  /// Whether this link is already connected for `workspace` with an unexpired handshaked grant,
+  /// allowing live reads to continue across a transient Cloud 503 after an unrelated cache eviction.
+  liveFor(workspace: string, nowSec: number, requireToken: boolean): boolean {
+    if (this.#retired || !this.connected() || !this.#workspaces.includes(workspace)) return false;
+    if (requireToken && this.#handshakedToken === undefined) return false;
+    if (this.#handshakedTokenExpiresAt !== undefined && this.#handshakedTokenExpiresAt <= nowSec) return false;
+    const jwtExp = jwtHubExp(this.#handshakedToken);
+    if (jwtExp !== undefined && jwtExp <= nowSec) return false;
+    return true;
   }
 
   retire(): void {
@@ -1714,6 +1731,10 @@ export class HubStationWire implements StationWire {
               token = cachedAfter.token;
               tokenExpiresAt = cachedAfter.expiresAt;
               break;
+            }
+            const existing = self.#links.get(key);
+            if (existing !== undefined && existing.liveFor(workspace, nowAfter, true)) {
+              return existing;
             }
             return yield* Effect.fail(new CoreError("hub_down", "failed to fetch hub token"));
           }
