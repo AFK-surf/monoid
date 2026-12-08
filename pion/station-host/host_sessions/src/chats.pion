@@ -108,11 +108,18 @@ fn create_chat_in_db(
     let mut use_rt = sql_db::row_val(src,"runtime")
     let mut use_prof = sql_db::row_val(src,"profile")
     let mut use_model = sql_db::row_val(src,"model")
-    let mut use_effort = sql_db::row_val(src,"effort")
+    let mut use_effort = base_codec::json_null()
+    let mut preset_has_model = false
     match preset_opt {
       Some(p) => {
         match base_codec::json_get(p, "model") {
           Some(Obj(mfs)) => {
+            preset_has_model = true
+            for k in ["runtime", "model", "effort", "fast", "speed", "context"] {
+              if base_codec::json_get(args, k).is_some() && !(prop(args, k) is Null) {
+                return Err(reject("preset already names its model: leave runtime, model, effort, fast, speed and context out"))
+              }
+            }
             let pm = base_codec::json_obj(mfs)
             let prt = field(pm, "runtime").trim()
             let pmod = field(pm, "model").trim()
@@ -133,42 +140,43 @@ fn create_chat_in_db(
     let opener_str = resolve_chat_opener(t,session,sql_db::row_val(src,"created_by"))?
     let ws = optional(text_column(src,"ws")).unwrap_or(field(cloud,"workspace"))
     let model = match preset_opt { Some(p) => prop(p,"model"); None => base_codec::json_null() }
-    if preset_opt.is_none() {
+    if !preset_has_model {
       let caller_runtime = text_column(src,"runtime")
       let explicit_rt = optional(field(args,"runtime"))
       let explicit_mod = match base_codec::json_get(args,"model") { Some(Str(s)) => optional(s); _ => None }
       let has_cfg_profiles = values(prop(cfg,"profiles")).length() > 0
       if explicit_mod.is_none() && has_cfg_profiles {
         let chosen = chosen_here(t,cfg,statuses,opener_str,optional(text_column(src,"ws")),optional(field(cloud,"workspace")),explicit_rt,now)?
-        if chosen.runtime != caller_runtime {
-          use_effort = base_codec::json_null()
-        }
-        match base_codec::json_get(args,"effort") {
-          Some(v) => use_effort=v
-          None => if use_effort is Null {
-            match usual_effort(t,opener_str,chosen.runtime,chosen.model,now)? {
-              Some(e) => use_effort = base_codec::json_str(e)
-              None => ()
-            }
-          }
-        }
         let profile = pick_profile(ws,field(cloud,"workspace"),chosen.runtime,chosen.model)?
         use_rt = base_codec::json_str(chosen.runtime)
         use_prof = base_codec::json_str(profile.id)
         use_model = match chosen.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }
+        match base_codec::json_get(args,"effort") {
+          Some(v) => use_effort=v
+          None => match usual_effort(t,opener_str,chosen.runtime,chosen.model,now)? {
+            Some(e) => match cmft_allowed_effort(t,chosen.runtime,chosen.model,e,profile.id) { Some(ok) => use_effort = base_codec::json_str(ok); None => () }
+            None => ()
+          }
+        }
       } else {
         let rt = explicit_rt.unwrap_or(caller_runtime)
         if rt != caller_runtime {
           use_model = base_codec::json_null()
-          use_effort = base_codec::json_null()
         }
         match base_codec::json_get(args,"model") { Some(v) => use_model=v; _ => () }
-        match base_codec::json_get(args,"effort") { Some(v) => use_effort=v; _ => () }
+        let mod = match use_model { Str(s) => optional(s); _ => None }
         if rt != caller_runtime || base_codec::json_get(args,"model").is_some() {
-          let mod = match use_model { Str(s) => optional(s); _ => None }
           let profile = pick_profile(ws,field(cloud,"workspace"),rt,mod)?
           use_rt = base_codec::json_str(rt)
           use_prof = base_codec::json_str(profile.id)
+        }
+        let prof_id = match use_prof { Str(s) => s; _ => "" }
+        match base_codec::json_get(args,"effort") {
+          Some(v) => use_effort=v
+          None => match usual_effort(t,opener_str,rt,mod,now)? {
+            Some(e) => match cmft_allowed_effort(t,rt,mod,e,prof_id) { Some(ok) => use_effort = base_codec::json_str(ok); None => () }
+            None => ()
+          }
         }
       }
     }

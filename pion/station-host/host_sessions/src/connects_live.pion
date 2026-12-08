@@ -575,13 +575,10 @@ fn parse_feishu_new_target(raw_to : String) -> Option[String] {
 // Enforces Slack thread ownership for write methods (aligned with
 // station/src/sessions/conversations.ts:1028-1039).
 // Returns Ok((channel, resolved_thread_ts)) or Err(reason).
-pub fn check_slack_write_owner(
-  db : sql_db::Db,
-  session : String,
-  connect_id : String,
-  method : String,
-  params : base_codec::Json,
-) -> Result[(String, String), String] {
+pub fn check_slack_write_owner(db : sql_db::Db, session : String, connect_id : String, method : String, params : base_codec::Json) -> Result[(String, String), String] {
+  if method.starts_with("apps.") || method == "auth.revoke" || method.starts_with("tooling.") {
+    return Err(method + " is not for agents")
+  }
   if !host_connects::is_slack_write_method(method) { return Ok(("", "")) }
   let ch1 = field(params, "channel").trim()
   let channel = if ch1 != "" { ch1 } else { field(params, "channel_id").trim() }

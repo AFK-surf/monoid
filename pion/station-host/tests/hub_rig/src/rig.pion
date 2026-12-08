@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_connects"
 import "host_devices"
 import "host_http"
 import "host_mesh"
@@ -224,6 +225,7 @@ fn HubTestRig::start_in_dir(
   ops~ : host_sessions::MemberOps = host_sessions::MemberOps::none(),
   real_runners~ : Bool = false,
   with_devices~ : Bool = false,
+  connects~ : Option[host_connects::ConnectsHandle] = None,
 ) -> HubTestRig {
   let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(256)
   let admin = match admin_res {
@@ -349,7 +351,7 @@ fn HubTestRig::start_in_dir(
   }
   let ho_flag : Option[AtomicInt] = if launcher_handed_over { Some(AtomicInt::new(1)) } else { None }
   spawn(s, fn() -> Unit {
-    let res = host_sessions::run(w, data, "", 1, admin, events, box, ready, stop, plane=Some(plane), devices=move devices_opt, ops=ops, hooks=Some(hooks), launcher_handed_over=ho_flag)
+    let res = host_sessions::run(w, data, "", 1, admin, events, box, ready, stop, plane=Some(plane), devices=move devices_opt, connects=move connects, ops=ops, hooks=Some(hooks), launcher_handed_over=ho_flag)
     let _ = actor_done.send(res)
   })
   let is_ready = match ready.recv_timeout(10000L) {
@@ -410,6 +412,7 @@ fn HubTestRig::start(
   ops~ : host_sessions::MemberOps = host_sessions::MemberOps::none(),
   real_runners~ : Bool = false,
   with_devices~ : Bool = false,
+  connects~ : Option[host_connects::ConnectsHandle] = None,
 ) -> HubTestRig {
   let seq = HUB_RIG_SEQ.fetch_add(1)
   let data = station_sys::tmpdir() + "/sf-hub-rig-" + station_sys::random_hex(6).unwrap_or("0") + "-" + seq.to_string()
@@ -448,6 +451,7 @@ fn HubTestRig::start(
     ops=ops,
     real_runners=real_runners,
     with_devices=with_devices,
+    connects=move connects,
   )
 }
 

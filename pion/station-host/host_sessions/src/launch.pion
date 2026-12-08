@@ -493,21 +493,8 @@ fn build_planned_launch_spec(
   )
 }
 
-fn link_workspace_skills_into(w : World, cwd : String, skills_dir : String) -> Unit {
-  let names = station_sys::read_dir(skills_dir).unwrap_or([])
-  for rel in [".claude/skills", ".agents/skills"] {
-    let dst_dir = cwd + "/" + rel
-    let _ = station_sys::mkdir_p(dst_dir)
-    for name in names {
-      if name == "" || name == "." || name == ".." || name.starts_with(".") { continue }
-      let src = skills_dir + "/" + name
-      if !fs_exists(w, src + "/SKILL.md") { continue }
-      let dst = dst_dir + "/" + name
-      if !fs_exists(w, dst) {
-        let _ = station_ops::link_os(src, dst, station_ops::StandIns::junction_only())
-      }
-    }
-  }
+fn link_workspace_skills_into(_w : World, cwd : String, skills_dir : String) -> Unit {
+  session_skills(cwd, skills_dir)
 }
 
 fn launch_workspace_skills(data : String, row : Map[String, base_codec::Json], home : Option[String]) -> Result[Option[String], String] {

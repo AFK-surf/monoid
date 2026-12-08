@@ -295,6 +295,8 @@ pub fn main(w : World) -> Int {
     ("hub-e2e-live", suite_hub_e2e_live),
     ("hub-tools-cards-live", suite_hub_tools_cards_live),
     ("hub-routes-gitpeek-live", suite_hub_routes_gitpeek_live),
+    ("hub-routes-infer-exdev-timeline-live", suite_hub_routes_infer_exdev_timeline_live),
+    ("hub-tools-cards-notice-auth-live", suite_hub_tools_cards_notice_auth_live),
   ]
   let shim_dir = setup_offline_shims(w)
   let mut matched = 0

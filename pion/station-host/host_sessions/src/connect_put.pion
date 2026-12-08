@@ -398,7 +398,7 @@ fn reported_efforts_for_model(runtime : String, model : Option[String], catalog 
   let b_low = station_common::ascii_lower(base)
   for kv in json_fields(models) {
     let k_low = station_common::ascii_lower(kv.0)
-    if k_low == m_low || (base != m && k_low == b_low) {
+    if k_low == m_low || (base != m && k_low == b_low) || station_sessions::same_model(kv.0, m) {
       match kv.1 {
         Arr(xs) => return Some(string_items(base_codec::json_arr(xs)))
         _ => ()
