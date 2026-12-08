@@ -15,6 +15,7 @@ import { installWebReports } from "./reports.ts";
 import { CoreWorker } from "./core-worker.ts";
 import { PushSubscriber } from "./push.ts";
 import { pageLife } from "./page-life.ts";
+import { DriveHeld, type DriveCall } from "./drive-held.ts";
 import { bootGoesWithFirstFrame, bootMarkOut, bootWaits, fetchedAhead } from "./boot.ts";
 import { ScreenPeripherals } from "./screen-peripherals.ts";
 import { type KeptIn, ReferralClaimer, taken } from "./referral.ts";
@@ -178,7 +179,8 @@ interface MbHostFiles {
 /// host (`blob.hostFile`: the page's File for it, web/host.js H.heldFile), as the native engines' bridge takes them
 /// (client/core-ts/src/hosts/bridge.ts).
 function withFiles(message: unknown, bytes: Uint8Array | null): unknown {
-  const m = message as { call?: unknown; params?: { files?: unknown } } | null;
+  const m = message as { call?: unknown; params?: { files?: unknown; blob?: { hostFile?: unknown } } } | null;
+  if ((m?.call === "drive.upload.part" || m?.call === "drive.upload.release") && typeof m.params?.blob?.hostFile === "number") return withDriveFile(m);
   if (m?.call !== "composer.add" || !Array.isArray(m.params?.files)) return message;
   const out = structuredClone(m) as typeof m & { params: { files: unknown[] } };
   for (const f of out.params.files as { blob?: { hostBytes?: unknown; hostFile?: unknown; type?: unknown } }[]) {
@@ -197,7 +199,16 @@ function withFiles(message: unknown, bytes: Uint8Array | null): unknown {
   return out;
 }
 
+/// The files going up into a drive held by the host, by their ids there (drive-held.ts).
+const driveHeld = new DriveHeld();
+
+/// A drive's `drive.upload.part` or `drive.upload.release` of a file the host holds, as the web's core takes it.
+function withDriveFile(m: DriveCall): unknown {
+  return driveHeld.take(m, (id) => (host() as (MbHost & MbHostFiles) | undefined)?.heldFile?.(id) ?? null);
+}
+
 function stop(): void {
+  driveHeld.clear();
   peripherals.stop();
   cores.stop();
 }
