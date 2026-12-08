@@ -7,6 +7,9 @@ import "station_sys"
 
 extern "C" fn hc_helper_dial(path : Ptr) -> Int
 extern "C" fn hc_helper_lan() -> Int
+extern "C" fn hc_lan_interface(name : Ptr) -> Int
+extern "C" fn hc_lan_neighbour(ip : Int64, mask : Int64, name : Ptr, is_loopback : Int, is_active : Int) -> Int64
+extern "C" fn hc_lan_classify(seen : Int, denied : Int, allowed : Int) -> Int
 extern "C" fn hc_helper_copy_symlink(src : Ptr, dst : Ptr) -> Int
 extern "C" fn hc_helper_symlink(target : Ptr, link_path : Ptr) -> Int
 extern "C" fn hc_helper_file_mode(path : Ptr) -> Int

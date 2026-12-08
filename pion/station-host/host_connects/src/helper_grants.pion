@@ -132,9 +132,9 @@ fn DesktopHelper::refresh_grants(self : DesktopHelper, w : World, stop : host_ru
   }
 }
 
-pub fn desktop_grant_state(status : base_codec::Json, grant : String) -> String {
+fn desktop_grant_state_with(status : base_codec::Json, grant : String, lan_probe : () -> Int) -> String {
   if grant == "localNetwork" {
-    let lan = hc_helper_lan()
+    let lan = lan_probe()
     return if lan == 1 { "granted" } else if lan == -1 { "denied" } else { "unknown" }
   }
   if grant == "capture" || grant == "control" {
@@ -149,6 +149,10 @@ pub fn desktop_grant_state(status : base_codec::Json, grant : String) -> String 
     Some("denied") => "denied"
     _ => "unknown"
   }
+}
+
+pub fn desktop_grant_state(status : base_codec::Json, grant : String) -> String {
+  desktop_grant_state_with(status, grant, fn() -> Int { hc_helper_lan() })
 }
 
 pub fn desktop_grant_asking(status : base_codec::Json, grant : String) -> Bool {

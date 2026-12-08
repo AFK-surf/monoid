@@ -287,7 +287,7 @@ fn serve_rig(
   status : Int,
   control : Launcher,
   signals : Int,
-  watch : Int,
+  watch : AtomicInt,
   assets : String = "",
   app : String = "",
 ) -> Result[Unit, String] {

@@ -2,6 +2,36 @@
 #define _GNU_SOURCE
 #endif
 #include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+int hc_lan_interface(const char *name) {
+    if (!name || !name[0]) return 0;
+    const char *excluded[] = {
+        "bridge", "utun", "vmnet", "vboxnet", "docker", "veth", "br-", "llw", "awdl", "anpi", "gif", "stf", "lo",
+    };
+    for (size_t i = 0; i < sizeof(excluded) / sizeof(*excluded); ++i) {
+        if (strncmp(name, excluded[i], strlen(excluded[i])) == 0) return 0;
+    }
+    return !(name[0] == 'a' && name[1] == 'p' && name[2] >= '0' && name[2] <= '9');
+}
+
+/* Returns host-order IPv4 neighbour for an active private LAN interface, or 0 if skipped. */
+int64_t hc_lan_neighbour(int64_t ip_in, int64_t mask_in, const char *name, int is_loopback, int is_active) {
+    uint32_t ip = (uint32_t)(ip_in & 0xFFFFFFFFLL);
+    uint32_t mask = (uint32_t)(mask_in & 0xFFFFFFFFLL);
+    if (!is_active || is_loopback || !mask || !hc_lan_interface(name)) return 0;
+    if ((ip >> 24) != 10 && (ip >> 20) != 0xac1 && (ip >> 16) != 0xc0a8) return 0;
+    uint32_t neighbour = (ip & mask) + 1;
+    if (neighbour == ip) ++neighbour;
+    return (int64_t)neighbour;
+}
+
+/* Classifies UDP discard-port probe counts into granted (1), denied (-1), or unknown (0). */
+int hc_lan_classify(int seen, int denied, int allowed) {
+    if (allowed) return 1;
+    return seen != 0 && seen == denied ? -1 : 0;
+}
 
 #ifdef __APPLE__
 #include <arpa/inet.h>
@@ -10,7 +40,6 @@
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
-#include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -43,16 +72,6 @@ int hc_helper_dial(const char *path) {
     return fd;
 }
 
-static int lan_interface(const char *name) {
-    const char *excluded[] = {
-        "bridge", "utun", "vmnet", "vboxnet", "docker", "veth", "br-", "llw", "awdl", "anpi", "gif", "stf", "lo",
-    };
-    for (size_t i = 0; i < sizeof(excluded) / sizeof(*excluded); ++i) {
-        if (strncmp(name, excluded[i], strlen(excluded[i])) == 0) return 0;
-    }
-    return !(name[0] == 'a' && name[1] == 'p' && name[2] >= '0' && name[2] <= '9');
-}
-
 /* A successful UDP send means at least one directly connected LAN is allowed. */
 int hc_helper_lan(void) {
     struct ifaddrs *first = NULL;
@@ -66,13 +85,12 @@ int hc_helper_lan(void) {
     }
     int seen = 0, denied = 0, allowed = 0;
     for (struct ifaddrs *item = first; item; item = item->ifa_next) {
-        if (!item->ifa_addr || !item->ifa_netmask || item->ifa_addr->sa_family != AF_INET ||
-            (item->ifa_flags & IFF_LOOPBACK) || !lan_interface(item->ifa_name)) continue;
+        if (!item->ifa_addr || !item->ifa_netmask || item->ifa_addr->sa_family != AF_INET) continue;
         uint32_t ip = ntohl(((struct sockaddr_in *)item->ifa_addr)->sin_addr.s_addr);
-        if ((ip >> 24) != 10 && (ip >> 20) != 0xac1 && (ip >> 16) != 0xc0a8) continue;
         uint32_t mask = ntohl(((struct sockaddr_in *)item->ifa_netmask)->sin_addr.s_addr);
-        uint32_t neighbour = (ip & mask) + 1;
-        if (neighbour == ip) ++neighbour;
+        int active = (item->ifa_flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING);
+        uint32_t neighbour = (uint32_t)hc_lan_neighbour((int64_t)ip, (int64_t)mask, item->ifa_name, (item->ifa_flags & IFF_LOOPBACK) != 0, active);
+        if (!neighbour) continue;
         struct sockaddr_in destination = {0};
         destination.sin_len = sizeof(destination);
         destination.sin_family = AF_INET;
@@ -88,8 +106,7 @@ int hc_helper_lan(void) {
     }
     close(fd);
     freeifaddrs(first);
-    if (allowed) return 1;
-    return seen != 0 && seen == denied ? -1 : 0;
+    return hc_lan_classify(seen, denied, allowed);
 }
 #elif defined(__linux__)
 #ifndef _GNU_SOURCE

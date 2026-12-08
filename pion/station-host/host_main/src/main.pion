@@ -326,10 +326,10 @@ fn run(w : World, args : Array[String], data : String, dir : String, home : Stri
   // Linux: the station less likely taken by the OOM killer than what its agents run (main.ts `protectSelfOomScore`).
   host_sessions::protect_self_oom_score(w)
   let signals = host_signal_fd()
-  let watch = host_watch_dir(dir.as_cstr())
+  let watch = AtomicInt::new(host_watch_dir(dir.as_cstr()))
   let channel = Launcher::{fd:control, carries:args.contains("--launcher-carries"), heartbeats:args.contains("--launcher-heartbeat"), sleep_capable:args.contains("--launcher-sleep"), sleep_exit:AtomicInt::new(0), ready:false, pending:"", carried:Mutex::new(default_carried()), handover:AtomicInt::new(0), handed_over:AtomicInt::new(0), took_over:AtomicInt::new(0), vault_finished:AtomicInt::new(0), ports_id:-1L, mcp_id:-1L, shown_mcp:shown_mcp, shown_admin:shown_admin, passwords:None, vault:None, updates:None}
   let ver = version(w,args)
-  let result = if mcp < 0 || api < 0 || signals < 0 || watch < 0 { Err("cannot open station listeners") } else {
+  let result = if mcp < 0 || api < 0 || signals < 0 { Err("cannot open station listeners") } else {
     let lock = acquire(w,dir,ver,channel,signals,watch)
     match lock {
       Ok(fd) if fd >= 0 => {
@@ -398,7 +398,7 @@ fn run(w : World, args : Array[String], data : String, dir : String, home : Stri
       Err(e) => Err(e)
     }
   }
-  for fd in [mcp,api,signals,watch] { if fd >= 0 { tcp_close(w,fd) } }
+  for fd in [mcp,api,signals,take_watch_fd(watch)] { if fd >= 0 { tcp_close(w,fd) } }
   result
 }
 
@@ -421,7 +421,7 @@ fn decimal_fd(s : String) -> Int {
   if n < 3 { -1 } else { n }
 }
 
-fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : Int, reader : String, assets : String, app : String, mcp_unix : Int = -1) -> Result[Unit, String] {
+fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : AtomicInt, reader : String, assets : String, app : String, mcp_unix : Int = -1) -> Result[Unit, String] {
   let history = dir + "/admin-events.json"
   if host_move_admin_history((dir + "/events.json").as_cstr(),history.as_cstr()) < 0 { return Err("cannot move admin event history") }
   open_schema(w,data + "/stillfail.db")?
@@ -434,7 +434,7 @@ fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int
   result.recv().unwrap_or(Err("station actors stopped"))
 }
 
-fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : Int, reader : String, assets : String, app : String, actors : Actors, token : host_runtime::CancelToken, mcp_unix : Int = -1) -> Result[Unit, String] {
+fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : AtomicInt, reader : String, assets : String, app : String, actors : Actors, token : host_runtime::CancelToken, mcp_unix : Int = -1) -> Result[Unit, String] {
   let key = station_cloud::StationKey::from_seed(seed(w,data+"/mesh")?)?
   let plane = host_mesh::PlaneInbox::new(); if control.fd >= 0 && control.carries && control.heartbeats { plane.set_restart_front_fd(control.fd) }
   let db = match sqlite_ffi::Db::open(data + "/stillfail.db", sqlite_ffi::default_rw_flags()) {

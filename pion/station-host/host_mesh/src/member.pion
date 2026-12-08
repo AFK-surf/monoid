@@ -549,9 +549,8 @@ fn Plane::member_line(self : Plane, door : Door, line : base_codec::Json, first 
         let via = self.conn_via(door.conn)
         self.members.door_meta.set(door.conn,(trace,clock_now_ms_host()))
         self.log_member_connected(viewer.email,door.device,trace,via)
-        if self.leaf_available() {
-          fields.push(("meshLeaf",base_codec::json_bool(true)))
-        }
+        if self.leaf_available() { fields.push(("meshLeaf",base_codec::json_bool(true))) }
+        self.member_direct_addrs(fields)
         let name = match self.client.store.membership(viewer.workspace,secs.to_double()) { Some(m) if m.name != "" => m.name; _ => match self.client.store.state { Some(s) => s.name; None => "" } }
         fields.push(("station",base_codec::json_str(name)))
         match self.client.store.locked(secs.to_double(),ws=if viewer.home { None } else { Some(viewer.workspace) }) {

@@ -35,20 +35,12 @@ pub struct Db {
   mut changed : Int
   mut closed : Bool
   mut observer : Option[(String, Array[base_codec::Json], Int, Int) -> Unit]
+  mut timing : Option[(String, String, Int64, Int, Option[String]) -> Unit]
+  mut timing_clock : Option[() -> Int64]
+  mut timing_global : Bool
+  mut timing_label : String
   mut snapshot_depth : Int
   mut schema_cache : Option[Map[String, Option[String]]]
-}
-
-fn is_tx_control_sql(sql : String) -> Bool {
-  if sql.contains(";") {
-    return false
-  }
-  sql == "BEGIN" ||
-  sql == "BEGIN DEFERRED" ||
-  sql == "BEGIN IMMEDIATE" ||
-  sql == "COMMIT" ||
-  sql.starts_with("SAVEPOINT ") ||
-  sql.starts_with("RELEASE ")
 }
 
 fn Db::enter_schema_snapshot(self : Db) -> Unit {
@@ -65,26 +57,6 @@ fn Db::leave_schema_snapshot(self : Db) -> Unit {
   if self.snapshot_depth == 0 {
     self.schema_cache = None
   }
-}
-
-fn is_pure_read_sql(sql : String) -> Bool {
-  if sql.contains(";") {
-    return false
-  }
-  if sql.starts_with("SELECT ") || sql.starts_with("WITH ") {
-    return true
-  }
-  let head = sql.trim()
-  head.starts_with("SELECT ") ||
-  head.starts_with("SELECT\n") ||
-  head.starts_with("SELECT\t") ||
-  head.starts_with("select ") ||
-  head.starts_with("WITH ") ||
-  head.starts_with("WITH\n") ||
-  head.starts_with("with ") ||
-  head.starts_with("VALUES ") ||
-  head.starts_with("VALUES(") ||
-  head.starts_with("EXPLAIN ")
 }
 
 fn Db::invalidate_schema_cache_for_prepared(self : Db, sql : String, reads_only : Bool) -> Unit {
@@ -104,29 +76,6 @@ pub fn Db::set_query_observer(
   obs : Option[(String, Array[base_codec::Json], Int, Int) -> Unit],
 ) -> Unit {
   self.observer = obs
-}
-
-// ── Pure helpers (UTF-8 lossy, strict Int64, float/busy checks) ──
-
-/// WHATWG / MoonBit `@utf8.decode_lossy` decoder over `Bytes`
-/// (maximal subpart of ill-formed subsequence -> U+FFFD).
-pub fn decode_utf8_lossy_bytes(buf : Bytes) -> String {
-  host_shim::decode_utf8_lossy_bytes(buf)
-}
-
-pub fn is_nan_or_inf(n : Double) -> Bool {
-  if n != n {
-    return true
-  }
-  let diff = n - n
-  diff != 0.0
-}
-
-pub fn is_json_null(v : base_codec::Json) -> Bool {
-  match v {
-    base_codec::Json::Null => true
-    _ => false
-  }
 }
 
 /// Parse an exact signed 64-bit decimal integer with strict overflow rejection
@@ -521,6 +470,10 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     changed: 0,
     closed: false,
     observer: None,
+    timing: None,
+    timing_clock: None,
+    timing_global: false,
+    timing_label: "",
     snapshot_depth: 0,
     schema_cache: None,
   }
@@ -553,6 +506,10 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     changed: 0,
     closed: false,
     observer: None,
+    timing: None,
+    timing_clock: None,
+    timing_global: false,
+    timing_label: "",
     snapshot_depth: 0,
     schema_cache: None,
   }
@@ -592,13 +549,21 @@ pub fn Db::total_changes(self : Db) -> Int64 {
 pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
   self.changed = self.changed + 1
   self.invalidate_schema_cache_if_needed(sql)
+  let t0 = self.timing_now()
   match self.observer {
     Some(cb) => cb(sql, [], 0, 0)
     None => ()
   }
   match self.raw.exec(sql) {
-    Ok(_) => Ok(())
-    Err(e) => Err(SqlError::{ code: e.code, message: self.errmsg() })
+    Ok(_) => {
+      self.timing_finish("exec", sql, t0, -1, None)
+      Ok(())
+    }
+    Err(e) => {
+      let msg = self.errmsg()
+      self.timing_finish("exec", sql, t0, -1, Some(msg))
+      Err(SqlError::{ code: e.code, message: msg })
+    }
   }
 }
 
@@ -713,6 +678,7 @@ fn read_column_value(stmt : sqlite_ffi::Stmt, index : Int, len_buf : Ptr) -> bas
 pub fn Db::run(self : Db, sql : String, params : Array[base_codec::Json]) -> Result[Int, SqlError] {
   self.changed = self.changed + 1
   self.invalidate_schema_cache_if_needed(sql)
+  let t0 = self.timing_now()
   let kept = match self.prepared(sql, params) {
     Ok(k) => k
     Err(e) => {
@@ -720,6 +686,7 @@ pub fn Db::run(self : Db, sql : String, params : Array[base_codec::Json]) -> Res
         Some(obs) => obs(sql, params, -1, 0)
         None => ()
       }
+      self.timing_finish("run", sql, t0, -1, Some(e.message))
       return Err(e)
     }
   }
@@ -749,6 +716,8 @@ pub fn Db::run(self : Db, sql : String, params : Array[base_codec::Json]) -> Res
     Some(obs) => obs(sql, params, 0, obs_vm)
     None => ()
   }
+  let failed = match outcome { Ok(_) => None; Err(e) => Some(e.message) }
+  self.timing_finish("run", sql, t0, -1, failed)
   outcome
 }
 
@@ -758,6 +727,17 @@ pub fn Db::all(
   sql : String,
   params : Array[base_codec::Json],
 ) -> Result[Array[Map[String, base_codec::Json]], SqlError] {
+  self.all_timed("all", true, sql, params)
+}
+
+fn Db::all_timed(
+  self : Db,
+  op : String,
+  emit_rows : Bool,
+  sql : String,
+  params : Array[base_codec::Json],
+) -> Result[Array[Map[String, base_codec::Json]], SqlError] {
+  let t0 = self.timing_now()
   let kept = match self.prepared(sql, params) {
     Ok(k) => k
     Err(e) => {
@@ -765,6 +745,7 @@ pub fn Db::all(
         Some(obs) => obs(sql, params, -1, 0)
         None => ()
       }
+      self.timing_finish(op, sql, t0, -1, Some(e.message))
       return Err(e)
     }
   }
@@ -792,6 +773,7 @@ pub fn Db::all(
       let err = SqlError::{ code: rc, message: self.errmsg() }
       sqlite_ffi::free_ptr(len_buf)
       reset_stmt(kept.stmt)
+      self.timing_finish(op, sql, t0, -1, Some(err.message))
       return Err(err)
     }
   }
@@ -806,6 +788,7 @@ pub fn Db::all(
     Some(obs) => obs(sql, params, rows.length(), obs_vm)
     None => ()
   }
+  self.timing_finish(op, sql, t0, if emit_rows { rows.length() } else { -1 }, None)
   Ok(rows)
 }
 
@@ -978,6 +961,7 @@ pub fn Db::all_rows(
   sql : String,
   params : Array[base_codec::Json],
 ) -> Result[Array[Array[base_codec::Json]], SqlError] {
+  let t0 = self.timing_now()
   let kept = match self.prepared(sql, params) {
     Ok(k) => k
     Err(e) => {
@@ -985,6 +969,7 @@ pub fn Db::all_rows(
         Some(obs) => obs(sql, params, -1, 0)
         None => ()
       }
+      self.timing_finish("all", sql, t0, -1, Some(e.message))
       return Err(e)
     }
   }
@@ -1012,6 +997,7 @@ pub fn Db::all_rows(
       let err = SqlError::{ code: rc, message: self.errmsg() }
       sqlite_ffi::free_ptr(len_buf)
       reset_stmt(kept.stmt)
+      self.timing_finish("all", sql, t0, -1, Some(err.message))
       return Err(err)
     }
   }
@@ -1026,6 +1012,7 @@ pub fn Db::all_rows(
     Some(obs) => obs(sql, params, rows.length(), obs_vm)
     None => ()
   }
+  self.timing_finish("all", sql, t0, rows.length(), None)
   Ok(rows)
 }
 
@@ -1036,6 +1023,7 @@ pub fn Db::all_ordered(
   sql : String,
   params : Array[base_codec::Json],
 ) -> Result[Array[Array[(String, base_codec::Json)]], SqlError] {
+  let t0 = self.timing_now()
   let kept = match self.prepared(sql, params) {
     Ok(k) => k
     Err(e) => {
@@ -1043,6 +1031,7 @@ pub fn Db::all_ordered(
         Some(obs) => obs(sql, params, -1, 0)
         None => ()
       }
+      self.timing_finish("all", sql, t0, -1, Some(e.message))
       return Err(e)
     }
   }
@@ -1082,6 +1071,7 @@ pub fn Db::all_ordered(
       let err = SqlError::{ code: rc, message: self.errmsg() }
       sqlite_ffi::free_ptr(len_buf)
       reset_stmt(kept.stmt)
+      self.timing_finish("all", sql, t0, -1, Some(err.message))
       return Err(err)
     }
   }
@@ -1096,6 +1086,7 @@ pub fn Db::all_ordered(
     Some(obs) => obs(sql, params, rows.length(), obs_vm)
     None => ()
   }
+  self.timing_finish("all", sql, t0, rows.length(), None)
   Ok(rows)
 }
 
@@ -1105,7 +1096,7 @@ pub fn Db::first(
   sql : String,
   params : Array[base_codec::Json],
 ) -> Result[Option[Map[String, base_codec::Json]], SqlError] {
-  match self.all(sql, params) {
+  match self.all_timed("get", false, sql, params) {
     Ok(rows) => if rows.length() > 0 { Ok(Some(rows[0])) } else { Ok(None) }
     Err(e) => Err(e)
   }

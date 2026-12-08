@@ -107,6 +107,7 @@ fn Plane::detach_transport(self : Plane, handle : Int64) -> Bool {
     return false
   }
   self.net.endpoint = -1L
+  self.net.lan.sockets = []
   self.inbox.listening.store(0)
   true
 }
