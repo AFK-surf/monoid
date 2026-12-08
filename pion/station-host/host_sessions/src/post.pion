@@ -64,7 +64,11 @@ fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_c
       let mut post_ws = ""
       let mut post_paths : Array[String] = []
       if post {
-        let th = match t.first("SELECT t.id,s.model,s.effort,s.runtime,s.workspace FROM thread_sessions m JOIN sessions s ON s.key=m.session JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND s.archived_at IS NULL AND t.channel||'/'||t.thread_ts=?2 AND t.surface='chat' AND COALESCE(t.hidden_by,'')!='manual' LIMIT 1",[sender,base_codec::json_str(to)])? {
+        let slash = to.index_of("/")
+        if slash <= 0 || slash + 1 >= to.length() { return Err(reject("unknown chat")) }
+        let to_ch = to.slice(0, slash)
+        let to_ts = to.slice(slash + 1, to.length())
+        let th = match t.first("SELECT t.id,s.model,s.effort,s.runtime,s.workspace FROM threads t JOIN thread_sessions m ON m.thread=t.id AND m.session=?1 AND m.left_at IS NULL JOIN sessions s ON s.key=m.session AND s.archived_at IS NULL WHERE t.surface='chat' AND t.channel=?2 AND t.thread_ts=?3 AND COALESCE(t.hidden_by,'')!='manual' LIMIT 1",[sender,base_codec::json_str(to_ch),base_codec::json_str(to_ts)])? {
           Some(row) => row
           None => return Err(reject("unknown chat"))
         }
@@ -128,8 +132,8 @@ fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_c
               if post {
                 tids.push(thread)
               } else {
-                let trows = t.all("SELECT thread FROM thread_sessions WHERE session=?1 AND left_at IS NULL ORDER BY joined_at DESC", [sender])?
-                for tr in trows { tids.push(sql_db::row_val(tr, "thread")) }
+                let (told_threads, _) = threads_told_of(t, key)?
+                for item in told_threads { tids.push(sql_db::int64_to_json(item.0)) }
               }
               let sq_args = base_codec::json_obj([
                 ("key", sender),
@@ -158,7 +162,14 @@ fn post_state_at(db : sql_db::Db, owner : TurnOwner, key : String, args : base_c
                 Err(e) => return Err(reject(readops_core::read_error_message(e)))
               }
             } else {
-              let found = t.first("SELECT e.thread,e.n,e.ts,e.author_kind,e.author,e.proposal FROM thread_sessions m JOIN entries e ON e.thread=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND e.ts=?2 AND e.kind='message' AND (?3 IS NULL OR e.thread=?3) ORDER BY e.at DESC LIMIT 1",[sender,base_codec::json_str(ts),thread])?
+              let found = if post {
+                t.first("SELECT e.thread,e.n,e.ts,e.author_kind,e.author,e.proposal FROM entries e WHERE e.thread=?1 AND e.ts=?2 AND e.kind='message' ORDER BY e.at DESC LIMIT 1",[thread,base_codec::json_str(ts)])?
+              } else {
+                let (told_threads, _) = threads_told_of(t, key)?
+                let id_arr : Array[base_codec::Json] = []
+                for item in told_threads { id_arr.push(sql_db::int64_to_json(item.0)) }
+                t.first("SELECT e.thread,e.n,e.ts,e.author_kind,e.author,e.proposal FROM entries e WHERE e.thread IN (SELECT CAST(value AS INTEGER) FROM json_each(?1)) AND e.ts=?2 AND e.kind='message' ORDER BY e.at DESC LIMIT 1",[base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(id_arr))),base_codec::json_str(ts)])?
+              }
               match found {
                 None => return Err(reject("about must be the ts of a message in your conversation"))
                 Some(r) => Some(r)

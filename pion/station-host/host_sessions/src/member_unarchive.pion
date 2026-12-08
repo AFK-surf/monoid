@@ -15,6 +15,8 @@ import "station_sys"
 
 // Each session's restore by key: "" while one runs, else why the last one failed (said by the next turn, once).
 let RESTORES : Mutex[Map[String,String]] = Mutex::new(Map::new())
+// Waiters blocked on an in-flight restore for a session key (e.g. `chat_history {fetch}` across threads).
+let RESTORE_WAITERS : Mutex[Map[String,Array[Channel[Result[Unit,String]]]]] = Mutex::new(Map::new())
 
 fn settle_restore_state(key : String, result : Result[Unit,String]) -> Option[String] {
   let left = RESTORES.lock()
@@ -25,8 +27,57 @@ fn settle_restore_state(key : String, result : Result[Unit,String]) -> Option[St
       Some(e)
     }
   }
+  let wm = RESTORE_WAITERS.lock()
+  let waiters = match wm.get(key) { Some(ws) => ws; None => [] }
+  let _ = wm.remove(key)
+  RESTORE_WAITERS.unlock()
   RESTORES.unlock()
+  for ch in waiters { let _ = ch.send(result) }
   err_out
+}
+
+enum RestoreBarrier {
+  Ready
+  Wait(Channel[Result[Unit,String]])
+}
+
+// Checks whether a restore is currently in flight for `key` without performing any I/O under lock.
+// Matches Node `hub.ts:1982,2815` (`waitRestore`): only waits on an active restore started via
+// `begin_restore` (which holds the room lease and emits `Request::Release`), never starts a
+// lease-less restore on its own.
+fn try_enter_restore_barrier(key : String) -> RestoreBarrier {
+  let held = RESTORES.lock()
+  if held.get(key) == Some("") {
+    let ch : Channel[Result[Unit,String]] = Channel::new(1)
+    let wm = RESTORE_WAITERS.lock()
+    let ws = match wm.get(key) { Some(xs) => xs; None => [] }
+    ws.push(ch)
+    wm.set(key, ws)
+    RESTORE_WAITERS.unlock()
+    RESTORES.unlock()
+    return RestoreBarrier::Wait(ch)
+  }
+  RESTORES.unlock()
+  RestoreBarrier::Ready
+}
+
+/// Barrier ensuring any in-flight cold workspace restore finishes before
+/// `chat_history {fetch}` writes downloaded files into `<workspace>/uploads` (`hub.ts` `waitRestore`).
+fn wait_session_restore(stop : host_runtime::CancelToken, key : String) -> Result[Unit,String] {
+  if host_runtime::cancelled(stop) { return Err("station stopping") }
+  match try_enter_restore_barrier(key) {
+    Ready => Ok(())
+    Wait(ch) => {
+      while !host_runtime::cancelled(stop) {
+        match ch.recv_timeout(100L) {
+          Ok(Some(res)) => return res
+          Ok(None) => return Ok(())
+          Err(_) => ()
+        }
+      }
+      Err("station stopping")
+    }
+  }
 }
 
 // A restore of `key`'s files begun unless one runs: on a thread of the sessions actor's scope, once it holds the
