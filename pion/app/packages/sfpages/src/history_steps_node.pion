@@ -3338,8 +3338,7 @@ fn open_tool_reader(title : String, raw_copy : String, body : (view::View) -> Un
   }, from=.Unanchored, wide=true, tall=0.82, grows=true, hugs=true, foot=fn(fv, close) {
     if raw_copy != "" {
       sf::button_node(fv, fn() { if copied.get() { "已复制" } else { "复制" } }, fn() {
-        ui::clipboard_set(raw_copy)
-        copied.set(true)
+        sfbase::copy_then(raw_copy, fn() { copied.set(true) })
       }, icon="copy", loc="src/sfpages/history_steps_node.mbt:3820:9-3828:10@stillfail")
       |> ignore
     }
@@ -3349,9 +3348,10 @@ fn open_tool_reader(title : String, raw_copy : String, body : (view::View) -> Un
 
 ///|
 fn tool_copy_trigger(my_id : Int, raw_copy : String) -> Unit {
-  ui::clipboard_set(raw_copy)
-  steps_own.copied_id.set(my_id)
-  sfbase::toast_later(sf::t("common.copied"))
+  sfbase::copy_then(raw_copy, fn() {
+    steps_own.copied_id.set(my_id)
+    sfbase::toast_later(sf::t("common.copied"))
+  })
 }
 
 ///|
