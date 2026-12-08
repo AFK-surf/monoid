@@ -180,6 +180,7 @@ fn show_again_at(db : sql_db::Db, owner : TurnOwner, events : MemberEvents, key 
   events.changed(archive_change_rows(shown.threads,shown.sessions,shown.leaders))
   let to_restore : Array[String] = []
   for m in host_upkeep::conversation_members(db,key) {
+    owner.rooms.cancel_pack(m)
     let held = RESTORES.lock()
     match held.get(m) { Some(e) if e != "" => { let _ = held.remove(m) }; _ => () }
     RESTORES.unlock()

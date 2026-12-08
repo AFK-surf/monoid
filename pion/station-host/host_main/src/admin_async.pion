@@ -231,6 +231,7 @@ fn run_admin_task(
           cur_key,
           left_after_key=left_key,
           left_after_id=left_id,
+          pack_control=Some(upkeep.pack_control),
         )
         let res = cad.pack_unfinished_archived_limit(w, stop, db, data, low, limit, owner, now_ms=now, archived_ms=ttl)
         let (next_at, next_key) = cad.cursor()
@@ -265,6 +266,7 @@ fn run_admin_task(
           cur_key,
           left_after_key=left_key,
           left_after_id=left_id,
+          pack_control=Some(upkeep.pack_control),
         )
         let res = cad.run_archive_upkeep_if_due_locked(w, stop, db, data, now, ttl, owner, upkeep.state_lock)
         let (next_at, next_key) = cad.cursor()
