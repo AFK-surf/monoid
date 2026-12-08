@@ -419,16 +419,43 @@ test("legacy moved, disabled, and messy Station connects normalize cleanly for H
   // Single-session route collapse & empty stations fallback.
   const singleConfig = hubConfigFromStation({
     id: "single", kind: "feishu", mode: "single-session", requireMention: false, autoStation: false,
-    stations: [], feishu: { appId: "cli_1", appSecret: "sec_1", domain: "lark", threads: true },
+    stations: [], feishu: {
+      appId: "cli_1", appSecret: "sec_1", domain: "lark", threads: true,
+      botName: "Ops Bot", botImage: "https://example.com/ops.png", tenant: { key: "tenant_1", name: "Example Org" },
+    },
   }, here);
   assert.equal(singleConfig.kind, "lark");
   assert.equal(singleConfig.mode, "single-session");
   assert.equal(singleConfig.requireMention, false);
   assert.deepEqual(singleConfig.allowlist, [here]);
-  assert.deepEqual(singleConfig.settings, { domain: "lark", threads: true, directThreads: false });
+  assert.deepEqual(singleConfig.settings, {
+    domain: "lark", threads: true, directThreads: false,
+    botName: "Ops Bot", botImage: "https://example.com/ops.png", team: { id: "tenant_1", name: "Example Org" },
+  });
   const roundTripped = stationConfigFromHub(singleConfig, "single", workspace);
   assert.equal(roundTripped.feishu.domain, "lark");
+  assert.equal(roundTripped.feishu.botName, "Ops Bot");
+  assert.equal(roundTripped.feishu.botImage, "https://example.com/ops.png");
+  assert.deepEqual(roundTripped.feishu.tenant, { key: "tenant_1", name: "Example Org" });
   assert.deepEqual(roundTripped.stations, [here]);
+
+  // Feishu export falls back to live described identity when config.json omits botName/botImage/tenant.
+  const fromLive = hubConfigFromStation({
+    id: "live-feishu", kind: "feishu", feishu: { appId: "cli_2", appSecret: "sec_2" },
+  }, here, {
+    ...described,
+    kind: "feishu",
+    botName: "Live Bot",
+    team: "tenant_live",
+    identity: {
+      team: "Live Org", teamId: "tenant_live", url: "", botUserId: "ou_1",
+      botName: "Live Bot", botImage: "https://example.com/live.png", botId: "",
+    },
+  });
+  assert.deepEqual(fromLive.settings, {
+    domain: "feishu", threads: false, directThreads: false,
+    botName: "Live Bot", botImage: "https://example.com/live.png", team: { id: "tenant_live", name: "Live Org" },
+  });
 
   // Missing required credential is refused cleanly.
   raw.connects.push({ id: "broken", kind: "slack", slack: { botToken: "xoxb-only" }, bind: { runtime: "claude" } });

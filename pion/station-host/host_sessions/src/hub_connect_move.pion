@@ -120,6 +120,22 @@ fn hub_normalize_team(raw : base_codec::Json) -> Option[base_codec::Json] {
   }
 }
 
+fn hub_normalize_tenant_as_team(raw : base_codec::Json) -> Option[base_codec::Json] {
+  match raw {
+    Obj(_) => {
+      let key = hub_trimmed_nonempty(raw, "key")
+      let id = if key != "" { key } else { hub_trimmed_nonempty(raw, "id") }
+      let name = hub_trimmed_nonempty(raw, "name")
+      if id == "" && name == "" { return None }
+      let fs : Array[(String, base_codec::Json)] = []
+      if id != "" { fs.push(("id", base_codec::json_str(id))) }
+      if name != "" { fs.push(("name", base_codec::json_str(name))) }
+      Some(base_codec::json_obj(fs))
+    }
+    _ => None
+  }
+}
+
 fn hub_normalize_bind(raw : base_codec::Json) -> base_codec::Json {
   let rt = hub_trimmed_nonempty(raw, "runtime")
   let runtime = if station_drivers::runtime_kind_from_str(rt).is_some() { rt } else { "claude" }
@@ -345,7 +361,10 @@ fn hub_move_description(entry : base_codec::Json, ws : String, kind : String) ->
   let team = if kind == "slack" {
     let tid = hub_trimmed_nonempty(prop(own,"team"),"id")
     if tid != "" { base_codec::json_str(tid) } else { base_codec::json_null() }
-  } else { base_codec::json_null() }
+  } else {
+    let tid = hub_trimmed_nonempty(prop(own,"tenant"),"key")
+    if tid != "" { base_codec::json_str(tid) } else { base_codec::json_null() }
+  }
   let bot_name = hub_trimmed_nonempty(own,"botName")
   let fs = [("workspace",base_codec::json_str(ws)), ("kind",base_codec::json_str(kind)), ("bind",hub_normalize_bind(prop(entry,"bind"))),
     ("platform",base_codec::json_str(platform)), ("mode",base_codec::json_str(mode)),
@@ -378,6 +397,13 @@ fn hub_move_export(entry : base_codec::Json, here : String, kind : String) -> ba
     ]
     let bot_name = hub_trimmed_nonempty(own,"botName")
     if bot_name != "" { sf.push(("botName",base_codec::json_str(bot_name))) }
+    let bot_image = hub_trimmed_nonempty(own,"botImage")
+    if bot_image != "" { sf.push(("botImage",base_codec::json_str(bot_image))) }
+    let feishu_team = match hub_normalize_tenant_as_team(prop(own,"tenant")) {
+      Some(t) => Some(t)
+      None => hub_normalize_team(prop(own,"team"))
+    }
+    match feishu_team { Some(t) => sf.push(("team",t)); None => () }
     (base_codec::json_obj([("appId",base_codec::json_str(hub_raw_nonempty(own,"appId"))),("appSecret",base_codec::json_str(hub_raw_nonempty(own,"appSecret")))]), base_codec::json_obj(sf))
   }
   let allow = base_codec::json_arr(hub_normalize_allowlist(prop(entry,"stations"),field(entry,"station"),here))
@@ -387,19 +413,8 @@ fn hub_move_export(entry : base_codec::Json, here : String, kind : String) -> ba
     ("autoStation",base_codec::json_bool(prop(entry,"autoStation") is Bool(true))), ("requireMention",base_codec::json_bool(require_mention))])
 }
 
-fn hub_move_import(w : World, job : MemberConnects, asker : Asker, id : String, ws : String, input : base_codec::Json, record : base_codec::Json, online : Bool) -> Result[Answered,Refusal] {
-  if online && (hub_row_enabled(record) || !(prop(record,"leaseHeld") is Bool(false))) { return Err(refusal(409,"Stop the Hub connector and wait until its runner disconnects")) }
-  let raw = prop(input,"config")
-  let platform = field(raw,"kind")
-  if !["slack","feishu","lark"].contains(platform) || !(prop(raw,"enabled") is Bool(false)) { return Err(refusal(400,"Export the stopped Hub connector before importing it")) }
-  let entries = connects_of(base_codec::json_obj(read_config_obj(w,job.data)))
-  let mut local = remote_hub_alias(job.data,ws,id).unwrap_or(id)
-  for entry in entries { if asker.sees(entry) && field(entry,"hubImported") == id { local = field(entry,"id"); break } }
-  let kind = if platform == "slack" { "slack" } else { "feishu" }
-  let raw_cred = prop(raw,"credentials")
-  let settings = prop(raw,"settings")
-  if !hub_has_required_credentials(kind,raw_cred) { return Err(refusal(400,"The Hub connector export is missing its credentials")) }
-  let own = if kind == "slack" {
+fn hub_import_own(kind : String, platform : String, raw_cred : base_codec::Json, settings : base_codec::Json) -> base_codec::Json {
+  if kind == "slack" {
     let fs : Array[(String, base_codec::Json)] = [("appToken",base_codec::json_str(hub_raw_nonempty(raw_cred,"appToken"))),("botToken",base_codec::json_str(hub_raw_nonempty(raw_cred,"botToken")))]
     let bot_name = hub_trimmed_nonempty(settings,"botName")
     if bot_name != "" { fs.push(("botName",base_codec::json_str(bot_name))) }
@@ -418,8 +433,38 @@ fn hub_move_import(w : World, job : MemberConnects, asker : Asker, id : String, 
     ]
     let bot_name = hub_trimmed_nonempty(settings,"botName")
     if bot_name != "" { fs.push(("botName",base_codec::json_str(bot_name))) }
+    let bot_image = hub_trimmed_nonempty(settings,"botImage")
+    if bot_image != "" { fs.push(("botImage",base_codec::json_str(bot_image))) }
+    let feishu_team = match hub_normalize_team(prop(settings,"team")) {
+      Some(t) => Some(t)
+      None => hub_normalize_tenant_as_team(prop(settings,"tenant"))
+    }
+    match feishu_team {
+      Some(t) => {
+        let tid = hub_trimmed_nonempty(t,"id")
+        if tid != "" {
+          fs.push(("tenant",base_codec::json_obj([("key",base_codec::json_str(tid)),("name",base_codec::json_str(hub_trimmed_nonempty(t,"name")))])))
+        }
+      }
+      None => ()
+    }
     base_codec::json_obj(fs)
   }
+}
+
+fn hub_move_import(w : World, job : MemberConnects, asker : Asker, id : String, ws : String, input : base_codec::Json, record : base_codec::Json, online : Bool) -> Result[Answered,Refusal] {
+  if online && (hub_row_enabled(record) || !(prop(record,"leaseHeld") is Bool(false))) { return Err(refusal(409,"Stop the Hub connector and wait until its runner disconnects")) }
+  let raw = prop(input,"config")
+  let platform = field(raw,"kind")
+  if !["slack","feishu","lark"].contains(platform) || !(prop(raw,"enabled") is Bool(false)) { return Err(refusal(400,"Export the stopped Hub connector before importing it")) }
+  let entries = connects_of(base_codec::json_obj(read_config_obj(w,job.data)))
+  let mut local = remote_hub_alias(job.data,ws,id).unwrap_or(id)
+  for entry in entries { if asker.sees(entry) && field(entry,"hubImported") == id { local = field(entry,"id"); break } }
+  let kind = if platform == "slack" { "slack" } else { "feishu" }
+  let raw_cred = prop(raw,"credentials")
+  let settings = prop(raw,"settings")
+  if !hub_has_required_credentials(kind,raw_cred) { return Err(refusal(400,"The Hub connector export is missing its credentials")) }
+  let own = hub_import_own(kind, platform, raw_cred, settings)
   let fp = connect_print(kind,own)
   if online && fp != field(record,"fingerprint") { return Err(refusal(409,"Export the stopped Hub connector again before importing it")) }
   for entry in entries {
