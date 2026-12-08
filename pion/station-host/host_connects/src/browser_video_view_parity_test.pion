@@ -323,3 +323,64 @@ test "parity(browser-view): screencast_base, BrowserJpegQuality 5s congestion / 
   }).is_ok(), "original ok")
   debug_assert(peek_rate_none && orig_rate_none, "peek and original skip JPEG rate adaptation")
 }
+
+test "parity(browser-view): ScreenViews browser_fit tokens survive overlapping reopens and clear on desktop switch; chrome_screen_input sends hover move before down" {
+  // 1) Fit slot overlap & desktop switch semantics (mirrors TabView FitSlot test)
+  let views = ScreenViews::new()
+  let t1 = views.claim_browser_fit("T1")
+  let t2 = views.claim_browser_fit("T1")
+  debug_assert(t2 > t1, "monotonic fit tokens")
+  debug_assert(!views.release_browser_fit("T1", t1), "stale view close must not clear newer orientation fit")
+  debug_assert(views.clear_browser_fit("T1"), "desktop switch clears active fit")
+  debug_assert(!views.release_browser_fit("T1", t2), "old view close does not double-clear after desktop switch")
+  debug_assert(!views.clear_browser_fit("T1"), "no active fit left to clear")
+
+  // 2) chrome_screen_input dispatches synthetic hover mouseMoved(button=none, buttons=0) before mousePressed on direct-touch down,
+  //    and skips duplicate hover move when pointer is already at that coordinate.
+  let events : Array[(String, Double, Double, String, Int)] = []
+  let req = fn(method : String, params : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
+    if method == "Input.dispatchMouseEvent" {
+      let obj = base_codec::json_obj(params)
+      events.push((
+        tab_string(obj, "type"),
+        member_num(obj, "x").unwrap_or(-1.0),
+        member_num(obj, "y").unwrap_or(-1.0),
+        tab_string(obj, "button"),
+        station_common::json_int_field(obj, "buttons").unwrap_or(-1),
+      ))
+    }
+    Ok(base_codec::json_obj([]))
+  }
+  let p0 = match chrome_screen_input(req, base_codec::json_obj([
+    ("t", base_codec::json_str("pointer")), ("kind", base_codec::json_str("down")),
+    ("x", base_codec::json_num(0.2)), ("y", base_codec::json_num(0.4)),
+    ("button", base_codec::json_int(0)), ("buttons", base_codec::json_int(1)),
+  ]), 1000, 500, None) { Ok(p) => p; Err(e) => panic(e) }
+  let p1 = match chrome_screen_input(req, base_codec::json_obj([
+    ("t", base_codec::json_str("pointer")), ("kind", base_codec::json_str("move")),
+    ("x", base_codec::json_num(0.6)), ("y", base_codec::json_num(0.4)),
+    ("button", base_codec::json_int(0)), ("buttons", base_codec::json_int(1)),
+  ]), 1000, 500, p0) { Ok(p) => p; Err(e) => panic(e) }
+  let p2 = match chrome_screen_input(req, base_codec::json_obj([
+    ("t", base_codec::json_str("pointer")), ("kind", base_codec::json_str("up")),
+    ("x", base_codec::json_num(0.6)), ("y", base_codec::json_num(0.4)),
+    ("button", base_codec::json_int(0)), ("buttons", base_codec::json_int(0)),
+  ]), 1000, 500, p1) { Ok(p) => p; Err(e) => panic(e) }
+  let p3 = match chrome_screen_input(req, base_codec::json_obj([
+    ("t", base_codec::json_str("pointer")), ("kind", base_codec::json_str("move")),
+    ("x", base_codec::json_num(0.3)), ("y", base_codec::json_num(0.5)),
+    ("button", base_codec::json_int(-1)), ("buttons", base_codec::json_int(0)),
+  ]), 1000, 500, p2) { Ok(p) => p; Err(e) => panic(e) }
+  let _ = match chrome_screen_input(req, base_codec::json_obj([
+    ("t", base_codec::json_str("pointer")), ("kind", base_codec::json_str("down")),
+    ("x", base_codec::json_num(0.3)), ("y", base_codec::json_num(0.5)),
+    ("button", base_codec::json_int(0)), ("buttons", base_codec::json_int(1)),
+  ]), 1000, 500, p3) { Ok(p) => p; Err(e) => panic(e) }
+  debug_assert(events.length() == 6, "expected 6 mouse events, got " + events.length().to_string())
+  debug_assert(events[0] == ("mouseMoved", 200.0, 200.0, "none", 0), "synthetic hover before down")
+  debug_assert(events[1] == ("mousePressed", 200.0, 200.0, "left", 1), "down")
+  debug_assert(events[2] == ("mouseMoved", 600.0, 200.0, "left", 1), "drag move")
+  debug_assert(events[3] == ("mouseReleased", 600.0, 200.0, "left", 0), "up with buttons=0")
+  debug_assert(events[4] == ("mouseMoved", 300.0, 250.0, "none", 0), "explicit hover move")
+  debug_assert(events[5] == ("mousePressed", 300.0, 250.0, "left", 1), "down at same coords skips duplicate hover")
+}

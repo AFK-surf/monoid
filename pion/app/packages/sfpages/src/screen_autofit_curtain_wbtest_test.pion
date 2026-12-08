@@ -534,11 +534,88 @@ test "自动匹配本机屏幕 and 隐私幕布 have their words in every langua
   let r = screen_rig(w=390.0, h=844.0)
   for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
     sf::set_language(Some(lang))
-    for key in ["web-pages.screen.autoFit", "web-pages.screen.autoFitNote", "web-pages.screen.curtain", "web-pages.screen.curtainOn", "web-pages.screen.curtainOff", "web-pages.screen.curtainEscaped", "web-pages.screen.curtainRefused"] {
+    for key in ["web-pages.screen.autoFit", "web-pages.screen.autoFitNote", "web-pages.screen.desktopView", "web-pages.screen.desktopViewNote", "web-pages.screen.curtain", "web-pages.screen.curtainOn", "web-pages.screen.curtainOff", "web-pages.screen.curtainEscaped", "web-pages.screen.curtainRefused"] {
       let said = tr(key)
       { if said == "" || said.starts_with("web-pages.") { panic("no words for \{key} in \{lang}: \{said}") } }
     }
   }
   sf::set_language(Option::None)
   screen_done(r.t)
+}
+
+///|
+test "remote browser on touch follows rotation after settling, ignores keyboard height changes, and 桌面比例 in 控制中心 toggles desktop ratio and trackpad" {
+  let r = screen_rig(w=390.0, h=844.0)
+  r.live(others=[])
+  // Initial open sent portrait fit (width < height) and forced direct touch on mobile browser
+  let v0 = r.told("screen.view")[0]
+  let fit0 = settings::field(Some(v0), "fit")
+  { if !(settings::number(fit0, "width") > 0.0 && settings::number(fit0, "width") < settings::number(fit0, "height")) { panic("initial browser fit not portrait") } }
+  { if r.sess().pad(r.sess().src) { panic("mobile-fitted browser starts in direct touch") } }
+  // Soft keyboard opening/closing must NOT trigger a browser viewport refit
+  let bounds_before_kb = r.told("screen.bounds").length()
+  r.keyboard_up(390.0, 844.0, 346.0)
+  r.t.run_for(screen_auto_fit_settle_ms * 2.0)
+  r.keyboard_down(390.0, 844.0)
+  r.t.run_for(screen_auto_fit_settle_ms * 2.0)
+  { if r.told("screen.bounds").length() != bounds_before_kb { panic("keyboard triggered browser refit") } }
+  // Rotating to landscape updates fit via screen.bounds after settling (width > height)
+  r.t.resize(844.0, 390.0)
+  r.t.run_for(screen_auto_fit_settle_ms + 50.0)
+  let after_rot = r.told("screen.bounds")
+  let rot_fit = settings::field(collections::arr_last(after_rot), "fit")
+  { if !(settings::number(rot_fit, "width") > settings::number(rot_fit, "height") && settings::number(rot_fit, "width") > 600.0) { panic("landscape rotation did not update browser fit") } }
+  // Rotating back to portrait updates fit back to portrait
+  r.t.resize(390.0, 844.0)
+  r.t.run_for(screen_auto_fit_settle_ms + 50.0)
+  let back_fit = settings::field(collections::arr_last(r.told("screen.bounds")), "fit")
+  { if !(settings::number(back_fit, "width") < settings::number(back_fit, "height")) { panic("portrait rotation did not restore portrait fit") } }
+  // Open 控制中心 and toggle 桌面比例 ON: persists screenBrowserDesktop="on", sends fit: null, restores trackpad
+  open_center(r)
+  { if r.t.find(tr("web-pages.screen.desktopView")) is Option::None { panic("桌面比例 switch missing on touch remote browser") } }
+  r.tap_label(tr("web-pages.screen.desktopView"))
+  r.t.draw()
+  { let p = collections::arr_last(r.told("prefs.set")); if settings::text(p, "screenBrowserDesktop") != "on" { panic("prefs.set screenBrowserDesktop on not sent") } }
+  { let b = collections::arr_last(r.told("screen.bounds")); if !(settings::field(b, "fit") is Some(codec::Json::Null)) { panic("screen.bounds fit: null not sent on desktop toggle") } }
+  { if !r.sess().pad(r.sess().src) { panic("trackpad not restored when 桌面比例 is on") } }
+  shut(r)
+  // Rotating while 桌面比例 is ON must NOT send a mobile fit
+  let bounds_desktop = r.told("screen.bounds").length()
+  r.t.resize(844.0, 390.0)
+  r.t.run_for(screen_auto_fit_settle_ms + 50.0)
+  let b_rot = r.told("screen.bounds")
+  for i in bounds_desktop..<b_rot.length() {
+    match settings::field(Some(b_rot[i]), "fit") {
+      Some(codec::Json::Object(_)) => panic("mobile fit sent while 桌面比例 is on")
+      _ => ()
+    }
+  }
+  r.t.resize(390.0, 844.0)
+  r.t.run_for(screen_auto_fit_settle_ms + 50.0)
+  // Toggle 桌面比例 OFF: persists null, sends stage fit again, returns to direct touch
+  open_center(r)
+  r.tap_label(tr("web-pages.screen.desktopView"))
+  r.t.draw()
+  { let p = collections::arr_last(r.told("prefs.set")); if !(settings::field(p, "screenBrowserDesktop") is Some(codec::Json::Null)) { panic("prefs.set screenBrowserDesktop null not sent") } }
+  let fit_back = settings::field(collections::arr_last(r.told("screen.bounds")), "fit")
+  { if !(settings::number(fit_back, "width") > 0.0 && settings::number(fit_back, "width") < settings::number(fit_back, "height")) { panic("fit not restored when 桌面比例 turned off") } }
+  { if r.sess().pad(r.sess().src) { panic("direct touch not restored when 桌面比例 turned off") } }
+  shut(r)
+  screen_done(r.t)
+}
+
+///|
+test "桌面比例 is only shown for touch remote browsers (not desktop screens or mouse/keyboard)" {
+  let r_desk = screen_rig(w=390.0, h=844.0)
+  desktop_live(r_desk)
+  open_center(r_desk)
+  { if r_desk.t.find(tr("web-pages.screen.desktopView")) is Some(_) { panic("桌面比例 shown on desktop screen") } }
+  shut(r_desk)
+  screen_done(r_desk.t)
+  let r_mouse = screen_rig(w=1200.0, h=800.0, platform=0)
+  r_mouse.live(others=[])
+  open_center(r_mouse)
+  { if r_mouse.t.find(tr("web-pages.screen.desktopView")) is Some(_) { panic("桌面比例 shown on mouse/keyboard") } }
+  shut(r_mouse)
+  screen_done(r_mouse.t)
 }

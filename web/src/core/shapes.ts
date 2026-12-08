@@ -2247,6 +2247,11 @@ export interface PrefsView {
 	 */
 	screenAutoFit?: string;
 	/**
+	 * Whether a remote browser tab on a touch device uses the desktop viewport ratio (1280×900) instead of fitting
+	 * this device's screen: `on`, or (none) fit this screen and follow rotation.
+	 */
+	screenBrowserDesktop?: string;
+	/**
 	 * What a finger held still does on a station's screen driven as a trackpad: `on`, let go there it right-clicks and
 	 * held on it opens the menu there (moved, it drags); or (none) the left button pressed at once, as a drag.
 	 */
