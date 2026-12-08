@@ -1527,4 +1527,22 @@ test("listed message search breaks equal-(at, seq) ties identically across ASCII
       sql2.close();
     }
   }
+  // 3. 64-bit said.id (> 2^31 - 1) equal-key tie pagination does not truncate cursor id or duplicate the first hit
+  const sql64 = nodeSql(path.join(dir, "search-tie-id64.db"));
+  try {
+    await pion.call(sql64, "l5real.initPionDb", {});
+    const st = "ws/maple";
+    const baseId = 2_147_483_648;
+    for (let i = 0; i < 17; i++) {
+      const th = i + 1;
+      sql64.run("INSERT INTO chat(station,id,archived,ord,thread,last_active,json) VALUES (?,?,0,0,?,100,?)", [st, `c${th}`, th, JSON.stringify({ title: `Chat ${th}` })]);
+      sql64.run("INSERT INTO said(id,station,thread,seq,n,at,text) VALUES (?,?,?,?,1,100,?)", [baseId + i, st, th, 1, i === 0 ? "CAFÉ hit" : "Cafeteria menu du déjeuner"]);
+    }
+    const p = await pion.call(sql64, "l5real.listedSearch", { station: st, query: "café" });
+    assert.equal(p.messages.length, 1);
+    assert.equal(p.messages[0]?.thread, 1);
+    assert.equal(p.messagesMore, false);
+  } finally {
+    sql64.close();
+  }
 });

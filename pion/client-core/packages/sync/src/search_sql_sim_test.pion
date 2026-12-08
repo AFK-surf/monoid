@@ -188,7 +188,7 @@ fn SimAccountDb::sim_search_listed_candidates(
   let has_next = stmt.contains("(s.at, s.seq) < (?7, ?8)")
   let cursor_at = if is_tie || has_next { p_int64(p, 6) } else { 0L }
   let cursor_seq = if is_tie || has_next { p_int(p, 7) } else { 0 }
-  let cursor_id = if is_tie { p_int(p, 8) } else { 0 }
+  let cursor_id = if is_tie { p_int64(p, 8) } else { 0L }
   let indexed : Array[(Int, (String, Int, Int, Int, Int64, String))] = []
   for idx in 0..<self.said.length() {
     indexed.push((idx + 1, self.said[idx]))
@@ -209,7 +209,7 @@ fn SimAccountDb::sim_search_listed_candidates(
     if rows.length() >= limit {
       break
     }
-    let row_id = item.0
+    let row_id = item.0.to_int64()
     let (station, thread, seq, _, at, text) = item.1
     if station != want_station {
       continue
@@ -243,7 +243,7 @@ fn SimAccountDb::sim_search_listed_candidates(
     if has_chat {
       rows.push(base_codec::json_arr([
         base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_int(seq),
-        base_codec::json_int64(at), base_codec::json_str(text), base_codec::json_int(row_id),
+        base_codec::json_int64(at), base_codec::json_str(text), base_codec::json_int64(row_id),
       ]))
     }
   }

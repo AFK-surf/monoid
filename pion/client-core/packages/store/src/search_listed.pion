@@ -169,14 +169,14 @@ struct SearchListedCursor {
   mut cursor_seq : Option[Int]
   mut tie_at : Int64
   mut tie_seq : Int
-  mut tie_id : Int
-  mut buf : Array[(String, Int, Int, Option[Int64], String, Int)]
+  mut tie_id : Int64
+  mut buf : Array[(String, Int, Int, Option[Int64], String, Int64)]
   mut idx : Int
 }
 
 fn candidate_better(
-  a : (String, Int, Int, Option[Int64], String, Int),
-  b : (String, Int, Int, Option[Int64], String, Int),
+  a : (String, Int, Int, Option[Int64], String, Int64),
+  b : (String, Int, Int, Option[Int64], String, Int64),
 ) -> Bool {
   match (a.3, b.3) {
     (Some(at_a), Some(at_b)) => if at_a != at_b { return at_a > at_b }
@@ -329,13 +329,13 @@ pub fn search_listed_messages(
       cursors.push(SearchListedCursor::{
         station: st, phase: 0, page_size: init_page,
         cursor_at: None, cursor_seq: None,
-        tie_at: 0L, tie_seq: 0, tie_id: 0,
+        tie_at: 0L, tie_seq: 0, tie_id: 0L,
         buf: [], idx: 0,
       })
     }
   }
 
-  let push_matches = fn(buf : Array[(String, Int, Int, Option[Int64], String, Int)], rows : Array[Array[base_codec::Json]]) {
+  let push_matches = fn(buf : Array[(String, Int, Int, Option[Int64], String, Int64)], rows : Array[Array[base_codec::Json]]) {
     for r in rows {
       let text = sql::col_text(r, 4)
       let ok = match post_filter {
@@ -345,16 +345,16 @@ pub fn search_listed_messages(
       if ok {
         buf.push((
           sql::col_text(r, 0), sql::col_int(r, 1), sql::col_int(r, 2),
-          sql::col_opt_int64(r, 3), text, sql::col_int(r, 5),
+          sql::col_opt_int64(r, 3), text, sql::col_int64(r, 5),
         ))
       }
     }
   }
 
-  let matched : Array[(String, Int, Int, Option[Int64], String, Int)] = []
+  let matched : Array[(String, Int, Int, Option[Int64], String, Int64)] = []
   while matched.length() < limit {
     let mut best_i = -1
-    let mut best_hit : Option[(String, Int, Int, Option[Int64], String, Int)] = None
+    let mut best_hit : Option[(String, Int, Int, Option[Int64], String, Int64)] = None
     for i in 0..<cursors.length() {
       let c = cursors[i]
       if c.idx >= c.buf.length() && c.phase < 4 {
@@ -376,7 +376,7 @@ pub fn search_listed_messages(
           } else if c.phase == 1 {
             params.push(base_codec::json_int64(c.tie_at))
             params.push(base_codec::json_int(c.tie_seq))
-            params.push(base_codec::json_int(c.tie_id))
+            params.push(base_codec::json_int64(c.tie_id))
             non_null_tie_sql
           } else if c.phase == 2 {
             match c.cursor_seq {
@@ -388,7 +388,7 @@ pub fn search_listed_messages(
             }
           } else {
             params.push(base_codec::json_int(c.tie_seq))
-            params.push(base_codec::json_int(c.tie_id))
+            params.push(base_codec::json_int64(c.tie_id))
             null_tie_sql
           }
           match db.all(stmt, params=params) {
@@ -405,7 +405,7 @@ pub fn search_listed_messages(
                   let tail = rows[rows.length() - 1]
                   c.tie_at = sql::col_int64(tail, 3)
                   c.tie_seq = sql::col_int(tail, 2)
-                  c.tie_id = sql::col_int(tail, 5)
+                  c.tie_id = sql::col_int64(tail, 5)
                   c.phase = 1
                   let next_p = c.page_size * 4
                   c.page_size = if next_p > 256 { 256 } else { next_p }
@@ -417,7 +417,7 @@ pub fn search_listed_messages(
                   c.phase = 0
                 } else {
                   let tail = rows[rows.length() - 1]
-                  c.tie_id = sql::col_int(tail, 5)
+                  c.tie_id = sql::col_int64(tail, 5)
                   let next_p = c.page_size * 4
                   c.page_size = if next_p > 256 { 256 } else { next_p }
                 }
@@ -427,7 +427,7 @@ pub fn search_listed_messages(
                 } else {
                   let tail = rows[rows.length() - 1]
                   c.tie_seq = sql::col_int(tail, 2)
-                  c.tie_id = sql::col_int(tail, 5)
+                  c.tie_id = sql::col_int64(tail, 5)
                   c.phase = 3
                   let next_p = c.page_size * 4
                   c.page_size = if next_p > 256 { 256 } else { next_p }
@@ -438,7 +438,7 @@ pub fn search_listed_messages(
                   c.phase = 2
                 } else {
                   let tail = rows[rows.length() - 1]
-                  c.tie_id = sql::col_int(tail, 5)
+                  c.tie_id = sql::col_int64(tail, 5)
                   let next_p = c.page_size * 4
                   c.page_size = if next_p > 256 { 256 } else { next_p }
                 }
