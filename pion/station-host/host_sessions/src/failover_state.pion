@@ -50,6 +50,8 @@ struct FailoverState {
   mut on_refresh_models : Option[(String) -> Unit]
   // Production/test callback to recheck a profile on auth failure (id, force, reason) -> check state ("ok"|"login"|"failed"|"blocked"|"checking")
   mut on_recheck_profile : Option[(String, Bool, String) -> String]
+  // Production/test callback when a borrowed profile's host cannot lend (`ShareNotLent` -> `mark_borrow_unavailable`)
+  mut on_mark_borrow_unavailable : Option[(String) -> Unit]
   // profile_id -> turns suspended on 1st auth refusal awaiting CheckAny completion
   auth_recheck_waiters : Map[String, Array[SuspendedAuthTurn]]
   // profile_id -> logical login_generation recorded when submitting CheckAny
@@ -74,6 +76,7 @@ fn FailoverState::new() -> FailoverState {
     overage_notified: Map::new(),
     on_refresh_models: None,
     on_recheck_profile: None,
+    on_mark_borrow_unavailable: None,
     auth_recheck_waiters: Map::new(),
     last_recheck_gen: Map::new(),
     sched_signals: None,

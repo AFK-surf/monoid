@@ -88,6 +88,8 @@ struct Remoting {
   mut vault : Option[(VaultRuns,WaitPool)]
   // Off-actor read desk for `#remote` `store.jobsEnds` (`remote_jobs_ends.pion`).
   jobs_ends : RemoteJobsEndsDesk
+  // Hourly retention cleanup for `<workspace>/station-back/<key>` (`remote_back_tidy.pion`).
+  back_tidy : BackTidyState
   // The station's logins to command-line tools (logins.pion).
   logins : Logins
   // Members' event streams (member_events.pion).
@@ -139,7 +141,7 @@ fn remote_now() -> Int64 { host_shim::wall_ms() }
 fn open_remoting(w : World, engine : SessionEngine, data : String, assets : String, door : Int, db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, plane : Option[host_mesh::PlaneInbox], box : host_runtime::Mailbox[Request], admin : host_runtime::Mailbox[host_http::Publication], copies : Option[host_upkeep::CopiesHandle], comma : host_connects::CommaBridge, devices : Option[host_devices::DevicesService] = None, feedback : Bool = false, connects : Option[host_connects::ConnectsHandle] = None, rig_only : Bool = false) -> Remoting {
   let argv = world_args(w)
   let exe = if argv.length() > 0 { argv[0] } else { "" }
-  let r = Remoting::{w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:host_mesh::PeerQueue::new(),peer_out:host_mesh::ReplyQueue::new(128),members_in:host_mesh::MemberQueue::new(),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),left_behind:[],landed:0,notified:notices.pending.keys().length() > 0,notices:notices,hosts:None,vault:None,jobs_ends:RemoteJobsEndsDesk::new(),logins:open_logins(data,connects=connects),events:open_member_events(data,db,previous_pid(data)),batches:Map::new(),outflow_reads:[],airplay_installs:AirplayInstalls::new(),device_pairs:None,desktop_helper:host_connects::DesktopHelper::new(w,data,assets),computer_trees:Mutex::new(Map::new()),computer_operating:Mutex::new([0]),computer_views:ComputerViews::new(match connects { Some(c) => Some(c.screen_views); None => None }),devices:devices,spool_check:None,feedback:feedback,xshare:None,plugins:None,clones:PresetClones::new(),rename_locks:KeyedLocks::new(),propose_locks:KeyedLocks::new(),told_bots:Mutex::new(Map::new()),bots_told:Mutex::new(Map::new()),connect_uploads:Mutex::new(Map::new()),connect_stands:Mutex::new(Map::new()),sched:SchedSync::new(),hooks:engine.hooks,pending_job_spawns:[],task_places:Map::new(),memory_watch_pressure:None}
+  let r = Remoting::{w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:host_mesh::PeerQueue::new(),peer_out:host_mesh::ReplyQueue::new(128),members_in:host_mesh::MemberQueue::new(),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),left_behind:[],landed:0,notified:notices.pending.keys().length() > 0,notices:notices,hosts:None,vault:None,jobs_ends:RemoteJobsEndsDesk::new(),back_tidy:BackTidyState::new(data+"/remote"),logins:open_logins(data,connects=connects),events:open_member_events(data,db,previous_pid(data)),batches:Map::new(),outflow_reads:[],airplay_installs:AirplayInstalls::new(),device_pairs:None,desktop_helper:host_connects::DesktopHelper::new(w,data,assets),computer_trees:Mutex::new(Map::new()),computer_operating:Mutex::new([0]),computer_views:ComputerViews::new(match connects { Some(c) => Some(c.screen_views); None => None }),devices:devices,spool_check:None,feedback:feedback,xshare:None,plugins:None,clones:PresetClones::new(),rename_locks:KeyedLocks::new(),propose_locks:KeyedLocks::new(),told_bots:Mutex::new(Map::new()),bots_told:Mutex::new(Map::new()),connect_uploads:Mutex::new(Map::new()),connect_stands:Mutex::new(Map::new()),sched:SchedSync::new(),hooks:engine.hooks,pending_job_spawns:[],task_places:Map::new(),memory_watch_pressure:None}
   // Register both the bounded non-blocking member queue and remote peer RPC sinks with `Plane`
   // eagerly during startup (before `ready.send(true)` and before `host_main` starts `run_presence`
   // or writes `run/mcp.json`), so early member asks and mixed-role peer RPCs (`task.prepare`, etc.)
@@ -257,8 +259,8 @@ fn Remoting::delay(self : Remoting, now : Int64) -> Int64 {
   let owed = self.logins.owed_delay(now)
   if owed >= 0L && (best < 0L || owed < best) { best = owed }
   let actor_due = match self.hosts { Some(h) => h.actors.next_timer_delay(now); None => -1L }
-  // timer: a failed `sched.policy` exchange asked again with a backoff (scheduling_sync.pion).
-  for wait in [self.events.delay(now), self.events.samples_delay(now), left_behind_delay(self.left_behind, now), actor_due, self.sched.delay(now)] {
+  // timer: a failed `sched.policy` exchange asked again with a backoff (scheduling_sync.pion) and hourly `station-back/` cleanup (remote_back_tidy.pion).
+  for wait in [self.events.delay(now), self.events.samples_delay(now), left_behind_delay(self.left_behind, now), actor_due, self.sched.delay(now), self.back_tidy.delay(now)] {
     if wait >= 0L && (best < 0L || wait < best) { best = wait }
   }
   best
@@ -273,6 +275,7 @@ fn Remoting::fire(self : Remoting, now : Int64) -> Unit {
   let _ = self.computer_views.sweep_idle(now)
   tick_left_behind_jobs(self.db, self.left_behind, now, fn(g : Int) -> Bool { alive(g, true) }, fn(g : Int, sig : Int) { let _ = station_sys::proc_kill(g, sig, true) })
   for ws in self.sched.due(now) { self.sched_sync(Some(ws)) }
+  let _ = self.back_tidy.tick(self.db, self.jobs_ends.waits, now)
   let hosts = match self.hosts { Some(h) => h; None => return }
   let _ = hosts.actors.fire_due_timers(now)
 }
@@ -706,6 +709,7 @@ fn Remoting::close(self : Remoting) -> Unit {
       None => ()
     }
   }
+  self.back_tidy.stop()
   self.jobs_ends.close()
   self.asks.clear()
   self.peer_in.close()

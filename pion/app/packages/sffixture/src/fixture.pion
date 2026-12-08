@@ -33,6 +33,8 @@ pub struct Fixture {
   pub mut app_update : String
   pub mut send_key : String
   pub mut open_links : String
+  // (each account's built-in browser's store's name, the prefs' webPartitions: kept as the core's prefs.ts keeps a map)
+  pub web_partitions : collections::OrderedMap[String, codec::Json]
   pub test_channel : Bool
   pub experimental : collections::OrderedMap[String, Bool]
   pub archived : collections::OrderedMap[String, Bool]
@@ -1633,7 +1635,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
       { let it = collections::ordered_map_iter_lazy(f.filters); while true { match (it.next)() { Some((k, v)) => {
         lf.set(k, codec::Json::String(v))
       }, None => break } } }
-      let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("workspace", codec::Json::String(f.workspace)), ("chatTabs", codec::Json::Object(f.chat_tabs)), ("listFilter", codec::Json::Object(lf)), ("listGroups", fx_list_groups_json()), ("groupCollapsed", fx_group_collapsed_json()), ("sidebars", codec::Json::Object(f.sidebars)), ("remoteTabs", codec::Json::Object(f_remote_tabs(f))), ("terminalZoom", if f_terminal_zoom(f) == "" { codec::Json::Null } else { codec::Json::String(f_terminal_zoom(f)) }), ("screenQuality", f_screen_prefs(f).get("screenQuality").unwrap_or(codec::Json::Null)), ("screenBitrate", f_screen_prefs(f).get("screenBitrate").unwrap_or(codec::Json::Null)), ("screenChroma444", f_screen_prefs(f).get("screenChroma444").unwrap_or(codec::Json::Null)), ("screenGamepadMouse", f_screen_prefs(f).get("screenGamepadMouse").unwrap_or(codec::Json::Null)), ("screenFps", f_screen_prefs(f).get("screenFps").unwrap_or(codec::Json::Null)), ("screenKeyMap", f_screen_prefs(f).get("screenKeyMap").unwrap_or(codec::Json::Null)), ("screenKeepCtrl", f_screen_prefs(f).get("screenKeepCtrl").unwrap_or(codec::Json::Null)), ("appearance", codec::Json::String(f.appearance)), ("windowZoom", codec::Json::String(f.window_zoom)), ("motion", codec::Json::String(f.motion)), ("glass", if f.glass == "" { codec::Json::Null } else { codec::Json::String(f.glass) }), ("glassFrost", if f.glass_frost == "" { codec::Json::Null } else { codec::Json::String(f.glass_frost) }), ("haptics", codec::Json::String(f.haptics)), ("groundTint", if f.ground_tint == "" { codec::Json::Null } else { codec::Json::String(f.ground_tint) }), ("appUpdate", codec::Json::String(f.app_update)), ("shareLook", if f.share_look == "" { codec::Json::Null } else { codec::Json::String(f.share_look) }), ("monoidHintDismissed", (if f.monoid_hint_dismissed { codec::Json::True } else { codec::Json::False })), ("hiddenWorkspaces", codec::Json::Object(f.hidden_workspaces.copy())), ("workspaceOrder", f.workspace_order), ("cpuDial", if f.cpu_dial == "" { codec::Json::Null } else { codec::Json::String(f.cpu_dial) }), ("rateOverlay", if f.rate_overlay == "" { codec::Json::Null } else { codec::Json::String(f.rate_overlay) }), ("fonts", fixture_fonts(f.fonts)), ("faces", fixture_faces(f.fonts)), ("typography", fixture_typography(f.typography, f.fonts)), ("keys", fixture_keys(f.keys)), ("sendKey", if f.send_key == "" { codec::Json::Null } else { codec::Json::String(f.send_key) }), ("openLinks", if f.open_links == "" { codec::Json::Null } else { codec::Json::String(f.open_links) }), (// (实验性功能 and the channel, as the core's prefs.ts shows them: features.ts)
+      let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("workspace", codec::Json::String(f.workspace)), ("chatTabs", codec::Json::Object(f.chat_tabs)), ("listFilter", codec::Json::Object(lf)), ("listGroups", fx_list_groups_json()), ("groupCollapsed", fx_group_collapsed_json()), ("sidebars", codec::Json::Object(f.sidebars)), ("remoteTabs", codec::Json::Object(f_remote_tabs(f))), ("terminalZoom", if f_terminal_zoom(f) == "" { codec::Json::Null } else { codec::Json::String(f_terminal_zoom(f)) }), ("screenQuality", f_screen_prefs(f).get("screenQuality").unwrap_or(codec::Json::Null)), ("screenBitrate", f_screen_prefs(f).get("screenBitrate").unwrap_or(codec::Json::Null)), ("screenChroma444", f_screen_prefs(f).get("screenChroma444").unwrap_or(codec::Json::Null)), ("screenGamepadMouse", f_screen_prefs(f).get("screenGamepadMouse").unwrap_or(codec::Json::Null)), ("screenFps", f_screen_prefs(f).get("screenFps").unwrap_or(codec::Json::Null)), ("screenKeyMap", f_screen_prefs(f).get("screenKeyMap").unwrap_or(codec::Json::Null)), ("screenKeepCtrl", f_screen_prefs(f).get("screenKeepCtrl").unwrap_or(codec::Json::Null)), ("appearance", codec::Json::String(f.appearance)), ("windowZoom", codec::Json::String(f.window_zoom)), ("motion", codec::Json::String(f.motion)), ("glass", if f.glass == "" { codec::Json::Null } else { codec::Json::String(f.glass) }), ("glassFrost", if f.glass_frost == "" { codec::Json::Null } else { codec::Json::String(f.glass_frost) }), ("haptics", codec::Json::String(f.haptics)), ("groundTint", if f.ground_tint == "" { codec::Json::Null } else { codec::Json::String(f.ground_tint) }), ("appUpdate", codec::Json::String(f.app_update)), ("shareLook", if f.share_look == "" { codec::Json::Null } else { codec::Json::String(f.share_look) }), ("monoidHintDismissed", (if f.monoid_hint_dismissed { codec::Json::True } else { codec::Json::False })), ("hiddenWorkspaces", codec::Json::Object(f.hidden_workspaces.copy())), ("workspaceOrder", f.workspace_order), ("cpuDial", if f.cpu_dial == "" { codec::Json::Null } else { codec::Json::String(f.cpu_dial) }), ("rateOverlay", if f.rate_overlay == "" { codec::Json::Null } else { codec::Json::String(f.rate_overlay) }), ("fonts", fixture_fonts(f.fonts)), ("faces", fixture_faces(f.fonts)), ("typography", fixture_typography(f.typography, f.fonts)), ("keys", fixture_keys(f.keys)), ("sendKey", if f.send_key == "" { codec::Json::Null } else { codec::Json::String(f.send_key) }), ("openLinks", if f.open_links == "" { codec::Json::Null } else { codec::Json::String(f.open_links) }), ("webPartitions", codec::Json::Object(f.web_partitions.copy())), (// (实验性功能 and the channel, as the core's prefs.ts shows them: features.ts)
         "testChannel", (if f.test_channel { codec::Json::True } else { codec::Json::False })), ("experimental", fixture_experimental_json(f.experimental)), ("features", fixture_features_json(f.test_channel, f.experimental)), ("experimentalItems", fixture_experimental_items_json(f.test_channel, f.experimental)), ("keymap", fixture_keymap(f.keys, send_key=f.send_key)), (// the rail as the core says it (rail.ts railView), none kept: its default
         "railView", match fixture_kept("railView", codec::Json::Object(collections::ordered_map_new()), Option::None) {
           // (home-foot: no bell in the rail, what it would list in the sidebar's foot)
@@ -2351,6 +2353,7 @@ fn made_fixture(mode : String) -> Fixture {
     app_update: "",
     send_key: "",
     open_links: "",
+    web_partitions: collections::ordered_map_new(),
     test_channel: !fixture_stable_mode(mode),
     experimental: fixture_experimental(mode),
     archived: collections::ordered_map_new(),
@@ -2921,6 +2924,17 @@ pub fn fixture(mode : String) -> sfbase::Source {
           match settings::field(Some(params), "openLinks") {
             Some(codec::Json::String(k)) => f.open_links = k
             Some(codec::Json::Null) => f.open_links = ""
+            _ => ()
+          }
+          match settings::field(Some(params), "webPartitions") {
+            Some(codec::Json::Object(m)) => {
+              { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, v)) => {
+                match v {
+                  codec::Json::String(_) => f.web_partitions.set(k, v)
+                  _ => f.web_partitions.remove(k)
+                }
+              }, None => break } } }
+            }
             _ => ()
           }
           // (a switch of 实验性功能: true on, null off)

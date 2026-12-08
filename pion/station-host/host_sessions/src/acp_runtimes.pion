@@ -56,10 +56,10 @@ struct AcpRun {
   // The chat's model and thinking level ("": the runtime's own), the station's instructions.
   asked : String
   effort : String
-  instructions : String
-  // The `_meta` of initialize, session/new and session/load (Grok Build's rules), and what the opening carries besides
+  mut instructions : String
+  // The `_meta` of initialize, session/new and session/load (Grok Build's rules, Antigravity CLI's systemPrompt), and what the opening carries besides
   // (Devin's folder of the station's rules).
-  meta : Option[base_codec::Json]
+  mut meta : Option[base_codec::Json]
   opening : Array[(String,base_codec::Json)]
   // What a new session's kept opening says besides (Hermes Agent's home, which a resumed one is opened in again).
   header : Array[(String,base_codec::Json)]
@@ -90,8 +90,25 @@ struct AcpRun {
 fn AcpRun::of(spec : station_drivers::DriverLaunchSpec, input : RunnerInput) -> AcpRun {
   let runtime = station_drivers::runtime_kind_to_str(spec.runtime)
   let caps = station_drivers::driver_capabilities(spec.runtime)
-  let meta = if caps.opening_meta && spec.runtime is Grok {
-    match spec.opening_meta_json { Some(m) => match base_codec::json_parse(m) { Ok(j) => Some(j); Err(_) => None }; None => None }
+  let meta = if caps.opening_meta && (spec.runtime is Grok || spec.runtime is Agy) {
+    match spec.opening_meta_json {
+      Some(m) => match base_codec::json_parse(m) {
+        Ok(j) => if spec.runtime is Agy {
+          let inner = prop(j, "_meta")
+          match inner {
+            Obj(_) => Some(inner)
+            _ => match j {
+              Obj(fs) if fs.length() > 0 => Some(j)
+              _ => None
+            }
+          }
+        } else {
+          Some(j)
+        }
+        Err(_) => None
+      }
+      None => None
+    }
   } else {
     None
   }

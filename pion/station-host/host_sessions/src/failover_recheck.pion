@@ -191,19 +191,31 @@ fn wire_failover_profile_hooks(
       profiles.tokens.undo_check(id, before)
     }
   })
+  owner.failover.on_mark_borrow_unavailable = Some(fn(id : String) -> Unit {
+    let now_ms = now_fn()
+    let prof_opt = profile_from_config(w_opt, profiles.data, id)
+    let host_name = match prof_opt { Some(p) => field(prop(p, "share"), "hostName"); None => "" }
+    let words = failover_words_for(w_opt, profiles.data)
+    profiles.mark_borrow_unavailable(db, id, host_name, words, now_ms)
+  })
   owner.failover.on_recheck_profile = Some(fn(id : String, force : Bool, reason : String) -> String {
     let now_ms = now_fn()
     let gen_num = profiles.tokens.login_generation_of(id)
     let gen = "gen:" + gen_num.to_string()
     owner.failover.last_recheck_gen.set(id, gen_num)
+    if profiles.is_borrow_unavailable(db, id) && !station_drivers::account_restricted(reason) {
+      return "failed"
+    }
     if station_drivers::account_restricted(reason) {
       write_restricted_quota_status(db, id, reason, now_ms)
       return "blocked"
     }
-    let is_subscription = match profile_from_config(w_opt, profiles.data, id) {
+    let prof_opt = profile_from_config(w_opt, profiles.data, id)
+    let is_subscription = match prof_opt {
       Some(p) => dec_access_kind(p) == "subscription"
       None => false
     }
+    let borrowed = match prof_opt { Some(p) => is_borrowed(p); None => false }
     if !is_subscription {
       let (ticket, before) = profiles.tokens.begin_check(id)
       if !profiles.submit(CheckAny(id, "", false, ticket, gen), None) {
@@ -212,14 +224,34 @@ fn wire_failover_profile_hooks(
       }
       return "checking"
     }
-    if force {
-      // 2nd refusal on subscription: persist `state="login"` and stop (never enqueue a follow-up CheckAny
-      // whose background `ok` could overwrite the just-revoked status).
-      write_revoked_check_status(db, id, reason, now_ms)
+    let words = failover_words_for(w_opt, profiles.data)
+    if borrowed && is_login_over_error(reason) {
+      profiles.mark_login_expired(db, id, words, now_ms)
       return "login"
     }
+    if force {
+      // 2nd refusal on subscription: persist `state="login"`, record `auth_revoked`, notify managers once,
+      // and stop (never enqueue a follow-up CheckAny whose background `ok` could overwrite the just-revoked status).
+      let (_, stored_q) = status_of(db, id)
+      let before_at = if borrowed { json_checked_at_ms(stored_q) } else { 0L }
+      let cloud_opt = match station_sys::read_file_strict(profiles.data + "/mesh/cloud.json") {
+        Ok(raw) => match base_codec::json_parse(raw.to_string()) { Ok(c) => Some(c); Err(_) => None }
+        Err(_) => None
+      }
+      let _ = profiles.revoke_login(db, id, reason, true, before_at, prof_opt, cloud_opt, words, now_ms)
+      return "login"
+    }
+    if borrowed {
+      let (_, stored_q) = status_of(db, id)
+      if !profiles.submit_ask_host_limited(id, true, None, recheck_prior=Some(json_checked_at_ms(stored_q))) {
+        return "failed"
+      }
+      return "checking"
+    }
     let (ticket, before) = profiles.tokens.begin_check(id)
+    profiles.tokens.borrowed.local_recheck.set(id, ticket)
     if !profiles.submit(CheckAny(id, "", true, ticket, gen), None) {
+      let _ = profiles.tokens.borrowed.local_recheck.remove(id)
       profiles.tokens.undo_check(id, before)
       return "failed"
     }
@@ -285,14 +317,20 @@ fn handle_auth_failure_ended(
     AuthSwitched(next_prof, row, _) => {
       owner.borrow.release_slot(key)
       if failover_needs_borrowed_handoff(w_opt, owner, key, next_prof, text_column(row, "runtime"), text_column(row, "ws")) { return false }
+      let next_tried : Array[String] = []
+      for t in run.tried { next_tried.push(t) }
+      if !has_name(next_tried, run.profile) { next_tried.push(run.profile) }
       let res = match on_start {
-        Some(cb) => cb(row, run.turn, run.prompt, run.tried)
+        Some(cb) => cb(row, run.turn, run.prompt, next_tried)
         None => match (w_opt, group_opt) {
-          (Some(w), Some(group)) => start_runner(w, group, engine, db, owner, row, key, run.turn, run.prompt, false, run.tried)
+          (Some(w), Some(group)) => start_runner(w, group, engine, db, owner, row, key, run.turn, run.prompt, false, next_tried)
           _ => Ok(())
         }
       }
-      res.is_ok()
+      match res {
+        Ok(_) => true
+        Err(open_err) => handle_open_failure_failover(w_opt, group_opt, engine, db, owner, row, key, run.turn, run.prompt, open_err, run.pending, run.thread_id, run.trigger_ts, now_ms, on_start=on_start, prior_tried=next_tried)
+      }
     }
     AuthAwaitCheck => {
       owner.borrow.release_slot(key)
@@ -437,6 +475,12 @@ fn auth_recheck_decision(db : sql_db::Db, done : ProfileDone, accepted : Bool) -
       }
     }
     Given(_, pid) => Some((pid, true, false))
+    HostSaid(_, pid, _, _, _, is_recheck) => {
+      if !is_recheck { return None }
+      let (chk, _) = status_of(db, pid)
+      let st = match chk { Some(c) => field(c, "state"); None => "" }
+      Some((pid, st == "ok", false))
+    }
     _ => None
   }
 }

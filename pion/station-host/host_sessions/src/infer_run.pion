@@ -93,7 +93,7 @@ fn exchange_child(w : World, spec : station_drivers::DriverLaunchSpec, home : St
     }
   }
   let stop = host_runtime::CancelToken::new()
-  let input = RunnerInput::{compact:false,resume:"",mcp_url:"",credential:"",profile_home:home,model:model,effort:effort,instructions:instructions,data:data,key:key,turn:key,inbox:inbox,sessions:sessions,events:events,stop:stop}
+  let input = RunnerInput::{compact:false,resume:"",mcp_url:"",credential:"",profile_home:home,model:model,effort:effort,instructions:instructions,skills_dir:None,data:data,key:key,turn:key,inbox:inbox,sessions:sessions,events:events,stop:stop}
   let finished = AtomicInt::new(0)
   let timed = AtomicInt::new(0)
   let told : Channel[(String,String,Bool)] = Channel::new(1)

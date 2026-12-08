@@ -255,6 +255,17 @@ fn sched_plugins_load(w : World, plugins : Option[host_plugins::PluginTools], ws
   match plugins { Some(p) if ws != "" => Some(p.sched_plugins(w,ws,cache)); _ => None }
 }
 
+// The workspace's schedule plugins for a decision of the stations as they are that the station acts on (a task sent,
+// a connect's chat begun): what each called comes to as it runs is kept once for the placement as its plugins are let
+// go (`sched_plugins_done`), three faults within a minute quarantining it here (host_plugins sched.pion
+// `keep_faults`). A member's question (`/scheduling/explain`, `/simulate`, `/place`) and a dry run load them with
+// `sched_plugins_load` alone.
+fn sched_plugins_live(w : World, plugins : Option[host_plugins::PluginTools], ws : String, cache : host_plugins::CompiledSchedCache) -> Option[host_plugins::SchedPlugins] {
+  let sp = sched_plugins_load(w,plugins,ws,cache)
+  match sp { Some(p) => p.keep_faults(); None => () }
+  sp
+}
+
 // Lets the plugins' memory go once the decision is made.
 fn sched_plugins_done(w : World, plugins : Option[host_plugins::SchedPlugins]) -> Unit {
   match plugins {

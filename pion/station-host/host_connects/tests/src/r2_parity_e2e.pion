@@ -703,5 +703,6 @@ fn test_r2_parity_e2e_all(w : World, base : String) -> Result[Unit, String] {
   test_adb_grants_live_e2e(w, base)?
   test_browser_security_boundaries_live_e2e(w, base)?
   test_chrome_signin_cdp_e2e(w, base)?
+  test_w12d_browser_parity_e2e_all(w, base)?
   Ok(())
 }

@@ -29,7 +29,7 @@ test "parity(long-chat): Codex contextCompaction item/completed dispatches Reque
   let events = match events_r { Ok(m) => m; Err(e) => panic(e) }
   let input = RunnerInput::{
     compact: false, data: "/tmp/lc-codex", profile_home: "", mcp_url: "", credential: "",
-    model: "", effort: "", instructions: "", resume: "",
+    model: "", effort: "", instructions: "", skills_dir: None, resume: "",
     sessions: sessions, inbox: inbox, events: events,
     key: "chat:cx", turn: "turn-cx", stop: host_runtime::CancelToken::new(),
   }

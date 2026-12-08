@@ -3,30 +3,59 @@ import "host_runtime"
 import "station_common"
 import "station_sys"
 
+fn wrap_browser_h264_queue(capture : ScreenCapture, on_keyframe : () -> Unit) -> ScreenCapture {
+  let queue = H264FrameQueue::new(on_keyframe)
+  let next = fn(first : Bool, force : Bool) -> Result[Option[ScreenVideo], String] {
+    if force { queue.require_idr() }
+    let mut is_first = first
+    while true {
+      let want_key = force || queue.waiting_idr
+      match (capture.next)(is_first, want_key)? {
+        Some(frame) => {
+          is_first = false
+          let raw = frame.payload.to_bytes()
+          let key = raw.length() > 0 && raw[0].to_int() == 1
+          let ts = if raw.length() >= 9 { (screen_u32(raw, 1) << 32) | screen_u32(raw, 5) } else { 0L }
+          queue.push(H264QueuedFrame::{ config: frame.config, key, ts, data: raw })
+          match queue.next() {
+            Some(out) => return Ok(Some(ScreenVideo::{ config: out.config, payload: out.data.to_string() }))
+            None => ()
+          }
+        }
+        None => return Ok(None)
+      }
+    }
+    Ok(None)
+  }
+  ScreenCapture::{ ..capture, next }
+}
+
 fn browser_h264(w : World, stop : host_runtime::CancelToken, data : String, assets : String, options : DesktopVideoOptions, start_rate : Int, capture : ScreenCapture, use : (ScreenCapture) -> Result[Unit,String]) -> Result[Unit,String] {
   if station_sys::os_name() == "darwin" {
     if let Some(helper) = DesktopHelper::new(w,data,assets) {
       let mut encoded = false
       let native = browser_helper_encoder(w,stop,helper,options,start_rate,capture,fn(wrapped : ScreenCapture) -> Result[Unit,String] {
-        let first = wrapped.first_picture()?
+        let queued = wrap_browser_h264_queue(wrapped, fn() { () })
+        let first = queued.first_picture()?
         encoded = true
         let next = fn(first_frame : Bool, force : Bool) -> Result[Option[ScreenVideo],String] {
-          if first_frame { Ok(Some(first)) } else { (wrapped.next)(false,force) }
+          if first_frame { Ok(Some(first)) } else { (queued.next)(false,force) }
         }
-        use(ScreenCapture::{..wrapped,next})
+        use(ScreenCapture::{..queued,next})
       })
       if encoded { return native }
     }
   }
   let ffmpeg = BrowserFfmpeg::new(options,start_rate)
-  let next = fn(first : Bool, force : Bool) -> Result[Option[ScreenVideo],String] {
+  let raw_next = fn(first : Bool, force : Bool) -> Result[Option[ScreenVideo],String] {
     match (capture.next)(first,force)? {
       Some(jpeg) => Ok(Some(ffmpeg.encode(w,stop,jpeg,force)?))
       None => Ok(None)
     }
   }
   let rate = fn(bps : Int) -> Unit { ffmpeg.target_rate = browser_target_rate(bps) }
-  let result = use(ScreenCapture::{..capture,next,rate:Some(rate)})
+  let queued = wrap_browser_h264_queue(ScreenCapture::{..capture,next:raw_next,rate:Some(rate)}, fn() { () })
+  let result = use(queued)
   ffmpeg.close(w)
   result
 }
@@ -81,4 +110,77 @@ fn read_helper_picture(encoder : DesktopFrames, ts : Int64) -> Result[ScreenVide
     }
   }
   Err("still.fail Helper did not encode the browser picture in time")
+}
+
+// Bounded H.264 frame queue (`station/src/browser/video-encode.ts` `H264FrameQueue`):
+// caps latency to `MAX_QUEUED_FRAMES` (4), drops orphan P-frames on overflow while
+// requesting a keyframe and preserving the last codec config onto the recovery IDR,
+// and truncates cleanly when an incoming IDR overflows without requesting an extra keyframe.
+let MAX_QUEUED_FRAMES : Int = 4
+
+struct H264QueuedFrame {
+  config : String
+  key : Bool
+  ts : Int64
+  data : Bytes
+}
+
+struct H264FrameQueue {
+  request_keyframe : () -> Unit
+  queue : Array[H264QueuedFrame]
+  mut waiting_idr : Bool
+  mut pending_config : String
+  mut closed : Bool
+}
+
+fn H264FrameQueue::new(request_keyframe : () -> Unit) -> H264FrameQueue {
+  H264FrameQueue::{ request_keyframe, queue: [], waiting_idr: false, pending_config: "", closed: false }
+}
+
+fn H264FrameQueue::push(self : H264FrameQueue, frame : H264QueuedFrame) -> Unit {
+  if self.closed { return }
+  if frame.config != "" { self.pending_config = frame.config }
+  if self.waiting_idr {
+    if !frame.key { return }
+    self.waiting_idr = false
+    let cfg = if frame.config != "" { frame.config } else { self.pending_config }
+    self.queue.push(H264QueuedFrame::{ ..frame, config: cfg })
+    return
+  }
+  if self.queue.length() >= MAX_QUEUED_FRAMES {
+    self.queue.clear()
+    if frame.key {
+      let cfg = if frame.config != "" { frame.config } else { self.pending_config }
+      self.queue.push(H264QueuedFrame::{ ..frame, config: cfg })
+    } else {
+      self.waiting_idr = true
+      (self.request_keyframe)()
+    }
+    return
+  }
+  self.queue.push(frame)
+}
+
+fn H264FrameQueue::next(self : H264FrameQueue) -> Option[H264QueuedFrame] {
+  if self.queue.length() == 0 { return None }
+  let head = self.queue[0]
+  let rest : Array[H264QueuedFrame] = []
+  for i in 1..<self.queue.length() { rest.push(self.queue[i]) }
+  self.queue.clear()
+  for f in rest { self.queue.push(f) }
+  Some(head)
+}
+
+fn H264FrameQueue::require_idr(self : H264FrameQueue) -> Unit {
+  if self.closed { return }
+  self.queue.clear()
+  if !self.waiting_idr {
+    self.waiting_idr = true
+    (self.request_keyframe)()
+  }
+}
+
+fn H264FrameQueue::close(self : H264FrameQueue) -> Unit {
+  self.closed = true
+  self.queue.clear()
 }

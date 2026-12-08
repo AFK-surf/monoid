@@ -179,6 +179,8 @@ fn run(world : World) -> Result[String, String] {
 }
 
 pub fn main(world : World) -> Int {
+  // (the claims and the connect run on experimental points: on for this run, as `STILLFAIL_PLUGIN_ALPHA=1` turns them on)
+  host_plugins::set_station_alpha_for_test(Some(true))
   let (ok, said) = match run(world) {
     Ok(a) =>
     match (match gates_e2e(world) { Ok(_) => connect_e2e(world); Err(e) => Err("gates: " + e) }) {

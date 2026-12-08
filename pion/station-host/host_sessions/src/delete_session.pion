@@ -486,6 +486,7 @@ fn delete_session_locked_at(w : Option[World], now : Int64, db : sql_db::Db, job
   }
   match owner.warm.get(key) { Some(run) => host_runtime::cancel(run.stop); None => () }
   match owner.active.get(key) { Some(run) => host_runtime::cancel(run.stop); None => () }
+  owner.rooms.cancel_pack(key)
   abort_auth_recheck_for_session(db, owner, key, "other: deleted", host_shim::wall_ms())
   for j in jobs.list(Some(key)) {
     if station_jobs::job_state_is_up(j.state) {
@@ -566,6 +567,7 @@ fn delete_session_locked_at(w : Option[World], now : Int64, db : sql_db::Db, job
       if host_upkeep::remove_tree_under_root(rm_root, room).is_err() {
         return Err("failed to remove session room " + room)
       }
+      host_upkeep::drop_legacy_claude_tmp(ws, cwd=cwd)
       Ok("deleted")
     }
     None => Ok("deleted")

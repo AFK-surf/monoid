@@ -372,13 +372,17 @@ struct MemberHostJob {
   ask : host_mesh::MemberAsk
 }
 
-fn MemberHostJob::run(self : MemberHostJob, w : World, s : Scope) -> Unit {
-  if host_runtime::cancelled(self.stop) {
-    self.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+fn run_member_host_request(ask : host_mesh::MemberAsk, stop : host_runtime::CancelToken, sample : () -> String) -> Unit {
+  if host_runtime::cancelled(stop) {
+    ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     return
   }
-  let body = HOST_SAMPLE_FLIGHT.run(fn() -> String {
+  let body = HOST_SAMPLE_FLIGHT.run(sample)
+  ask.answer(200, "application/json", body)
+}
+
+fn MemberHostJob::run(self : MemberHostJob, w : World, s : Scope) -> Unit {
+  run_member_host_request(self.ask, self.stop, fn() -> String {
     base_codec::json_stringify(member_host_json(w, self.stop, self.data, plane=self.plane, bg=Some(s)))
   })
-  self.ask.answer(200, "application/json", body)
 }

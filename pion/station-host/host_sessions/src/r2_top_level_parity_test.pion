@@ -212,7 +212,7 @@ test "R2 top-level: actor_handle_ended_with 402 15s->30s->failover, auth recheck
   }
   let cx_input = RunnerInput::{
     compact: false, data: dir, profile_home: dir + "/homes/cx1", mcp_url: "http://127.0.0.1:0/mcp",
-    credential: "tok", model: "gpt-6.2-astra", effort: "", instructions: "", resume: "",
+    credential: "tok", model: "gpt-6.2-astra", effort: "", instructions: "", skills_dir: None, resume: "",
     sessions: owner.box, inbox: cx_inbox, events: owner.events, key: "s-cx", turn: "tcx-1",
     stop: host_runtime::CancelToken::new(),
   }

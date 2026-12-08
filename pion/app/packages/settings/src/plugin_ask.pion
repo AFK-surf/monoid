@@ -191,7 +191,9 @@ fn plugin_granted_pairs(granted : String) -> Option[Array[(String, Array[String]
 /// the core read, its tier and the grants an approval names. Refused with the words saying so where the manifest does
 /// not parse, or the answer, the manifest and the card do not name one ask, kind, plugin, version, module size and
 /// module hash; approved again, where the grants or the tier it has are not the manifest's (`entry_static`'s rule: an
-/// entry's tier is its manifest's). What the card then shows is this, never what its message said.
+/// entry's tier is its manifest's), or where the manifest names an extension point this app does not know
+/// (`unknown_points`: what a newer host granted of it and the tier it said cannot be shown here, so it is approved again
+/// only on an app that knows it). What the card then shows is this, never what its message said.
 pub fn plugin_inspected_of(r : codec::Json, card : PluginCard) -> Result[PluginInspected, String] {
   let v = Some(r)
   let bad = Err(tr("web-pages.plugins.ask.bad"))
@@ -212,6 +214,10 @@ pub fn plugin_inspected_of(r : codec::Json, card : PluginCard) -> Result[PluginI
   }
   let asked = proto::permissions(m)
   let (granted, tier, kept) = if kind == "reapprove" {
+    // (signing again grants this device cannot show: an app that knows every point the plugin names approves it again)
+    if m.unknown_points.length() > 0 {
+      return bad
+    }
     let granted = text(v, "grantedCaps")
     let pairs = match plugin_granted_pairs(granted) {
       Some(ps) => ps

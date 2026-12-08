@@ -522,7 +522,7 @@ fn suite_fb68_restricted(w : World) -> Unit {
     host_sessions::wake()
     rig_assert(rig2.box.send(host_sessions::Request::Profiled(host_sessions::ProfileDone::QuotaChecked(0L, "sh-restricted", bg_signed_out, 1L, 1L))), "send routine bg signedOut quota")
     host_sessions::wake()
-    rig_assert(rig2.box.send(host_sessions::Request::Profiled(host_sessions::ProfileDone::HostSaid(0L, "sh-restricted", false, host_said_ok, ""))), "send routine bg HostSaid ok")
+    rig_assert(rig2.box.send(host_sessions::Request::Profiled(host_sessions::ProfileDone::HostSaid(0L, "sh-restricted", false, host_said_ok, "", false))), "send routine bg HostSaid ok")
     host_sessions::wake()
     let _ = rig2.http(host_sessions::Command::ListChats)
     let db_hs = rig2.db()

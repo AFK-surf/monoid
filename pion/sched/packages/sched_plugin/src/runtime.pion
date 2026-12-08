@@ -57,6 +57,15 @@ pub fn HookFault::kind(self : HookFault) -> String {
   self.kind
 }
 
+///| The plugin that faulted ("" for the host's own note, `candidate_skipped`).
+pub fn HookFault::plugin(self : HookFault) -> String {
+  self.plugin
+}
+
+pub fn HookFault::message(self : HookFault) -> String {
+  self.message
+}
+
 pub fn HookFault::fuel_used(self : HookFault) -> Int64 {
   self.fuel_used
 }
@@ -164,6 +173,20 @@ pub fn SchedPluginRuntime::faults(self : SchedPluginRuntime) -> Array[HookFault]
   self.faults
 }
 
+///| What each plugin came to in the decision under way (or the last one), by id order, whatever `pluginFaults` could
+///| say: whether it was called (or started again for a call), and its first fault (`<kind>: <message>`, "" with
+///| none). Running out of the decision's own fuel is no fault of the plugin's.
+pub fn SchedPluginRuntime::outcomes(self : SchedPluginRuntime) -> Array[(String, Bool, String)] {
+  let out : Array[(String, Bool, String)] = []
+  let mut i = 0
+  while i < self.plugins.length() {
+    let p = self.plugins[i]
+    out.push((p.plugin.id, p.asked, p.first_fault))
+    i = i + 1
+  }
+  out
+}
+
 ///| Fuel the decision under way (or the last one) has not used, all plugins' together.
 pub fn SchedPluginRuntime::fuel_left(self : SchedPluginRuntime) -> Int64 {
   let mut n = 0L
@@ -200,6 +223,8 @@ pub fn SchedPluginRuntime::begin(self : SchedPluginRuntime) -> Unit {
     p.faults_now = 0
     p.fuel_left = fuel
     p.out = false
+    p.asked = false
+    p.first_fault = ""
     if p.ran {
       p.dirty = true
     }
@@ -256,6 +281,7 @@ fn SchedPluginRuntime::invoke(self : SchedPluginRuntime, p : SchedPluginInstance
     self.spend(p, op_name, 0L)
     return None
   }
+  p.asked = true
   if p.dirty {
     let budget = p.budget()
     match p.restart(budget) {
@@ -269,6 +295,9 @@ fn SchedPluginRuntime::invoke(self : SchedPluginRuntime, p : SchedPluginInstance
           return None
         }
         p.out = true
+        if p.first_fault == "" {
+          p.first_fault = "restart_failed: " + cut_utf8(rf.message, MAX_FAULT_MESSAGE_BYTES)
+        }
         self.note(HookFault::{
           plugin: p.plugin.id,
           op: op_name,
@@ -318,6 +347,9 @@ fn SchedPluginRuntime::invoke(self : SchedPluginRuntime, p : SchedPluginInstance
 ///| faulted `FAULTS_PER_DECISION` times this decision.
 fn SchedPluginRuntime::fault(self : SchedPluginRuntime, p : SchedPluginInstance, op_name : String, kind : String, msg : String, used : Int64) -> Unit {
   self.note(HookFault::{ plugin: p.plugin.id, op: op_name, kind, message: msg, fuel_used: used })
+  if p.first_fault == "" {
+    p.first_fault = kind + ": " + cut_utf8(msg, MAX_FAULT_MESSAGE_BYTES)
+  }
   p.faults_now = p.faults_now + 1
   p.dirty = true
   if p.faults_now >= FAULTS_PER_DECISION {

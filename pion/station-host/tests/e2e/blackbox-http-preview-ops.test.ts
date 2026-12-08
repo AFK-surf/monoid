@@ -229,6 +229,8 @@ test("blackbox HTTP: preview-route member door (POST/GET /preview/:port/..., que
       assert.deepEqual([cls1[0], cls1[1].readUInt16BE(0), cls1[1].subarray(2).toString()], [WS_FRAME_CLOSE, 4001, "done"]);
       assert.equal(await readWsFrame(c1.lr, st1), null);
       await c1.stream.finish();
+      await given("upstream close 4001 after server close", () => upstreamCloses.length === 1, s.station.err);
+      assert.equal(upstreamCloses[0], 4001);
 
       // 2) Client close (4002, "leaving") answered by service's own close 4002.
       const c2 = await openPreviewWs(s.member, `/admin/api/preview/${wsPort}/`);
@@ -238,6 +240,8 @@ test("blackbox HTTP: preview-route member door (POST/GET /preview/:port/..., que
       const cls2 = (await readWsFrame(c2.lr, st2))!;
       assert.deepEqual([cls2[0], cls2[1].readUInt16BE(0)], [WS_FRAME_CLOSE, 4002]);
       await c2.stream.finish();
+      await given("upstream close 4002 after client close", () => upstreamCloses.length === 2, s.station.err);
+      assert.equal(upstreamCloses[1], 4002);
 
       // 3) Client EOF propagates close (1001) to upstream service.
       const closesBefore = upstreamCloses.length;

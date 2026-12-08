@@ -284,7 +284,9 @@ fn approved(policy : SafeModePolicy, sig : Option[OwnerApprovalSig], payload : B
   }
 }
 
-/// What an entry says against its own manifest: its hash and content, its tier and its grants.
+/// What an entry says against its own manifest: its hash and content, its tier and its grants. An entry a newer host
+/// approved of a plugin contributing points this build does not know is read for what this build knows: those points'
+/// grants are passed over (`grants_within`) and grant nothing here, the surfaces beside them load and run as any other.
 pub fn entry_static(ws : String, e : InstalledPlugin) -> Result[proto::Manifest, String] {
   if !is_workspace_id(ws) {
     return Err("not a workspace id")
@@ -299,7 +301,10 @@ pub fn entry_static(ws : String, e : InstalledPlugin) -> Result[proto::Manifest,
   if m.id != e.id || m.version != e.version || m.wasm.sha256 != e.wasm_sha256 {
     return Err(e.id + ": the entry disagrees with its manifest (id, version or module hash)")
   }
-  if proto::tier_rank(proto::classify_tier(m)) != proto::tier_rank(e.tier) {
+  // (a newer host that knows a point this build does not (`unknown_points`) may say a higher tier for what that point
+  // asks; never a lower one than what this build reads)
+  let (mine, said) = (proto::tier_rank(proto::classify_tier(m)), proto::tier_rank(e.tier))
+  if said != mine && !(m.unknown_points.length() > 0 && said > mine) {
     return Err(e.id + ": the entry's tier is not the manifest's")
   }
   match proto::grants_within(m, e.granted_caps) {

@@ -16,6 +16,7 @@ struct PendingHostAsk {
   as_check : Bool
   ticket : Int64
   login_gen : Int64
+  recheck : Bool
   ask : Option[host_mesh::MemberAsk]
 }
 
@@ -30,10 +31,28 @@ struct BorrowedRecovery {
   // Keyed by unique monotonic request token (`> 0` member ask token or `< 0` background ask token),
   // never by `profile_id`, so concurrent check+quota asks for the same profile never collide or leak slots.
   in_flight_host : Map[Int64, String]
+  // FB-44: profiles whose login was revoked after a refusal, mapped to the `quota.checkedAt` threshold
+  // that a newer host/local reading must strictly exceed (or `0L` for local) before `ok` is accepted again.
+  auth_revoked : Map[String, Int64]
+  // FB-44: borrowed profiles marked unavailable because their host could not lend (`markBorrowUnavailable`),
+  // cleared once the host answers again.
+  borrow_failed : Map[String, Bool]
+  // FB-44: in-flight borrowed recheck prior `quota.checkedAt` threshold keyed by unique request token (consumed by `handle_host_said`).
+  recheck_prior : Map[Int64, Int64]
+  // FB-44: in-flight local subscription recheck `CheckAny` ticket (consumed by `ProfileDoor::done` `Checked`).
+  local_recheck : Map[String, Int64]
 }
 
 fn BorrowedRecovery::new() -> BorrowedRecovery {
-  BorrowedRecovery::{ next_bg_id: 0L, lanes: Map::new(), in_flight_host: Map::new() }
+  BorrowedRecovery::{
+    next_bg_id: 0L,
+    lanes: Map::new(),
+    in_flight_host: Map::new(),
+    auth_revoked: Map::new(),
+    borrow_failed: Map::new(),
+    recheck_prior: Map::new(),
+    local_recheck: Map::new(),
+  }
 }
 
 fn borrowed_host_in_config(data : String, id : String) -> String {
@@ -53,7 +72,7 @@ fn ProfileDoor::submit_ask_job_with_id(self : ProfileDoor, req : PendingHostAsk)
     None => req.req_id
   }
   let ok = self.pool.submit(Job::Profile(ProfileJob::{
-    work: AskHost(req.id, req.as_check, req.ticket, req.login_gen),
+    work: AskHost(req.id, req.as_check, req.ticket, req.login_gen, req.recheck),
     data: self.data,
     stop: self.stop,
     box: self.box,
@@ -78,6 +97,7 @@ fn ProfileDoor::submit_ask_host_limited(
   as_check : Bool,
   ask : Option[host_mesh::MemberAsk],
   host_override~ : String = "",
+  recheck_prior~ : Option[Int64] = None,
 ) -> Bool {
   let (ticket, before) = if !as_check { self.tokens.begin_quota(id) } else { (0L, None) }
   let login_gen = self.tokens.login_generation_of(id)
@@ -90,9 +110,15 @@ fn ProfileDoor::submit_ask_host_limited(
       br.next_bg_id
     }
   }
-  let req = PendingHostAsk::{ req_id: req_id, id: id, host: host, as_check: as_check, ticket: ticket, login_gen: login_gen, ask: ask }
+  let is_recheck = recheck_prior.is_some()
+  match recheck_prior {
+    Some(p) if req_id != 0L => br.recheck_prior.set(req_id, p)
+    _ => ()
+  }
+  let req = PendingHostAsk::{ req_id: req_id, id: id, host: host, as_check: as_check, ticket: ticket, login_gen: login_gen, recheck: is_recheck, ask: ask }
   if host == "" {
     if self.submit_ask_job_with_id(req) { return true }
+    let _ = br.recheck_prior.remove(req_id)
     if !as_check { self.tokens.undo_quota(id, before) }
     return false
   }
@@ -107,6 +133,7 @@ fn ProfileDoor::submit_ask_host_limited(
   if lane.running < BORROWED_ASKS_PER_HOST {
     lane.running = lane.running + 1
     if self.submit_ask_job_with_id(req) { return true }
+    let _ = br.recheck_prior.remove(req_id)
     lane.running = lane.running - 1
     if lane.running == 0 && lane.waiting.length() == 0 {
       let _ = br.lanes.remove(host)
@@ -237,13 +264,36 @@ fn ProfileDoor::apply_host_said_core(
     return Err((502, why))
   }
   let said = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
-  let check = match prop(said, "check") { Obj(f) => Some(base_codec::json_obj(f)); _ => None }
+  let raw_check = match prop(said, "check") { Obj(f) => Some(base_codec::json_obj(f)); _ => None }
   let raw_quota = match prop(said, "quota") { Obj(f) => Some(base_codec::json_obj(f)); _ => None }
+  let _ = self.tokens.borrowed.borrow_failed.remove(id)
+  let check = match self.tokens.borrowed.auth_revoked.get(id) {
+    Some(revoked_at) => {
+      let inc_c_state = match raw_check { Some(c) => field(c, "state"); None => "" }
+      let inc_q_state = match raw_quota { Some(q) => field(q, "state"); None => "" }
+      let inc_q_at = match raw_quota { Some(q) => match prop(q, "checkedAt") { Num(n, _) => n.to_int64(); _ => 0L }; None => 0L }
+      let quota_unanswered = prop(said, "quotaUnanswered") is Bool(true)
+      if inc_c_state == "ok" && !quota_unanswered && (inc_q_state == "ok" || inc_q_state == "unsupported") && inc_q_at > revoked_at {
+        let _ = self.tokens.borrowed.auth_revoked.remove(id)
+        self.login_cooldown.clear(id)
+        raw_check
+      } else if inc_c_state == "ok" {
+        // Old host still answering cached `ok` (or `quotaUnanswered` while already revoked): keep `login` standing.
+        None
+      } else {
+        raw_check
+      }
+    }
+    None => raw_check
+  }
   let quota = protect_borrowed_quota(db, id, raw_quota, !explicit)
   match keep_check_and_quota_at(db, id, check, quota, now_ms) {
     Ok(changed) => {
       let ans = if as_check {
-        prop(said, "check")
+        match check {
+          Some(c) => c
+          None => match status_of(db, id).0 { Some(kept) => kept; None => prop(said, "check") }
+        }
       } else {
         match quota {
           Some(q) => q
@@ -267,6 +317,20 @@ fn ProfileDoor::handle_host_said(
   why : String,
 ) -> Bool {
   let ask = self.asker(token)
+  match self.tokens.borrowed.recheck_prior.get(token) {
+    Some(prior_at) => {
+      let _ = self.tokens.borrowed.recheck_prior.remove(token)
+      self.release_borrowed_host_slot(token)
+      let prof_opt = config_profile(w, self.data, id)
+      let cloud_opt = match disk_json(w, self.data + "/mesh/cloud.json") { Ok(c) => Some(c); Err(_) => None }
+      let words = host_upkeep::config_lang(w, self.data)
+      let _ = self.apply_borrowed_recheck_said(db, id, false, prior_at, if why != "" { "" } else { text }, prof_opt, cloud_opt, words, clock_now_ms(w))
+      let (kept_c, kept_q) = status_of(db, id)
+      answer_json(ask, if as_check { kept_c.unwrap_or(base_codec::json_null()) } else { kept_q.unwrap_or(base_codec::json_null()) })
+      return true
+    }
+    None => ()
+  }
   let offline_detail = if why != "" && ask.is_some() {
     let host = borrowed_host_in_config(self.data, id)
     host_upkeep::config_lang(w, self.data).tr("station.share.hostOffline", [("host", host)])

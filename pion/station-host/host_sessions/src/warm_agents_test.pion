@@ -49,7 +49,7 @@ fn warm_input(prompt_of : String) -> RunnerInput {
   let inbox = match made_inbox { Ok(m) => m; Err(e) => panic(e) }
   let sessions = match made_sessions { Ok(m) => m; Err(e) => panic(e) }
   let events = match made_events { Ok(m) => m; Err(e) => panic(e) }
-  RunnerInput::{ compact: false, resume: prompt_of, mcp_url: "http://127.0.0.1:1/mcp", credential: "", profile_home: "", model: "", effort: "", instructions: "", data: "", key: "chat:k", turn: "t-1", inbox: inbox, sessions: sessions, events: events, stop: host_runtime::CancelToken::new() }
+  RunnerInput::{ compact: false, resume: prompt_of, mcp_url: "http://127.0.0.1:1/mcp", credential: "", profile_home: "", model: "", effort: "", instructions: "", skills_dir: None, data: "", key: "chat:k", turn: "t-1", inbox: inbox, sessions: sessions, events: events, stop: host_runtime::CancelToken::new() }
 }
 
 fn warm_spec(kind : station_drivers::RuntimeKind) -> station_drivers::DriverLaunchSpec {
@@ -393,7 +393,7 @@ test "evict_idle_runner cancels idle warm runner without dropping pending notice
     names: Map::new(),
     connect_bots: Map::new(),
     projects_told: Map::new(),
-    failover: FailoverState::new(),
+    failover: FailoverState::new(), chat_made: None,
   }
   debug_assert(owner.notices.push(db, skey, "pending job notice", 1000L) is Ok(true), "queue notice")
   let wbox_r : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(2)

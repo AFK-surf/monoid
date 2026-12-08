@@ -1,0 +1,541 @@
+// Parity tests for `station/test/golden-corpus.test.ts` directly over `station/test/golden-corpus/*.jsonl`:
+// 1) Sanitization gate across all corpus files (zero real email domains, tokens, or 64-hex station IDs).
+// 2) 11-runtime parser coverage gate (dedicated case for every one of the 11 runtimes + dirsync + steer-unread).
+// 3) Delta coalescing normalization gate (adjacent text deltas coalesce while preserving causal order).
+// 4) Full golden transcript replay parity through production `parse_acp`, `parse_claude`, `parse_codex`,
+//    `parse_cursor`, `parse_dsh`, and `parse_pi`.
+
+import "base_codec"
+import "js_json"
+import "parse_acp"
+import "parse_claude"
+import "parse_codex"
+import "parse_cursor"
+import "parse_dsh"
+import "parse_pi"
+
+extern "C" fn fopen(path : Ptr, mode : Ptr) -> Ptr
+extern "C" fn fgetc(f : Ptr) -> Int
+extern "C" fn fclose(f : Ptr) -> Int
+
+fn gc_try_read(path : String) -> Option[String] {
+  let mode = "rb"
+  let f = fopen(path.as_cstr(), mode.as_cstr())
+  let _ = path.length()
+  let _ = mode.length()
+  if ptr_is_null(f) { return None }
+  let sb = StringBuilder::new()
+  while true {
+    let ch = fgetc(f)
+    if ch < 0 { break }
+    sb.write_byte((ch & 0xFF) as Byte)
+  }
+  let _ = fclose(f)
+  Some(sb.to_string())
+}
+
+fn gc_read_repo_file(rel : String) -> String {
+  let prefixes = ["", "../../", "../../../", "../../../../"]
+  for p in prefixes {
+    match gc_try_read(p + rel) {
+      Some(s) => return s
+      None => ()
+    }
+  }
+  panic("could not locate repo file: " + rel)
+}
+
+fn gc_ascii_lower(s : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    let lo = if c >= 65 && c <= 90 { c + 32 } else { c }
+    sb.write_byte(lo.to_byte())
+  }
+  sb.to_string()
+}
+
+fn gc_is_hex(c : Int) -> Bool {
+  (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70)
+}
+
+fn gc_is_alnum(c : Int) -> Bool {
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+fn gc_has_64_hex(content : String) -> Bool {
+  let n = content.length()
+  let mut run = 0
+  for i in 0..<n {
+    let c = content.code_unit_at(i)
+    if gc_is_hex(c) {
+      run += 1
+      if run == 64 {
+        let next_hex = i + 1 < n && gc_is_hex(content.code_unit_at(i + 1))
+        let prev_idx = i - 64
+        let prev_alnum = prev_idx >= 0 && gc_is_alnum(content.code_unit_at(prev_idx))
+        let next_alnum = i + 1 < n && gc_is_alnum(content.code_unit_at(i + 1))
+        if !next_hex && !prev_alnum && !next_alnum { return true }
+      }
+    } else {
+      run = 0
+    }
+  }
+  false
+}
+
+fn gc_assert_sanitized(content : String, label : String) -> Unit {
+  let lo = gc_ascii_lower(content)
+  let forbidden_domains = [
+    "@cue.surf", "@afk.surf", "@toeverything.info", "@gmail.com",
+    "@icloud.com", "@outlook.com", "@hotmail.com", "@yahoo.com",
+    "@proton.me", "@qq.com", "@163.com",
+  ]
+  for dom in forbidden_domains {
+    if lo.contains(dom) { panic("Sanitization violation in " + label + ": matched " + dom) }
+  }
+  let forbidden_prefixes = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "xoxb-", "xoxp-", "xoxa-", "xoxr-", "xoxs-", "sk-proj-", "sk-ant-"]
+  for pref in forbidden_prefixes {
+    if content.contains(pref) { panic("Sanitization violation in " + label + ": matched " + pref) }
+  }
+  if gc_has_64_hex(content) {
+    panic("Sanitization violation in " + label + ": matched 64-hex station id")
+  }
+}
+
+fn gc_load_jsonl(rel : String) -> Array[js_json::JValue] {
+  let raw = gc_read_repo_file(rel)
+  let out : Array[js_json::JValue] = []
+  for line in raw.split("\n") {
+    let t = line.trim()
+    if t == "" || t.starts_with("#") || t.starts_with("//") { continue }
+    match js_json::parse(t) {
+      Ok(v) => out.push(v)
+      Err(e) => panic("invalid jsonl in " + rel + ": " + e)
+    }
+  }
+  out
+}
+
+fn gc_at(v : js_json::JValue, key : String) -> Option[js_json::JValue] {
+  js_json::jval_at(Some(v), key)
+}
+
+fn gc_str_of(v : js_json::JValue) -> String {
+  match v {
+    js_json::JValue::Str(u) => js_json::text(u)
+    _ => ""
+  }
+}
+
+fn gc_jstr(v : js_json::JValue, key : String) -> String {
+  match gc_at(v, key) {
+    Some(x) => gc_str_of(x)
+    None => ""
+  }
+}
+
+fn gc_jbool(v : js_json::JValue, key : String) -> Bool {
+  match gc_at(v, key) {
+    Some(js_json::JValue::Bool(b)) => b
+    _ => false
+  }
+}
+
+fn gc_jarr(v : js_json::JValue, key : String) -> Array[js_json::JValue] {
+  match gc_at(v, key) {
+    Some(js_json::JValue::Arr(xs)) => xs
+    _ => []
+  }
+}
+
+fn gc_jobj_val(v : js_json::JValue, key : String) -> js_json::JValue {
+  match gc_at(v, key) {
+    Some(x) => x
+    None => js_json::JValue::Null
+  }
+}
+
+fn gc_normalize_events(events : Array[js_json::JValue]) -> Array[js_json::JValue] {
+  let out : Array[js_json::JValue] = []
+  for raw in events {
+    let mut is_delta = false
+    let mut delta_id = ""
+    let mut delta_field = ""
+    let mut delta_text = ""
+    let mut has_tokens = false
+    if gc_jstr(raw, "type") == "live" {
+      let ev = gc_jobj_val(raw, "event")
+      if gc_jstr(ev, "kind") == "delta" {
+        is_delta = true
+        delta_id = gc_jstr(ev, "id")
+        delta_field = gc_jstr(ev, "field")
+        delta_text = gc_jstr(ev, "text")
+        has_tokens = gc_at(ev, "tokens").is_some()
+      }
+    }
+    if is_delta && !has_tokens && out.length() > 0 {
+      let prev = out[out.length() - 1]
+      if gc_jstr(prev, "type") == "live" {
+        let pev = gc_jobj_val(prev, "event")
+        if gc_jstr(pev, "kind") == "delta" && gc_jstr(pev, "id") == delta_id && gc_jstr(pev, "field") == delta_field && gc_at(pev, "tokens").is_none() {
+          let merged_ev = js_json::JValue::Obj([
+            (js_json::utf16_units("kind"), js_json::JValue::Str(js_json::utf16_units("delta"))),
+            (js_json::utf16_units("id"), js_json::JValue::Str(js_json::utf16_units(delta_id))),
+            (js_json::utf16_units("field"), js_json::JValue::Str(js_json::utf16_units(delta_field))),
+            (js_json::utf16_units("text"), js_json::JValue::Str(js_json::utf16_units(gc_jstr(pev, "text") + delta_text))),
+          ])
+          out[out.length() - 1] = js_json::JValue::Obj([
+            (js_json::utf16_units("type"), js_json::JValue::Str(js_json::utf16_units("live"))),
+            (js_json::utf16_units("event"), merged_ev),
+          ])
+          continue
+        }
+      }
+    }
+    out.push(raw)
+  }
+  out
+}
+
+fn gc_run_acp_case(c : js_json::JValue) -> (Array[js_json::JValue], Array[js_json::JValue], Bool) {
+  let inp = gc_jobj_val(c, "input")
+  let flavor = gc_jstr(inp, "flavor")
+  let kept = gc_jbool(inp, "kept")
+  let sess_id = gc_jstr(inp, "session")
+  let s = parse_acp::Session::new(flavor, kept)
+  s.session = js_json::utf16_units(sess_id)
+  let events : Array[js_json::JValue] = []
+  let after_inject : Array[js_json::JValue] = []
+  let mut saw_inject = false
+  let mut resend_triggered = false
+  let push_evs = fn(evs : Array[js_json::JValue]) -> Unit {
+    for e in evs {
+      events.push(e)
+      if saw_inject { after_inject.push(e) }
+      if gc_jstr(e, "type") == "loadReplay" { resend_triggered = true }
+    }
+  }
+  let now_fn = fn() -> Double { 1700000000000.0 }
+  for step in gc_jarr(inp, "steps") {
+    if gc_at(step, "$opened").is_some() {
+      let op = gc_jobj_val(step, "$opened")
+      s.opened(resumed=gc_jbool(op, "resumed"))
+    } else if gc_at(step, "$prompt").is_some() {
+      let pr = gc_jobj_val(step, "$prompt")
+      push_evs(s.prompted(js_json::utf16_units(gc_jstr(pr, "owner")), js_json::utf16_units(gc_jstr(pr, "text"))))
+    } else if gc_at(step, "$resend").is_some() {
+      let rs = gc_jobj_val(step, "$resend")
+      push_evs(s.resent(js_json::utf16_units(gc_jstr(rs, "owner"))))
+    } else if gc_at(step, "$inject").is_some() {
+      let inj = gc_jobj_val(step, "$inject")
+      saw_inject = true
+      push_evs(s.injected(js_json::utf16_units(gc_jstr(inj, "id")), gc_jbool(inj, "takeOver"), js_json::utf16_units(gc_jstr(inj, "text"))))
+    } else if gc_at(step, "$aborting").is_some() {
+      s.turn.aborting = true
+    } else {
+      let said = s.line(step, now_fn)
+      push_evs(said.events)
+    }
+  }
+  (gc_normalize_events(events), gc_normalize_events(after_inject), resend_triggered)
+}
+
+test "parity(golden-corpus): sanitization gate across all corpus files and 11-runtime coverage gate" {
+  let files = [
+    "station/test/golden-corpus/README.md",
+    "station/test/golden-corpus/schema.ts",
+    "station/test/golden-corpus/acp-other.jsonl",
+    "station/test/golden-corpus/agy-acp.jsonl",
+    "station/test/golden-corpus/claude.jsonl",
+    "station/test/golden-corpus/codex.jsonl",
+    "station/test/golden-corpus/cursor-copilot.jsonl",
+    "station/test/golden-corpus/dirsync.jsonl",
+    "station/test/golden-corpus/dsh.jsonl",
+    "station/test/golden-corpus/pi.jsonl",
+    "station/test/golden-corpus/steer-unread.jsonl",
+    "station/test/golden-corpus.test.ts",
+  ]
+  for f in files {
+    let content = gc_read_repo_file(f)
+    if f != "station/test/golden-corpus/schema.ts" && f != "station/test/golden-corpus.test.ts" {
+      gc_assert_sanitized(content, f)
+    }
+  }
+
+  let jsonl_files = [
+    "station/test/golden-corpus/acp-other.jsonl",
+    "station/test/golden-corpus/agy-acp.jsonl",
+    "station/test/golden-corpus/claude.jsonl",
+    "station/test/golden-corpus/codex.jsonl",
+    "station/test/golden-corpus/cursor-copilot.jsonl",
+    "station/test/golden-corpus/dirsync.jsonl",
+    "station/test/golden-corpus/dsh.jsonl",
+    "station/test/golden-corpus/pi.jsonl",
+    "station/test/golden-corpus/steer-unread.jsonl",
+  ]
+  let dedicated : Map[String, Bool] = Map::new()
+  let mut has_steer_unread = false
+  for f in jsonl_files {
+    for c in gc_load_jsonl(f) {
+      let rt = gc_jstr(c, "runtime")
+      if rt != "" && rt != "multi" { dedicated.set(rt, true) }
+      if gc_jstr(c, "kind") == "steer-unread" { has_steer_unread = true }
+    }
+  }
+  let all_11 = ["claude", "claude-tui", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot"]
+  for rt in all_11 {
+    debug_assert(dedicated.contains(rt), "missing dedicated golden corpus case for runtime: " + rt)
+  }
+  debug_assert(dedicated.contains("dirsync"), "missing dirsync golden corpus case")
+  debug_assert(has_steer_unread, "missing steer-unread golden corpus case")
+}
+
+test "parity(golden-corpus): delta coalescing normalization gate and full 11-runtime golden transcript replay parity" {
+  // 1. Delta coalescing normalization gate
+  let p_json = fn(s : String) -> js_json::JValue {
+    match js_json::parse(s) { Ok(v) => v; Err(e) => panic(e) }
+  }
+  let raw_deltas : Array[js_json::JValue] = [
+    p_json("{\"type\":\"turnStarted\"}"),
+    p_json("{\"type\":\"live\",\"event\":{\"kind\":\"delta\",\"id\":\"m1\",\"field\":\"text\",\"text\":\"hel\"}}"),
+    p_json("{\"type\":\"live\",\"event\":{\"kind\":\"delta\",\"id\":\"m1\",\"field\":\"text\",\"text\":\"lo\"}}"),
+    p_json("{\"type\":\"live\",\"event\":{\"kind\":\"delta\",\"id\":\"m1\",\"field\":\"text\",\"text\":\"!\",\"tokens\":5}}"),
+    p_json("{\"type\":\"turnEnded\",\"outcome\":{\"kind\":\"completed\"}}"),
+  ]
+  let norm_d = gc_normalize_events(raw_deltas)
+  debug_assert(norm_d.length() == 4, "adjacent text deltas coalesce while token-bearing delta stays separate")
+  debug_assert(gc_jstr(gc_jobj_val(norm_d[1], "event"), "text") == "hello", "coalesced delta text == hello")
+  debug_assert(gc_jstr(gc_jobj_val(norm_d[2], "event"), "text") == "!", "token-bearing delta preserved")
+
+  // 2. agy ACP golden corpus replay
+  for c in gc_load_jsonl("station/test/golden-corpus/agy-acp.jsonl") {
+    let id = gc_jstr(c, "id")
+    if gc_jstr(c, "kind") == "agy-open-meta" { continue }
+    let exp = gc_jobj_val(c, "expected")
+    if id.starts_with("agy-oauth2-token-expired") {
+      for step in gc_jarr(gc_jobj_val(c, "input"), "steps") {
+        let upd = gc_jobj_val(gc_jobj_val(step, "params"), "update")
+        if gc_jstr(upd, "sessionUpdate") == "agent_message_chunk" {
+          let txt = gc_jstr(gc_jobj_val(upd, "content"), "text")
+          debug_assert(parse_acp::notice_failure(txt) == Some("auth"), id + ": notice_failure == auth")
+        }
+      }
+    }
+    let (events, after_inject, resend_triggered) = gc_run_acp_case(c)
+    let ended : Array[js_json::JValue] = []
+    for e in events { if gc_jstr(e, "type") == "turnEnded" { ended.push(gc_jobj_val(e, "outcome")) } }
+    if gc_jbool(exp, "notCompleted") {
+      debug_assert(ended.length() > 0, id + ": expected turnEnded")
+      let last = ended[ended.length() - 1]
+      let exp_te = gc_jobj_val(exp, "turnEnded")
+      debug_assert(gc_jstr(last, "kind") != "completed", id + ": must not be completed")
+      debug_assert(gc_jstr(last, "kind") == gc_jstr(exp_te, "kind"), id + ": outcome kind")
+      debug_assert(gc_jstr(last, "reason") == gc_jstr(exp_te, "reason"), id + ": outcome reason")
+      debug_assert(gc_jstr(last, "message").contains(gc_jstr(exp_te, "messageIncludes")), id + ": outcome message")
+    }
+    if gc_jbool(exp, "resendTriggered") {
+      debug_assert(resend_triggered, id + ": ghost replay must trigger loadReplay")
+      let mut kept_users = 0
+      for e in events {
+        if gc_jstr(e, "type") == "kept" && gc_jstr(gc_jobj_val(e, "line"), "type") == "user" { kept_users += 1 }
+      }
+      debug_assert(kept_users == 1, id + ": no duplicate user line on resend")
+    }
+    let want_phases = gc_jarr(exp, "phasesAfterInject")
+    if want_phases.length() > 0 {
+      let got_phases : Array[String] = []
+      for e in after_inject {
+        if gc_jstr(e, "type") == "live" && gc_jstr(gc_jobj_val(e, "event"), "kind") == "phase" {
+          got_phases.push(gc_jstr(gc_jobj_val(e, "event"), "phase"))
+        }
+      }
+      debug_assert(got_phases.length() == want_phases.length(), id + ": phasesAfterInject len")
+      for i in 0..<want_phases.length() {
+        debug_assert(got_phases[i] == gc_str_of(want_phases[i]), id + ": phase[" + i.to_string() + "]")
+      }
+    }
+  }
+
+  // 3. Other ACP runtimes (grok, devin, hermes)
+  for c in gc_load_jsonl("station/test/golden-corpus/acp-other.jsonl") {
+    let id = gc_jstr(c, "id")
+    let exp = gc_jobj_val(c, "expected")
+    let (events, _, _) = gc_run_acp_case(c)
+    if gc_jbool(exp, "hasSubagentEvent") {
+      let mut found = false
+      for e in events { if gc_jstr(e, "type") == "live" && gc_jbool(gc_jobj_val(e, "event"), "subagent") { found = true } }
+      debug_assert(found, id + ": expected subagent event")
+    }
+    if gc_jbool(exp, "toolsLost") {
+      let mut found = false
+      for e in events { if gc_jstr(e, "type") == "toolsLost" { found = true } }
+      debug_assert(found, id + ": expected toolsLost")
+    }
+    if gc_jbool(exp, "hasPlan") {
+      let mut found = false
+      for e in events { if gc_jstr(e, "type") == "live" && gc_jstr(gc_jobj_val(e, "event"), "kind") == "plan" { found = true } }
+      debug_assert(found, id + ": expected plan")
+    }
+  }
+
+  // 4. Codex golden corpus replay (error matrix + stream lifecycle)
+  for c in gc_load_jsonl("station/test/golden-corpus/codex.jsonl") {
+    let id = gc_jstr(c, "id")
+    let inp = gc_jobj_val(c, "input")
+    let exp = gc_jobj_val(c, "expected")
+    if gc_jstr(c, "kind") == "codex-errors" {
+      let cases = gc_jarr(inp, "cases")
+      let reasons = gc_jarr(exp, "reasons")
+      debug_assert(cases.length() == reasons.length(), id + ": cases/reasons len")
+      for i in 0..<cases.length() {
+        let pair = match cases[i] { js_json::JValue::Arr(xs) => xs; _ => [] }
+        let info_opt = match pair[0] { js_json::JValue::Null => None; x => Some(x) }
+        let msg = gc_str_of(pair[1])
+        let want = gc_str_of(reasons[i])
+        debug_assert(parse_codex::classify_error(info_opt, msg) == want, id + ": error[" + i.to_string() + "]")
+      }
+      continue
+    }
+    let live = parse_codex::Live::new()
+    let events : Array[js_json::JValue] = []
+    for pair_v in gc_jarr(inp, "notices") {
+      let pair = match pair_v { js_json::JValue::Arr(xs) => xs; _ => [] }
+      let method = gc_str_of(pair[0])
+      let params = pair[1]
+      for e in parse_codex::events(live, method, params) { events.push(e) }
+    }
+    let norm = gc_normalize_events(events)
+    let ended : Array[js_json::JValue] = []
+    for e in norm { if gc_jstr(e, "type") == "turnEnded" { ended.push(gc_jobj_val(e, "outcome")) } }
+    debug_assert(ended.length() > 0, id + ": codex turnEnded")
+    let last = ended[ended.length() - 1]
+    let exp_te = gc_jobj_val(exp, "turnEnded")
+    debug_assert(gc_jstr(last, "kind") == gc_jstr(exp_te, "kind"), id + ": codex kind")
+    if gc_jstr(exp_te, "reason") != "" { debug_assert(gc_jstr(last, "reason") == gc_jstr(exp_te, "reason"), id + ": codex reason") }
+    if gc_jbool(exp, "toolsLost") {
+      let mut found = false
+      for e in norm { if gc_jstr(e, "type") == "toolsLost" { found = true } }
+      debug_assert(found, id + ": codex toolsLost")
+    }
+    if gc_jbool(exp, "compacted") {
+      let mut found = false
+      for e in norm { if gc_jstr(e, "type") == "compacted" { found = true } }
+      debug_assert(found, id + ": codex compacted")
+    }
+  }
+
+  // 5. Claude & claude-tui golden corpus replay
+  for c in gc_load_jsonl("station/test/golden-corpus/claude.jsonl") {
+    let id = gc_jstr(c, "id")
+    let kind = gc_jstr(c, "kind")
+    let inp = gc_jobj_val(c, "input")
+    let exp = gc_jobj_val(c, "expected")
+    if kind == "claude-stream" {
+      let live = parse_claude::Live::new()
+      let events : Array[js_json::JValue] = []
+      for frame in gc_jarr(inp, "frames") {
+        for ev in live.feed(frame, fn() -> Double { 1700000000000.0 }) {
+          events.push(js_json::JValue::Obj([(js_json::utf16_units("type"), js_json::JValue::Str(js_json::utf16_units("live"))), (js_json::utf16_units("event"), ev)]))
+        }
+      }
+      let norm = gc_normalize_events(events)
+      let want_phases = gc_jarr(exp, "phases")
+      let got_phases : Array[String] = []
+      let mut saw_sub = false
+      for e in norm {
+        let ev = gc_jobj_val(e, "event")
+        if gc_jstr(ev, "kind") == "phase" { got_phases.push(gc_jstr(ev, "phase")) }
+        if gc_jstr(ev, "kind") == "start" && gc_jbool(ev, "subagent") { saw_sub = true }
+      }
+      debug_assert(got_phases.length() == want_phases.length(), id + ": claude phases len")
+      for i in 0..<want_phases.length() {
+        debug_assert(got_phases[i] == gc_str_of(want_phases[i]), id + ": claude phase[" + i.to_string() + "]")
+      }
+      debug_assert(saw_sub == gc_jbool(exp, "hasSubagentStep"), id + ": claude subagent step")
+    } else if kind == "claude-tui-lifecycle" {
+      let turn = parse_claude::Turn::new()
+      turn.busy = true
+      let calls : Array[Array[Int]] = []
+      let mut saw_lost = false
+      for frame in gc_jarr(inp, "frames") {
+        if parse_claude::tools_lost_in(frame, calls).is_some() { saw_lost = true }
+        parse_claude::on_frame(frame, turn, fn(_e) { () }, fn() { () }, fn() -> Double { 1700000000000.0 }, fn(_m) { () })
+      }
+      debug_assert(saw_lost == gc_jbool(exp, "toolsLost"), id + ": claude-tui toolsLost")
+      debug_assert(turn.busy == gc_jbool(exp, "turnBusyAfterResult"), id + ": claude-tui turnBusyAfterResult")
+    }
+  }
+
+  // 6. Cursor & Copilot golden corpus replay
+  for c in gc_load_jsonl("station/test/golden-corpus/cursor-copilot.jsonl") {
+    let id = gc_jstr(c, "id")
+    let exp = gc_jobj_val(c, "expected")
+    let s = parse_cursor::Session::new(parse_cursor::Turn::of_json(js_json::JValue::Null), parse_cursor::Live::new())
+    let events : Array[js_json::JValue] = []
+    for step in gc_jarr(gc_jobj_val(c, "input"), "steps") {
+      if gc_at(step, "$prompt").is_some() {
+        for e in s.prompted() { events.push(e) }
+      } else if gc_at(step, "$aborting").is_some() {
+        s.turn.aborting = true
+      } else {
+        for e in s.line(step).events { events.push(e) }
+      }
+    }
+    let mut saw_lost = false
+    for e in events { if gc_jstr(e, "type") == "toolsLost" { saw_lost = true } }
+    debug_assert(saw_lost == gc_jbool(exp, "toolsLost"), id + ": cursor toolsLost")
+  }
+
+  // 7. DSH golden corpus replay
+  for c in gc_load_jsonl("station/test/golden-corpus/dsh.jsonl") {
+    let id = gc_jstr(c, "id")
+    let exp = gc_jobj_val(c, "expected")
+    let s = parse_dsh::Session::new(parse_dsh::Turn::of_json(js_json::JValue::Null), parse_dsh::Live::new())
+    let events : Array[js_json::JValue] = []
+    for step in gc_jarr(gc_jobj_val(c, "input"), "steps") {
+      if gc_at(step, "$prompt").is_some() {
+        for e in s.prompted() { events.push(e) }
+      } else {
+        for e in s.line(step).events { events.push(e) }
+      }
+    }
+    let mut saw_lost = false
+    for e in events { if gc_jstr(e, "type") == "toolsLost" { saw_lost = true } }
+    debug_assert(saw_lost == gc_jbool(exp, "toolsLost"), id + ": dsh toolsLost")
+  }
+
+  // 8. Pi golden corpus replay
+  for c in gc_load_jsonl("station/test/golden-corpus/pi.jsonl") {
+    if gc_jstr(c, "kind") != "pi-stream" { continue }
+    let id = gc_jstr(c, "id")
+    let exp = gc_jobj_val(c, "expected")
+    let s = parse_pi::Session::new(parse_pi::Turn::new(), parse_pi::Live::new())
+    let events : Array[js_json::JValue] = []
+    for e in s.prompted() { events.push(e) }
+    for frame in gc_jarr(gc_jobj_val(c, "input"), "frames") {
+      for e in s.line(frame).events { events.push(e) }
+    }
+    let norm = gc_normalize_events(events)
+    let want_phases = gc_jarr(exp, "phases")
+    let got_phases : Array[String] = []
+    let got_tools : Array[String] = []
+    let mut saw_completed = false
+    for e in norm {
+      if gc_jstr(e, "type") == "live" {
+        let ev = gc_jobj_val(e, "event")
+        if gc_jstr(ev, "kind") == "phase" { got_phases.push(gc_jstr(ev, "phase")) }
+        if gc_jstr(ev, "kind") == "start" && gc_jstr(ev, "step") == "tool" { got_tools.push(gc_jstr(ev, "id")) }
+      } else if gc_jstr(e, "type") == "turnEnded" && gc_jstr(gc_jobj_val(e, "outcome"), "kind") == "completed" {
+        saw_completed = true
+      }
+    }
+    debug_assert(got_phases.length() == want_phases.length(), id + ": pi phases len")
+    for i in 0..<want_phases.length() {
+      debug_assert(got_phases[i] == gc_str_of(want_phases[i]), id + ": pi phase[" + i.to_string() + "]")
+    }
+    let want_tools = gc_jarr(exp, "toolIds")
+    debug_assert(got_tools.length() == want_tools.length(), id + ": pi toolIds len")
+    debug_assert(saw_completed, id + ": pi turnEnded completed")
+  }
+}

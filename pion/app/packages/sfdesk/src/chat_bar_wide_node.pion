@@ -172,7 +172,7 @@ fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends :
   }
   let beside = fn() {
     match view() {
-      Some(v) => side_of(v).0.length() > 0
+      Some(v) => side_of(v, r).0.length() > 0
       Option::None => false
     }
   }
@@ -956,7 +956,7 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
     let panel_closed_with_switch = fn() {
       !alone &&
       match view() {
-        Some(v) => side_of(v).0.length() == 0 && v.agents.length() > 0
+        Some(v) => side_of(v, r).0.length() == 0 && v.agents.length() > 0
         Option::None => false
       }
     }
@@ -1124,7 +1124,7 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
         let marked_of = fn(key : String) {
           fn() {
             let front = match view() {
-              Some(v) => side_of(v).1
+              Some(v) => side_of(v, r).1
               Option::None => ""
             }
             agents().length() > 1 && front == key

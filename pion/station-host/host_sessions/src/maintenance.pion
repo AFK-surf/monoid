@@ -34,9 +34,10 @@ struct RoomUses {
   closing : Mutex[Map[String,Bool]]
   close_waiters : Mutex[Map[String,Array[CloseWaiter]]]
   recovery_deferred : Mutex[Map[String,(String,Int64)]]
+  pack_control : Option[host_upkeep::ColdPackControl]
 }
 
-fn RoomUses::new() -> RoomUses {
+fn RoomUses::new(pack_control : Option[host_upkeep::ColdPackControl] = None) -> RoomUses {
   RoomUses::{
     counts: Mutex::new(Map::new()),
     stopped: Mutex::new(Map::new()),
@@ -44,7 +45,12 @@ fn RoomUses::new() -> RoomUses {
     closing: Mutex::new(Map::new()),
     close_waiters: Mutex::new(Map::new()),
     recovery_deferred: Mutex::new(Map::new()),
+    pack_control,
   }
+}
+
+fn RoomUses::cancel_pack(self : RoomUses, key : String) -> Unit {
+  match self.pack_control { Some(c) => { let _ = c.cancel_pack(key) }; None => () }
 }
 
 fn RoomUses::defer_recovery(self : RoomUses, key : String, turn : String, tid : Int64) -> Unit {

@@ -7,15 +7,16 @@ import "station_jobs"
 // The workspace's plugins' event hooks (host_plugins hooks.pion), fed from the station's own writes: a turn started
 // or ended and the chat's state it left (`SessionEngine::store`'s `startTurnFor` and `endTurn`), a job's end once
 // kept (`persist_job_state`, every local job's change, `Remoting::jobs_store`'s `jobEnded` among them, and the store
-// alone for a job the manager no longer holds) and a card answered (`close_card_in_tx_db_matched`, the station's own
-// and a member's; Comma's silent close of a card by a reply is not fed). The sessions actor only puts what it wrote in
+// alone for a job the manager no longer holds), a card answered (`close_card_in_tx_db_matched`, the station's own
+// and a member's; Comma's silent close of a card by a reply is not fed) and a chat made here (`chat_made`, once its
+// rows are committed: a member's new chat, an agent's `chat_create`, another station's, a handoff's or a machine
+// session's continued, a connect's new chat of a message, a Comma Task or a group thread). The sessions actor only puts what it wrote in
 // the `HookQueue`, in memory, and hands its key to the hooks' own pool (`WaitPool::new(HOOK_THREADS,
 // HOOK_QUEUE_MOST)`, never the grants' or the waits'); nothing is read, waited for or run on the actor. On the pool
 // the event is taken as the store kept it (`hook_found`): its chat where the writer did not know it, a turn's
 // outcome and declared state as committed (an `endTurn` the store turned to `final`, a card having been answered),
 // and its workspace, which must be one this station is a full station of; a chat of no workspace of its own is the
 // home's only while the home is the one the station started with. A hook's outcome never changes the write it followed.
-// `chat.created` is not fed yet.
 
 struct HookFeed {
   queue : host_plugins::HookQueue
@@ -78,6 +79,22 @@ fn HookFeed::stored(self : HookFeed, name : String, args : Array[base_codec::Jso
       Some(state) => self.emit(host_plugins::HookEvent::{ ..ended, event: "chat.state_changed", state })
       None => ()
     }
+  }
+}
+
+// Chat `key`, just made here at `now_ms` (its rows committed), as `chat.created`.
+fn HookFeed::made(self : HookFeed, key : String, now_ms : Int64) -> Unit {
+  if self.submit is None || key == "" {
+    return
+  }
+  self.emit(host_plugins::HookEvent::{ ..host_plugins::hook_event("chat.created", now_ms), session: key })
+}
+
+// Tells the plugins' hooks of chat `key` made here at `now_ms` (`TurnOwner::chat_made`; nothing where none listens).
+fn chat_made(owner : TurnOwner, key : String, now_ms : Int64) -> Unit {
+  match owner.chat_made {
+    Some(f) => f(key, now_ms)
+    None => ()
   }
 }
 

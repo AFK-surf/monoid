@@ -96,6 +96,10 @@ fn side_tab_title(f : TabFull) -> String {
     Option::None =>
     if f.tab.starts_with("service:") {
       svc("android-chat.preview.service")
+    } else if web_tab_parse(f.tab) is Some((id, url, _)) {
+      // (a page of the open web: its title, else its site)
+      let title = web_held_title(id).trim()
+      if title != "" { title } else { web_host(web_held_url(id).unwrap_or(url)) }
     } else if f.tab.starts_with("file:") {
       match (match codec::parse_json(utf16::exact_view(f.tab, start=utf16::len("file:"))) { Ok(x) => Some(x), Err(_) => None }) {
         j => match j { Some(codec::Json::Array(xs)) => if xs.length() == 3 { let el = xs[0]; let item = xs[1]; let first = xs[2]; match (el, item, first) { (_, codec::Json::String(path0), codec::Json::String(name0)) => { let path = path0; let name = name0; if name != "" { name } else { path } }, _ => match j { _ => "" } } } else { match j { _ => "" } }, _ => match j { _ => "" } }

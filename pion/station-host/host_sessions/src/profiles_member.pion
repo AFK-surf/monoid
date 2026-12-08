@@ -858,17 +858,16 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
         return false
       }
       let (prev_check,prev_quota) = status_of(db,id)
-      let check = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
-      let borrowed = match config_profile(w,self.data,id) { Some(p) => is_borrowed(p); None => false }
-      keep_checked_at(db,id,check,quota_text,borrowed,clock_now_ms(w))
-      let prev_state = match prev_check { Some(c) => field(c,"state"); None => "" }
-      let next_state = field(check,"state")
+      let raw_check = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
       let prof_opt = config_profile(w,self.data,id)
+      let borrowed = match prof_opt { Some(p) => is_borrowed(p); None => false }
       let cloud_opt = match disk_json(w,self.data + "/mesh/cloud.json") { Ok(c) => Some(c); Err(_) => None }
-      match self.on_checked_transition(id,prev_state,prev_quota.is_some(),next_state,prof_opt,cloud_opt,host_upkeep::config_lang(w,self.data),clock_now_ms(w)) {
-        Ok(_) => ()
-        Err(e) => io_eprintln(w,e)
-      }
+      let words = host_upkeep::config_lang(w,self.data)
+      let (check, skip_keep, skip_notify) = self.apply_checked_fb44(db,id,text,quota_text,borrowed,ticket,prev_check,raw_check,prof_opt,cloud_opt,words,clock_now_ms(w))
+      let next_state = field(check,"state")
+      if !skip_keep { keep_checked_at(db,id,check,quota_text,borrowed,clock_now_ms(w)) }
+      let prev_state = match prev_check { Some(c) => field(c,"state"); None => "" }
+      if !skip_notify { match self.on_checked_transition(id,prev_state,prev_quota.is_some(),next_state,prof_opt,cloud_opt,words,clock_now_ms(w)) { Ok(_) => (); Err(e) => io_eprintln(w,e) } }
       if next_state == "ok" {
         self.recover_restricted_on_check(w, db, id, ask.is_some(), borrowed, prev_quota)
         let prev_models = match prev_check { Some(c) => string_items(prop(c, "models")); None => [] }
@@ -910,7 +909,7 @@ fn ProfileDoor::done(self : ProfileDoor, w : World, db : sql_db::Db, owner : Tur
       changed
     }
     Probed(token,id,generation,info,kind,ticket) => self.probed(w,db,owner,self.asker(token),id,generation,info,kind,ticket)
-    HostSaid(token,id,as_check,text,why) => self.handle_host_said(w, db, token, id, as_check, text, why)
+    HostSaid(token,id,as_check,text,why,_) => self.handle_host_said(w, db, token, id, as_check, text, why)
     Shared(token,_) => { match self.asker(token) { Some(a) => self.answer_overview(a, Direct, overview_for(Some(a.viewer))); None => () }; true }
     ProfileMoved(token,there) => { match self.asker(token) { Some(a) => self.answer_overview(a, WithTop("movedId", there), overview_for(Some(a.viewer))); None => () }; true }
     SkillShared(token) => { answer_json(self.asker(token),base_codec::json_obj([])); false }
@@ -953,7 +952,7 @@ fn strip_quota_internal(quota : base_codec::Json) -> base_codec::Json {
     Obj(fs) => {
       let clean : Array[(String, base_codec::Json)] = []
       for kv in fs {
-        if kv.0 != "unanswered" { clean.push(kv) }
+        if kv.0 != "unanswered" && kv.0 != "recheck" && kv.0 != "signedOut" { clean.push(kv) }
       }
       base_codec::json_obj(clean)
     }
@@ -1054,11 +1053,10 @@ fn ProfileDoor::apply_quota_checked(
       "INSERT INTO profile_status(profile,quota_json) VALUES(?1,?2) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json",
       [base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(clean_quota))],
     )
-    if was_blocked && field(clean_quota, "state") == "ok" {
-      self.login_cooldown.clear(id)
-    }
+    if was_blocked && field(clean_quota, "state") == "ok" { self.login_cooldown.clear(id) }
     if quota_moved(stored, clean_quota) { self.status_moved(id) }
   }
+  self.sync_auth_revoked_on_quota(id, clean_quota, unanswered, signed_out)
   let out = if keep_standing { stored.unwrap_or(clean_quota) } else { clean_quota }
   (!keep_standing || signed_out, out, notify_err)
 }

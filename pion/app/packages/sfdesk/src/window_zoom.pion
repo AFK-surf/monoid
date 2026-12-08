@@ -1,6 +1,7 @@
 import "collections"
 import "settings"
 import "sfbase"
+import "sfpages"
 import "signals"
 import "ui"
 import "view"
@@ -68,8 +69,21 @@ pub fn window_zoom_keys(c : ui::Ctx, src : sfbase::Source) -> Unit {
       return false
     }
     guard settings::binding_of(code, mods) is Some(binding) else { return false }
+    // (a page of the open web with the keyboard's focus in it still takes the app's keys for it, the page of this
+    // window's: web_window_key. Off a Mac WebView2's and WebKitGTK's accelerators are told here; on a Mac its keys come
+    // here before the window's tree, so only where no field of the app's has the focus, never a chat's own ⌘F)
+    if ui::keys_system() != 0 && web_window_key(src, binding) {
+      return true
+    }
+    if ui::platform() == 0 && !ui::field_has_focus() && web_mac_key(binding) && web_window_key(src, binding) {
+      return true
+    }
     for action in ["zoom.in", "zoom.out", "zoom.reset"] {
       if settings::keys_of(prefs, action).contains(binding) {
+        // (the keyboard's focus in a page of the open web: that page's size, not the window's: sfpages' web_act)
+        if ui::view_action(if action == "zoom.in" { "web.zoom_in" } else if action == "zoom.out" { "web.zoom_out" } else { "web.zoom_reset" }) {
+          return true
+        }
         zoom_do(src, action)
         return true
       }
@@ -96,5 +110,38 @@ pub fn zoom_actions(v : view::View, src : sfbase::Source, kept? : Bool) -> Unit 
       true
     })
     |> ignore
+  }
+}
+
+///|
+/// Whether a Mac's key `binding` goes to the page of the open web in this window where no field of the app's has the
+/// focus (window_zoom_keys's): its address, its reload, a window of its own's tabs, and ⌘F where no chat is in view
+/// under it (a chat's ⌘F its own).
+fn web_mac_key(binding : String) -> Bool {
+  match binding {
+    "Mod+L" | "Mod+R" | "Mod+T" | "Shift+Mod+[" | "Shift+Mod+]" => true
+    "Mod+F" => !(sfbase::app.nav.top() is .Chat(_)) || sfbase::tab_full.untracked() is Some(_)
+    _ => false
+  }
+}
+
+///|
+/// Key `binding` taken by the page of the open web drawn last in this window (sfpages' web_act): Mod+L its address,
+/// Mod+R loaded again, Mod+F its find bar, Mod+T and Shift+Mod+[ ] a window of its own's tabs, Mod+W it closed where
+/// it is (a tab, the whole window's layer, a page, a window of its own: never the window it is not alone in), Alt+← and
+/// Alt+→ back and on in its own history. Whether one took it.
+fn web_window_key(src : sfbase::Source, binding : String) -> Bool {
+  match binding {
+    // (a window of its own's tabs: its new one, one before, the next: web_window_tab_key)
+    "Mod+T" => web_window_tab_key(0)
+    "Shift+Mod+[" => web_window_tab_key(-1)
+    "Shift+Mod+]" => web_window_tab_key(1)
+    "Mod+L" => sfpages::web_act("web.address")
+    "Mod+R" => sfpages::web_act("web.reload")
+    "Mod+F" => sfpages::web_act("web.find")
+    "Mod+W" => sfpages::web_act("web.close") || (sfpages::web_shown_here() && web_close(src))
+    "Alt+Left" => sfpages::web_act("nav.back")
+    "Alt+Right" => sfpages::web_act("nav.forward")
+    _ => false
   }
 }

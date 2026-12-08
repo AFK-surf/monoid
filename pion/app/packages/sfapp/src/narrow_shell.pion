@@ -785,10 +785,10 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     made("terminal/" + at.station + "/" + at.terminal, fn(p, core, _here, frame, _stint, _acts) {
       sfpages::terminal_pane_node(p, src, at, back=fn() { frame().back.unwrap_or(sf::t("common.back")) }, on_back=core.pop, top=fn() { frame().top }, on_switch_page=fn(next) { sfbase::app.nav.replace(next) })
     })
-    // a page of the open web: its nav bar, the browser's bar under it (sfpages' web_page_node)
+    // a page of the open web: the whole window, its one bar at the foot (sfpages' web_page_node)
     .WebPage(at) =>
     made("web/" + at.url, fn(p, core, _here, frame, _stint, _acts) {
-      sfpages::web_page_node(p, at, sfpages::WebPageIn::Narrow, fn() { frame().back.unwrap_or(sf::t("common.back")) }, core.pop, fn() { frame().top })
+      sfpages::web_page_node(p, at, sfpages::WebPageIn::Narrow, fn() { frame().back.unwrap_or(sf::t("common.back")) }, core.pop, fn() { frame().top }, foot=fn() { frame().foot })
     })
     sfbase::Page::Place("remote") =>
     made("place/remote", fn(p, _core, here, frame, stint, _acts) {
@@ -854,6 +854,10 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     .Setting(.Hub) =>
     made("hub", fn(p, core, here, frame, _stint, _acts) {
       sfpages::hub_page_node(p, core, here, on_back=core.pop, frame=frame)
+    })
+    .Setting(.Scheduling) =>
+    made("scheduling", fn(p, core, here, frame, _stint, _acts) {
+      sfpages::scheduling_page_node(p, core, here, on_back=core.pop, frame=frame)
     })
     .Setting(.Profiles("")) =>
     made("profiles/", fn(p, core, here, frame, _stint, acts) {

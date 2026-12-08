@@ -182,7 +182,7 @@ fn PeerConnectRouteJob::place_by_policy(
   cache : host_plugins::CompiledSchedCache,
 ) -> Unit {
   // (the workspace's schedule plugins, loaded once on this thread for every ask of this placement, let go as it ends)
-  let plugins = sched_plugins_load(w, self.plugins, self.ws, cache)
+  let plugins = sched_plugins_live(w, self.plugins, self.ws, cache)
   self.place_with(w, policy, raw_pool, pool, drop_old, plugins)
   sched_plugins_done(w, plugins)
 }

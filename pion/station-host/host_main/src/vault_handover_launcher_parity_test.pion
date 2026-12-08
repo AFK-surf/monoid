@@ -151,4 +151,19 @@ test "parity(vault-handover-launcher): takeover without carried releases vault b
   debug_assert(control.poll_carried_deadline(deadline_us + 10000L, deadline_us) == -1L, "post-deadline poll is no-op")
   control.finish_pending_vault()
   debug_assert(finished.load() == 1, "subsequent EOF does not double-fire finish")
+
+  // Handover with an attached empty vault (`export_carried -> None`) still emits `"vault":{}` beside `live.plans`/`live.tails`.
+  let said : Array[String] = []
+  let keep = match control.handle_control_line(
+    "{\"op\":\"handover\"}",
+    fn(s : String) -> Result[Unit, String] { said.push(s); Ok(()) },
+    fn() -> Unit {},
+    fn() -> Option[json::JsonValue] { None },
+    fn(_ : json::JsonValue) -> Unit {},
+  ) {
+    Ok(k) => k
+    Err(e) => panic(e)
+  }
+  debug_assert(!keep, "handover stops control loop")
+  debug_assert(said.length() == 1 && said[0].contains("\"vault\":{}") && said[0].contains("\"live.plans\":[]") && said[0].contains("\"live.tails\":[]"), "empty vault handover keeps live.plans/live.tails/vault keys: " + said.join(";"))
 }

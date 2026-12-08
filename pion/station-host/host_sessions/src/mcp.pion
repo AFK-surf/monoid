@@ -242,12 +242,15 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
         if !mcp_tool_hidden_for_session(isolated, d.name, external=external) { visible.push(d) }
       }
       let cmft_tools = owner.cmft.tools(session)
+      let shadowed = owner.cmft.shadowed_servers(session)
       if cmft_tools.length() == 0 { owner.cmft.note_empty_list(session) } else { owner.cmft.clear_empty_list(session) }
       match owner.mcp {
         // (what other stations of the chat's workspace share is asked for off the actor: agents.ts `dynamicTools`)
         Some(m) if !external => {
-          if cmft_tools.length() == 0 && m.list_later(waits, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), runtime, visible, id, done, plugins_too=!no_plugins) { return None }
-          for d in m.managed.exposed() { visible.push(d) }
+          if cmft_tools.length() == 0 && m.list_later(waits, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), runtime, visible, id, done, plugins_too=!no_plugins, shadowed=shadowed) { return None }
+          for d in m.managed.exposed() {
+            if !cmft_tool_shadowed(d.name, shadowed) { visible.push(d) }
+          }
         }
         _ => ()
       }
@@ -272,7 +275,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             return m.plugin_call(w, grants, owner.box, vault, token, session, workspace, owner.data, target, Some(base_codec::json_obj(fs)), id, done)
             (Some(m), None) | (Some(m), Some(Null)) if !no_plugins && find_tool_decl(target).is_none() && is_plugin_tool(w, target) && m.plugins.is_some() =>
             return m.plugin_call(w, grants, owner.box, vault, token, session, workspace, owner.data, target, None, id, done)
-            (Some(m), Some(Obj(fs))) if !external && find_tool_decl(target).is_none() && target.contains("__") => {
+            (Some(m), Some(Obj(fs))) if !external && !owner.cmft.is_shadowed_global(session, target) && find_tool_decl(target).is_none() && target.contains("__") => {
               if m.call_later(grants, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), target, base_codec::json_obj(fs), id, done) { return None }
               return Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result("the station is busy; ask again shortly", true) }.to_json()))
             }
@@ -302,7 +305,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
           None => match owner.mcp {
             Some(m) if !no_plugins && is_plugin_tool(w, call_name) && m.plugins.is_some() =>
             return m.plugin_call(w, grants, owner.box, vault, token, session, workspace, owner.data, call_name, Some(call_args), id, done)
-            Some(m) if !external && call_name.contains("__") => {
+            Some(m) if !external && !owner.cmft.is_shadowed_global(session, call_name) && call_name.contains("__") => {
               if m.call_later(grants, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), call_name, call_args, id, done) { return None }
               return Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result("the station is busy; ask again shortly", true) }.to_json()))
             }
@@ -398,7 +401,12 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
           }
         }
         let result = match call_name {
-          "chat_create" => create_chat(w,db,owner.data,session,coerced)
+          "chat_create" => {
+            let made : Array[String] = []
+            let r = create_chat(w,db,owner.data,session,coerced,made~)
+            if r is Ok(_) { for k in made { chat_made(owner,k,clock_now_ms(w)) } }
+            r
+          }
           "chat_archive" => archive_chat_tool(w,db,jobs,owner,remoting.cloud_state(),session,field(coerced,"chat"))
           "chat_leave" => leave_chat(w,db,session,coerced)
           // (and the chats other workspaces share with this one: xshare.pion)

@@ -69,6 +69,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["workspace", opt("String"), { default: true, doc: "The workspace last open, as the apps keep it: the one they open at start (the first one when it is gone)." }],
     ["lastChat", map("String"), { default: true, doc: "The chat page last open, by scope (a workspace; `local` in what a station's own page kept, before it went)." }],
     ["moveTo", map("String"), { default: true, doc: "The station each station's things were last chosen to move to on this device (its page of 迁移), by its address: that one's id." }],
+    ["webPartitions", map("String"), { default: true, doc: "The built-in browser's store each account's pages keep their sign-ins in on this device, by account: a random\nname of it (16 bytes in hex), made anew as the account signs out or its browser data is cleared. Never an address." }],
     ["saveTo", map("String"), { default: true, doc: "Where a secret an agent asks to keep was last chosen to go on this device (its card's Save to choice), by workspace:\na vault's id, or `bitwarden:` for the person's Bitwarden." }],
     ["openChat", map("OpenChat"), { default: true, doc: "The chat last open, by workspace, as the core keeps it from `client.focus` (a settings page leaves it as it\nwas; a new chat shown, none): what the workspace's page goes back to." }],
     ["chatTabs", map("KeptTabs"), { default: true, doc: "Each chat's history tabs, by `<station>:<chat>` (the latest 200)." }],

@@ -1,4 +1,5 @@
 import "codec"
+import "collections"
 
 fn scalar_lines(value : codec::Json, wanted : Array[(String, String)]) -> Array[String] {
   let lines : Array[String] = []
@@ -272,6 +273,7 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
     }
     Route::Stations => {
       rows.push(setting_link(Route::StationsOverview, []))
+      rows.push(setting_link(Route::Scheduling, []))
       if self.data("hub") is codec::Json::Object(_) { rows.push(setting_link(Route::Hub, [])) }
       stations_to(rows, stations, "Station", false)
       for update in array(get(self.data("stationUpdates"), "items")) {
@@ -288,6 +290,7 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
       stations_to(rows, stations, "Station", false)
     }
     Route::Hub => hub_rows(rows, self.data("hub"), stations, self.data("connects"))
+    Route::Scheduling => scheduling_rows(rows, self.data("scheduling"), stations)
     Route::Station(station) => {
       let data = self.data("station")
       let args = [("station", str(station))]
@@ -573,4 +576,92 @@ fn Settings::rebuild_list(self : Settings) -> Unit {
     Route::StationBackup(_) | Route::StationMove(_) => ()
   }
   self.list.replace(rows)
+}
+
+/// The workspace's full stations up, by their addresses (what `scheduling.policy` asks in turn).
+fn scheduling_up(stations : codec::Json) -> Array[codec::Json] {
+  let out : Array[codec::Json] = []
+  for station in collection(stations, "items") {
+    let at = first(station, ["station", "address"])
+    if at != "" && flag(station, "online") && field(station, "mode") != "tasks" { out.push(str(at)) }
+  }
+  out
+}
+
+/// A station's name by its id, else the id as said.
+fn scheduling_name(stations : codec::Json, id : String) -> String {
+  for station in collection(stations, "items") {
+    if field(station, "id") == id && field(station, "name") != "" { return field(station, "name") }
+  }
+  id
+}
+
+/// The workspace's scheduling policy as the app's page says it (sfpages scheduling_page.pion): its mode, version and
+/// fingerprint, its rules with their tiers in the order they spill over, and its pools; while read, none up, a
+/// station from before it, or the read failed, said so.
+fn scheduling_rows(rows : Array[DetailRow], read : codec::Json, stations : codec::Json) -> Unit {
+  if read is codec::Json::Null {
+    let none = scheduling_up(stations).length() == 0 && stations is codec::Json::Array(_)
+    rows.push(setting_info("scheduling", if none { "No station is online" } else { "Reading the scheduling policy" }, if none { "The policy shows here once a station is online." } else { "" }, []))
+    return
+  }
+  if field(read, "failed") != "" {
+    rows.push(setting_info("scheduling", "Couldn't read the scheduling policy", field(read, "failed"), []))
+    return
+  }
+  if !flag(read, "supported") {
+    rows.push(setting_info("scheduling", "These stations cannot show a scheduling policy yet", "Update a station to the latest version to see the policy here.", []))
+    return
+  }
+  let policy = get(read, "policy")
+  let mode = if integer(get(read, "epoch"), 0) <= 0 || !(policy is codec::Json::Object(_)) { "" } else { field(policy, "mode") }
+  let (said, note) = match mode {
+    "enforce" => ("Enforced", "New chats, accounts and compute tasks are placed by this policy.")
+    "shadow" => ("Shadow", "Placement goes on as before while the policy's own choice is recorded.")
+    "off" => ("Off", "The policy is off: each station places work its own way.")
+    _ => ("Default", "No policy is set yet: each station places work its own way.")
+  }
+  let lines : Array[String] = []
+  if mode != "" {
+    lines.push("Version  " + integer(get(read, "epoch"), 0).to_string())
+    let hash = field(read, "policyHash")
+    if hash != "" { lines.push("Fingerprint  " + (if hash.length() > 8 { hash.slice(0, 8) } else { hash })) }
+  }
+  let stats = get(read, "shadowStats")
+  let evaluated = integer(get(stats, "evaluated"), 0)
+  if evaluated > 0 { lines.push("Shadow  " + evaluated.to_string() + " judged, " + integer(get(stats, "diverged"), 0).to_string() + " diverged") }
+  rows.push(setting_info("scheduling", said, note, lines))
+  let mut n = 0
+  for rule in array(get(policy, "rules")) {
+    n += 1
+    let steps : Array[String] = []
+    for tier in array(get(rule, "tiers")) {
+      let pool = field(tier, "pool")
+      steps.push(field(tier, "name") + (if pool != "" && pool != field(tier, "name") { " (" + pool + ")" } else { "" }) + (if flag(tier, "allowSleeping") { ", may wake" } else { "" }))
+    }
+    rows.push(setting_info("rule:" + n.to_string(), n.to_string() + ". " + field(rule, "id"), steps.join(" -> "), []))
+  }
+  for pool in array(get(policy, "pools")) {
+    let members : Array[String] = []
+    for m in array(get(pool, "members")) { members.push(scheduling_name(stations, text(m))) }
+    let labels : Array[String] = []
+    match get(pool, "labels") {
+      codec::Json::Object(m) => {
+        let it = collections::ordered_map_iter_lazy(m)
+        while true {
+          match (it.next)() {
+            Some((k, x)) => labels.push(k + "=" + text(x))
+            None => break
+          }
+        }
+      }
+      _ => ()
+    }
+    let parts : Array[String] = []
+    if members.length() > 0 { parts.push(members.join(", ")) }
+    if labels.length() > 0 { parts.push("labels " + labels.join(", ")) }
+    if field(pool, "expr") != "" { parts.push("where " + field(pool, "expr")) }
+    let note = if parts.length() > 0 { parts.join("; ") } else { "Every station" }
+    rows.push(setting_info("pool:" + field(pool, "name"), "Pool " + field(pool, "name"), note, []))
+  }
 }

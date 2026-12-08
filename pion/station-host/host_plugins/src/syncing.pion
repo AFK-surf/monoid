@@ -48,7 +48,16 @@ pub fn commit_from(
       prune_blobs(data, r)
       match load_local(data, ws) {
         Ok(st) => {
-          let _ = save_local(data, reg::prune_local(st, r))
+          // (a plugin upgraded to another module starts with none of the old one's traps or quarantine)
+          let mut kept = reg::prune_local(st, r)
+          for e in r.entries {
+            match reg::find_entry(local, e.id) {
+              Some(o) if o.wasm_sha256 != e.wasm_sha256 => kept = reg::forget_local(kept, e.id)
+              _ => ()
+            }
+          }
+          let _ = save_local(data, kept)
+          prune_traps(data, r)
         }
         Err(_) => ()
       }

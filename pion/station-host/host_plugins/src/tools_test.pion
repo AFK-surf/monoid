@@ -252,8 +252,8 @@ test "tools: a plugin out of fuel is kept as a trap by the syncing thread, the t
     ck(a.is_error && a.text.contains("out of fuel"), "trapped: " + a.text)
     ck(reg::local_of(must(load_local(data, WS), "local"), "monoid.test.spin").traps.length() == i, "nothing written by the calling thread")
     match box.claim_traps() {
-      Some((ws, recs)) => {
-        keep_traps(data, ws, recs)
+      Some(ws) => {
+        flush_traps(data, ws)
         box.release(ws)
       }
       None => panic("the trap waits in the box")

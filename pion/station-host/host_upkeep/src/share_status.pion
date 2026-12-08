@@ -45,18 +45,27 @@ fn Sharing::keep_seen(self : Sharing) -> Unit {
 }
 
 // Copy `profile`'s check and allowance asked of its host (`share.status`): its answer's JSON text, told to `reply`.
-fn Sharing::status_asked(self : Sharing, w : Option[World], profile : String, reply : Channel[Result[String,String]]) -> Unit {
+fn Sharing::status_asked(self : Sharing, w : Option[World], profile : String, reply : Channel[Result[String,String]], recheck~ : Bool = false) -> Unit {
   let p = match profile_by_id_disk(self.data,profile) { Some(p) if borrowed_profile(p) => p; _ => { let _ = reply.send(Err("not a borrowed profile " + profile)); return } }
   let share = jstr(jget(p,"share"),"id")
   let host = jstr(jget(p,"share"),"host")
+  let req = if recheck {
+    base_codec::json_obj([("method",base_codec::json_str("share.status")),("id",base_codec::json_str(share)),("recheck",base_codec::json_bool(true))])
+  } else {
+    share_request("share.status",share)
+  }
   match self.ask_in(w,share) {
-    Some(ws) => self.ask(host,Some(ws),share_request("share.status",share),Status(reply))
+    Some(ws) => self.ask(host,Some(ws),req,Status(reply))
     None => { let _ = reply.send(Err("no workspace of this station's is its host's too: " + share)) }
   }
 }
 
 // `share.status` of profile `p`, this station's own: its check and allowance as kept now (null where none is).
-fn Sharing::status_answer(self : Sharing, p : base_codec::Json) -> base_codec::Json {
+// Safe fail-open approximation for `recheck: true`: the share actor answers from cached `profile_status` and
+// stamps `quotaUnanswered: true` when `state == "ok"` instead of triggering a live upstream OAuth/quota probe
+// (so a transient 401 never falsely revokes, while a 2nd consecutive refusal revokes via `force: true`; live
+// host `CheckAny` wiring can replace this approximation later).
+fn Sharing::status_answer(self : Sharing, p : base_codec::Json, recheck~ : Bool = false) -> base_codec::Json {
   let none = base_codec::json_obj([("check",base_codec::json_null()),("quota",base_codec::json_null())])
   let db = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=2000) { Ok(d) => d; Err(_) => return none }
   let row = db.first("SELECT check_json,quota_json FROM profile_status WHERE profile=?1",[base_codec::json_str(jstr(p,"id"))])
@@ -65,7 +74,15 @@ fn Sharing::status_answer(self : Sharing, p : base_codec::Json) -> base_codec::J
     match r.get(k) { Some(Str(t)) => match base_codec::json_parse(t) { Ok(j) => j; Err(_) => base_codec::json_null() }; _ => base_codec::json_null() }
   }
   match row {
-    Ok(Some(r)) => base_codec::json_obj([("check",parsed(r,"check_json")),("quota",parsed(r,"quota_json"))])
+    Ok(Some(r)) => {
+      let chk = parsed(r,"check_json")
+      let q = parsed(r,"quota_json")
+      let fields : Array[(String,base_codec::Json)] = [("check",chk),("quota",q)]
+      if recheck && jstr(chk,"state") == "ok" {
+        fields.push(("quotaUnanswered",base_codec::json_bool(true)))
+      }
+      base_codec::json_obj(fields)
+    }
     _ => none
   }
 }

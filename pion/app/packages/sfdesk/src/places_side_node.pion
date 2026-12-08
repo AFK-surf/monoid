@@ -51,6 +51,10 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       if listed.length() > 0 || rigs.length() > 0 {
         // (a card as the stations' are: 6 above the first of them, a run of its own, with the room of its one line kept)
         out.push(PlaceLine::{ key: "ov", data: Option::None })
+        // (the workspace's scheduling policy under it where a station serves it, its mode under its name once read)
+        if sfpages::scheduling_offered(listed) {
+          out.push(PlaceLine::{ key: "sc", data: Option::None })
+        }
       }
       // (the workspace's Monoid Hub on a row of its own while it has one: its round trip said here once, never on each
       // station's row)
@@ -83,6 +87,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       match place_route(src, w, "stations") {
         Some(.StationsOverview) => Some("ov")
         Some(.Hub) => Some("hb")
+        Some(.Scheduling) => Some("sc")
         Some(.Station(a)) => Some(a)
         _ => Option::None
       }
@@ -108,6 +113,17 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         }, fn(m) { sf::icon_node(m, "chart", sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, ov_label, loc="src/sfdesk/places_side_node.pion@stillfail") }, lines=fn(ls) {
           ls.show(fn() { summed.get() != "" }, fn(k) {
             sf::list_row_line_node(k, fn(r) { sf::nav_meta_node(r, fn() { summed.get() }, loc="src/sfdesk/places_side_node.pion@stillfail") }, loc="src/sfdesk/places_side_node.pion@stillfail")
+          }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
+      } else if made_as == 8 {
+        let sc_label = fn() { sf::t("web-pages.stations.scheduling.title") }
+        let said = fn() { sfpages::scheduling_mode_said(here()) }
+        sf::nav_item_node(line, list_at, fn() { lit("sc") }, sc_label, fn(_) {
+          sfbase::place_pick.put(sfbase::place_key(w.id, "stations"), settings::Route::Scheduling)
+          sfbase::show_chosen()
+        }, fn(m) { sf::icon_node(m, "sliders", sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, sc_label, loc="src/sfdesk/places_side_node.pion@stillfail") }, lines=fn(ls) {
+          ls.show(fn() { said() != "" }, fn(k) {
+            sf::list_row_line_node(k, fn(r) { sf::nav_meta_node(r, said, loc="src/sfdesk/places_side_node.pion@stillfail") }, loc="src/sfdesk/places_side_node.pion@stillfail")
           }, loc="src/sfdesk/places_side_node.pion@stillfail")
         }, keep_lines=1, more=more, loc="src/sfdesk/places_side_node.pion@stillfail")
       } else if made_as == 7 {
@@ -446,6 +462,8 @@ fn stations_line_shape(key : String) -> Int {
     6
   } else if key == "hb" {
     7
+  } else if key == "sc" {
+    8
   } else if key == "dh" {
     0
   } else if key == "rh" {

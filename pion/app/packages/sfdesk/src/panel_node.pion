@@ -27,6 +27,7 @@ fn side_history_tab(front : String) -> Bool {
   tab_service(front) is Option::None &&
   tab_file(front) is Option::None &&
   station_tab(front) is Option::None &&
+  web_tab(front) is Option::None &&
   sfbase::view_tab_file(front) is Option::None
 }
 
@@ -44,6 +45,7 @@ fn side_node_tab(front : String) -> Bool {
   side_files_tab(front) is Some(_) ||
   side_station_tab(front) is Some(_) ||
   side_terminal_tab(front) ||
+  web_tab(front) is Some(_) ||
   side_own_tab(front)
 }
 
@@ -498,6 +500,8 @@ fn side_panel_node(v : view::View, src : sfbase::Source, serial : Int, tips : sf
           side_station_node(q, src, station, tips, fn() { side_whole(src, q) }, false)
         } else if side_terminal_tab(agent) {
           side_terminal_node(q, src, r, agent)
+        } else if web_tab(agent) is Some(_) {
+          side_web_node(q, src, r, agent)
         } else if side_own_tab(agent) {
           side_own_node(q, src, r, agent, tips, sf::pane_foot_card)
         } else {

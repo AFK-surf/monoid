@@ -1,4 +1,5 @@
 import "collections"
+import "sf"
 import "sfbase"
 import "signals"
 
@@ -306,6 +307,7 @@ fn desk_shell_kept() -> Unit {
   sfbase::shell_kept_ref(side_made, fn() { Option::None })
   sfbase::shell_kept_ref(side_attention, fn() { Option::None })
   sfbase::shell_kept_ref(chat_jobs_wait, fn() { Option::None })
+  sfbase::shell_kept_ref(side_front_web, fn() { sf::LiveMap::new() })
   sfbase::shell_kept_ref(rail_menus, rail_menus_new)
   sfbase::shell_kept_ref(rail_menu_now, fn() { signals::signal(0, same=fn(a, b) { a == b }) })
   sfbase::shell_kept_ref(rail_menu_count, fn() { 0 })

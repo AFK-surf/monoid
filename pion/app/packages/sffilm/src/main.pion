@@ -133,6 +133,11 @@ fn main() -> Unit {
       h.window_front_id = fn(_) { true }
       h.window_close_id = fn(_) { }
     }
+    // (MBUI_FILM_FONT_SCALE=1.3: the system's size of words, as a phone's set larger says it)
+    match parse_double_opt(native_env("MBUI_FILM_FONT_SCALE")) {
+      Some(v) if v > 0.0 => h.font_scale = fn() { v }
+      _ => ()
+    }
     h.env = fn(name : String) -> String {
       match name {
         // (MBUI_LOCALE: the words' language a film is drawn in, sf::language's when no core said one)

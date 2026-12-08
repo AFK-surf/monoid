@@ -28,7 +28,7 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "rails" || f == "bars" || f == "barsBy" || f == "fonts" || f == "typography" ||
   f == "previewSizes" || f == "sidebars" || f == "trouble" || f == "jobsSeen" ||
   f == "failsGone" || f == "fillOff" || f == "fillMax" || f == "shareLook" ||
-  f == "profileProviderGroups" || f == "cpuDial" || f == "rateOverlay" || f == "sendKey" || f == "moveTo" || f == "saveTo" || f == "experimental" ||
+  f == "profileProviderGroups" || f == "cpuDial" || f == "rateOverlay" || f == "sendKey" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental" ||
   f == "reports"
 }
 
@@ -39,7 +39,7 @@ fn is_map_pref_field(f : String) -> Bool {
   f == "driveFavorites" || f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "resume" ||
   f == "lockNotice" || f == "rails" || f == "barsBy" || f == "previewSizes" ||
   f == "sidebars" || f == "trouble" || f == "jobsSeen" || f == "failsGone" ||
-  f == "moveTo" || f == "saveTo" || f == "experimental"
+  f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental"
 }
 
 fn is_list_filter_value(s : String) -> Bool {

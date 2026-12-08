@@ -240,6 +240,8 @@ pub fn plugin_grants_ok(caps : String) -> Bool {
 }
 
 /// The registry an approved ask makes of `r` (`approvedRegistry`): Err `plugin_stale` or `plugin_grants` as it says.
+/// An entry whose manifest names an extension point this core does not know (`unknown_points`), or that it cannot read,
+/// is never approved again here (`plugin_grants`): what a newer host granted of it cannot be shown on this device.
 pub fn plugins_approved(r : reg::PluginRegistry, row : PluginAskRow, manifest : String, granted : String, tier : Option[String], by : String) -> Result[reg::PluginRegistry, String] {
   if r.epoch >= reg::MAX_EPOCH {
     return Err("plugin_stale")
@@ -252,6 +254,10 @@ pub fn plugins_approved(r : reg::PluginRegistry, row : PluginAskRow, manifest : 
     }
     if granted != old.granted_caps {
       return Err("plugin_grants")
+    }
+    match proto::parse_manifest(old.manifest_json) {
+      Ok(m) if m.unknown_points.length() == 0 => ()
+      _ => return Err("plugin_grants")
     }
     reg::InstalledPlugin::{ ..old, installed_by: by, installed_epoch: epoch, approval_sig: None }
   } else {

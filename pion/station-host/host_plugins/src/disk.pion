@@ -319,7 +319,8 @@ pub struct Reckoning {
 pub fn reckon(data : String, ws : String, policy : reg::SafeModePolicy, tally : Option[DiskTally] = None) -> Result[Reckoning, String] {
   count(tally, fn(t) { t.registry })
   let registry = load_registry(data, ws)?
-  let local = load_local(data, ws)?
+  // (what runs here kept over the disk: a plugin quarantined here a moment ago is taken by nothing after)
+  let local = local_over(data, load_local(data, ws)?, registry)
   count(tally, fn(t) { t.heads })
   Ok(Reckoning::{ ws, registry, local, head_ok: reg::verify_registry(registry, policy), policy, tally })
 }

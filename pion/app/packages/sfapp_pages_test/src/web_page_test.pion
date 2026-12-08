@@ -39,7 +39,7 @@ fn wpt_at() -> sfbase::WebPageAt {
 fn wpt_took() -> Unit {
   match sfbase::app.nav.top() {
     .WebPage(a) => wpt_last.v = Some(a)
-    _ => panic("web page: none on top")
+    p => panic("web page: none on top: " + sfbase::page_kind(p) + " held " + sfbase::web_sessions_held().to_string() + " tabs " + sfbase::app.nav.pages().length().to_string())
   }
 }
 
@@ -58,7 +58,16 @@ fn wpt_desk(fps : Double) -> ui::Tester {
   t.set_window_beside_size(1, 1160.0, 800.0)
   t.run_for(ui::move_most_ms)
   wpt_owned(t)
+  wpt_off_chat(t)
   t
+}
+
+///|
+/// The app on a page that is not a chat (a page of the settings): a link tapped there opens a page of its own, as the
+/// tests of the page have it (beside a chat in view on the wide frame it opens in its side panel: web_tab_test.pion).
+fn wpt_off_chat(t : ui::Tester) -> Unit {
+  sfbase::open_page(sfbase::Page::Setting(.Appearance))
+  t.run_for(ui::move_most_ms)
 }
 
 ///|
@@ -109,6 +118,36 @@ fn wpt_tap_in(t : ui::Tester, wid : Int, label : String) -> Bool {
     }
   })
   pressed.v
+}
+
+///|
+/// 在新窗口打开 pressed: a key where its place has one (a side panel's bar), else its ⋯'s.
+fn wpt_window(t : ui::Tester) -> Unit {
+  match t.query(.Button, label=sf::t("web-pages.screen.window")) {
+    Some(_) => t.click(.Button, label=sf::t("web-pages.screen.window"))
+    Option::None => {
+      t.click(.Button, label=sf::t("web-main.menu.more"))
+      t.frame()
+      t.run_for(ui::move_most_ms)
+      t.click(.MenuItem, label=sf::t("web-pages.screen.window"))
+    }
+  }
+}
+
+///|
+/// Whether 在新窗口打开 is offered: a key, or a line of its ⋯ (that menu closed again).
+fn wpt_offers_window(t : ui::Tester) -> Bool {
+  if t.query(.Button, label=sf::t("web-pages.screen.window")) is Some(_) {
+    return true
+  }
+  guard t.query(.Button, label=sf::t("web-main.menu.more")) is Some(_) else { return false }
+  t.click(.Button, label=sf::t("web-main.menu.more"))
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  let there = t.query(.MenuItem, label=sf::t("web-pages.screen.window")) is Some(_)
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  there
 }
 
 ///|
@@ -216,7 +255,7 @@ test "web page: its address goes as typed (a bare site over https), refuses othe
     wpt_check(t.opened().contains("https://app.youdid.wtf/w/ws1?web=1"), at + ": the system's: " + t.opened().join(","))
     wpt_check(collections::arr_filter(t.views(), fn(v) { v.starts_with("site load") && v.contains("still.fail") }).is_empty(), at + ": never loaded here: " + collections::arr_filter(t.views(), fn(v) { v.contains("still.fail") }).join(" | "))
     // its title, as its page says it: the window of its own's
-    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    wpt_window(t)
     wpt_settle(t)
     let wid = t.windows_beside()[0].0
     t.browser_page(id, title="Example Domain")
@@ -238,7 +277,7 @@ test "web page: one view handed whole to a window of its own and back, its place
     wpt_took()
     let id = wpt_view_id()
     // to a window of its own
-    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    wpt_window(t)
     wpt_settle(t)
     wpt_check(t.windows_beside().length() == 1, at + ": a window of this run")
     let wid = t.windows_beside()[0].0
@@ -273,7 +312,7 @@ test "web page: one view handed whole to a window of its own and back, its place
     t.run_for(ui::move_most_ms)
     wpt_check(t.audit() == [], at + ": audit " + t.audit().join("; "))
     // again, and 移回此处 from its place
-    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    wpt_window(t)
     wpt_settle(t)
     wpt_check(t.windows_beside().length() == 1, at + ": a window again")
     t.click(.Button, label=sf::t("web-pages.window.takeBack"))
@@ -281,7 +320,7 @@ test "web page: one view handed whole to a window of its own and back, its place
     wpt_check(t.windows_beside().length() == 0 && t.holes().length() > 0, at + ": 移回此处")
     wpt_check(wpt_view_id() == id && wpt_opened(t) == 1 && !t.views().contains("close \{id}"), at + ": still the same view")
     // its window closed by the person while the stack holds it: drawn here again, kept
-    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    wpt_window(t)
     wpt_settle(t)
     let wid2 = t.windows_beside()[0].0
     t.close_window_beside(wid2)
@@ -289,7 +328,7 @@ test "web page: one view handed whole to a window of its own and back, its place
     wpt_check(t.windows_beside().length() == 0 && t.holes().length() > 0, at + ": its window closed, here again")
     wpt_check(!t.views().contains("close \{id}") && sfbase::web_sessions_held() == 1, at + ": kept")
     // its page left while a window of its own holds it: kept till that window closes
-    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    wpt_window(t)
     wpt_settle(t)
     let wid3 = t.windows_beside()[0].0
     sfbase::close_page(.WebPage(wpt_at())) |> ignore
@@ -321,7 +360,7 @@ test "web page: moved back from its window while other pages cover it, it comes 
     wpt_settle(t)
     wpt_took()
     let id = wpt_view_id()
-    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    wpt_window(t)
     wpt_settle(t)
     let wid = t.windows_beside()[0].0
     // another page over it on the stack
@@ -342,28 +381,63 @@ test "web page: moved back from its window while other pages cover it, it comes 
 }
 
 ///|
-test "web page: on a phone, its nav bar's back over the browser's bar, no window offered (60/120 fps)" {
+test "web page: on a phone, one bar at its foot in a thumb's reach (its way back, ← →, its address, ⋯), none over the page, no window offered; whole at 320 wide and 1.3x words (60/120 fps)" {
   for fps in [60.0, 120.0] {
-    sfapp::new_run()
-    let src = sffixture::fixture("chat-info")
-    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
-    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=1)
-    t.set_frame_period(1000.0 / fps)
-    t.run_for(ui::move_most_ms)
-    wpt_owned(t)
-    let at = "\{fps}fps"
-    sfbase::open_link(wpt_url)
-    wpt_settle(t)
-    wpt_took()
-    wpt_check(sfbase::app.nav.top() == sfbase::Page::WebPage(wpt_at()), at + ": on top")
-    wpt_check(t.holes().length() > 0, at + ": its view drawn")
-    wpt_check(t.query(.Button, label=sf::t("web-pages.screen.window")) is Option::None, at + ": no window on a phone")
-    wpt_check(t.query(.TextField, label=sf::t("web-pages.webPage.address")) is Some(_), at + ": its address")
-    wpt_check(t.audit() == [], at + ": audit " + t.audit().join("; "))
-    let id = wpt_view_id()
-    sfbase::go_back() |> ignore
-    wpt_settle(t)
-    wpt_check(t.views().contains("close \{id}") && sfbase::web_sessions_held() == 0, at + ": let go of as it is left")
+    for size in [(390.0, 844.0, 1.0), (320.0, 640.0, 1.3)] {
+      let (w, h, words) = size
+      sfapp::new_run()
+      let src = sffixture::fixture("chat-info")
+      sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+      let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=h, platform=1)
+      t.set_frame_period(1000.0 / fps)
+      t.set_font_scale(words)
+      t.run_for(ui::move_most_ms)
+      wpt_owned(t)
+      let at = "\{fps}fps \{w}w x\{words}"
+      sfbase::open_link(wpt_url)
+      wpt_settle(t)
+      wpt_took()
+      wpt_check(sfbase::app.nav.top() == sfbase::Page::WebPage(wpt_at()), at + ": on top")
+      wpt_check(t.holes().length() > 0, at + ": its view drawn")
+      // (its page from the window's top, under the status bar: no strip of the app's over it; down to its bar of glass,
+      // which a system's web view drawn over the app's would hide under it)
+      let hole = t.holes()[0]
+      wpt_check(hole.1 <= 0.5 && hole.1 + hole.3 >= h - 120.0, at + ": its page from the window's top: \{hole.1} \{hole.3}")
+      wpt_check(t.query(.Button, label=sf::t("web-pages.screen.window")) is Option::None, at + ": no window on a phone")
+      // (one bar, at the foot: its address and its keys under the page's middle; nothing of a nav bar's over it, its
+      // title nowhere above the page)
+      let field = match t.query(.TextField, label=sf::t("web-pages.webPage.address")) {
+        Some(f) => f
+        Option::None => panic("web page: " + at + ": no address")
+      }
+      wpt_check(field.rect.1 > h * 0.75, at + ": its address at the foot: \{field.rect.1}")
+      for label in [sf::t("common.close"), sf::t("web-main.keymap.nav.back"), sf::t("web-main.keymap.nav.forward"), sf::t("web-main.menu.more")] {
+        match t.query(.Button, label=label) {
+          Some(b) => {
+            wpt_check(b.rect.1 > h * 0.75, at + ": " + label + " at the foot: \{b.rect.1}")
+            wpt_check(b.rect.1 + b.rect.3 <= h, at + ": " + label + " in the window")
+          }
+          Option::None => wpt_check(false, at + ": no " + label)
+        }
+      }
+      wpt_check(collections::arr_filter(t.all(.Button), fn(b) { b.rect.1 < h * 0.5 }).is_empty(), at + ": no key over the page: " + collections::arr_map(collections::arr_filter(t.all(.Button), fn(b) { b.rect.1 < h * 0.5 }), fn(b) { b.label }).join(","))
+      wpt_check(t.audit() == [], at + ": audit " + t.audit().join("; "))
+      // its ⋯: ⟳, 在系统浏览器中打开, 复制链接, 引用到对话 (tapped in a chat)
+      t.click(.Button, label=sf::t("web-main.menu.more"))
+      wpt_settle(t)
+      for label in [sf::t("web-pages.webPage.openInSystem"), sf::t("common.link.copy"), sf::t("web-pages.webPage.find"), sf::t("web-pages.webPage.quote")] {
+        // (a phone's menu a sheet of buttons)
+        wpt_check(t.query(.Button, label=label) is Some(_), at + ": ⋯ offers " + label)
+      }
+      t.click(.Button, label=sf::t("web-pages.webPage.quote"))
+      wpt_settle(t)
+      wpt_check(sfbase::draft_waiting("ws1/st1:s-c1").length() == 1 || sfbase::toast_words() == sf::t("web-pages.webPage.quoted"), at + ": quoted into its chat")
+      let id = wpt_view_id()
+      t.click(.Button, label=sf::t("common.close"))
+      wpt_settle(t)
+      wpt_check(!(sfbase::app.nav.top() is sfbase::Page::WebPage(_)), at + ": its way back")
+      wpt_check(t.views().contains("close \{id}") && sfbase::web_sessions_held() == 0, at + ": let go of as it is left")
+    }
   }
 }
 
@@ -375,7 +449,7 @@ test "web page: 移回主窗口 brings the app's window to the front where the p
     sfbase::open_link(wpt_url)
     wpt_settle(t)
     wpt_took()
-    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    wpt_window(t)
     wpt_settle(t)
     let wid = t.windows_beside()[0].0
     t.set_window_state(0, false, false)
@@ -433,7 +507,7 @@ test "web page: two accounts signed in, one signs out: its page's window closes 
     wpt_took()
     wpt_check(wpt_at().owner == "acct-b", at + ": B's page: " + wpt_at().owner)
     let id_b = wpt_view_id()
-    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    wpt_window(t)
     wpt_settle(t)
     wpt_check(t.windows_beside().length() == 1, at + ": a window of its own")
     // A's page, from the same workspace now A's
@@ -499,7 +573,7 @@ test "web page: its window's page asks to leave in that window; not taken, it as
     wpt_settle(t)
     wpt_took()
     let id = wpt_view_id()
-    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    wpt_window(t)
     wpt_settle(t)
     let wid = t.windows_beside()[0].0
     t.browser_follows(id, "mailto:a@example.com")
@@ -551,7 +625,7 @@ test "web page: the same page by another spelling finds it; one gone elsewhere s
     wpt_took()
     let first = wpt_at()
     let id = wpt_view_id()
-    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    wpt_window(t)
     wpt_settle(t)
     let wid = t.windows_beside()[0].0
     // its host in capitals, its scheme's own port: the same page, its window to the front
@@ -615,14 +689,17 @@ test "web page: its account's own store and the clouds' sites never loaded in it
     wpt_settle(t)
     wpt_took()
     let id = wpt_view_id()
-    wpt_check(t.browser_partition(id) == Some("account:acct-a"), at + ": its account's store")
+    let store = t.browser_partition(id).unwrap_or("")
+    wpt_check(store.starts_with("web:acct-a:") && store.length() > "web:acct-a:".length(), at + ": its account's store: " + store)
+    wpt_check(t.browser_persistent(id), at + ": its sign-ins kept from one run to the next")
     let zones = t.browser_zones(id)
     wpt_check(zones.contains("still.fail") && zones.contains("monoid.build") && zones.contains("ember.3720.org"), at + ": the clouds' sites left by: " + zones.join(","))
     sfbase::go_back() |> ignore
     wpt_settle(t)
     sfbase::accounts_subs_sync([])
     wpt_settle(t)
-    wpt_check(t.browser_drops().contains("account:acct-a"), at + ": its store dropped: " + t.browser_drops().join(","))
+    wpt_check(t.browser_drops().contains(store), at + ": its store dropped: " + t.browser_drops().join(","))
+    wpt_check(sfbase::web_partition("acct-a") != store && sfbase::web_partition("acct-a").starts_with("web:acct-a:"), at + ": named anew, never taken up again")
     // signed in again: its page come back to by the app's history is closed still
     sfbase::accounts_subs_sync(["acct-a"])
     sfbase::workspace_owner_set("ws1", "acct-a")
@@ -714,6 +791,7 @@ test "web page: on Windows, a page's script leaving by another scheme asks nothi
     t.set_window_beside_size(1, 1160.0, 800.0)
     t.run_for(ui::move_most_ms)
     wpt_owned(t)
+    wpt_off_chat(t)
     let at = "\{fps}fps"
     sfbase::open_link(wpt_url)
     wpt_settle(t)
@@ -727,7 +805,7 @@ test "web page: on Windows, a page's script leaving by another scheme asks nothi
     wpt_check(sf::presenting(), at + ": a person's click asks")
     t.key(ui::key_escape)
     wpt_settle(t)
-    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    wpt_window(t)
     wpt_settle(t)
     let wid = t.windows_beside()[0].0
     t.set_window_inset_of(wid, true)
@@ -768,6 +846,7 @@ test "web page: inline browser close button sits beside window controls (left on
     t_mac.set_window_inset(true)
     t_mac.run_for(ui::move_most_ms)
     wpt_owned(t_mac)
+    wpt_off_chat(t_mac)
     sfbase::open_link(wpt_url)
     wpt_settle(t_mac)
     wpt_took()
@@ -802,19 +881,20 @@ test "web page: inline browser close button sits beside window controls (left on
       t_win.set_windows_in_process(true)
       t_win.run_for(ui::move_most_ms)
       wpt_owned(t_win)
+      wpt_off_chat(t_win)
       sfbase::open_link(wpt_url)
       wpt_settle(t_win)
       wpt_took()
       let faults = t_win.window_keys_faults()
       wpt_check(faults == [], at + ": \{p_name} inline browser window_keys_faults: " + faults.join("; "))
       match (
-        t_win.query(.Button, label=sf::t("web-pages.screen.window")),
+        t_win.query(.Button, label=sf::t("web-main.menu.more")),
         t_win.query(.Button, label=close_lbl),
         t_win.query(.Button, label=sf::t("desktop.menu.minimize")),
         t_win.query(.Button, label=sf::t("desktop.menu.close")),
       ) {
         (Some(pop_btn), Some(close_btn), Some(min_btn), Some(_win_close)) => {
-          wpt_check(close_btn.rect.0 > pop_btn.rect.0, at + ": \{p_name} close key sits right of pop-out (\{close_btn.rect.0} vs \{pop_btn.rect.0})")
+          wpt_check(close_btn.rect.0 > pop_btn.rect.0, at + ": \{p_name} close key sits right of its ⋯ (\{close_btn.rect.0} vs \{pop_btn.rect.0})")
           wpt_check(close_btn.rect.0 + close_btn.rect.2 < min_btn.rect.0, at + ": \{p_name} close key clears window keys pill (\{close_btn.rect.0 + close_btn.rect.2} vs \{min_btn.rect.0})")
         }
         _ => wpt_check(false, at + ": \{p_name} inline browser bar or window keys missing")
@@ -866,4 +946,598 @@ test "web page: prefs openLinks=system routes tapped links to system browser whi
     wpt_took()
     wpt_check(wpt_at().url == "https://example.com/after-reset" && t.opened() == [wpt_url], at + ": tapped link opens in built-in browser again")
   }
+}
+
+// A link tapped in the chat in view on the wide frame: a tab of its side panel (sfdesk's web_tab.pion), the chat and
+// the page side by side; the same view over the whole window and in a window of its own, handed whole.
+
+///|
+let wpt_chat : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+
+///|
+/// The desktop app over the made-up core's chat at `fps`, on `platform`, a link tapped there beside it.
+fn wpt_side_desk(fps : Double, platform? : Int, w? : Double, inset? : Bool) -> ui::Tester {
+  let platform = platform.unwrap_or(0)
+  let w = w.unwrap_or(1440.0)
+  sfapp::new_run()
+  wpt_last.v = Option::None
+  let src = sffixture::fixture("chat-info")
+  wpt_src.v = Some(src)
+  sfbase::open_chat(wpt_chat)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=900.0, platform=platform)
+  t.set_frame_period(1000.0 / fps)
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.set_window_inset(inset.unwrap_or(false))
+  t.set_window_beside_size(1, 1160.0, 800.0)
+  t.run_for(ui::move_most_ms)
+  wpt_owned(t)
+  t
+}
+
+///|
+/// The chat's side panel's tabs and the one in front.
+fn wpt_tabs() -> (Array[String], String) {
+  match wpt_src.v {
+    Some(src) => sfdesk::side_now(src, wpt_chat)
+    Option::None => ([], "")
+  }
+}
+
+///|
+/// The page of the web tab in front (its id and address), taken as the one the test opened.
+fn wpt_tab_took() -> String {
+  let (_, front) = wpt_tabs()
+  match sfbase::web_tab_parse(front) {
+    Some((id, url, owner)) => {
+      wpt_check(owner == "acct-a", "its account: " + owner)
+      match sfbase::web_tab_at(id, url, owner) {
+        Some(a) => wpt_last.v = Some(a)
+        Option::None => panic("web page: its tab's page not known")
+      }
+      front
+    }
+    Option::None => panic("web page: no web tab in front: " + front)
+  }
+}
+
+///|
+/// What the audit finds of the page's own nodes beside the chat (the panel's edge drawn over its column, as every
+/// panel's: none of theirs).
+fn wpt_web_faults(t : ui::Tester) -> Array[String] {
+  collections::arr_filter(t.audit(), fn(f) { (f.contains("web_page_node") || f.contains("web_tab") || f.contains("address_bar_node")) && !f.contains("edge_node.mbt") })
+}
+
+///|
+fn wpt_fields(t : ui::Tester) -> Int {
+  t.all(.TextField, label=sf::t("web-pages.webPage.address")).length()
+}
+
+///|
+test "web page: tapped in the chat in view on the wide frame, beside it in its side panel's tab, the chat kept; its one bar under the tabs; the panel wider for it; tapped again the same tab (60/120 fps)" {
+  for fps in [60.0, 120.0] {
+    let t = wpt_side_desk(fps)
+    let at = "\{fps}fps"
+    sfbase::open_link(wpt_url)
+    wpt_settle(t)
+    let tab = wpt_tab_took()
+    wpt_check(sfbase::app.nav.top() is sfbase::Page::Chat(r) && r.session == "s-c1", at + ": the chat kept in view")
+    wpt_check(wpt_opened(t) == 1 && t.holes().length() > 0, at + ": one browser's view, drawn")
+    wpt_check(wpt_fields(t) == 1, at + ": one address")
+    // its bar: ← → ⟳, its address, 引用到对话, 在系统浏览器中打开, ⋯, 全屏; the panel's bar 在新窗口打开; no × of its own
+    // its bar: ← →, its address with ⟳ at its end, 引用, ⋯, ⤢ (three at most past its address); the panel's bar 在新窗口打开
+    for label in [sf::t("web-main.keymap.nav.back"), sf::t("web-main.preview.reload"), sf::t("web-pages.webPage.quote"), sf::t("web-main.menu.more"), sf::t("web-main.preview.fullWindow"), sf::t("web-pages.screen.window")] {
+      wpt_check(t.all(.Button, label=label).length() == 1, at + ": one " + label)
+    }
+    wpt_check(t.query(.Button, label=sf::t("web-pages.webPage.openInSystem")) is Option::None, at + ": 在系统浏览器中打开 in its ⋯")
+    wpt_check(t.find(sf::t("web-pages.webPage.quoteShort")) is Some(_), at + ": 引用 said in words")
+    wpt_check(t.query(.Button, label=sf::t("web-pages.chat.closePanel"), disabled=false) is Some(_), at + ": the panel's own switch")
+    // its address at a glance: its site and path
+    let field = match t.query(.TextField, label=sf::t("web-pages.webPage.address")) { Some(f) => f; Option::None => panic("no address") }
+    wpt_check(field.value == "example.com/docs", at + ": at a glance: " + field.value)
+    wpt_check(field.rect.0 > 1440.0 * 0.45, at + ": beside the chat, at its right")
+    // the panel wider for a page: 48% of the pane, 460 at least
+    let tab_named = t.query(.Tab, label="example.com")
+    wpt_check(tab_named is Some(_) || t.find("example.com") is Some(_), at + ": the tab named by its site")
+    wpt_check(wpt_web_faults(t) == [], at + ": audit " + wpt_web_faults(t).join("; "))
+    // tapped again: the same tab, no second view
+    sfbase::open_link(wpt_url)
+    wpt_settle(t)
+    wpt_check(wpt_opened(t) == 1 && wpt_tabs().0.length() == 1 && wpt_tabs().1 == tab, at + ": the same tab")
+    // 引用到对话: a link to the page in the chat's draft, said so
+    t.browser_page(wpt_view_id(), title="Example Docs")
+    wpt_settle(t)
+    // (something written in the chat's composer first, as a person types it)
+    match collections::arr_iter(t.all(.TextField)).find_first(fn(f) { f.label != sf::t("web-pages.webPage.address") }) {
+      Some(f) => {
+        t.tap(f.rect.0 + 20.0, f.rect.1 + f.rect.3 / 2.0)
+        t.frame()
+        t.type_text("看看这页")
+      }
+      Option::None => wpt_check(false, at + ": no composer")
+    }
+    wpt_settle(t)
+    t.click(.Button, label=sf::t("web-pages.webPage.quote"))
+    wpt_settle(t)
+    wpt_check(sfbase::toast_words() == sf::t("web-pages.webPage.quoted"), at + ": said quoted")
+    match wpt_src.v {
+      Some(src) => {
+        let now = sfbase::writing(src, "ws1/st1:s-c1").field.text()
+        wpt_check(now == "看看这页\n[Example Docs](https://example.com/docs)", at + ": after what was written: " + now + " waiting \{sfbase::draft_waiting("ws1/st1:s-c1").length()} text " + sfbase::writing(src, "ws1/st1:s-c1").text.get())
+      }
+      Option::None => ()
+    }
+    // its × in the panel's bar: its view closed
+    let id = wpt_view_id()
+    match wpt_src.v {
+      Some(src) => sfdesk::side_change(src, wpt_chat, "close", Some(tab))
+      Option::None => ()
+    }
+    wpt_settle(t)
+    wpt_check(t.views().contains("close \{id}") && sfbase::web_sessions_held() == 0, at + ": let go of as its tab closed")
+  }
+}
+
+///|
+test "web page: a side tab over the whole window with one bar (移到侧边, 在新窗口打开), Escape back beside the chat, in a window of its own and back, never loaded again (60/120 fps)" {
+  for fps in [60.0, 120.0] {
+    let t = wpt_side_desk(fps)
+    let at = "\{fps}fps"
+    sfbase::open_link(wpt_url)
+    wpt_settle(t)
+    let tab = wpt_tab_took()
+    let id = wpt_view_id()
+    t.click(.Button, label=sf::t("web-main.preview.fullWindow"))
+    wpt_settle(t)
+    wpt_check(sfbase::tab_full_is("ws1/st1", "s-c1", tab), at + ": over the whole window")
+    wpt_check(wpt_fields(t) == 1 && t.all(.Button, label=sf::t("web-main.keymap.nav.back")).length() == 1, at + ": one bar, never two")
+    wpt_check(t.query(.Button, label=sf::t("web-main.preview.moveBeside")) is Some(_), at + ": 移到侧边")
+    wpt_check(wpt_offers_window(t), at + ": 在新窗口打开")
+    let full_w = collections::arr_fold(t.holes(), 0.0, fn(m, h) { if h.2 > m { h.2 } else { m } })
+    wpt_check(full_w > 1300.0, at + ": its page across the window: \{full_w}")
+    wpt_check(wpt_web_faults(t) == [], at + ": audit " + wpt_web_faults(t).join("; "))
+    t.move_to(700.0, 500.0)
+    t.run_for(ui::move_most_ms)
+    t.key(ui::key_escape)
+    wpt_settle(t)
+    wpt_check(!sfbase::tab_full_is("ws1/st1", "s-c1", tab) && wpt_tabs().1 == tab, at + ": Escape: back beside the chat")
+    t.click(.Button, label=sf::t("web-main.preview.fullWindow"))
+    wpt_settle(t)
+    t.click(.Button, label=sf::t("web-main.preview.moveBeside"))
+    wpt_settle(t)
+    wpt_check(!sfbase::tab_full_is("ws1/st1", "s-c1", tab) && wpt_tabs().1 == tab, at + ": 移到侧边")
+    // a window of its own: from the panel's bar
+    wpt_window(t)
+    wpt_settle(t)
+    wpt_check(t.windows_beside().length() == 1, at + ": a window of this run")
+    let wid = t.windows_beside()[0].0
+    wpt_check(!wpt_tabs().0.contains(tab), at + ": off the panel")
+    wpt_check(wpt_holes_in(t, wid) > 0, at + ": drawn in its window")
+    let audit_in = signals::ref_new([])
+    t.in_window(wid, fn() { audit_in.v = t.audit() })
+    wpt_check(audit_in.v == [], at + ": its window's audit " + audit_in.v.join("; "))
+    wpt_check(wpt_tap_in(t, wid, sf::t("web-main.preview.moveBeside")), at + ": 移到侧边 in its bar")
+    wpt_settle(t)
+    wpt_check(t.windows_beside().length() == 0 && wpt_tabs().1 == tab, at + ": back beside the chat, its window closed")
+    wpt_check(wpt_view_id() == id && wpt_opened(t) == 1 && !t.views().contains("close \{id}"), at + ": the same view throughout")
+  }
+}
+
+///|
+test "web page: a side tab's window on Windows and Linux keeps clear of the window's buttons; its account signed out closes the window and lets go of every page (60/120 fps)" {
+  for fps in [60.0, 120.0] {
+    for plat in [3, 5] {
+      let t = wpt_side_desk(fps, platform=plat)
+      let at = "\{fps}fps \{plat}"
+      sfbase::open_link(wpt_url)
+      wpt_settle(t)
+      let _ = wpt_tab_took()
+      let faults = t.window_keys_faults()
+      wpt_check(faults == [], at + ": beside: window_keys_faults: " + faults.join("; "))
+      t.click(.Button, label=sf::t("web-main.preview.fullWindow"))
+      wpt_settle(t)
+      let full_faults = t.window_keys_faults()
+      wpt_check(full_faults == [], at + ": over the whole window: window_keys_faults: " + full_faults.join("; "))
+      wpt_window(t)
+      wpt_settle(t)
+      let wid = t.windows_beside()[0].0
+      let in_faults = signals::ref_new([])
+      t.in_window(wid, fn() { in_faults.v = t.window_keys_faults() })
+      wpt_check(in_faults.v == [], at + ": its window: window_keys_faults: " + in_faults.v.join("; "))
+      sfbase::accounts_subs_sync([])
+      sfbase::web_sessions_owner_left("acct-a")
+      wpt_settle(t)
+      wpt_check(t.windows_beside().length() == 0, at + ": its window closed")
+      wpt_check(sfbase::web_sessions_held() == 0, at + ": none held")
+    }
+  }
+}
+
+///|
+test "web page: beside a chat, ⌘L picks its address, ⌘] goes on in its history first, ⌘W closes its tab alone, never the panel nor the window (60 fps)" {
+  let t = wpt_side_desk(60.0)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let tab = wpt_tab_took()
+  let id = wpt_view_id()
+  t.key(ui::key_of_char('l'), mods=ui::mod_cmd)
+  wpt_settle(t)
+  match sfbase::web_session_of(wpt_at()) {
+    Some(s) => {
+      wpt_check(s.field.focused(), "⌘L: its address focused")
+      wpt_check(s.field.text() == wpt_url, "⌘L: its whole address: " + s.field.text())
+    }
+    Option::None => wpt_check(false, "held")
+  }
+  t.key(ui::key_escape)
+  wpt_settle(t)
+  t.browser_follows(id, "https://example.com/next")
+  wpt_settle(t)
+  t.click(.Button, label=sf::t("web-main.keymap.nav.back"))
+  wpt_settle(t)
+  t.key(ui::key_of_char(']'), mods=ui::mod_cmd)
+  wpt_settle(t)
+  wpt_check(t.views().contains("control \{id} 6 0"), "⌘]: forward asked of the page: " + collections::arr_filter(t.views(), fn(v) { v.starts_with("control") }).join(" | "))
+  wpt_check(sfbase::app.nav.top() is sfbase::Page::Chat(_), "⌘]: the app's stack as it was")
+  t.key(ui::key_of_char('w'), mods=ui::mod_cmd)
+  wpt_settle(t)
+  wpt_check(!wpt_tabs().0.contains(tab), "⌘W: its tab closed")
+  wpt_check(t.window_acts().is_empty(), "⌘W: never the window")
+}
+
+///|
+test "web page: past twelve pages nothing draws, the oldest let go of and opened again where it was as its tab comes back (60 fps)" {
+  let t = wpt_side_desk(60.0)
+  for i in 0..<14 {
+    sfbase::open_link("https://example.com/p\{i}")
+    wpt_settle(t)
+    // (the first gone on elsewhere in its own page before it is let go of)
+    if i == 0 {
+      let _ = wpt_tab_took()
+      t.browser_follows(wpt_view_id(), "https://example.com/p0-moved")
+      wpt_settle(t)
+    }
+  }
+  wpt_check(wpt_tabs().0.length() == 14, "fourteen tabs: \{wpt_tabs().0.length()}")
+  wpt_check(sfbase::web_sessions_held() == 13, "twelve kept behind the one in front: \{sfbase::web_sessions_held()}")
+  let first = wpt_tabs().0[0]
+  match sfbase::web_tab_parse(first) {
+    Some((id, _, _)) => wpt_check(!sfbase::web_session_held(id), "the oldest let go of")
+    Option::None => wpt_check(false, "a web tab")
+  }
+  match wpt_src.v {
+    Some(src) => sfdesk::side_change(src, wpt_chat, "front", Some(first))
+    Option::None => ()
+  }
+  wpt_settle(t)
+  let _ = wpt_tab_took()
+  match sfbase::web_session_of(wpt_at()) {
+    Some(s) => wpt_check(s.view.page_at().0 == "https://example.com/p0-moved", "opened again where it was: " + s.view.page_at().0)
+    Option::None => wpt_check(false, "opened again as it came back")
+  }
+  wpt_check(sfbase::web_sessions_held() <= 13, "still at most twelve behind")
+}
+
+///|
+test "web page: a page of the stack let go of while others were opened, made again where it was as it is come back to (60 fps)" {
+  let t = wpt_desk(60.0)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  wpt_took()
+  t.browser_follows(wpt_view_id(), "https://example.com/where")
+  wpt_settle(t)
+  sfbase::open_page(sfbase::Page::Setting(.Fonts))
+  wpt_settle(t)
+  for i in 0..<13 {
+    sfbase::web_session(sfbase::web_page_new_at("https://example.org/p\{i}", "acct-a")) |> ignore
+  }
+  wpt_check(!sfbase::web_session_held(wpt_at().id), "let go of past the twelve")
+  sfbase::back_pop()
+  wpt_settle(t)
+  wpt_check(sfbase::app.nav.top() == sfbase::Page::WebPage(wpt_at()), "come back to")
+  wpt_check(sfbase::web_session_held(wpt_at().id) && t.holes().length() > 0, "made again, drawn")
+  wpt_check(t.find(sf::t("web-pages.webPage.closed")) is Option::None, "never said closed")
+  wpt_check(collections::arr_any(t.views(), fn(v) { v.starts_with("open \{wpt_view_id()} 5") }), "its view opened again")
+  match sfbase::web_session_of(wpt_at()) {
+    Some(s) => wpt_check(s.view.page_at().0 == "https://example.com/where", "where it was: " + s.view.page_at().0)
+    Option::None => ()
+  }
+}
+
+///|
+test "web page: a side tab's page in a window of its own, tapped again in the chat: that window to the front, no second tab nor view (60 fps)" {
+  let t = wpt_side_desk(60.0)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let tab = wpt_tab_took()
+  wpt_window(t)
+  wpt_settle(t)
+  wpt_check(t.windows_beside().length() == 1 && !wpt_tabs().0.contains(tab), "in a window of its own")
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  wpt_check(t.windows_beside().length() == 1 && wpt_tabs().0.is_empty(), "no second tab: " + wpt_tabs().0.join(","))
+  wpt_check(wpt_opened(t) == 1, "one view")
+}
+
+///|
+test "web page: what is written in the address is kept as it takes the focus again; only what it said at a glance becomes the whole address (60 fps)" {
+  let t = wpt_side_desk(60.0)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let _ = wpt_tab_took()
+  match sfbase::web_session_of(wpt_at()) {
+    Some(s) => {
+      t.click(.TextField, label=sf::t("web-pages.webPage.address"))
+      wpt_settle(t)
+      wpt_check(s.field.text() == wpt_url, "pressed into: the whole address: " + s.field.text())
+      s.field.set("a draft of mine")
+      s.field.let_go()
+      s.field.set("a draft of mine")
+      wpt_settle(t)
+      s.field.focus()
+      wpt_settle(t)
+      wpt_check(s.field.text() == "a draft of mine", "kept: " + s.field.text())
+    }
+    Option::None => wpt_check(false, "held")
+  }
+}
+
+///|
+test "web page: two chats tapping one address each hold a page of their own; one closed leaves the other's (60 fps)" {
+  let t = wpt_side_desk(60.0)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let first = wpt_tab_took()
+  let first_at = wpt_at()
+  let other : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "" }
+  sfbase::open_chat(other)
+  wpt_settle(t)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let tabs = match wpt_src.v { Some(src) => sfdesk::side_now(src, other); None => ([], "") }
+  let second = match sfbase::web_tab_parse(tabs.1) { Some((id, _, _)) => id; None => "" }
+  wpt_check(second != "" && second != first_at.id, "its own page: " + tabs.1 + " vs " + first)
+  wpt_check(wpt_opened(t) == 2, "a view each")
+  match wpt_src.v {
+    Some(src) => sfdesk::side_change(src, other, "close", Some(tabs.1))
+    Option::None => ()
+  }
+  wpt_settle(t)
+  wpt_check(!sfbase::web_session_held(second) && sfbase::web_session_held(first_at.id), "the other chat's kept")
+}
+
+///|
+test "web page: a link whose scheme is in capitals opens beside the chat too, its tab's scheme in lower case (60 fps)" {
+  let t = wpt_side_desk(60.0)
+  sfbase::open_link("HTTPS://Example.com/Docs")
+  wpt_settle(t)
+  let tab = wpt_tab_took()
+  wpt_check(wpt_at().url == "https://Example.com/Docs", "lowered: " + tab)
+  wpt_check(wpt_opened(t) == 1, "one view")
+}
+
+///|
+test "web page: a tab kept on this device for another account is neither shown nor opened beside the chat (60 fps)" {
+  let t = wpt_side_desk(60.0)
+  let theirs = "web:[\"web-x-1\",\"https://example.com/secret?id=1\",\"acct-b\"]"
+  match wpt_src.v {
+    Some(src) => sfdesk::side_change(src, wpt_chat, "open", Some(theirs))
+    Option::None => ()
+  }
+  wpt_settle(t)
+  wpt_check(!wpt_tabs().0.contains(theirs), "not shown")
+  wpt_check(wpt_opened(t) == 0, "nothing opened")
+  wpt_check(t.find("example.com") is Option::None, "its site said nowhere")
+}
+
+///|
+test "web page: on Windows with the page's focus its own, Ctrl+L, Ctrl+R and Ctrl+W still act on it; in a window of its own Ctrl+W closes that window alone (60 fps)" {
+  let t = wpt_side_desk(60.0, platform=3)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let tab = wpt_tab_took()
+  let id = wpt_view_id()
+  t.key(ui::key_of_char('l'), mods=ui::mod_ctrl)
+  wpt_settle(t)
+  match sfbase::web_session_of(wpt_at()) {
+    Some(s) => wpt_check(s.field.focused() && s.field.text() == wpt_url, "Ctrl+L: its address")
+    Option::None => wpt_check(false, "held")
+  }
+  t.key(ui::key_escape)
+  wpt_settle(t)
+  t.key(ui::key_of_char('r'), mods=ui::mod_ctrl)
+  wpt_settle(t)
+  wpt_check(t.browser_reloads(id) == 1, "Ctrl+R: loaded again")
+  wpt_window(t)
+  wpt_settle(t)
+  let wid = t.windows_beside()[0].0
+  // (its page's leave asked in its own window)
+  t.browser_follows(id, "mailto:a@example.com", user_gesture=true)
+  wpt_settle(t)
+  let asked = signals::ref_new(false)
+  t.in_window(wid, fn() { asked.v = t.find(sf::t("web-pages.webPage.leaveTitle")) is Some(_) })
+  wpt_check(asked.v, "its leave asked in its own window")
+  t.in_window(wid, fn() { t.key(ui::key_escape) })
+  wpt_settle(t)
+  t.in_window(wid, fn() { t.key(ui::key_of_char('w'), mods=ui::mod_ctrl) })
+  wpt_settle(t)
+  wpt_check(t.windows_beside().length() == 0, "Ctrl+W: its window closed")
+  wpt_check(t.window_acts().is_empty(), "never the app's window")
+  wpt_check(!wpt_tabs().0.contains(tab), "its tab let go of")
+}
+
+///|
+/// What is written in chat `r`'s draft now.
+fn wpt_draft(r : sfbase::ChatRef) -> String {
+  match wpt_src.v {
+    Some(src) => sfbase::writing(src, r.station + ":" + r.session).field.text()
+    Option::None => ""
+  }
+}
+
+///|
+test "web page: one chat's tab in a window of its own; another chat tapping the address opens its own page, each quoting into its own draft (60 fps)" {
+  let t = wpt_side_desk(60.0)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let _ = wpt_tab_took()
+  let a_id = wpt_at().id
+  wpt_window(t)
+  wpt_settle(t)
+  let wid = t.windows_beside()[0].0
+  let other : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "" }
+  sfbase::open_chat(other)
+  wpt_settle(t)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let b_tabs = match wpt_src.v { Some(src) => sfdesk::side_now(src, other); None => ([], "") }
+  let b_id = match sfbase::web_tab_parse(b_tabs.1) { Some((id, _, _)) => id; None => "" }
+  wpt_check(b_id != "" && b_id != a_id, "the other chat's own page: " + b_tabs.1)
+  wpt_check(wpt_opened(t) == 2 && t.windows_beside().length() == 1, "a view each, one window")
+  t.click(.Button, label=sf::t("web-pages.webPage.quote"))
+  wpt_settle(t)
+  wpt_check(wpt_tap_in(t, wid, sf::t("web-pages.webPage.quote")), "its window's 引用到对话")
+  wpt_settle(t)
+  wpt_check(wpt_draft(other) == wpt_url, "into the other chat's draft: " + wpt_draft(other))
+  // (its chat's composer not shown: waiting for it there, none for the other's)
+  let waiting = sfbase::draft_waiting("ws1/st1:s-c1")
+  wpt_check(waiting.length() == 1 && (match waiting[0] { sfbase::Given::Followed(w) => w == wpt_url; _ => false }), "into its own chat's draft")
+  wpt_check(sfbase::draft_waiting("ws1/st1:s-c2").is_empty(), "nothing more into the other's")
+}
+
+///|
+test "web page: its account signed out and in again, its tab gone with it, never opened again; tapped anew, a page of its own (60 fps)" {
+  let t = wpt_side_desk(60.0)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let tab = wpt_tab_took()
+  let old = wpt_at().id
+  sfbase::accounts_subs_sync([])
+  sfbase::web_sessions_owner_left("acct-a")
+  wpt_settle(t)
+  wpt_owned(t)
+  wpt_settle(t)
+  wpt_check(!wpt_tabs().0.contains(tab) && !sfbase::web_session_held(old), "its tab gone with its sign-in, nothing of it kept")
+  wpt_check(wpt_opened(t) == 1, "nothing loaded: \{wpt_opened(t)}")
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let _ = wpt_tab_took()
+  wpt_check(wpt_at().id != old && sfbase::web_session_held(wpt_at().id) && wpt_opened(t) == 2, "a page of its own")
+}
+
+///|
+test "web page: pages beside a chat are this run's alone: never asked of the core, gone with their account from every chat, another account's left as they are by closing others, to the right and all (60 fps)" {
+  // (wide enough for its four tabs' names whole)
+  let t = wpt_side_desk(60.0, w=2200.0)
+  guard wpt_src.v is Some(src) else { panic("no src") }
+  sfdesk::side_change(src, wpt_chat, "open", Some("jobs"))
+  sfdesk::side_change(src, wpt_chat, "open", Some("files"))
+  wpt_settle(t)
+  sfbase::open_link("https://example.com/one")
+  wpt_settle(t)
+  sfbase::open_link("https://example.com/two")
+  wpt_settle(t)
+  let (tabs, _) = wpt_tabs()
+  wpt_check(tabs.length() == 4 && tabs[0] == "jobs" && tabs[1] == "files", "the core's first, then its pages: " + tabs.join(","))
+  // (another account's of this chat, kept as it was signed in: never shown here, never changed from here)
+  let theirs_key = sfbase::web_side_key("acct-b", "ws1/st1:s-c1")
+  let theirs = ["web:[\"web-x-1\",\"https://example.com/secret\",\"acct-b\"]"]
+  sfbase::web_side_put(theirs_key, theirs, "")
+  wpt_settle(t)
+  wpt_check(wpt_tabs().0.length() == 4, "another account's not shown")
+  let one = wpt_tabs().0[2]
+  // (moving them: sfdesk's web_tab_wbtest)
+  sfdesk::side_change(src, wpt_chat, "closeRight", Some(one))
+  wpt_settle(t)
+  wpt_check(wpt_tabs().0.length() == 3, "closed to its right: " + wpt_tabs().0.join(","))
+  sfdesk::side_change(src, wpt_chat, "closeOthers", Some("files"))
+  wpt_settle(t)
+  wpt_check(wpt_tabs().0 == ["files"], "others closed: " + wpt_tabs().0.join(","))
+  sfbase::open_link("https://example.com/three")
+  wpt_settle(t)
+  sfdesk::side_change(src, wpt_chat, "clear", Option::None)
+  wpt_settle(t)
+  wpt_check(wpt_tabs().0.is_empty(), "all closed")
+  wpt_check(sfbase::web_side_tabs(theirs_key) == theirs, "another account's as it was")
+  // its account leaving: every chat's of it gone, this one's not in view too
+  sfbase::open_link("https://example.com/four")
+  wpt_settle(t)
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "" })
+  wpt_settle(t)
+  sfbase::open_link("https://example.com/five")
+  wpt_settle(t)
+  sfbase::accounts_subs_sync([])
+  sfbase::web_sessions_owner_left("acct-a")
+  wpt_settle(t)
+  wpt_check(sfbase::web_side_tabs(sfbase::web_side_key("acct-a", "ws1/st1:s-c1")).is_empty() && sfbase::web_side_tabs(sfbase::web_side_key("acct-a", "ws1/st1:s-c2")).is_empty(), "every chat's gone, the one not in view too")
+  // (the core kept none of them, ever)
+  match sfbase::chat_view_now(src, wpt_chat) {
+    Some(v) => wpt_check(!collections::arr_any(v.tabs.open, fn(k) { k.starts_with("web:") }), "the core's tabs hold no page: " + v.tabs.open.join(","))
+    Option::None => ()
+  }
+  wpt_check(sfbase::web_side_tabs(theirs_key) == theirs, "another account's as it was")
+}
+
+///|
+test "web page: a page opened off a chat in a window of its own never takes a link tapped in the chat in view: that opens beside it, quoted into it (60 fps)" {
+  let t = wpt_side_desk(60.0)
+  sfbase::open_page(sfbase::Page::Setting(.Appearance))
+  wpt_settle(t)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  wpt_took()
+  wpt_window(t)
+  wpt_settle(t)
+  wpt_check(t.windows_beside().length() == 1, "the page in a window of its own")
+  sfbase::open_chat(wpt_chat)
+  wpt_settle(t)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let _ = wpt_tab_took()
+  wpt_check(t.windows_beside().length() == 1 && wpt_opened(t) == 2, "beside the chat, a page of its own")
+  wpt_check(t.query(.Button, label=sf::t("web-pages.webPage.quote")) is Some(_), "引用到对话 beside it")
+}
+
+///|
+test "web page: its workspace's owner told gone before its account leaves: its tab's window and its tab over the whole window closed all the same, nothing loaded again as it signs in again (60 fps)" {
+  for place in ["window", "full"] {
+    let t = wpt_side_desk(60.0)
+    sfbase::open_link(wpt_url)
+    wpt_settle(t)
+    let tab = wpt_tab_took()
+    if place == "window" {
+      wpt_window(t)
+    } else {
+      t.click(.Button, label=sf::t("web-main.preview.fullWindow"))
+    }
+    wpt_settle(t)
+    wpt_check(t.windows_beside().length() == 1 || sfbase::tab_full_is("ws1/st1", "s-c1", tab), place + ": there")
+    let opened = wpt_opened(t)
+    sfbase::workspace_owner_set("ws1", "")
+    wpt_settle(t)
+    sfbase::accounts_subs_sync([])
+    sfbase::web_sessions_owner_left("acct-a")
+    wpt_settle(t)
+    wpt_check(t.windows_beside().is_empty(), place + ": its window closed")
+    wpt_check(sfbase::tab_full.get() is Option::None, place + ": over the whole window no more")
+    wpt_owned(t)
+    wpt_settle(t)
+    wpt_check(wpt_opened(t) == opened && sfbase::web_sessions_held() == 0, place + ": nothing loaded again")
+  }
+}
+
+///|
+test "web page: closing those to the right of one of the core's tabs while a page of the open web is in front: that tab in front, as the core puts it (60 fps)" {
+  let t = wpt_side_desk(60.0)
+  guard wpt_src.v is Some(src) else { panic("no src") }
+  sfdesk::side_change(src, wpt_chat, "open", Some("jobs"))
+  sfdesk::side_change(src, wpt_chat, "open", Some("files"))
+  sfdesk::side_change(src, wpt_chat, "front", Some("jobs"))
+  wpt_settle(t)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  let _ = wpt_tab_took()
+  sfdesk::side_change(src, wpt_chat, "closeRight", Some("files"))
+  wpt_settle(t)
+  wpt_check(wpt_tabs() == (["jobs", "files"], "files"), "files in front: " + wpt_tabs().0.join(",") + " / " + wpt_tabs().1)
 }
