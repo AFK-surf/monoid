@@ -427,7 +427,7 @@ fn test_phone_reverse_tunnel_control_plane_revokes_and_fd_hygiene(w : World) -> 
     let req_tok = host_runtime::CancelToken::new()
     // P1-1: Real `pair` via `adb pair` over `tunnel: "pair"` (raw bytes + PEER flush) and real `grant` over `tunnel: "connect"` (ADB OPEN shell)
     let r_pair_ok = svc.handle_phone_control(w, phone_key, "lin@example.com", "ws-1", "{\"adb\":{\"op\":\"pair\",\"code\":\"123-456\"}}", req_tok)
-    debug_assert(r_pair_ok.status == 200 && r_pair_ok.body.contains("Successfully paired"), "real adb pair 200: " + r_pair_ok.body)
+    debug_assert(r_pair_ok.status == 200 && r_pair_ok.body.contains("已配对"), "real adb pair 200: " + r_pair_ok.body)
     debug_assert(saw_peer_frame.load() == 1, "trailing PEER frame reached phone over tunnel:pair")
 
     let r_grant_refused = svc.handle_phone_control(w, phone_key, "lin@example.com", "ws-1", "{\"adb\":{\"op\":\"grant\"}}", req_tok)

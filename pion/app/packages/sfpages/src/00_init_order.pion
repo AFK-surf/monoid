@@ -6918,6 +6918,7 @@ let publishing : Publishing = Publishing::{
   read: signals::signal(0, same=fn(a, b) { a == b }),
   preview: signals::signal(Option::None),
   error: signals::signal("", same=fn(a, b) { a == b }),
+  selected: sf::LiveMap::new(),
   off: sf::LiveMap::new(),
   busy: signals::signal(false, same=fn(a, b) { a == b }),
   copied: signals::signal(0, same=fn(a, b) { a == b }),
