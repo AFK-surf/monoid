@@ -835,7 +835,24 @@ test "C-P1-5 cold composer and draft subscriptions wait on SQLite read error ins
     _ => "<missing>"
   }
   bp_must(!blind_reply.contains("\"ok\"") && still_kept.contains("kept words"), "blind overwrite after Waiting must be rejected: reply=" + blind_reply + " disk=" + still_kept)
-  // 3. Read-only draft.get also recovers cleanly and pushes "kept words" to mounted subscriptions.
+  // 3. Second subscriber recovering after a cold Waiting wakes up the original Waiting subscriber too.
+  let rt2 = effect::Runtime::new()
+  let sim2 = SimAccountDb::new(rt2)
+  let (core2, st2, _, _) = b6e1a_cm_open(rt2, sim2, KeptSim::new(rt2), B6CmNet::new(), "second-sub-wakes-first")
+  let _ = store::put_draft(core2.db, st2, "c2", "{\"text\":\"kept words\"}")
+  let key2 = st2 + ":c2"
+  sim2.fail_sql_contains = "SELECT station, chat, json FROM draft"
+  let sub_a = b6e1a_cm_wire(core2, "{\"id\":20,\"subscribe\":{\"topic\":\"composer\",\"key\":\"" + key2 + "\"}}")
+  bp_must(sub_a.contains("\"waiting\":true") && !sub_a.contains("\"value\""), "sub_a must wait: " + sub_a)
+  sim2.fail_sql_contains = ""
+  let sub_b = b6e1a_cm_wire(core2, "{\"id\":21,\"subscribe\":{\"topic\":\"composer\",\"key\":\"" + key2 + "\"}}")
+  let mut pushed = ""
+  for ev in core2.pending_wire_events {
+    pushed += ev.json
+  }
+  bp_must(sub_b.contains("\"id\":21") && sub_b.contains("kept words"), "sub_b must receive kept words: " + sub_b)
+  bp_must(pushed.contains("\"id\":20") && pushed.contains("kept words"), "second subscriber recovery must wake first subscriber id 20: " + pushed)
+  // 4. Read-only draft.get also recovers cleanly and pushes "kept words" to mounted subscriptions.
   let ok_comp = b6e1a_cm_wire(core, "{\"id\":13,\"subscribe\":{\"topic\":\"composer\",\"key\":\"" + key + "\"}}")
   let ok_draft = b6e1a_cm_wire(core, "{\"id\":14,\"subscribe\":{\"topic\":\"draft\",\"station\":\"" + st + "\",\"chat\":\"c1\"}}")
   bp_must(ok_comp.contains("kept words") && ok_draft.contains("kept words"), "recovered subs must show kept words: " + ok_comp + " / " + ok_draft)

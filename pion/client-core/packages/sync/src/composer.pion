@@ -630,7 +630,14 @@ pub fn ComposerManager::try_value(self : ComposerManager, key : String) -> Optio
   let canon = keys[0]
   match self.try_state_for(key, allow_uncommitted=true) {
     Some(s) => {
-      let _ = self.unseen_read_err.remove(canon)
+      if self.unseen_read_err.contains(canon) {
+        let _ = self.unseen_read_err.remove(canon)
+        if !self.telling {
+          self.telling = true
+          (self.on_tell)(keys)
+          self.telling = false
+        }
+      }
       Some(self.project_value(s))
     }
     None => {

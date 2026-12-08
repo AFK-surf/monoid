@@ -115,4 +115,92 @@ test "writing_text defers composer.text while composer topic is Waiting and merg
     panic("expected merged kept words! after recovery, got field=" + w.field.text())
   }
   sub()
+
+  // 3. Typing then deleting back to "" while Waiting must NOT resurrect deleted text on recovery.
+  writings_reset()
+  let comp_sig2 : signals::Signal[Topic] = signals::signal(Topic::{ value: Option::None, error: Option::None, version: 0 })
+  let waiting_ref2 : signals::Ref[Bool] = signals::ref_new(true)
+  let calls2 : Array[(String, String)] = []
+  let base2 = made_source(call=fn(name, params, k) {
+    calls2.push((name, params.stringify()))
+    k(Ok(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(1.0, Option::None))]))))
+  })
+  let src2 = Source::{
+    ..base2,
+    topic_read: fn(name, _params) {
+      if name == "composer" { comp_sig2.get() } else { Topic::{ value: Option::None, error: Option::None, version: 0 } }
+    },
+    waits: fn(name, _params) { name == "composer" && waiting_ref2.v },
+  }
+  let w2 = writing(src2, "ws1/st1:c-del")
+  let sub2 = signals::effect(fn() { w2.text.get() |> ignore })
+  w2.field.set("!")
+  writing_text(src2, w2, "!")
+  w2.field.set("")
+  writing_text(src2, w2, "")
+  waiting_ref2.v = false
+  comp_sig2.set(Topic::{ value: Some(snap), error: Option::None, version: 1 })
+  for c in calls2 {
+    if c.0 == "composer.text" {
+      panic("deleted waiting input must not send composer.text on recovery: " + c.1)
+    }
+  }
+  if w2.field.text() != "kept words" {
+    panic("expected kept words after deleting waiting input, got " + w2.field.text())
+  }
+  sub2()
+
+  // 4. IME composition active during recovery must NOT overwrite kept words with pending text alone.
+  writings_reset()
+  let comp_sig3 : signals::Signal[Topic] = signals::signal(Topic::{ value: Option::None, error: Option::None, version: 0 })
+  let waiting_ref3 : signals::Ref[Bool] = signals::ref_new(true)
+  let calls3 : Array[(String, String)] = []
+  let base3 = made_source(call=fn(name, params, k) {
+    calls3.push((name, params.stringify()))
+    k(Ok(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(1.0, Option::None))]))))
+  })
+  let src3 = Source::{
+    ..base3,
+    topic_read: fn(name, _params) {
+      if name == "composer" { comp_sig3.get() } else { Topic::{ value: Option::None, error: Option::None, version: 0 } }
+    },
+    waits: fn(name, _params) { name == "composer" && waiting_ref3.v },
+  }
+  let w3 = writing(src3, "ws1/st1:c-ime")
+  w3.field.set("!")
+  writing_text(src3, w3, "!")
+  // Deliver initial recovered snapshot while IME composition is active (composing=true):
+  // writing_adopt must defer flushing pending input and must NOT emit composer.text("!").
+  waiting_ref3.v = false
+  let flush_during_ime = writing_adopt(w3.key, w3.state, Some(snap), 1, 0, true, true)
+  if flush_during_ime is Some(x) {
+    panic("must not flush while IME composition holds initial snapshot: " + x)
+  }
+  // Even if edited callback fires synchronously on IME commit before effect re-runs, writing_text stays deferred.
+  w3.field.set("!候选")
+  writing_text(src3, w3, "!候选")
+  for c in calls3 {
+    if c.0 == "composer.text" {
+      panic("must not send blind composer.text before snapshot adoption finishes: " + c.1)
+    }
+  }
+  // Once composing ends (composing=false), writing_adopt merges snapshot "kept words" + "!候选".
+  match writing_adopt(w3.key, w3.state, Some(snap), 1, 0, true, false) {
+    Some(merged) => writing_text(src3, w3, merged)
+    Option::None => panic("expected merged text once IME composition ends")
+  }
+  let mut sent_ime_merged = false
+  for c in calls3 {
+    if c.0 == "composer.text" {
+      if !c.1.contains("kept words") {
+        panic("IME commit after recovery must preserve kept words: " + c.1)
+      }
+      if c.1.contains("kept words!候选") {
+        sent_ime_merged = true
+      }
+    }
+  }
+  if !sent_ime_merged || w3.field.text() != "kept words!候选" {
+    panic("expected kept words!候选 after IME commit, got field=" + w3.field.text())
+  }
 }
