@@ -185,9 +185,14 @@ function noticed(row: J, thenSeen: Seen | undefined, me: J, slackUsers: string[]
   // chat-stage.ts needsViewer)
   const asked = decisions.asked(row);
   const decider = asked === null ? null : decisions.decider(asked.card, get(row, "creator"));
-  // (not the viewer's: asked of them by name, or, while it keeps watch, of them as whom it asks at all)
+  // (not the viewer's: asked of them by name, or, while it keeps watch, of them as whom it decides (its assignee, else
+  // whoever started it); never where it names no one, which in a chat of theirs is theirs: decisions.forViewer)
   const named = asked === null ? null : decisions.named(asked.card);
-  const asksMe = own || watching ? decider === null || present.isViewer(me, decider, slackUsers) : named !== null && present.isViewer(me, named, slackUsers);
+  const asksMe = own
+    ? decider === null || present.isViewer(me, decider, slackUsers)
+    : watching
+      ? decider !== null && present.isViewer(me, decider, slackUsers)
+      : named !== null && present.isViewer(me, named, slackUsers);
   if (card !== null && now.decision !== null && now.decision !== then.decision) {
     if (!asksMe) return null;
     const text = typeof get(get(card, "message"), "text") === "string" ? card.message.text : "";

@@ -102,6 +102,7 @@ export function archive(views: Views, local: Local, scope: string, host: Host, q
   const waiting: string[] = [];
   const failing: { station: string; name: string; message: string }[] = [];
   const needle = q.trim().toLowerCase();
+  const filtered = filter.project !== undefined || filter.tag !== undefined;
   const words = needle.split(/\s+/).filter((w) => w !== "");
   const has = (text: string) => words.every((w) => text.toLowerCase().includes(w));
   // What each station found, by chat and by thread (`hits`), and the stations whose archive is read (`read`).
@@ -130,8 +131,9 @@ export function archive(views: Views, local: Local, scope: string, host: Host, q
       }
     }
     // The archive's pages still coming: what is not found yet may be in them. One that stopped short: said so.
-    // Read only `archiveReading` (when searching) and `archiveFailed` via `archiveLink` so unrelated link updates never recompute `archive`.
-    const alink = views.archiveLink(s.address, needle !== "");
+    // Read only `archiveReading` (when searching or filtered: what is not read yet may be what they find) and
+    // `archiveFailed` via `archiveLink` so unrelated link updates never recompute `archive`.
+    const alink = views.archiveLink(s.address, needle !== "" || filtered);
     if (alink.reading) {
       loading = true;
       if (!waiting.includes(s.name)) waiting.push(s.name);
@@ -189,12 +191,24 @@ export function archive(views: Views, local: Local, scope: string, host: Host, q
     });
   };
   let total = 0;
-  // (filtered by a project or a tag: each station's of it alone, by `chat_station_archive_project`, else
-  // `chat_station_archive` with its rows of the tag, read whole and counted as found; the words looked for, where some
-  // are, found among them by `put`, what its station found of them by id or thread too, so none read apart for it)
-  const filtered = filter.project !== undefined || filter.tag !== undefined;
+  // (filtered by a project or a tag with words looked for: each station's of it alone, by
+  // `chat_station_archive_project`, else `chat_station_archive` with its rows of the tag, read whole and counted as
+  // found, the words found among them by `put`, what its station found of them by id or thread too, so none read apart
+  // for it. With no words: each station's newest `limit` of it alone, counted by its index, as the archive unfiltered)
   if (read.length > 0) {
-    if (needle || filtered) {
+    if (filtered && !needle) {
+      const each = limit <= 0 ? -1 : limit;
+      for (const station of read) {
+        const p = { station, threads, sessions, project: filter.project, tag: filter.tag, limit: each };
+        const rows = filter.project !== undefined ? data.chatCounted(CHAT_READS.stationArchivedProject, p) : data.chatCounted(CHAT_READS.stationArchivedTag, p);
+        for (const f of rows) {
+          const [st, , id, at, session, thread, title, lastLine, by, alone, ord] = f;
+          put(String(st), String(id), Number(at), text(session), thread, text(title), text(lastLine), by, alone === 1, Number(ord));
+        }
+        const counted = filter.tag !== undefined ? data.chatCounted(CHAT_READS.stationArchivedTagCount, p) : data.chatCounted(CHAT_READS.stationArchivedProjectCount, p);
+        for (const r of counted) total += Number(r[0]);
+      }
+    } else if (needle) {
       const [p1, p2, p3] = needle && !filtered ? archiveLikePatterns(words) : ["", "", ""];
       for (const station of read) {
         const seenIds = new Set<string>();
@@ -269,7 +283,7 @@ export function archive(views: Views, local: Local, scope: string, host: Host, q
         const atRaw = get(mark, "at") ?? get(chat, "lastActiveAt");
         const before = sorted.length;
         put(f.station, text(get(chat, "id")), typeof atRaw === "number" ? atRaw : 0, text(get(chat, "session")), get(chat, "thread"), text(get(chat, "title")), text(get(get(chat, "last"), "text")), get(mark, "by"), get(mark, "alone") === true, typeof f.cols[0] === "number" ? f.cols[0] : 0);
-        if (!needle && !filtered && sorted.length > before) total++;
+        if (!needle && sorted.length > before) total++;
       }
     }
   }
@@ -277,7 +291,7 @@ export function archive(views: Views, local: Local, scope: string, host: Host, q
     for (let i = 0; i < a.place.length; i++) if (a.place[i] !== b.place[i]) return a.place[i] - b.place[i];
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
-  if (needle || filtered) total = sorted.length;
+  if (needle) total = sorted.length;
   const shownRows = limit > 0 ? sorted.slice(0, limit) : sorted;
   // Format clock / i18n / excerpt only for the `<= limit` rows actually shown (never for unmatched or truncated tails).
   const shown: J[] = shownRows.map((c) => {
@@ -309,7 +323,35 @@ export function archive(views: Views, local: Local, scope: string, host: Host, q
     else days.push([label, [item]]);
   }
   const note = archiveNote(online.length, kept.map((s) => s.name), days.length, loading, errors.length, needle !== "", filtered);
-  return { ok: { days: days.map(([label, list]) => ({ label, items: list })), errors, note, total, more: shown.length < total, wait: waitNote(waiting, failing, total === 0) } };
+  const of = archiveFilters(views, read);
+  return { ok: { days: days.map(([label, list]) => ({ label, items: list })), errors, note, total, more: shown.length < total, wait: waitNote(waiting, failing, total === 0), ...of } };
+}
+
+/// How many of the projects, and of the tags, the archive's filter is offered at most (its topic's room).
+export const ARCHIVE_FILTERS_MOST = 200;
+
+/// What the archive's filter offers (`projects`, `unclassified`, `tags`): the projects and tags the archived chats of
+/// the stations read are of, whatever the page is filtered by now (a tag whose last chat was archived stays to be
+/// picked), the most chats first, then by name; nothing where they are all unclassified and untagged.
+export function archiveFilters(views: Views, read: readonly string[]): { projects?: string[]; unclassified?: boolean; tags?: string[] } {
+  const projects = new Map<string, number>();
+  const tags = new Map<string, number>();
+  for (const station of read) {
+    for (const r of views.data.chatCounted(CHAT_READS.stationArchivedProjects, { station })) {
+      const name = String(r[0] ?? "");
+      projects.set(name, (projects.get(name) ?? 0) + Number(r[1]));
+    }
+    for (const r of views.data.chatCounted(CHAT_READS.stationArchivedTags, { station })) {
+      const name = String(r[0] ?? "");
+      if (name !== "") tags.set(name, (tags.get(name) ?? 0) + Number(r[1]));
+    }
+  }
+  const ranked = (m: Map<string, number>) =>
+    [...m.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).slice(0, ARCHIVE_FILTERS_MOST).map(([name]) => name);
+  const named = ranked(new Map([...projects].filter(([name]) => name !== "")));
+  const tagged = ranked(tags);
+  if (named.length === 0 && tagged.length === 0) return {};
+  return { ...(named.length > 0 ? { projects: named } : {}), ...(named.length > 0 && projects.has("") ? { unclassified: true } : {}), ...(tagged.length > 0 ? { tags: tagged } : {}) };
 }
 
 /// What the archive page says over its list: of an empty or still coming list first (no station reached and none

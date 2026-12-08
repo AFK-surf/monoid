@@ -274,6 +274,13 @@ test("notices.ts's own cases notice the same in Pion, in every language", async 
     { station: st, now: 8, rows: [failedMine] },
     { station: st, now: 9, rows: [failedWatched] },
   ], "not mine, named or watched");
+  // watched, not mine, naming no one (no creator, no assignee, no decider): nothing told
+  n += await agree([
+    { station: st, now: 1, rows: [watched(notMine(row(null, 2, true, agent), { creator: null }))] },
+    { station: st, now: 2, rows: [watched(notMine(row(null, 3, false, agent), { creator: null, decision: askedMe(3) }))] },
+    { station: st, now: 3, rows: [watched(notMine(row("block", 4, true, agent), { creator: null, need: { seq: 4, message: { seq: 4, text: "x" } } }))] },
+    { station: st, now: 4, rows: [watched(notMine(row(null, 5, false, agent), { creator: null, decision: askedMe(5, EMAIL) }))] },
+  ], "watched, not mine, naming no one");
   // each workspace of its own; a station out of sync forgotten
   n += await agree([
     { station: "w1/st", now: 1, rows: [row("run", 3, true, agent)] },

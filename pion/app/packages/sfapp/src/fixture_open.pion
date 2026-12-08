@@ -771,7 +771,7 @@ pub fn open_mode(mode : String) -> Unit {
     bar_open_wanted.v = true
   } else if mode == "place" {
     sfbase::app.nav.replace(.Files)
-  } else if mode == "archived" || mode == "archived-filter" {
+  } else if mode == "archived" || mode == "archived-filter" || mode == "archived-filter-many" {
     // 已归档: on the wide frame the sidebar's list of them, the newest beside it (lists.mbt archive_pane); laid out
     // Small its page
     sfbase::app.nav.push(.Archived)
@@ -1028,7 +1028,7 @@ pub fn fixture_corner_modes() -> Array[String] {
   let modes = [
     // (webdemo: the web's demo workspace, its chats' rows with people's faces, which chat's fixture has none)
     "webdemo", "home", "board", "home-bars", "home-jobs", "home-shared-bell", "home-sheet", "home-news", "new-workspace", "new-workspace-code", "rail-menu", "landing", "landing-invited", "blocked", "place",
-    "switcher", "switcher-found", "switcher-outside", "keys-dialog", "search", "search-jobs", "search-results", "chat", "chat-agent",
+    "switcher", "switcher-found", "keys-dialog", "search", "search-jobs", "search-results", "chat", "chat-agent",
     "chat-agent-working", "chat-agent-unsaid", "chat-answering", "chat-attach", "chat-attach-row", "chat-cards", "chat-compose", "chat-download", "chat-failed", "chat-feedback", "chat-image-coming",
     "chat-file-links", "chat-find", "chat-flash", "chat-flash-mine", "chat-flash-notice", "chat-history-side",
     // (its station away, gone on with on another: the "…" offering it, the stations, what it means, at work, refused)
@@ -1043,7 +1043,7 @@ pub fn fixture_corner_modes() -> Array[String] {
     "chat-publish", "chat-quote", "chat-screens", "chat-sending", "chat-service-side", "chat-station-file", "chat-station-files",
     "chat-station-ref", "chat-station-sheet", "chat-tabs-side", "chat-view-side", "chat-view-side-image", "chat-view-side-video", "chat-view-side-audio", "chat-update", "chat-vault-typed", "chat-viz", "chat-working", "chat-rig",
     // (对话目录: the long chat away from its end, its rail or round button; its outline open; words found in it)
-    "chat-outline-away", "chat-outline", "chat-outline-find", "archived", "archived-filter",
+    "chat-outline-away", "chat-outline", "chat-outline-find", "archived",
     "history", "history-details", "drive", "drive-roots", "drive-download", "drive-empty", "drive-failed", "drive-loading", "drive-sub", "drive-upload",
     "files", "files-add-folder", "files-clash", "files-columns", "files-list", "files-preview", "files-split", "files-transfers",
     "files-tree", "place-stations", "place-profiles", "profiles-manage", "profiles-manage-station", "place-remote", "place-remote-tabs", "chat-remote", "chat-terminal-side", "reader", "reader-bars", "reader-contents", "reader-layout", "reader-md", "newchat", "newchat-files", "newchat-lend", "share-card", "share-card-dark",

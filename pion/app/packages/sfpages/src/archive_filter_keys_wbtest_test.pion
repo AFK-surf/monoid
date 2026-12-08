@@ -1,0 +1,53 @@
+import "codec"
+import "collections"
+import "signals"
+
+// The archive's filter's chips (archive_node.pion `archive_filter_keys`, `archive_filter_all`): the first few of its
+// projects and of its tags, then 更多… where it has more, every one of them in it, the one picked kept.
+
+///|
+fn filter_value(projects : Int, tags : Int) -> Option[codec::Json] {
+  let ps : Array[codec::Json] = []
+  for i in 0..<projects {
+    ps.push(codec::Json::String("p" + i.to_string()))
+  }
+  let ts : Array[codec::Json] = []
+  for i in 0..<tags {
+    ts.push(codec::Json::String("t" + i.to_string()))
+  }
+  Some(codec::Json::Object(collections::ordered_map_from_array([("projects", codec::Json::Array(ps)), ("unclassified", codec::Json::True), ("tags", codec::Json::Array(ts))])))
+}
+
+///|
+test "past the chips it shows, every project and tag is offered by 更多…, the 7th and the last among them" {
+  let v = filter_value(9, 8)
+  let keys = archive_filter_keys(v, Option::None, Option::None)
+  if keys != ["p:p0", "p:p1", "p:p2", "p:p3", "p:p4", "p:p5", "u", "t:t0", "t:t1", "t:t2", "t:t3", "t:t4", "t:t5", "m"] { panic("chips: \{keys.length()}") }
+  let all = archive_filter_all(v, Option::None, Option::None)
+  if all.length() != 9 + 1 + 8 { panic("all: \{all.length()}") }
+  if !all.contains("p:p6") || !all.contains("p:p8") || !all.contains("t:t6") || !all.contains("t:t7") { panic("the 7th and the last are offered") }
+  // (none past the chips: no 更多…)
+  if archive_filter_keys(filter_value(2, 1), Option::None, Option::None).contains("m") { panic("no more to offer") }
+  // (nothing archived of a project or a tag: no filter)
+  if archive_filter_keys(Some(codec::Json::Object(collections::ordered_map_new())), Option::None, Option::None) != [] { panic("no filter") }
+}
+
+///|
+test "one picked from 更多… is its filter's, a chip of its own first, and let go as it is pressed again" {
+  let v = filter_value(9, 8)
+  let project : signals::Signal[Option[String]] = signals::signal(Option::None)
+  let tag : signals::Signal[Option[String]] = signals::signal(Option::None)
+  let asked = signals::ref_new(0)
+  archive_filter_press("p:p8", project, tag, fn() { asked.v += 1 })
+  if project.untracked() != Some("p8") || asked.v != 1 { panic("picked") }
+  let keys = archive_filter_keys(v, project.untracked(), tag.untracked())
+  if keys[0] != "p:p8" { panic("the one picked a chip first: " + keys[0]) }
+  archive_filter_press("t:t7", project, tag, fn() { asked.v += 1 })
+  if tag.untracked() != Some("t7") || project.untracked() != Some("p8") { panic("a tag beside the project") }
+  archive_filter_press("u", project, tag, fn() { asked.v += 1 })
+  if project.untracked() != Some("") { panic("未分类 in the project's place") }
+  archive_filter_press("u", project, tag, fn() { asked.v += 1 })
+  if project.untracked() is Some(_) { panic("let go") }
+  // (picked but no longer offered, a tag whose last chat was put back: still a chip, to be let go)
+  if !archive_filter_keys(filter_value(1, 0), Option::None, Some("gone")).contains("t:gone") { panic("kept to be let go") }
+}

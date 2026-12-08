@@ -275,6 +275,9 @@ fn Batch3FakeDb::answer(self : Batch3FakeDb, op : String, args : base_codec::Jso
     let mut n = 0
     for c in self.chats { if c.station == b3_p_str(p, 0) && c.archived == 1 { n += 1 } }
     rows.push(base_codec::json_arr([base_codec::json_int(n)]))
+  } else if stmt.contains("archived = 1") && stmt.contains("GROUP BY") {
+    // (`db/chat-reads.ts` `stationArchivedProjects` / `Tags`: what the filter offers, none here)
+    ()
   } else if stmt.contains("archived = 1") {
     // (`db/chat-reads.ts` `archived` / `stationArchivedSearch`: one station's, `?1`, last param is limit)
     let st = b3_p_str(p, 0)

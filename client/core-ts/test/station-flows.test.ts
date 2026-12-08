@@ -3391,6 +3391,61 @@ test("the_archive_filtered_by_a_project_or_a_tag_lists_and_counts_those_alone_an
   assert.deepEqual([ids(6), v(s.values, 6).total, v(s.values, 6).note], [[], 0, t("core-views.archive.no_match_filter")]);
   assert.deepEqual([ids(7), v(s.values, 7).total, v(s.values, 7).more], [["d"], 2, true]);
   assert.deepEqual(ids(8), ["c"]);
+  // What its filter offers: every project and tag of the archive whatever it is filtered by now, the most chats first;
+  // `bug` and `monoid` are of archived chats alone, so the list's own projects and tags (archived = 0) have neither.
+  for (const id of [1, 2, 4, 6]) assert.deepEqual([v(s.values, id).projects, v(s.values, id).unclassified, v(s.values, id).tags], [["monoid"], true, ["bug"]], `filter offered under ${id}`);
+  subscribe(s.core, s.ui, 9, { topic: "tags", scope: "ws" });
+  await s.read();
+  assert.ok(!JSON.stringify(v(s.values, 9)).includes("\"bug\""), JSON.stringify(v(s.values, 9)));
+  s.core.close();
+});
+
+test("the_archive_filtered_says_it_is_still_read_while_a_page_of_it_has_not_come_and_finds_it_as_it_comes", async () => {
+  const row = (id: string, at: number, tags: string[]) => ({ id, session: id, thread: null, title: id, last: null, lastActiveAt: at, archived: { at, by: "manual", alone: false }, ...(tags.length > 0 ? { tags } : {}) });
+  let second: (r: ReturnType<typeof jsonResponse>) => void = () => {};
+  const s = await ui(
+    {
+      ...base(),
+      "GET /chats?archived=1&page=": { rows: [row("c", 30, []), row("b", 20, [])], next: "20:b" },
+    },
+    (st) => stationLater(st.host, (req) => (req.url.includes("/chats?archived=1&page=20%3Ab") ? new Promise((r) => (second = r)) : undefined)),
+  );
+  const ids = (id: number) => (v(s.values, id).days as J[]).flatMap((d) => d.items).map((i: J) => i.id);
+  subscribe(s.core, s.ui, 1, { topic: "archive", scope: "ws", tag: "ops", limit: 40 });
+  await s.read();
+  // (its first page held, none of the tag in it: still reading, not "none under this filter")
+  assert.deepEqual([ids(1), v(s.values, 1).note, v(s.values, 1).wait.reading], [[], t("core-views.archive.reading"), true]);
+  second(jsonResponse(200, { rows: [row("a", 10, ["ops"])], next: null }));
+  await s.read();
+  assert.deepEqual([ids(1), v(s.values, 1).total, v(s.values, 1).note ?? null], [["a"], 1, null]);
+  s.core.close();
+});
+
+test("the_archive_filtered_with_no_words_reads_its_window_and_counts_the_rest_of_its_index", async () => {
+  const many = 3000;
+  const row = (i: number) => ({ id: `k${i}`, session: `k${i}`, thread: null, title: `k${i}`, last: null, lastActiveAt: 10_000 - i, archived: { at: 10_000 - i, by: "manual", alone: false }, project: "big", tags: ["ops"] });
+  const s = await ui({ ...base(), "GET /chats?archived=1&page=": { rows: Array.from({ length: many }, (_, i) => row(i)), next: null } });
+  subscribe(s.core, s.ui, 1, { topic: "archive", scope: "ws" });
+  await s.read();
+  // (rows each filtered read gives back, of the filter's windows and counts)
+  const data = s.core.inner.data as J;
+  const counted = data.chatCounted.bind(data);
+  const gave: [string, number][] = [];
+  data.chatCounted = (read: J, p: J) => {
+    const rows = counted(read, p);
+    gave.push([read.name, rows.length]);
+    return rows;
+  };
+  for (const [id, of] of [[2, { project: "big" }], [3, { tag: "ops" }], [4, { project: "big", tag: "ops" }]] as const) {
+    gave.length = 0;
+    subscribe(s.core, s.ui, id, { topic: "archive", scope: "ws", limit: 40, ...of });
+    await s.read();
+    const items = (v(s.values, id).days as J[]).flatMap((d) => d.items);
+    assert.deepEqual([items.length, items[0].id, v(s.values, id).total, v(s.values, id).more], [40, "k0", many, true], JSON.stringify(of));
+    const windows = gave.filter(([name]) => name === "$chat-station-archived-project" || name === "$chat-station-archived-tag");
+    assert.ok(windows.length > 0 && windows.every(([, n]) => n <= 40), `${JSON.stringify(of)} read its window alone: ${JSON.stringify(gave)}`);
+  }
+  data.chatCounted = counted;
   s.core.close();
 });
 

@@ -1583,8 +1583,10 @@ test("the search with elsewhere finds the viewer's other workspaces' chats after
     const found = await items(51, { topic: "search", query: "部署", elsewhere: true });
     assert.deepEqual(found.map(i => [i.station, i.outside ?? null, i.outsideWorkspace ?? null, i.outsideIcon ?? null]),
       [[station, null, null, null], ["wc/oak", "丙", "wc", "glyph:leaf"], ["wc/oak", "丙", "wc", "glyph:leaf"]], JSON.stringify(found));
-    // (without `elsewhere`, and with nothing typed: the workspace's own alone)
-    assert.ok((await items(52, { topic: "search", query: "部署" })).every(i => i.outside === undefined && i.station === station));
+    // (as without `elsewhere`, which it has unless told not to; with `elsewhere: false`, and with nothing typed: the
+    // workspace's own alone)
+    assert.deepEqual((await items(55, { topic: "search", query: "部署" })).map(i => [i.station, i.outsideWorkspace ?? null]), found.map(i => [i.station, i.outsideWorkspace ?? null]));
+    assert.ok((await items(52, { topic: "search", query: "部署", elsewhere: false })).every(i => i.outside === undefined && i.station === station));
     assert.ok((await items(53, { topic: "search", query: "", elsewhere: true })).every(i => i.outside === undefined));
     // (the `@` menu's alike, as the TypeScript core's chatSearch)
     const menu = await items(54, { topic: "chatSearch", query: "部署", elsewhere: true, limit: 8 });
@@ -1825,6 +1827,48 @@ test("archive search matches json last.text-only ASCII/CJK rows via chat_station
   } finally { sql.close(); }
 });
 
+test("the search offers the one of 101 found in another workspace that is shared with this one first, and reads that workspace's chats once as words are typed on", async () => {
+  const sql = nodeSql(path.join(dir, "search-elsewhere-101.sqlite"));
+  try {
+    const me = { user: { sub: "s1", name: "Lin" }, relay_urls: [], workspaces: [
+      { id: workspace, name: "星火工作室", role: "owner" }, { id: "wc", name: "丙", role: "member", icon: "glyph:leaf" },
+    ] };
+    const call = (op, args) => pion.call(sql, op, args);
+    await call("budget.open", { workspace, station, sub: "s1", email, openAccount: true, me });
+    sql.run("INSERT OR REPLACE INTO workspace(id,json) VALUES (?,?)", [workspace, JSON.stringify({ id: workspace, role: "owner", stations: [{ id: "maple", name: "maple" }] })]);
+    sql.run("INSERT OR REPLACE INTO workspace(id,json) VALUES (?,?)", ["wc", JSON.stringify({ id: "wc", role: "member", stations: [{ id: "oak", name: "oak" }] })]);
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,last_active,json) VALUES (?,0,?,?,?,?,?,?,?)");
+    // (101 of 丙's titles have the words, the oldest of them shared with this workspace: `refs.ts` `withOutside` offers
+    // it first, as the TypeScript core does, `xshare.test.ts`)
+    sql.exec("BEGIN");
+    for (let i = 1; i <= 101; i++) {
+      const id = "c" + i;
+      put.run("wc/oak", id, i, i, id, "部署 丙 " + i, now - i * 60000,
+        JSON.stringify({ id, thread: i, session: id, title: "部署 丙 " + i, mine: true, unread: false, agents: [], lastActiveAt: now - i * 60000, ...(i === 101 ? { xshare: { to: [workspace], write: false } } : {}) }));
+    }
+    sql.exec("COMMIT");
+    let scans = 0;
+    const host = { ...sql, all(q, args) {
+      if ((args ?? []).some((a) => a === "wc/oak")) scans++;
+      return sql.all(q, args);
+    } };
+    const items = async (id, query) => (await pion.call(host, "core.wire", { msg: { id, subscribe: { topic: "search", scope: workspace, query } } })).ok.value.items;
+    const first = await items(61, "部");
+    const offered = first.filter(i => i.outsideWorkspace === "wc").map(i => i.id);
+    assert.equal(offered.length, 3, JSON.stringify(first));
+    assert.equal(offered[0], "c101", "the one shared with this workspace first, though 100 newer have the words too");
+    assert.ok(scans > 0);
+    // (a word typed on: what was found ranked again, 丙's chats not read again; what is offered of them alone made into
+    // rows, a few reads each, however many the words find)
+    const firstScans = scans;
+    scans = 0;
+    const second = await items(62, "部署");
+    assert.deepEqual(second.filter(i => i.outsideWorkspace === "wc").map(i => i.id), offered);
+    assert.ok(scans <= 20, `丙's chats not read again as the words narrow: ${scans} reads of it, ${firstScans} the first time`);
+    assert.ok(firstScans < 101, `the first time, its rows made of what is offered alone: ${firstScans} reads`);
+  } finally { sql.close(); }
+});
+
 test("the archive filtered by a project or a tag lists and counts those alone, walking chat_station_archive_project", async () => {
   const { sql } = await listFixture("archive-filter", ["maple"], 0, 10);
   try {
@@ -1861,6 +1905,36 @@ test("the archive filtered by a project or a tag lists and counts those alone, w
     assert.equal(ok.value?.total, 0);
     assert.match(ok.value?.note ?? "", /./);
     assert.ok(filtered.length >= 5, "each filter read by its own statement");
+    // (what the filter offers: every project and tag of the archive, whatever it is filtered by now)
+    for (const sub of [{}, { project: "monoid" }, { tag: "bug" }, { project: "nope" }]) {
+      const { ok: v } = await pion.call(host, "core.wire", { msg: { id: 48, subscribe: { topic: "archive", scope: workspace, limit: 10, ...sub } } });
+      assert.deepEqual([v.value?.projects, v.value?.unclassified, v.value?.tags], [["monoid"], true, ["bug"]], JSON.stringify(sub));
+    }
+  } finally { sql.close(); }
+});
+
+test("the archive filtered with no words reads its newest window alone and counts the rest by its index", async () => {
+  const { sql } = await listFixture("archive-filter-big", ["maple"], 0, 10);
+  try {
+    const many = 3000;
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) VALUES (?,1,?,?,?,?,?,1,?,?,?)");
+    sql.exec("BEGIN");
+    for (let i = 0; i < many; i++) {
+      const id = "k" + i;
+      put.run(station, id, i, 10_000 + i, id, id, now - i * 1000, "big", JSON.stringify({ title: id, project: "big", tags: ["ops"], archived: { at: now - i * 1000, by: "manual" } }));
+    }
+    sql.exec("COMMIT");
+    for (const [id, sub] of [[71, { project: "big" }], [72, { tag: "ops" }], [73, { project: "big", tag: "ops" }]]) {
+      const gave = [];
+      const host = { ...sql, all(q, args) {
+        const rows = sql.all(q, args);
+        if (/^SELECT id, thread, archived_at/.test(q)) gave.push(rows.length);
+        return rows;
+      } };
+      const { ok } = await pion.call(host, "core.wire", { msg: { id, subscribe: { topic: "archive", scope: workspace, limit: 40, ...sub } } });
+      assert.deepEqual([listItems(ok.value).length, listItems(ok.value)[0]?.id, ok.value?.total, ok.value?.more], [40, "k0", many, true], JSON.stringify(sub));
+      assert.ok(gave.length > 0 && gave.every((n) => n <= 40), `${JSON.stringify(sub)} read its window alone: ${JSON.stringify(gave)}`);
+    }
   } finally { sql.close(); }
 });
 

@@ -337,6 +337,7 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
       rows.push(base_codec::json_arr([base_codec::json_str("chat_archive"), base_codec::json_str("")]))
       rows.push(base_codec::json_arr([base_codec::json_str("chat_station_archive"), base_codec::json_str("")]))
       rows.push(base_codec::json_arr([base_codec::json_str("chat_station_archive_project"), base_codec::json_str("")]))
+      rows.push(base_codec::json_arr([base_codec::json_str("chat_tag_archive"), base_codec::json_str("")]))
       rows.push(base_codec::json_arr([base_codec::json_str("chat_listed"), base_codec::json_str("CREATE INDEX chat_listed ON chat (station, archived, state, mine, hidden, led, watched, last_active, thread, session, id, project, pinned_at, tone, asks, unread) WHERE archived = 0")]))
       rows.push(base_codec::json_arr([base_codec::json_str("chat_archived_at"), base_codec::json_str("CREATE INDEX chat_archived_at ON chat (station, archived, archived_mark, archived_at DESC, thread, session) WHERE archived_mark = 1")]))
       rows.push(base_codec::json_arr([base_codec::json_str("chat_session"), base_codec::json_str("CREATE INDEX chat_session ON chat (station, session, archived, id, ord, title, thread, mine, archived_mark)")]))

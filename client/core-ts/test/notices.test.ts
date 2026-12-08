@@ -216,6 +216,28 @@ test("a_chat_not_mine_tells_me_only_what_names_me_and_while_it_keeps_watch_what_
   assert.deepEqual(kinds(notices), ["wait", "block", "failed"]);
 });
 
+test("a_watched_chat_not_mine_that_names_no_one_tells_me_nothing", () => {
+  const { rows, notices } = setup();
+  const stations = ["ws/st"];
+  // (one of its agents keeps watch; nobody started it that the row says, and what it asks names no one)
+  const watched = (state: string | null, seq: number, more: J = {}): J => {
+    const r = { ...row(state, seq, true, agent), mine: false, creator: null, ...more };
+    r.agents = [{ ...r.agents[0], watch: { names: ["部署任务"] } }];
+    return r;
+  };
+  rows.set("ws/st", [watched(null, 2)]);
+  notices.look(stations);
+  rows.set("ws/st", [watched(null, 3, { decision: { seq: 3, options: [{ label: "A" }], message: { seq: 3, text: "合吗？" } } })]);
+  notices.look(stations);
+  rows.set("ws/st", [watched("block", 4, { need: { seq: 4, message: { seq: 4, text: "要 key" } } })]);
+  notices.look(stations);
+  assert.deepEqual(kinds(notices), [], "a card and a need with no decider are no one's here");
+  // (the same card naming me: told)
+  rows.set("ws/st", [watched(null, 5, { decision: { seq: 5, options: [{ label: "A" }], message: { seq: 5, text: "合吗？" }, card: { type: "options", assignee: "me@x.y" } } })]);
+  notices.look(stations);
+  assert.deepEqual(kinds(notices), ["wait"]);
+});
+
 test("a_workspace_hears_of_its_own_chats_only", () => {
   const { rows, notices } = setup();
   const stations = ["w1/st", "w2/st"];

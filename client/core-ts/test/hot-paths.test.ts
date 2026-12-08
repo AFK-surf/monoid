@@ -923,7 +923,8 @@ test("archive_search_scans_only_changed_station_resolves_remote_message_hits_and
   await t.read(u, 11);
   assert.deepEqual(
     [...runs.keys()].filter((k) => k.startsWith("$chat-station-archived-")),
-    ["$chat-station-archived-search ws/a"],
+    // (and what its filter offers, counted again of that station alone: an archived row came)
+    ["$chat-station-archived-search ws/a", "$chat-station-archived-projects ws/a"],
     "single-station archive pagination must scan ONLY the changed station",
   );
   assert.equal(value(t, ARCH_ALL).total, 6);

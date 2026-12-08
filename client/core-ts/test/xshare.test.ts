@@ -321,15 +321,18 @@ test("a_chat_of_another_workspace_referred_to_is_found_by_the_menu_and_shared_wi
   core.close();
 });
 
-test("the_search_with_elsewhere_finds_the_viewers_other_workspaces_chats_after_its_own_title_hits_saying_whose", async () => {
-  // Searched in W (`ws`) with ⌘K: 丙's (`wc`) chats whose title has the words too, of what this device keeps of them.
+test("the_search_finds_the_viewers_other_workspaces_chats_after_its_own_title_hits_saying_whose", async () => {
+  // Searched in W (`ws`) with ⌘K: 丙's (`wc`) chats whose title has the words too, of what this device keeps of them,
+  // unless it says not to (`elsewhere: false`).
   const { host, core, wire } = await setUp("admin", threadView(7, 3), [row()]);
   wire.served.add("wc/c1").add("wc/c2");
   const ui = core.connect();
   const values = new Map<number, unknown>();
-  subscribe(core, ui, 1, { topic: "search", scope: "ws", query: "部署", elsewhere: true });
-  subscribe(core, ui, 2, { topic: "search", scope: "ws", query: "部署" });
+  subscribe(core, ui, 1, { topic: "search", scope: "ws", query: "部署" });
+  subscribe(core, ui, 2, { topic: "search", scope: "ws", query: "部署", elsewhere: false });
   subscribe(core, ui, 3, { topic: "search", scope: "ws", query: "", elsewhere: true });
+  subscribe(core, ui, 5, { topic: "search", scope: "ws", query: "部署", elsewhere: true });
+  subscribe(core, ui, 6, { topic: "search", scope: "ws", query: "部署", kind: "message" });
   await host.settle();
   await host.time.pass(500);
   await host.settle();
@@ -338,7 +341,9 @@ test("the_search_with_elsewhere_finds_the_viewers_other_workspaces_chats_after_i
   apply(host, values);
   const found = v(values, 1).items;
   assert.deepEqual(found.map((i: J) => [i.station, i.outside ?? null, i.outsideWorkspace ?? null, i.outsideIcon ?? null]), [["ws/st", null, null, null], ["wc/c1", "丙", "wc", "glyph:leaf"], ["wc/c2", "丙", "wc", "glyph:leaf"]]);
-  // Without `elsewhere`, and with nothing typed, the workspace's own alone.
+  assert.deepEqual(v(values, 5).items, found, "`elsewhere: true` as without it");
+  assert.ok(v(values, 6).items.every((i: J) => i.outside === undefined), "messages alone: no chats of another workspace");
+  // With `elsewhere: false`, and with nothing typed, the workspace's own alone.
   assert.ok(v(values, 2).items.every((i: J) => i.outside === undefined && i.station.startsWith("ws/")), JSON.stringify(v(values, 2).items));
   assert.ok(v(values, 3).items.every((i: J) => i.outside === undefined), JSON.stringify(v(values, 3).items));
   // The `@` menu's say whose to switch to as well.
@@ -346,6 +351,24 @@ test("the_search_with_elsewhere_finds_the_viewers_other_workspaces_chats_after_i
   await host.settle();
   apply(host, values);
   assert.deepEqual(v(values, 4).items.filter((i: J) => i.outside !== undefined).map((i: J) => i.outsideWorkspace), ["wc", "wc"]);
+  core.close();
+});
+
+test("the_search_offers_the_one_of_101_found_in_another_workspace_shared_with_this_one_first", async () => {
+  // (101 chats whose titles have the words, the oldest shared with W: offered first though 100 newer have them too, as
+  // the Pion core does, parity-b6d2-budgets.test.mjs)
+  const chats = Array.from({ length: 101 }, (_, i) => row({ id: `k${i + 1}`, session: `k${i + 1}`, thread: 100 + i, title: `部署 ${i + 1}`, lastActiveAt: 1000 - i, ...(i === 100 ? { xshare: { to: ["ws"], write: false } } : {}) }));
+  const { host, core, wire } = await setUp("admin", threadView(7, 3), chats);
+  wire.served.add("wc/c1");
+  const ui = core.connect();
+  const values = new Map<number, unknown>();
+  subscribe(core, ui, 1, { topic: "search", scope: "ws", query: "部署", kind: "chat", limit: 200 });
+  await host.settle();
+  await host.time.pass(2500);
+  await host.settle();
+  apply(host, values);
+  const offered = v(values, 1).items.filter((i: J) => i.outsideWorkspace === "wc").map((i: J) => i.id);
+  assert.deepEqual([offered.length, offered[0]], [3, "k101"], JSON.stringify(offered));
   core.close();
 });
 

@@ -573,7 +573,8 @@ fn new_workspace_body(v : view::View, src : sfbase::Source, close : () -> Unit) 
     close()
     new_ws_cleared()
     (invite_link_said.v)()
-  }, icon="link", loc="src/sfpages/workspace.pion@stillfail")
+    // (its icon in its words' ink, the link's: the library's link puts its icon in blue whatever its words say)
+  }, icon="link", ink=fn() { ui::tree_theme().color(ui::Color::Link) }, loc="src/sfpages/workspace.pion@stillfail")
   |> ignore
 }
 

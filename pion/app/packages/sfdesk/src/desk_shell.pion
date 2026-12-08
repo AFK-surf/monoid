@@ -60,6 +60,8 @@ fn archive_side_new() -> ArchiveSide {
   ArchiveSide::{
     q: signals::signal(""),
     limit: signals::signal(archive_side_page),
+    project: signals::signal(Option::None),
+    tag: signals::signal(Option::None),
     last: Option::None,
     last_ws: "",
     note: signals::signal(""),
@@ -138,9 +140,11 @@ fn wide_put(from : WideFrame) -> Unit {
 /// The shell in place's archive_side made what `from` holds (its shell's, put back: window_shell.pion).
 fn archive_side_put(from : ArchiveSide) -> Unit {
   // (every field: the literal names them all, so a field added to ArchiveSide fails to build here till it is put too)
-  let all = ArchiveSide::{ q: from.q, limit: from.limit, last: from.last, last_ws: from.last_ws, note: from.note, landed: from.landed }
+  let all = ArchiveSide::{ q: from.q, limit: from.limit, project: from.project, tag: from.tag, last: from.last, last_ws: from.last_ws, note: from.note, landed: from.landed }
   archive_side.q = all.q
   archive_side.limit = all.limit
+  archive_side.project = all.project
+  archive_side.tag = all.tag
   archive_side.last = all.last
   archive_side.last_ws = all.last_ws
   archive_side.note = all.note

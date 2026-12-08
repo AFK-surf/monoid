@@ -25,3 +25,16 @@ test "a station down for its update is updating, not offline; one simply down is
   if station_via(up) != "direct" { panic("direct: \{station_via(up)}") }
   if station_updating(Option::None) { panic("no row") }
 }
+
+///|
+test "a station's card opened from a chat's capsule while it updates has the muted dot of one coming back, not red" {
+  let updating = via_row("{\"online\":false,\"problems\":[{\"key\":\"updating\",\"level\":\"amber\",\"text\":\"正在更新\"}]}")
+  // (the chat says it is down, as its capsule's note: the card still says it comes back)
+  if station_peek_dot(updating, "Maple 正在更新，马上回来") != "waiting" { panic("updating, from a chat: \{station_peek_dot(updating, "x")}") }
+  if station_peek_dot(updating, "") != "waiting" { panic("updating: \{station_peek_dot(updating, "")}") }
+  let down = via_row("{\"online\":false,\"problems\":[{\"key\":\"offline\",\"level\":\"red\",\"text\":\"离线\"}]}")
+  if station_peek_dot(down, "") != "error" { panic("down") }
+  let up = via_row("{\"online\":true,\"way\":{\"via\":\"direct\"}}")
+  if station_peek_dot(up, "") != "online" { panic("up") }
+  if station_peek_dot(up, "离线") != "error" { panic("the chat says it is down") }
+}

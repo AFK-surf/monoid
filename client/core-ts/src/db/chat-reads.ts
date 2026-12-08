@@ -814,8 +814,9 @@ export const CHAT_READS = {
   } satisfies ChatRead<StationArchivedByThreads>,
   /// Per-station archive of one project (`project`: "" the unclassified, as the list's filter: null or "" alike), and
   /// of one tag besides where `tag` is given (its station's rows of the tag, of `chat_tag`'s primary key), walking
-  /// `chat_station_archive_project` in archive order (no temp B-tree). Read whole (`limit` -1) and its words, where some
-  /// are looked for, found among what it reads (archive.ts).
+  /// `chat_station_archive_project` in archive order (no temp B-tree): its newest `limit` alone where no words are looked
+  /// for (counted by `stationArchivedProjectCount`), whole (`limit` -1) where some are, found among what it reads
+  /// (archive.ts).
   stationArchivedProject: {
     name: "$chat-station-archived-project", bound: "first", records: false,
     sql: `SELECT ${COLS}
@@ -850,6 +851,68 @@ export const CHAT_READS = {
     // (whether it is in it, what it shows of it, and what it is filtered by)
     by: (c) => (c.archivedMark ? [c.ord, c.archivedAt, c.session, c.thread, c.title, typeof c.record?.last?.text === "string" ? c.record.last.text : null, typeof c.record?.archived?.by === "string" ? c.record.archived.by : null, c.record?.archived?.alone === true, c.project, c.tags] : null),
   } satisfies ChatRead<StationArchivedFiltered>,
+  /// How many of a station's archived chats are of one project (`project`: "" the unclassified), those read apart left
+  /// out as `stationArchivedProject` leaves them: of `chat_station_archive_project` alone.
+  stationArchivedProjectCount: {
+    name: "$chat-station-archived-project-count", bound: "count", records: false,
+    sql: `SELECT count(*)
+      FROM chat AS c INDEXED BY chat_station_archive_project
+      WHERE c.station = ?1 AND c.archived = 1 AND c.archived_mark = 1 AND coalesce(c.project, '') = ?2
+        AND (?3 = '' OR c.thread IS NULL OR instr(?3, char(1) || c.station || char(2) || c.thread || char(1)) = 0)
+        AND (?4 = '' OR c.session IS NULL OR instr(?4, char(1) || c.station || char(2) || c.session || char(1)) = 0)`,
+    params: (p: StationArchivedFiltered) => [p.station, p.project ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
+    keys: (p: StationArchivedFiltered): ReadKey[] => [[p.station, p.project ?? ""]],
+    of: (c: ChatKeys): ReadKey[] => (c.archived ? [[c.station, c.project ?? ""]] : []),
+    // (whether it is counted, read apart, and of which project)
+    by: (c) => (c.archivedMark ? [c.thread, c.session, c.project] : null),
+  } satisfies ChatRead<StationArchivedFiltered>,
+  /// How many of a station's archived chats have one tag (and are of one project too, where `project` is given), those
+  /// read apart left out as `stationArchivedTag` leaves them: of `chat_tag_archive` and `chat_named_id` alone.
+  stationArchivedTagCount: {
+    name: "$chat-station-archived-tag-count", bound: "count", records: false,
+    sql: `SELECT count(*)
+      FROM chat_tag AS g INDEXED BY chat_tag_archive
+      JOIN chat AS c INDEXED BY chat_named_id ON c.station = g.station AND c.archived = 1 AND c.id = g.id
+      WHERE g.station = ?1 AND g.archived = 1 AND g.tag = ?2 AND c.archived_mark = 1
+        AND (?3 = 0 OR coalesce(g.project, '') = ?4)
+        AND (?5 = '' OR g.thread IS NULL OR instr(?5, char(1) || g.station || char(2) || g.thread || char(1)) = 0)
+        AND (?6 = '' OR g.session IS NULL OR instr(?6, char(1) || g.station || char(2) || g.session || char(1)) = 0)`,
+    params: (p: StationArchivedFiltered) => [p.station, p.tag ?? "", p.project === undefined ? 0 : 1, p.project ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station))],
+    keys: (p: StationArchivedFiltered): ReadKey[] => [[p.station, p.tag ?? ""]],
+    of: (c: ChatKeys): ReadKey[] => (c.archived ? c.tags.map((tag) => [c.station, tag] as ReadKey) : []),
+    // (whether it is counted, read apart, and of which project and tags)
+    by: (c) => (c.archivedMark ? [c.thread, c.session, c.project, c.tags] : null),
+  } satisfies ChatRead<StationArchivedFiltered>,
+  /// The projects a station's archived chats are of, each with how many ("" the unclassified, null or "" alike), in
+  /// their order: what the archive's filter offers, whatever it is filtered by now (`chat_station_archive_project` alone).
+  stationArchivedProjects: {
+    name: "$chat-station-archived-projects", bound: "count", records: false,
+    sql: `SELECT coalesce(c.project, ''), count(*)
+      FROM chat AS c INDEXED BY chat_station_archive_project
+      WHERE c.station = ?1 AND c.archived = 1 AND c.archived_mark = 1
+      GROUP BY coalesce(c.project, '')`,
+    params: (p: { station: string }) => [p.station],
+    keys: (p: { station: string }): ReadKey[] => [[p.station]],
+    of: station(true),
+    // (whether it is counted, and in which project)
+    by: (c) => (c.archivedMark ? [c.project ?? ""] : null),
+  } satisfies ChatRead<{ station: string }>,
+  /// The tags a station's archived chats have, each with how many, in their order: what the archive's filter offers
+  /// (`chat_tag_archive` and `chat_named_id` alone).
+  stationArchivedTags: {
+    name: "$chat-station-archived-tags", bound: "count", records: false,
+    sql: `SELECT g.tag, count(*)
+      FROM chat_tag AS g INDEXED BY chat_tag_archive
+      JOIN chat AS c INDEXED BY chat_named_id ON c.station = g.station AND c.archived = 1 AND c.id = g.id
+      WHERE g.station = ?1 AND g.archived = 1 AND c.archived_mark = 1
+      GROUP BY g.tag`,
+    params: (p: { station: string }) => [p.station],
+    keys: (p: { station: string }): ReadKey[] => [[p.station]],
+    // (told by an archived row with tags, as it was and as it is)
+    of: (c: ChatKeys): ReadKey[] => (c.archived && c.tags.length > 0 ? [[c.station]] : []),
+    // (whether it is counted, and its tags: as a set, their order none of its answer)
+    by: (c) => (c.archivedMark && c.tags.length > 0 ? [...new Set(c.tags)].sort() : null),
+  } satisfies ChatRead<{ station: string }>,
 } as const;
 
 export type ListWindow = Stations & {

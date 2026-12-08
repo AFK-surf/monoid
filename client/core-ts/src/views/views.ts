@@ -2899,9 +2899,10 @@ export class Views implements Owner {
       case "search": {
         const chats = this.#chatsWhole(view.scope as string, false, false, String(view.query ?? "").trim() ? "found" : "visible");
         if (chats === undefined || !("ok" in chats)) return chats;
-        // With something typed (`elsewhere`, ⌘K), the chats of the viewer's other workspaces whose title has it too, as
-        // the `@` menu has them (chatSearch): of what this device keeps alone, no station asked (rule 4).
-        const outside = view.elsewhere === true && String(view.query ?? "").trim() !== "" ? this.#outsideFound(view.scope as string, view.query as string) : [];
+        // With something typed, the chats of the viewer's other workspaces whose title has it too, as the `@` menu has
+        // them (chatSearch), unless it says not to (`elsewhere: false`): of what this device keeps alone, no station
+        // asked (rule 4).
+        const outside = view.elsewhere !== false && (typeof view.kind !== "string" || view.kind === "chat") && refs.terms(String(view.query ?? "")).length > 0 ? this.#outsideFound(view.scope as string, view.query as string) : [];
         return searchView(this.#searchSource, stationsOn(wholeRows(chats.ok)), view, outside);
       }
       case "chatSearch": {

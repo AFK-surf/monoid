@@ -442,7 +442,7 @@ fn ClientCore::merge_search(
   let recent = views::js_sort(messages, fn(a : base_codec::Json, b : base_codec::Json) -> Int { search_latest(a, b, "createdAt") })
   // (with `elsewhere`, the viewer's other workspaces' chats among this one's, as the `@` menu has them: `search.ts`
   // `outside`)
-  let ranked = if search_wants(kind, "chat") && search_elsewhere(topic, words) {
+  let ranked = if search_wants(kind, "chat") && search_found_elsewhere(topic, words) {
     let outside = self.outside_found(self.search_scope(topic), topic_text(topic, "query"), words, active)
     if outside.length() > 0 { with_outside(ranked, outside, words, self.search_scope(topic), None) } else { ranked }
   } else {

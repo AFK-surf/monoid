@@ -110,6 +110,9 @@ pub enum TapePane {
 pub struct ArchiveSide {
   pub mut q : signals::Signal[String]
   pub mut limit : signals::Signal[Int]
+  /// The project ("" the unclassified) and the tag its list is filtered by (its filter's chips); none, any.
+  pub mut project : signals::Signal[Option[String]]
+  pub mut tag : signals::Signal[Option[String]]
   pub mut last : Option[codec::Json]
   pub mut last_ws : String
   pub mut note : signals::Signal[String]
@@ -128,6 +131,8 @@ pub struct ArchiveSide {
 fn wide_reset() -> Unit {
   archive_side.q.set("")
   archive_side.limit.set(archive_side_page)
+  archive_side.project.set(Option::None)
+  archive_side.tag.set(Option::None)
   archive_side.last = Option::None
   archive_side.last_ws = ""
   archive_side.note.set("")

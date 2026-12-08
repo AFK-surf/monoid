@@ -26,6 +26,7 @@ import "view"
 enum ArchiveLine {
   Top
   Search(Bool)
+  Filter
   Failing(String)
   Waiting
   Said(String)
@@ -43,7 +44,16 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
     if archive_side.q.get() != "" {
       p.set("q", codec::Json::String(archive_side.q.get()))
     }
+    sfpages::archive_filter_put(p, archive_side.project.get(), archive_side.tag.get())
     p
+  }
+  // (what it is filtered by, in a word: another is a list anew, as other words looked for are)
+  let filter_said = fn() {
+    let p = match archive_side.project.untracked() {
+      Some(name) => "p:" + name
+      Option::None => ""
+    }
+    p + "\u{1}" + archive_side.tag.untracked().unwrap_or("")
   }
   let topic = fn() { src.topic("archive", asked()).get() }
   // (what the core last answered: shown while what is asked now (other words, a page more) has not come)
@@ -59,7 +69,7 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
   l.reacts(topic, fn(t) {
     { let subject = (t.value); match subject {
       Option::Some(_) => { let now = subject; {
-        let here = (signals::untracked(ws), archive_side.q.untracked())
+        let here = (signals::untracked(ws), archive_side.q.untracked() + "\u{1}" + filter_said())
         watched.v = seen.v == Some(here) && !view::answering_now()
         seen.v = Some(here)
         last.set(now)
@@ -72,10 +82,16 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
     } }
   })
   let view = fn() { last.get() }
+  // (its filter's chips: the projects and tags of its archived chats, as the core says them)
+  let filter_keys = fn() { sfpages::archive_filter_keys(view(), archive_side.project.get(), archive_side.tag.get()) }
   // its lines, by their keys, and what each is: worked out once as what is shown changes
   let lines : signals::Computed[(Array[String], collections::OrderedMap[String, ArchiveLine])] = signals::computed(fn(_) {
     let keys = ["top", "search"]
     let of : collections::OrderedMap[String, ArchiveLine] = collections::ordered_map_from_array([("top", ArchiveLine::Top)])
+    if !filter_keys().is_empty() {
+      keys.push("filter")
+      of.set("filter", ArchiveLine::Filter)
+    }
     let put = fn(k : String, line : ArchiveLine) {
       keys.push(k)
       of.set(k, line)
@@ -171,6 +187,8 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
             _ => false
           }
         })
+        Some(ArchiveLine::Filter) =>
+        sfpages::archive_filter_node(line, filter_keys, view, archive_side.project, archive_side.tag, fn() { archive_side.limit.set(archive_side_page) }, style=fn() { arch_field_box() })
         Some(.Failing(_)) =>
         side_said_node(line, true, fn() {
           match now() {

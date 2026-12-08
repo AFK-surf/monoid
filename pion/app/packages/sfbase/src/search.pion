@@ -11,7 +11,7 @@ import "utf16"
 /// A chat the words found (SearchView.items): as Home lists it, and the part of it that has them when its title
 /// shows them late or not at all (`foundText`, `foundMarks`), and whether it was found in its station's archive; one of
 /// the viewer's other workspaces (`elsewhere`) says whose (`outside`: its name, `outside_emoji` its mark, and
-/// `outside_workspace` its id, switched to before it opens: open_found_chat), "" for the workspace's own.
+/// `outside_icon` its picture, `outside_workspace` its id, switched to before it opens: open_found_chat), "" for the workspace's own.
 
 #derive(Eq)
 pub struct FoundChat {
@@ -21,6 +21,7 @@ pub struct FoundChat {
   pub archived : Bool
   pub outside : String
   pub outside_emoji : String
+  pub outside_icon : String
   pub outside_workspace : String
 }
 
@@ -121,6 +122,7 @@ pub fn search_view(v : codec::Json) -> SearchView {
         archived: settings::flag(Some(c), "archived"),
         outside: settings::text(Some(c), "outside"),
         outside_emoji: settings::text(Some(c), "outsideEmoji"),
+        outside_icon: settings::text(Some(c), "outsideIcon"),
         outside_workspace: settings::text(Some(c), "outsideWorkspace"),
       }
     }),

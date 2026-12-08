@@ -165,10 +165,7 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
     rows: [settings_row(.Stations, "stations", "server", sf::t("android-misc.bar.place.stations"), value=match stations {
       Some(a) => sf::t("android-settings.home.online", args=[("online", online.to_string()), ("total", a.length().to_string())])
       Option::None => ""
-    }, dot=match stations {
-      Some(a) => online < a.length()
-      Option::None => false
-    }, words=settings_words_stations), settings_row(.Connects(""), "connects", "plug", sf::t("android-settings.connects.title"), value=if connects is None {
+    }, dot=stations_down(stations), words=settings_words_stations), settings_row(.Connects(""), "connects", "plug", sf::t("android-settings.connects.title"), value=if connects is None {
       ""
     } else if failing > 0 {
       sf::t("android-settings.home.failing", args=[("n", failing.to_string())])
@@ -296,6 +293,16 @@ fn settings_language_said(prefs : Option[codec::Json]) -> String {
     "ko" => "common.language.ko"
     _ => "common.language.system"
   })
+}
+
+///|
+/// Whether the workspace's Station row has the dot of one down (`stations`: its rows, none while not read): one of them
+/// down, but for one down for its update, which comes back by itself as its own row says (settings::station_updating).
+fn stations_down(stations : Option[Array[codec::Json]]) -> Bool {
+  match stations {
+    Some(a) => collections::arr_iter(a).any(fn(x) { !settings::flag(Some(x), "online") && !settings::station_updating(Some(x)) })
+    Option::None => false
+  }
 }
 
 ///|

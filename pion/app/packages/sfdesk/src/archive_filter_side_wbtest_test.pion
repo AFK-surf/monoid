@@ -1,0 +1,118 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+
+// 已归档 in the wide frame's sidebar (archive_side_node.pion's archive_pane_node) filtered by its chips: the projects
+// and tags its value says (`projects`, `unclassified`, `tags`), a chip pressed asking the archive of it alone, a chat of
+// what it lists put back from there.
+
+///|
+fn side_obj(pairs : Array[(String, codec::Json)]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array(pairs))
+}
+
+///|
+/// The archive the made-up core answers as asked (`project`, `tag`): its chats of them alone, what its filter offers
+/// whatever it is asked of.
+fn side_archive(params : collections::OrderedMap[String, codec::Json]) -> codec::Json {
+  let project = match collections::ordered_map_get_mapkey(params, "project") {
+    Some(codec::Json::String(p)) => Some(p)
+    _ => Option::None
+  }
+  let tag = match collections::ordered_map_get_mapkey(params, "tag") {
+    Some(codec::Json::String(t)) => Some(t)
+    _ => Option::None
+  }
+  let all = [("a1", "发布前检查", "monoid", ["ops"]), ("a2", "旧的设计稿", "", []), ("a3", "重构登录页", "monoid", [])]
+  let items : Array[codec::Json] = []
+  for a in all {
+    if (project is Some(p) && p != a.2) || (tag is Some(t) && !a.3.contains(t)) {
+      continue
+    }
+    items.push(side_obj([("station", codec::Json::String("ws/st")), ("id", codec::Json::String(a.0)), ("session", codec::Json::String(a.0)), ("thread", codec::Json::Null), ("title", codec::Json::String(a.1)), ("last", codec::Json::String("")), ("clock", codec::Json::String("10:00")), ("how", codec::Json::String("手动归档")), ("deletable", codec::Json::True)]))
+  }
+  side_obj([
+    ("days", codec::Json::Array([side_obj([("label", codec::Json::String("今天")), ("items", codec::Json::Array(items))])])),
+    ("errors", codec::Json::Array([])),
+    ("wait", side_obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)])),
+    ("total", codec::Json::Number(items.length().to_double(), Option::None)),
+    ("more", codec::Json::False),
+    ("projects", codec::Json::Array([codec::Json::String("monoid")])),
+    ("unclassified", codec::Json::True),
+    ("tags", codec::Json::Array([codec::Json::String("ops")])),
+  ])
+}
+
+///|
+test "the sidebar's archive offers its projects and tags as chips; one pressed lists those alone, and one of them is put back from there" {
+  sfbase::reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  wide_reset()
+  let asked : Array[collections::OrderedMap[String, codec::Json]] = []
+  let calls : Array[(String, codec::Json)] = []
+  let src = sfbase::made_source(topic=fn(name, params) {
+    if name == "archive" {
+      asked.push(params)
+      Some(side_archive(params))
+    } else {
+      Option::None
+    }
+  }, call=fn(name, params, done) {
+    calls.push((name, params))
+    done(Ok(side_obj([])))
+  })
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=320.0, h=640.0, platform=0, pointing=.Mouse, finish=false, loc="src/sfdesk/archive_filter_side_wbtest.pion:60@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfdesk/archive_filter_side_wbtest.pion@stillfail") |> ignore }, loc="src/sfdesk/archive_filter_side_wbtest.pion@stillfail")
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    archive_pane_node(root, src, fn() { "ws" }, fn() { 0.0 }, fn() { 0.0 }, sf::ListAt::Side, tips, fn() { 0 })
+  })
+  t.draw()
+  // (its chips: the project, the unclassified, the tag; every chat listed)
+  for w in ["monoid", sf::t("web-main.projects.unclassified"), "#ops", "发布前检查", "旧的设计稿", "重构登录页"] {
+    if t.find(w) is Option::None { panic("not drawn: " + w) }
+  }
+  // monoid pressed: the archive of monoid alone, asked of it
+  t.tap_text("monoid")
+  t.draw()
+  match collections::arr_get(asked, asked.length() - 1) {
+    Some(p) => if collections::ordered_map_get_mapkey(p, "project") != Some(codec::Json::String("monoid")) { panic("not asked of monoid") }
+    Option::None => panic("never asked")
+  }
+  if t.find("旧的设计稿") is Some(_) { panic("an unclassified chat listed under monoid") }
+  if t.find("发布前检查") is Option::None || t.find("重构登录页") is Option::None { panic("monoid's chats not listed") }
+  // and #ops besides: those of both
+  t.tap_text("#ops")
+  t.draw()
+  if t.find("重构登录页") is Some(_) { panic("a chat without #ops listed") }
+  // one of them put back from its row's key, as pointed at
+  match t.rect_of("发布前检查") {
+    Some((x, y, w, h)) => t.move_to(x + w / 2.0, y + h / 2.0)
+    Option::None => panic("not drawn")
+  }
+  t.run_for(sf::dur_ms)
+  t.click(.Button, label=sf::t("web-pages.archive.restoreNamed", args=[("title", "发布前检查")]))
+  t.draw()
+  let restored = collections::arr_filter(calls, fn(c) { c.0 == "chat.archive" })
+  if restored.length() != 1 { panic("restored \{restored.length()} times") }
+  match restored[0].1 {
+    codec::Json::Object(o) => {
+      if collections::ordered_map_get_mapkey(o, "session") != Some(codec::Json::String("a1")) { panic("another chat put back") }
+      if collections::ordered_map_get_mapkey(o, "archived") != Some(codec::Json::False) { panic("not put back") }
+    }
+    _ => panic("no params")
+  }
+  // pressed again, monoid let go: the archive of #ops whatever its project
+  t.tap_text("monoid")
+  t.draw()
+  match collections::arr_get(asked, asked.length() - 1) {
+    Some(p) => if collections::ordered_map_get_mapkey(p, "project") is Some(_) || collections::ordered_map_get_mapkey(p, "tag") != Some(codec::Json::String("ops")) { panic("monoid not let go") }
+    Option::None => panic("never asked")
+  }
+  wide_reset()
+}

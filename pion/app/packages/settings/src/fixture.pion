@@ -2473,7 +2473,13 @@ fn fx_station(address : String) -> codec::Json {
 }
 
 ///|
-fn fx_archive(q? : String, project? : Option[String], tag? : Option[String]) -> codec::Json {
+fn fx_archive(q? : String, project? : Option[String], tag? : Option[String], offers? : Bool, many? : Bool) -> codec::Json {
+  // (`offers`: what its filter offers said, as the core says it (`projects`, `unclassified`, `tags`): archived-filter's;
+  // `many`, more than its chips show, archived-filter-many's: 更多…)
+  let offers = offers.unwrap_or(false)
+  let many = many.unwrap_or(false)
+  let offered_projects = if many { ["monoid", "farview", "invar", "pion", "board", "tern", "winnow", "shelf"] } else { ["monoid"] }
+  let offered_tags = if many { ["ui-review", "ios", "perf", "bug", "release", "docs", "infra", "design"] } else { ["ui-review", "ios"] }
   let q = match q { Some(v) => v, None => "" }
   let project = match project { Some(v) => v, None => Option::None }
   let tag = match tag { Some(v) => v, None => Option::None }
@@ -2519,7 +2525,7 @@ fn fx_archive(q? : String, project? : Option[String], tag? : Option[String]) -> 
       Option::None => days.push((a.4, [row]))
     }
   }
-  obj([("days", codec::Json::Array(collections::arr_map(days, fn(d) { obj([("label", str(d.0)), ("items", codec::Json::Array(d.1))]) }))), ("errors", codec::Json::Array([])), ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", (if (days.length() == 0) { codec::Json::True } else { codec::Json::False }))])), ("total", codec::Json::Number(days.length().to_double(), Option::None)), ("more", codec::Json::False), ("note", if days.length() == 0 && (project is Some(_) || tag is Some(_)) { str("这个筛选下没有归档对话") } else { codec::Json::Null })])
+  obj([("days", codec::Json::Array(collections::arr_map(days, fn(d) { obj([("label", str(d.0)), ("items", codec::Json::Array(d.1))]) }))), ("errors", codec::Json::Array([])), ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", (if (days.length() == 0) { codec::Json::True } else { codec::Json::False }))])), ("total", codec::Json::Number(days.length().to_double(), Option::None)), ("more", codec::Json::False), ("note", if days.length() == 0 && (project is Some(_) || tag is Some(_)) { str("这个筛选下没有归档对话") } else { codec::Json::Null }), ("projects", if offers { codec::Json::Array(collections::arr_map(offered_projects, fn(p) { str(p) })) } else { codec::Json::Null }), ("unclassified", if offers { codec::Json::True } else { codec::Json::Null }), ("tags", if offers { codec::Json::Array(collections::arr_map(offered_tags, fn(t) { str(t) })) } else { codec::Json::Null })])
 }
 
 ///|
@@ -3481,7 +3487,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     }, tag=match params.get("tag") {
       Some(codec::Json::String(t)) => Some(t)
       _ => Option::None
-    }),)
+    }, offers=mode == "archived-filter" || mode == "archived-filter-many", many=mode == "archived-filter-many"),)
     "memory" => Some(fx_memory())
     // (settings-me-reading: where the account is signed in not read yet, its wait line shown)
     // (settings-me-reading: where the account is signed in not read yet, its wait line shown)

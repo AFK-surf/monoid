@@ -557,11 +557,17 @@ pub fn noticed(row : base_codec::Json, then_seen : Option[NoticeSeen], me : base
     Some(c) => views::decider_of(c, creator)
     None => None
   }
-  // (not the viewer's: asked of them by name (`decisions.ts` `named`), or, while it keeps watch, as whom it asks at all)
-  let asks_me = if mine_row || watching {
+  // (not the viewer's: asked of them by name (`decisions.ts` `named`), or, while it keeps watch, as whom it decides
+  // (its assignee, else whoever started it); never where it names no one, which in a chat of theirs is theirs)
+  let asks_me = if mine_row {
     match decider {
       Some(d) => notice_is_viewer(me, d, slack_users)
       None => true
+    }
+  } else if watching {
+    match decider {
+      Some(d) => notice_is_viewer(me, d, slack_users)
+      None => false
     }
   } else {
     match asked_card {

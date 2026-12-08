@@ -375,7 +375,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("query", ParamKind::PStr, ParamHow::HDef),
       ("kind", ParamKind::PStr, ParamHow::HSkip),
       ("limit", ParamKind::PU32, ParamHow::HSkip),
-      ("elsewhere", ParamKind::PBool, ParamHow::HSkipFalse),
+      ("elsewhere", ParamKind::PBool, ParamHow::HSkip),
     ])
   }
   if name == "stationSearch" {
