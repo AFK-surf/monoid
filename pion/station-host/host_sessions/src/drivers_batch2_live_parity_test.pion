@@ -123,15 +123,22 @@ test "parity(dsh-bridge): real station/assets/agents/dsh-bridge.mjs gates open/r
   let cp = match station_sys::proc_spawn(ev_id, opts) { Ok(c) => c; Err(e) => panic("spawn node: " + e) }
   let out_sb = StringBuilder::new()
   let err_sb = StringBuilder::new()
-  let mut exited = -1
+  let mut exited = false
+  let mut out_eof = false
+  let mut err_eof = false
+  let mut exit_code = -1
   let deadline = host_shim::now_ms() + 10000L
-  while host_shim::now_ms() < deadline {
+  // Wait for both ProcExit and pipe EOFs: station_sys runs waitpid and stdout/stderr readers on
+  // separate threads, so ProcExit can arrive before the final ProcStdout chunk on fast commands.
+  while !(exited && out_eof && err_eof) && host_shim::now_ms() < deadline {
     match host_shim::wait(25L) {
       Some(host_shim::HostEvent::Sys(id, payload)) if id == ev_id => {
         match station_sys::decode_sys_event(payload) {
           Some(station_sys::SysEvent::ProcStdout(b)) => out_sb.write_string(b.to_string())
           Some(station_sys::SysEvent::ProcStderr(b)) => err_sb.write_string(b.to_string())
-          Some(station_sys::SysEvent::ProcExit(st)) => { exited = st.code; break }
+          Some(station_sys::SysEvent::ProcStdoutEof) => out_eof = true
+          Some(station_sys::SysEvent::ProcStderrEof) => err_eof = true
+          Some(station_sys::SysEvent::ProcExit(st)) => { exit_code = st.code; exited = true }
           _ => ()
         }
       }
@@ -139,7 +146,7 @@ test "parity(dsh-bridge): real station/assets/agents/dsh-bridge.mjs gates open/r
     }
   }
   let _ = cp.close()
-  debug_assert(exited == 0 && out_sb.to_string().contains("DSH_BRIDGE_OK"), "dsh-bridge.mjs parity failed (exit=" + exited.to_string() + "): " + err_sb.to_string())
+  debug_assert(exited && out_eof && err_eof && exit_code == 0 && out_sb.to_string().contains("DSH_BRIDGE_OK"), "dsh-bridge.mjs parity failed (exit=" + exit_code.to_string() + ", out_eof=" + out_eof.to_string() + ", err_eof=" + err_eof.to_string() + "): " + err_sb.to_string())
   rl_rm_tree(dir)
 }
 
