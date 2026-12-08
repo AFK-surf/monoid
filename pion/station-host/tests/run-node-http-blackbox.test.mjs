@@ -1,10 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-import { buildBlackboxChildEnv, verifyBlackboxManifestResults } from "./run-node-http-blackbox.mjs";
+import {
+  BLACKBOX_DEFAULT_WEIGHT_MS,
+  BLACKBOX_HEAVY_WEIGHTS_MS,
+  buildBlackboxChildEnv,
+  selectBlackboxShard,
+  verifyBlackboxManifestResults,
+} from "./run-node-http-blackbox.mjs";
 
 function withTempManifest(obj, fn) {
   const dir = mkdtempSync(join(tmpdir(), "bb-manifest-test-"));
@@ -156,4 +163,68 @@ test("buildBlackboxChildEnv defaults STILLFAIL_PION_READER to stationBin unless 
     { stationBin: "/tmp/station", meshNative: "/tmp/mesh.node", runnerBin: "/tmp/runner" },
   );
   assert.equal(withExplicit.STILLFAIL_PION_READER, "/custom/stillfail-pion");
+});
+
+test("selectBlackboxShard partitions suites disjointly with LPT weight balance and descending execution order", () => {
+  const suites = [
+    "/tmp/blackbox-http-a.test.ts",
+    "/tmp/blackbox-http-b.test.ts",
+    "/tmp/blackbox-http-c.test.ts",
+    "/tmp/blackbox-http-d.test.ts",
+    "/tmp/blackbox-http-e.test.ts",
+    "/tmp/blackbox-http-f.test.ts",
+  ];
+  const weights = {
+    "blackbox-http-a.test.ts": 30000,
+    "blackbox-http-c.test.ts": 20000,
+    "blackbox-http-e.test.ts": 15000,
+  };
+
+  // Unsharded run schedules heaviest suites first with deterministic basename tie-break.
+  assert.deepEqual(
+    selectBlackboxShard(suites, null, weights).map((p) => basename(p)),
+    [
+      "blackbox-http-a.test.ts",
+      "blackbox-http-c.test.ts",
+      "blackbox-http-e.test.ts",
+      "blackbox-http-b.test.ts",
+      "blackbox-http-d.test.ts",
+      "blackbox-http-f.test.ts",
+    ],
+  );
+
+  // 2-shard LPT separates heavy suites that previously landed on even indices (a, c, e) into opposite shards.
+  const s0 = selectBlackboxShard(suites, { index: 0, total: 2 }, weights);
+  const s1 = selectBlackboxShard(suites, { index: 1, total: 2 }, weights);
+  assert.deepEqual(
+    s0.map((p) => basename(p)),
+    ["blackbox-http-a.test.ts", "blackbox-http-b.test.ts", "blackbox-http-d.test.ts"],
+  );
+  assert.deepEqual(
+    s1.map((p) => basename(p)),
+    ["blackbox-http-c.test.ts", "blackbox-http-e.test.ts", "blackbox-http-f.test.ts"],
+  );
+
+  // 3-shard partition is also complete and disjoint.
+  const union3 = [0, 1, 2].flatMap((index) => selectBlackboxShard(suites, { index, total: 3 }, weights));
+  assert.equal(union3.length, suites.length);
+  assert.deepEqual([...new Set(union3)].sort(), [...suites].sort());
+});
+
+test("selectBlackboxShard covers every blackbox-http-*.test.ts suite on disk once across 0/2 and 1/2", () => {
+  const e2eDir = join(dirname(fileURLToPath(import.meta.url)), "e2e");
+  const allSuites = readdirSync(e2eDir)
+    .filter((f) => f.startsWith("blackbox-http-") && f.endsWith(".test.ts"))
+    .sort()
+    .map((f) => join(e2eDir, f));
+
+  const s0 = selectBlackboxShard(allSuites, { index: 0, total: 2 });
+  const s1 = selectBlackboxShard(allSuites, { index: 1, total: 2 });
+  assert.equal(s0.length + s1.length, allSuites.length);
+  assert.deepEqual([...new Set([...s0, ...s1])].sort(), allSuites);
+
+  const loadOf = (list) =>
+    list.reduce((sum, p) => sum + (BLACKBOX_HEAVY_WEIGHTS_MS[basename(p)] ?? BLACKBOX_DEFAULT_WEIGHT_MS), 0);
+  const diff = Math.abs(loadOf(s0) - loadOf(s1));
+  assert.ok(diff <= BLACKBOX_DEFAULT_WEIGHT_MS * 2, `expected balanced 2-shard loads, got diff=${diff}ms`);
 });

@@ -246,19 +246,19 @@ jobs:
               STILLFAIL_MB_READER="$exporter" \
               node pion/station-host/tests/peers.mjs "$binary" > "$RUNNER_TEMP/peers.log" 2>&1 & p_peers=$!
           fi
-          wait "$p_rss" || rc=1
+          wait "$p_rss" || { echo "FAILED: rss_growth rc=$?"; rc=1; }
           if [ "$bin_ok" -eq 1 ]; then
-            wait "$p_ev" || rc=1
-            wait "$p_cd" || rc=1
-            wait "$p_up" || rc=1
-            wait "$p_lc" || rc=1
-            wait "$p_sc" || rc=1
-            wait "$p_pm" || rc=1
-            wait "$p_cli" || rc=1
+            wait "$p_ev" || { echo "FAILED: events.mjs rc=$?"; rc=1; }
+            wait "$p_cd" || { echo "FAILED: cards.mjs rc=$?"; rc=1; }
+            wait "$p_up" || { echo "FAILED: uploads.mjs rc=$?"; rc=1; }
+            wait "$p_lc" || { echo "FAILED: lifecycle.mjs rc=$?"; rc=1; }
+            wait "$p_sc" || { echo "FAILED: slack_cards.mjs rc=$?"; rc=1; }
+            wait "$p_pm" || { echo "FAILED: plugin_mcp.mjs rc=$?"; rc=1; }
+            wait "$p_cli" || { echo "FAILED: host.tap/admin-cli rc=$?"; rc=1; }
             cat "$RUNNER_TEMP/host.tap"
-            if ! wait "$p_live"; then cat "$RUNNER_TEMP/live-peers.tap"; rc=1; fi
-            wait "$p_peers" || rc=1
-            wait "$p_rig" || rc=1
+            if ! wait "$p_live"; then echo "FAILED: live-peers.tap rc=$?"; cat "$RUNNER_TEMP/live-peers.tap"; rc=1; fi
+            wait "$p_peers" || { echo "FAILED: peers.mjs rc=$?"; rc=1; }
+            wait "$p_rig" || { echo "FAILED: rig_tunnel.mjs rc=$?"; rc=1; }
             cat "$RUNNER_TEMP/peers.log"
             cat "$RUNNER_TEMP/rig_tunnel.log"
           fi
@@ -568,57 +568,61 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Non-blackbox E2E shards: 43 files (96 passes) balanced across 4 shards for Node's alphabetical
-          # `--test-concurrency=3` scheduler (4-vCPU runner) so no shard sits near the 3m cap.
+          # Non-blackbox E2E shards: 44 files (98 passes) balanced across 4 shards for Node's alphabetical
+          # `--test-concurrency=3` scheduler (4-vCPU runner) so every shard sits ~80-85s below the 3m cap
+          # (`faults-0` has 0 skipped tests; `rescue.test.ts` stays in `faults-1` so only one shard fetches rescue).
           - shard: faults-0
-            pass: 28
+            pass: 20
             files: >-
-              pion/station-host/tests/e2e/comma-relay.test.ts pion/station-host/tests/e2e/peer-pool-live.test.ts
-              pion/station-host/tests/e2e/scheduling-policy-stations.test.ts
-              pion/station-host/tests/e2e/whole-move.test.ts pion/station-host/tests/e2e/xshare-workspaces.test.ts
+              pion/station-host/tests/e2e/colab-mesh-and-credential-lease.test.ts
+              pion/station-host/tests/e2e/comma-control-plane.test.ts pion/station-host/tests/e2e/connect-directory.test.ts
+              pion/station-host/tests/e2e/copies-named-data.test.ts pion/station-host/tests/e2e/dirsync-legacy-v1.test.ts
+              pion/station-host/tests/e2e/drive-transfers-stations.test.ts
+              pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts
+              pion/station-host/tests/e2e/fault-replica-retire-move.test.ts pion/station-host/tests/e2e/group-worker.test.ts
+              pion/station-host/tests/e2e/member-parity-final.test.ts station/test/mb-fault-lock-and-mesh.test.ts
           - shard: faults-1
-            pass: 22
+            pass: 20
             files: >-
-              pion/station-host/tests/e2e/chat-handover-live.test.ts
-              pion/station-host/tests/e2e/copies-named-data.test.ts pion/station-host/tests/e2e/fault-replica-retire.test.ts
-              pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts pion/station-host/tests/e2e/group-worker.test.ts
-              pion/station-host/tests/e2e/hub-fanout-sleep.test.ts pion/station-host/tests/e2e/managed-mcp.test.ts
-              pion/station-host/tests/e2e/memory-sync.test.ts pion/station-host/tests/e2e/mesh-directory.test.ts
+              pion/station-host/tests/e2e/connects-relay.test.ts pion/station-host/tests/e2e/copies-handoff.test.ts
+              pion/station-host/tests/e2e/dirsync-remote-task.test.ts
+              pion/station-host/tests/e2e/fault-move-and-connects.test.ts pion/station-host/tests/e2e/hub-streams.test.ts
+              pion/station-host/tests/e2e/managed-mcp.test.ts pion/station-host/tests/e2e/mesh-directory.test.ts
+              pion/station-host/tests/e2e/multi-account-live.test.ts
+              pion/station-host/tests/e2e/multi-workspace-agents-live.test.ts
               pion/station-host/tests/e2e/plugins-hub-sync.test.ts pion/station-host/tests/e2e/rescue.test.ts
-              pion/station-host/tests/e2e/vault-plain.test.ts
           - shard: moves-0
-            pass: 23
-            files: >-
-              pion/station-host/tests/e2e/cmft-auto-tiers.test.ts pion/station-host/tests/e2e/comma-control-plane.test.ts
-              pion/station-host/tests/e2e/comma-worker.test.ts pion/station-host/tests/e2e/connect-directory.test.ts
-              pion/station-host/tests/e2e/connect-peer-rpcs.test.ts pion/station-host/tests/e2e/connects-relay.test.ts
-              pion/station-host/tests/e2e/connects-routes.test.ts pion/station-host/tests/e2e/drive-transfers-stations.test.ts
-              pion/station-host/tests/e2e/fault-move-and-connects.test.ts pion/station-host/tests/e2e/fault-replica-retire-move.test.ts
-              pion/station-host/tests/e2e/hub-streams.test.ts station/test/mb-fault-lock-and-mesh.test.ts
-              station/test/mb-fault-net-and-backpressure.test.ts
-          - shard: moves-1
             pass: 25
             files: >-
-              pion/station-host/tests/e2e/cmft-dispatch.test.ts pion/station-host/tests/e2e/cmft-v2-lifecycle.test.ts
-              pion/station-host/tests/e2e/colab-mesh-and-credential-lease.test.ts
-              pion/station-host/tests/e2e/connect-peer-platform.test.ts pion/station-host/tests/e2e/copies-handoff.test.ts
-              pion/station-host/tests/e2e/dirsync-remote-task.test.ts pion/station-host/tests/e2e/dirsync-legacy-v1.test.ts
-              pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts pion/station-host/tests/e2e/member-parity-final.test.ts
-              pion/station-host/tests/e2e/multi-account-live.test.ts pion/station-host/tests/e2e/multi-workspace-agents-live.test.ts
-              pion/station-host/tests/e2e/plugins-install-sched.test.ts pion/station-host/tests/e2e/ways-told.test.ts
-              pion/station-host/tests/e2e/xshare-caller-transport.test.ts
-          # Black-box HTTP shards: sorted lexicographically (C order), split by idx % 2.
-          # Recompute suites/pass by counting top-level test() per file or running all shards locally.
+              pion/station-host/tests/e2e/cmft-auto-tiers.test.ts pion/station-host/tests/e2e/cmft-dispatch.test.ts
+              pion/station-host/tests/e2e/comma-relay.test.ts pion/station-host/tests/e2e/comma-worker.test.ts
+              pion/station-host/tests/e2e/connect-peer-platform.test.ts
+              pion/station-host/tests/e2e/connect-peer-rpcs.test.ts pion/station-host/tests/e2e/connects-routes.test.ts
+              pion/station-host/tests/e2e/fault-replica-retire.test.ts
+              pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts
+              pion/station-host/tests/e2e/hub-fanout-sleep.test.ts pion/station-host/tests/e2e/memory-sync.test.ts
+              pion/station-host/tests/e2e/peer-pool-live.test.ts pion/station-host/tests/e2e/plugins-install-sched.test.ts
+              pion/station-host/tests/e2e/ways-told.test.ts pion/station-host/tests/e2e/xshare-workspaces.test.ts
+          - shard: moves-1
+            pass: 33
+            files: >-
+              pion/station-host/tests/e2e/chat-handover-live.test.ts
+              pion/station-host/tests/e2e/cmft-v2-lifecycle.test.ts
+              pion/station-host/tests/e2e/scheduling-policy-stations.test.ts pion/station-host/tests/e2e/vault-plain.test.ts
+              pion/station-host/tests/e2e/whole-move.test.ts pion/station-host/tests/e2e/xshare-caller-transport.test.ts
+              station/test/mb-fault-net-and-backpressure.test.ts
+          # Black-box HTTP shards: weight-balanced LPT across shards and descending execution order inside each shard
+          # (`selectBlackboxShard` in `pion/station-host/tests/run-node-http-blackbox.mjs`).
           - shard: blackbox-0
             mode: blackbox
             blackbox_shard: "0/2"
             suites: 65
-            pass: 92
+            pass: 89
           - shard: blackbox-1
             mode: blackbox
             blackbox_shard: "1/2"
             suites: 65
-            pass: 80
+            pass: 83
     name: station-host-e2e (${{ matrix.shard }})
     steps:
       - name: Record job start time

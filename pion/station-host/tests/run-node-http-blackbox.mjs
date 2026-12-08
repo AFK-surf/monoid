@@ -5,7 +5,7 @@
 // bounded concurrency, and prints a PASS/FAIL summary.
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, join, posix, resolve } from "node:path";
+import { basename, dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -14,6 +14,82 @@ const e2eDir = join(here, "e2e");
 const defaultManifestPath = join(repoRoot, "pion/station-host/e2e/blackbox-suites.json");
 const SUITE_TIMEOUT_MS = 90_000;
 const FAILURE_TAP_MAX_LINES = 120;
+
+// Measured Linux x64 CI durations (ms, main pion-station-main #48141358992) for heavy suites (>= 6s).
+// Used by selectBlackboxShard() for deterministic LPT bin-packing across shards and descending
+// execution order inside each shard so heavy suites start first and never sit at the tail.
+export const BLACKBOX_DEFAULT_WEIGHT_MS = 3800;
+export const BLACKBOX_HEAVY_WEIGHTS_MS = Object.freeze({
+  "blackbox-http-preview-ops.test.ts": 30981,
+  "blackbox-http-selection-intent.test.ts": 20455,
+  "blackbox-http-log-export.test.ts": 16381,
+  "blackbox-http-core.test.ts": 14625,
+  "blackbox-http-settings.test.ts": 13784,
+  "blackbox-http-door.test.ts": 12198,
+  "blackbox-http-drive-vault.test.ts": 11850,
+  "blackbox-http-marks-drafts.test.ts": 11058,
+  "blackbox-http-memory-report-ws.test.ts": 10993,
+  "blackbox-http-terminals.test.ts": 9946,
+  "blackbox-http-cold-files.test.ts": 9905,
+  "blackbox-http-usage-retire.test.ts": 9773,
+  "blackbox-http-local-status.test.ts": 9314,
+  "blackbox-http-features.test.ts": 9106,
+  "blackbox-http-adb.test.ts": 9086,
+  "blackbox-http-devices.test.ts": 8876,
+  "blackbox-http-resources-watch.test.ts": 8727,
+  "blackbox-http-accounts-routes.test.ts": 8632,
+  "blackbox-http-override-replace.test.ts": 8601,
+  "blackbox-http-slack-routes.test.ts": 8554,
+  "blackbox-http-connect-directory.test.ts": 8502,
+  "blackbox-http-copies-move-retire.test.ts": 8402,
+  "blackbox-http-events.test.ts": 8367,
+  "blackbox-http-presets-clones.test.ts": 8241,
+  "blackbox-http-accounts-login.test.ts": 7617,
+  "blackbox-http-connects-slack.test.ts": 7547,
+  "blackbox-http-android-tv.test.ts": 7279,
+  "blackbox-http-search.test.ts": 6872,
+  "blackbox-http-memory-lock.test.ts": 6791,
+  "blackbox-http-agent-env.test.ts": 6742,
+  "blackbox-http-regenerate-title.test.ts": 6672,
+  "blackbox-http-accounts-check.test.ts": 6624,
+  "blackbox-http-vault-elsewhere.test.ts": 6526,
+  "blackbox-http-runtime-uninstall.test.ts": 6486,
+  "blackbox-http-projects-classification.test.ts": 6442,
+  "blackbox-http-accounts-quota.test.ts": 6430,
+  "blackbox-http-sessions-jobs.test.ts": 6319,
+  "blackbox-http-default-visibility.test.ts": 6177,
+  "blackbox-http-updates-routes.test.ts": 6086,
+});
+
+function suiteWeightMs(suitePath, weights) {
+  const name = basename(suitePath);
+  const w = weights && Object.hasOwn(weights, name) ? weights[name] : BLACKBOX_DEFAULT_WEIGHT_MS;
+  return Number.isFinite(w) && w > 0 ? w : BLACKBOX_DEFAULT_WEIGHT_MS;
+}
+
+export function selectBlackboxShard(allSuites, shard, weights = BLACKBOX_HEAVY_WEIGHTS_MS) {
+  const ranked = [...allSuites].sort((a, b) => {
+    const wa = suiteWeightMs(a, weights);
+    const wb = suiteWeightMs(b, weights);
+    if (wb !== wa) return wb - wa;
+    const ba = basename(a);
+    const bb = basename(b);
+    if (ba !== bb) return ba < bb ? -1 : 1;
+    return a < b ? -1 : a > b ? 1 : 0;
+  });
+  if (!shard) return ranked;
+  const loads = new Array(shard.total).fill(0);
+  const bins = Array.from({ length: shard.total }, () => []);
+  for (const suite of ranked) {
+    let pick = 0;
+    for (let i = 1; i < shard.total; i++) {
+      if (loads[i] < loads[pick]) pick = i;
+    }
+    bins[pick].push(suite);
+    loads[pick] += suiteWeightMs(suite, weights);
+  }
+  return bins[shard.index] ?? [];
+}
 
 export function verifyBlackboxManifestResults(results, opts = {}) {
   const manifestPath = opts.manifestPath ?? defaultManifestPath;
@@ -348,7 +424,7 @@ async function main() {
     .sort()
     .map((f) => join(e2eDir, f));
 
-  const suites = shard ? allSuites.filter((_, idx) => idx % shard.total === shard.index) : allSuites;
+  const suites = selectBlackboxShard(allSuites, shard);
 
   if (suites.length === 0) {
     console.error(
