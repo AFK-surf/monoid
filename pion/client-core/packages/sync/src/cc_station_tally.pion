@@ -239,6 +239,9 @@ pub fn ClientCore::station_tally_refresh(
   chat_subs : Array[(Int64, protocol::Topic)],
 ) -> Array[ChatRefresh] {
   let out : Array[ChatRefresh] = []
+  if s.stations_broad {
+    self.clear_profile_rows_memos()
+  }
   let all = fn(name : String) -> Unit { out.push(ChatRefresh::Topic(name, fn(_topic : protocol::Topic) -> Bool { true })) }
   for told in s.now {
     out.push(ChatRefresh::Topic(told.0, told.1))

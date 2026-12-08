@@ -14,7 +14,7 @@ struct OvKeptScope {
   /// What else it was made of (`views.ts` `profilesOverview` reads the workspace's stations, `#stationsOr`), as said.
   said : String
   offset : Int
-  items_refs : Array[base_codec::Json]
+  mut items_refs : Array[base_codec::Json]
   stations_list : Array[String]
   speed_refs : Array[base_codec::Json]
   speeds : Array[(String, OvTook, OvTook)]
@@ -177,6 +177,9 @@ fn profiles_overview_of(items : Array[base_codec::Json], pace : (String) -> base
         ov_inputs_same(v, items, station_pace)
       }
       if unchanged {
+        if !same_items {
+          v.items_refs = items
+        }
         return v.out
       }
     }
