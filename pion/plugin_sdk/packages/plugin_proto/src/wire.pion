@@ -85,8 +85,8 @@ pub fn op_point(m : Manifest, op : Int) -> String {
 /// What operations of class `cls` may do for `m` (its effective manifest) on this host, each a tag: `net.http`,
 /// `net.ws` (a connect's own sockets alone), `secret.inject` (added to either, where a request of that class may carry
 /// one), `timer`, `kv`, `connect.message`, `sched.signal`, `ui.tree` and `ui.patch_state` (what a view's host draws),
-/// and `workspace.read:<scope>` for each scope granted, where the class may read the workspace (not a schedule hook's
-/// or a view's). A tag is said only where the class may ask for the effect and the manifest grants what it needs.
+/// and `workspace.read:<scope>` for each scope granted, to a hook alone (what reads the workspace: a chat's title under
+/// `chats.meta`). A tag is said only where the class may ask for the effect and the manifest grants what it needs.
 pub fn surface_capabilities(m : Manifest, cls : OpClass) -> Array[String] {
   let out : Array[String] = []
   let caps = m.capabilities
@@ -124,7 +124,8 @@ pub fn surface_capabilities(m : Manifest, cls : OpClass) -> Array[String] {
     out.push("ui.tree")
     out.push("ui.patch_state")
   }
-  if cls != OpClass::Sched && cls != OpClass::Ui {
+  // (a hook alone is told of the workspace: a chat's title under `chats.meta`)
+  if cls == OpClass::Hook {
     for w in caps.workspace_read {
       out.push("workspace.read:" + w)
     }

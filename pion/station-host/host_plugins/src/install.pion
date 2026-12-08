@@ -166,6 +166,7 @@ fn take_local(
   box : SyncBox,
   ws : String,
   l : Local,
+  sched_traps : SchedTraps,
 ) -> Unit {
   match l {
     Local::Read(a) =>
@@ -192,13 +193,20 @@ fn take_local(
     Local::Asks(_) | Local::AskManifest(_, _) | Local::Module(_, _, _, _) | Local::InstallAsk(_, _, _, _) | Local::Reject(_, _) =>
     take_ask(w, data, plane, store, cache, box, ws, l)
     Local::Clear(id, a) => {
-      let lifted = fn() -> Result[Unit, String] { save_local(data, reg::clear_quarantine(load_local(data, ws)?, id)?) }
-      match lifted() {
+      match lift_quarantine(data, ws, id, sched_traps) {
         Ok(_) => tell(a, 200, [("ok", base_codec::json_bool(true)), ("id", base_codec::json_str(id))])
         Err(e) => tell_error(a, if e.ends_with("is not quarantined on this station") { 409 } else { 500 }, e)
       }
     }
   }
+}
+
+/// Lifts this station's quarantine of plugin `id` of `ws` (`local-state.json`, by the syncing thread holding `ws`) and
+/// what the schedule plugins' traps keep of it in memory with it, so the next decision runs it at once.
+pub fn lift_quarantine(data : String, ws : String, id : String, sched_traps : SchedTraps) -> Result[Unit, String] {
+  save_local(data, reg::clear_quarantine(load_local(data, ws)?, id)?)?
+  sched_traps.clear(ws, id)
+  Ok(())
 }
 
 fn tell_refusal(a : host_mesh::MemberAsk, r : AskRefusal) -> Unit {

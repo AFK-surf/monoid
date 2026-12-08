@@ -93,10 +93,11 @@ pub struct SchedPlugins {
   came : Map[String, String]
 }
 
-/// The schedule plugins' traps kept as they ran, in memory, until the syncing thread has written them
-/// (`local-state.json`): a plugin whose third within `reg::TRAP_WINDOW_MS` was just kept is taken by no further
-/// decision while that window lasts, so the decision right after it never runs it however soon it comes. The disk
-/// stays the word on everything else (a quarantine lifted there, a module changed: another key here).
+/// The schedule plugins' traps kept as they ran, in memory, ahead of the syncing thread writing them
+/// (`local-state.json`): each plugin's module's traps within `reg::TRAP_WINDOW_MS` counted as `reg::record_trap` counts
+/// them (every one, however close), a clean run ending them, so the decision right after a third never takes the plugin
+/// while that window lasts. Seeded from the disk once, as a plugin first faults here; a quarantine lifted
+/// (`lift_quarantine`) lets it go at once.
 pub struct SchedTraps {
   held : Mutex[Map[String, SchedTrapCount]]
 }
@@ -114,41 +115,52 @@ pub fn SchedTraps::new() -> SchedTraps {
   SchedTraps::{ held: Mutex::new(Map::new()) }
 }
 
-/// What plugin `id`'s module `sha` of `ws` came to at `now_ms` (`why`, "" for a clean run), beside the traps
-/// `on_disk` keeps of it already.
-pub fn SchedTraps::kept(self : SchedTraps, ws : String, id : String, sha : String, why : String, now_ms : Int64, on_disk : Array[Int64]) -> Unit {
+/// What plugin `id`'s module `sha` of `ws` came to at `now_ms` (`why`, "" for a clean run); `on_disk` the traps
+/// `local-state.json` keeps of it, asked only where nothing of it is kept here yet. Whether the box must hear of it
+/// (a trap, or a clean run ending traps there may be).
+pub fn SchedTraps::kept(self : SchedTraps, ws : String, id : String, sha : String, why : String, now_ms : Int64, on_disk : () -> Array[Int64]) -> Bool {
   let key = ws + "\n" + id + "\n" + sha
   let m = self.held.lock()
-  let (was, held_at) = match m.get(key) {
-    Some(c) => (c.times, c.held_at)
-    None => ([], -1L)
+  let had = m.get(key)
+  match had {
+    Some(c) if c.held_at >= 0L && now_ms >= c.held_at && now_ms - c.held_at < reg::TRAP_WINDOW_MS => {
+      self.held.unlock()
+      return why != ""
+    }
+    _ => ()
   }
-  if held_at >= 0L && now_ms - held_at < reg::TRAP_WINDOW_MS {
-    self.held.unlock()
-    return
+  if !m.contains(key) && m.keys().length() >= SCHED_TRAPS_MOST {
+    m.clear()
   }
   if why == "" {
-    let _ = m.remove(key)
+    // (a clean run: told the disk only where traps may wait there, never read for it)
+    let tell = match had {
+      Some(c) => c.times.length() > 0
+      None => true
+    }
+    m.set(key, SchedTrapCount::{ times: [], held_at: -1L })
     self.held.unlock()
-    return
+    return tell
+  }
+  let was = match had {
+    Some(c) => c.times
+    None => on_disk()
   }
   let recent : Array[Int64] = []
   for t in was {
-    if t <= now_ms && now_ms - t < reg::TRAP_WINDOW_MS && !recent.contains(t) {
-      recent.push(t)
-    }
-  }
-  for t in on_disk {
-    if t <= now_ms && now_ms - t < reg::TRAP_WINDOW_MS && !recent.contains(t) {
+    if t <= now_ms && now_ms - t < reg::TRAP_WINDOW_MS {
       recent.push(t)
     }
   }
   recent.push(now_ms)
-  if !m.contains(key) && m.keys().length() >= SCHED_TRAPS_MOST {
-    m.clear()
+  let from = if recent.length() > reg::QUARANTINE_TRAPS { recent.length() - reg::QUARANTINE_TRAPS } else { 0 }
+  let times : Array[Int64] = []
+  for i in from..<recent.length() {
+    times.push(recent[i])
   }
-  m.set(key, SchedTrapCount::{ times: recent, held_at: if recent.length() >= reg::QUARANTINE_TRAPS { now_ms } else { -1L } })
+  m.set(key, SchedTrapCount::{ times, held_at: if times.length() >= reg::QUARANTINE_TRAPS { now_ms } else { -1L } })
   self.held.unlock()
+  true
 }
 
 /// Whether plugin `id`'s module `sha` of `ws` was just quarantined here at `now_ms`, ahead of the disk.
@@ -160,6 +172,18 @@ pub fn SchedTraps::held(self : SchedTraps, ws : String, id : String, sha : Strin
   }
   self.held.unlock()
   out
+}
+
+/// Lets go of everything kept of plugin `id` of `ws`, every module of it (its quarantine lifted).
+pub fn SchedTraps::clear(self : SchedTraps, ws : String, id : String) -> Unit {
+  let prefix = ws + "\n" + id + "\n"
+  let m = self.held.lock()
+  for k in m.keys() {
+    if k.starts_with(prefix) {
+      let _ = m.remove(k)
+    }
+  }
+  self.held.unlock()
 }
 
 /// The schedule plugins of workspace `ws` usable here, started for one decision; compiled modules kept in `cache`,
@@ -188,16 +212,20 @@ pub fn PluginTools::sched_plugins_at(self : PluginTools, ws : String, policy : r
   }
 }
 
-/// What schedule plugin `id`'s module `sha` came to as it ran in a decision kept (`keep_faults`): a trap (`why`), or a
-/// clean run (""). Kept in memory at once (`SchedTraps`), then through the box for the syncing thread to write.
+/// What schedule plugin `id`'s module `sha` came to as it ran in a placement kept (`keep_faults`): a trap (`why`), or
+/// a clean run (""). Kept in memory at once (`SchedTraps`), then through the box for the syncing thread to write where
+/// the disk must hear of it.
 fn PluginTools::ran_sched(self : PluginTools, ws : String, id : String, sha : String, why : String) -> Unit {
   let now = host_shim::wall_ms()
-  let on_disk = match load_local(self.data, ws) {
-    Ok(st) => reg::local_of(st, id).traps
-    Err(_) => []
+  let on_disk = fn() -> Array[Int64] {
+    match load_local(self.data, ws) {
+      Ok(st) => reg::local_of(st, id).traps
+      Err(_) => []
+    }
   }
-  self.sched_traps.kept(ws, id, sha, why, now, on_disk)
-  let _ = self.box.trap(ws, TrapRec::{ id, wasm_sha256: sha, at_ms: now, reason: why, ok: why == "" })
+  if self.sched_traps.kept(ws, id, sha, why, now, on_disk) {
+    let _ = self.box.trap(ws, TrapRec::{ id, wasm_sha256: sha, at_ms: now, reason: why, ok: why == "" })
+  }
 }
 
 /// Whether `e` schedules as the workspace granted it (`effective_manifest`: no `sched.hooks` granted, no hooks), at a
@@ -357,6 +385,12 @@ pub fn SchedPlugins::decide(self : SchedPlugins, input : form::Json) -> form::Js
 /// evaluation nor a dry run.
 pub fn SchedPlugins::keep_faults(self : SchedPlugins) -> Unit {
   self.keep = true
+}
+
+/// These plugins as a decision beside a placement uses them (a shadow policy's): the same instances, its outcomes kept
+/// by no one.
+pub fn SchedPlugins::read_only(self : SchedPlugins) -> SchedPlugins {
+  SchedPlugins::{ ..self, keep: false, came: Map::new() }
 }
 
 /// Lets every instance's memory go, what the plugins called came to kept first (`keep_faults`); the plugins that still

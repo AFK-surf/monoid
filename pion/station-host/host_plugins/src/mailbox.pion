@@ -341,12 +341,46 @@ pub fn SyncBox::trap(self : SyncBox, ws : String, t : TrapRec) -> Bool {
   for k in under(st, "t:") {
     waiting = waiting + traps_of(st, k).length()
   }
-  let recs = traps_of(st, ws).to_array()
+  let mut recs = traps_of(st, ws).to_array()
   // (a clean run waiting after the plugin's last one says nothing more)
   let mut last_ok = false
   for r in recs {
     if r.id == t.id {
       last_ok = r.ok
+    }
+  }
+  // (full, a trap is never the one let go: a clean run waiting makes room for it, else this plugin's oldest waiting)
+  if waiting >= MAX_PENDING_TRAPS && !t.ok {
+    let mut room = false
+    for k in under(st, "t:") {
+      let rs = traps_of(st, k).to_array()
+      let mut at = -1
+      for i, r in rs {
+        if r.ok && at < 0 {
+          at = i
+        }
+      }
+      if at >= 0 {
+        st.set("t:" + k, Item::Traps(without(rs, at).to_imm()))
+        room = true
+        break
+      }
+    }
+    recs = traps_of(st, ws).to_array()
+    if !room {
+      let mut at = -1
+      for i, r in recs {
+        if r.id == t.id && at < 0 {
+          at = i
+        }
+      }
+      if at >= 0 {
+        recs = without(recs, at)
+        room = true
+      }
+    }
+    if room {
+      waiting = waiting - 1
     }
   }
   let kept = waiting < MAX_PENDING_TRAPS && !(t.ok && last_ok)
@@ -357,6 +391,16 @@ pub fn SyncBox::trap(self : SyncBox, ws : String, t : TrapRec) -> Bool {
   self.state.unlock()
   self.wake.notify()
   kept
+}
+
+fn without(xs : Array[TrapRec], at : Int) -> Array[TrapRec] {
+  let out : Array[TrapRec] = []
+  for i, x in xs {
+    if i != at {
+      out.push(x)
+    }
+  }
+  out
 }
 
 fn traps_of(st : Map[String, Item], ws : String) -> ImmArray[TrapRec] {

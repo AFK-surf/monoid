@@ -236,7 +236,9 @@ fn SchedTaskJob::run_with(self : SchedTaskJob, plugins : Option[host_plugins::Sc
   let placed = sched_task_placed(j(self.policy),self.source,world(j(self.policy)),request,self.now_ms,explain,plugins~)
   if self.shadow_policy != "" && !explain {
     let station = fn(r : Result[String,String]) -> base_codec::Json { match r { Ok(t) => j(t); Err(t) => j(t) } }
-    let shadowed = station(sched_task_placed(j(self.shadow_policy),"workspace",world(j(self.shadow_policy)),request,self.now_ms,false,plugins~))
+    // (the shadow's decision keeps nothing of what the plugins did in it: the task is not sent by it)
+    let shadow_plugins = match plugins { Some(p) => Some(p.read_only()); None => None }
+    let shadowed = station(sched_task_placed(j(self.shadow_policy),"workspace",world(j(self.shadow_policy)),request,self.now_ms,false,plugins=shadow_plugins))
     self.shadow.record(self.ws,self.shadow_mark,"task",self.now_ms,field(station(placed),"station"),field(shadowed,"station"),sched_shadow_reason(prop(shadowed,"placement")))
   }
   let (base_busy,local) = match placed { Ok(t) => sched_task_said(input,field(j(t),"station")); Err(_) => (0.0,false) }

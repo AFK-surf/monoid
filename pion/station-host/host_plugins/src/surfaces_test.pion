@@ -387,3 +387,89 @@ test "connect_runs: with experiments off nothing of the module is read, hashed o
   remove_tree(data)
   set_station_alpha_for_test(None)
 }
+
+test "sched traps: three in one millisecond quarantine at once; a clean run reads no disk and ends the traps there may be" {
+  let t = SchedTraps::new()
+  let mut reads = 0
+  let disk = fn() -> Array[Int64] {
+    reads = reads + 1
+    [1000L, 1000L]
+  }
+  // (cold: seeded from the disk once, two there and one now in the same millisecond: three)
+  ck(t.kept(WS, "p.a", "s", "trap: x", 1000L, disk) && reads == 1, "seeded once")
+  ck(t.held(WS, "p.a", "s", 1000L), "held at once")
+  let fresh = SchedTraps::new()
+  for _ in 0..<3 {
+    ck(fresh.kept(WS, "p.b", "s", "trap: y", 2000L, fn() { [] }), "kept")
+  }
+  ck(fresh.held(WS, "p.b", "s", 2000L) && !fresh.held(WS, "p.b", "s", 2000L + reg::TRAP_WINDOW_MS), "three in a millisecond, for the window")
+  // (two on disk, a clean run not yet written there, then one trap: one, never quarantined)
+  let c = SchedTraps::new()
+  let mut read = 0
+  let two = fn() -> Array[Int64] {
+    read = read + 1
+    [3000L, 3001L]
+  }
+  ck(c.kept(WS, "p.c", "s", "", 3002L, two) && read == 0, "a clean run told the disk, nothing read")
+  ck(!c.kept(WS, "p.c", "s", "", 3003L, two), "another clean run: nothing to tell")
+  ck(c.kept(WS, "p.c", "s", "trap: z", 3004L, two) && read == 0 && !c.held(WS, "p.c", "s", 3004L), "one trap after it")
+  // (cleared: let go at once, every module of it)
+  ck(t.held(WS, "p.a", "s", 1001L), "still held")
+  t.clear(WS, "p.a")
+  ck(!t.held(WS, "p.a", "s", 1001L), "lifted at once")
+}
+
+test "sched traps: a quarantine lifted by a member runs the plugin in the very next decision" {
+  let d = temp_data("sched-lift")
+  let w = repo_file("pion/sched/packages/sched_plugin/testdata/trap_filter.wasm")
+  let m = repo_file("pion/sched/packages/sched_plugin/testdata/trap_filter.manifest.json").to_string()
+  ck(status_of(install_here(d, WS, reg::canonical_json(next_registry(d, m, w, 0, "")), blobs_of([w]), 0L, open_policy(), admitted(), BlobCache::new())) == 200, "installed")
+  let id = "test.sched.trap-filter"
+  let box = SyncBox::new()
+  let tools = PluginTools::new(d, box)
+  let cache = CompiledSchedCache::new()
+  for _ in 0..<3 {
+    let sp = tools.sched_plugins_at(WS, reg::SafeModePolicy::Open, 1000L, cache)
+    sp.keep_faults()
+    let _ = sp.decide(vn_input())
+    let _ = sp.done()
+  }
+  keep_box(d, box)
+  ck(tools.sched_plugins_at(WS, reg::SafeModePolicy::Open, 1000L, cache).ids().length() == 0, "quarantined")
+  must(lift_quarantine(d, WS, id, tools.sched_traps), "lifted")
+  ck(tools.sched_plugins_at(WS, reg::SafeModePolicy::Open, 1000L, cache).ids() == [id], "runs at once")
+  remove_tree(d)
+}
+
+test "sched traps: a shadow decision beside a placement keeps nothing of what the plugins did in it" {
+  let d = temp_data("sched-shadow")
+  let w = repo_file("pion/sched/packages/sched_plugin/testdata/trap_filter.wasm")
+  let m = repo_file("pion/sched/packages/sched_plugin/testdata/trap_filter.manifest.json").to_string()
+  ck(status_of(install_here(d, WS, reg::canonical_json(next_registry(d, m, w, 0, "")), blobs_of([w]), 0L, open_policy(), admitted(), BlobCache::new())) == 200, "installed")
+  let box = SyncBox::new()
+  let tools = PluginTools::new(d, box)
+  let sp = tools.sched_plugins_at(WS, reg::SafeModePolicy::Open, 1000L, CompiledSchedCache::new())
+  sp.keep_faults()
+  // (the placement's own decision asked the plugin nothing; its shadow did, and it faulted)
+  let shadow = form::json_stringify(sp.read_only().decide(vn_input()))
+  ck(shadow.contains("\"pluginFaults\":[{"), "the shadow's fault said: " + shadow)
+  let _ = sp.done()
+  ck(box.claim_traps() is None, "nothing kept")
+  remove_tree(d)
+}
+
+test "sched traps: a trap is never the one the full box lets go" {
+  let box = SyncBox::new()
+  let ok = fn(i : Int) -> TrapRec { TrapRec::{ id: "p.ok" + i.to_string(), wasm_sha256: "s", at_ms: 1L, reason: "", ok: true } }
+  for i in 0..<MAX_PENDING_TRAPS {
+    ck(box.trap(WS, ok(i)), "kept " + i.to_string())
+  }
+  ck(!box.trap(WS, ok(9999)), "a clean run past the bound: let go")
+  ck(box.trap(WS, TrapRec::{ id: "p.bad", wasm_sha256: "s", at_ms: 2L, reason: "trap: x", ok: false }), "a trap makes room")
+  match box.claim_traps() {
+    Some((_, recs)) => {
+      ck(recs.length() == MAX_PENDING_TRAPS && recs[recs.length() - 1].id == "p.bad", "kept, a clean run let go for it")
+    }
+    None => panic("kept")
+  }
+}

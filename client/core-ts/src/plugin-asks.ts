@@ -135,11 +135,38 @@ export function grantsOk(caps: string): boolean {
   }
 }
 
+/// The extension points a manifest may contribute and what each names, as this core knows them (`plugin_proto`
+/// `manifest.pion`: `contributes`' keys, `VIEW_SLOTS`, `HOOK_EVENTS`, `PROVIDER_KINDS`).
+const POINTS = ["sched", "views", "tools", "connect", "hooks", "provider"];
+const VIEW_SLOTS = ["message_card", "sidebar_applet", "settings_panel"];
+const HOOK_EVENTS = ["chat.created", "chat.state_changed", "turn.started", "turn.completed", "job.ended", "card.answered"];
+const PROVIDER_KINDS = ["credentials", "signal"];
+
+/// Whether manifest `text` contributes only what this core knows (`unknown_points` empty in the Pion core's reading); a
+/// manifest it cannot read is none.
+export function knowsEveryPoint(text: string): boolean {
+  let m: unknown;
+  try {
+    m = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+  if (!isObj(m) || !isObj(m.contributes)) return false;
+  const c = m.contributes;
+  if (!Object.keys(c).every((k) => POINTS.includes(k))) return false;
+  if (c.views !== undefined && (!Array.isArray(c.views) || !c.views.every((v) => isObj(v) && typeof v.slot === "string" && VIEW_SLOTS.includes(v.slot)))) return false;
+  if (c.hooks !== undefined && (!isObj(c.hooks) || !Array.isArray(c.hooks.events) || !c.hooks.events.every((e) => typeof e === "string" && HOOK_EVENTS.includes(e)))) return false;
+  if (c.provider !== undefined && (!isObj(c.provider) || typeof c.provider.kind !== "string" || !PROVIDER_KINDS.includes(c.provider.kind))) return false;
+  return true;
+}
+
 /// The registry an approved ask makes of `reg` (`install_entry`): the plugin's entry (a new one, or the installed one
 /// approved again) one epoch on, made of the manifest's text read here and of the module's size, `by` its installer,
 /// its approval and the head left to be signed. Why not: `plugin_stale` where the registry is at its last epoch, holds
 /// no such plugin to approve again or another one than the ask names, or holds 128 others; `plugin_grants` where the
-/// approval names grants or a tier no registry holds (or, approving one again, other grants than it has).
+/// approval names grants or a tier no registry holds (or, approving one again, other grants than it has, or of a
+/// manifest naming an extension point this core does not know: what a newer host granted of it cannot be shown here).
 export function approvedRegistry(reg: PluginRegistry, row: AskRow, manifest: string, approval: Approval, by: string): PluginRegistry | "plugin_stale" | "plugin_grants" {
   if (reg.epoch >= MAX_EPOCH) return "plugin_stale";
   const old = reg.entries.find((e) => e.id === row.pluginId);
@@ -147,7 +174,7 @@ export function approvedRegistry(reg: PluginRegistry, row: AskRow, manifest: str
   let entry: InstalledPlugin;
   if (row.kind === "reapprove") {
     if (old === undefined || old.manifest_sha256 !== row.manifestSha256 || old.wasm_sha256 !== row.wasmSha256 || old.version !== row.version || old.wasm_size !== row.wasmSize) return "plugin_stale";
-    if (approval.grantedCaps !== old.granted_caps) return "plugin_grants";
+    if (approval.grantedCaps !== old.granted_caps || !knowsEveryPoint(old.manifest_json)) return "plugin_grants";
     entry = { ...old, installed_by: by, installed_epoch: epoch, approval_sig: null };
   } else {
     if (!grantsOk(approval.grantedCaps) || approval.tier === null || !TIERS.includes(approval.tier)) return "plugin_grants";
