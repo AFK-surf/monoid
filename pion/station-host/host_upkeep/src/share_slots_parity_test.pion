@@ -7,10 +7,6 @@ import "host_mesh"
 import "host_runtime"
 
 fn ss_make_sharing() -> (Sharing, ShareHandle) {
-  ss_make_sharing_with_data("")
-}
-
-fn ss_make_sharing_with_data(data : String) -> (Sharing, ShareHandle) {
   let seen : Mutex[Map[String, String]] = Mutex::new(Map::new())
   let local_active : Mutex[Map[String, Int]] = Mutex::new(Map::new())
   let slots_view : Mutex[Map[String, String]] = Mutex::new(Map::new())
@@ -18,7 +14,7 @@ fn ss_make_sharing_with_data(data : String) -> (Sharing, ShareHandle) {
   let agy = AgyRenewer::{ asks: Channel::new(1), stopping: host_runtime::CancelToken::new() }
   let c_ex = CopilotExchanger::{ jobs: Channel::new(1), stopping: host_runtime::CancelToken::new() }
   let s = Sharing::{
-    data,
+    data: "",
     plane: host_mesh::PlaneInbox::new(),
     answers: host_mesh::ReplyQueue::new(1),
     state: empty_state(),
@@ -55,7 +51,7 @@ fn ss_make_sharing_with_data(data : String) -> (Sharing, ShareHandle) {
     watched: Map::new(),sel:ShareSelectors::new(),
   }
   let h = ShareHandle::{
-    input: Channel::new(16),
+    input: Channel::new(1),
     peers: host_mesh::PeerQueue::new(),
     answers: host_mesh::ReplyQueue::new(1),
     roster_latch: host_mesh::RosterLatch::new(),
@@ -127,170 +123,4 @@ test "parity(new-account-cap): host slot claim enforces per-account cap, idempot
   let opened2 = s.slots.apply_borrowed_snapshot("sh-1", base_codec::json_int(2), base_codec::json_int(2))
   let opened3 = s.slots.apply_borrowed_snapshot("sh-1", base_codec::json_int(1), base_codec::json_int(2))
   debug_assert(!opened1 && !opened2 && opened3, "borrowed snapshot signals opened only when active drops")
-}
-
-test "share.slots broadcast reaches borrowers known via slotClaim before state.hosted.told and retries transient push failures" {
-  let root = "/tmp/sf-slot-broadcast-" + clock_monotonic_us().to_string()
-  let _ = station_sys::mkdir_p(root)
-  let cfg = "{\"profiles\":[{\"id\":\"max\",\"runtime\":\"claude\",\"home\":\"homes/max\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":1,\"share\":{\"id\":\"sh-max\",\"workspaces\":[\"w1\"]}}]}"
-  let _ = station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes())
-  let (s, h) = ss_make_sharing_with_data(root)
-  let profile = base_codec::json_obj([
-    ("id", base_codec::json_str("max")),
-    ("runtime", base_codec::json_str("claude")),
-    ("maxConcurrentSessions", base_codec::json_int(1)),
-  ])
-  let t0 = 500000L
-
-  // Host holds local_active=1; borrower beta calls share.slotClaim before state.hosted["sh-max"].told exists.
-  let active1 : Map[String, Int] = Map::new()
-  active1.set("max", 1)
-  h.set_local_active(active1)
-  let capped = match s.handle_slot_claim(t0, "peer-beta", "sh-max", profile, base_codec::json_obj([("session", base_codec::json_str("b1"))])) {
-    Ok(v) => v
-    Err(e) => panic("capped claim failed: " + e)
-  }
-  debug_assert(!jtrue(capped, "ok") && jtrue(capped, "capped"), "beta claim capped while host holds max")
-  debug_assert(s.state.hosted.get("sh-max").is_none(), "state.hosted has no told entry yet")
-
-  // Host releases local_active -> 0: broadcast_slots_for_account MUST still push share.slots(active=0) to peer-beta.
-  h.set_local_active(Map::new())
-  s.local_active_changed(t0 + 10L)
-  let ask1 = match s.asks.get(s.next) { Some(a) => a; None => panic("expected share.slots ask to peer-beta") }
-  let (tkey1, sig1) = match ask1 { SlotPushed(tk, sg) => (tk, sg); _ => panic("expected SlotPushed") }
-  debug_assert(tkey1 == "sh-max\x00peer-beta" && sig1 == "0:1", "first push targets peer-beta with active=0 cap=1")
-
-  // Transient transport failure schedules bounded retry at +500ms; slots_due re-pushes share.slots(active=0).
-  s.slot_push_answered(t0 + 20L, tkey1, sig1, Err("peer transport busy"))
-  debug_assert(s.slots.last_told.get(tkey1).is_none(), "failed push clears last_told")
-  debug_assert(s.slots.delay(t0 + 20L) == SLOT_PUSH_RETRY_BASE_MS, "first retry armed at base backoff")
-  let before_retry = s.next
-  s.slots_due(t0 + 20L + SLOT_PUSH_RETRY_BASE_MS)
-  debug_assert(s.next == before_retry + 1L, "slots_due re-pushes share.slots after backoff")
-
-  // Success clears retry tracking cleanly.
-  s.slot_push_answered(t0 + 600L, tkey1, sig1, Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)))
-  debug_assert(s.slots.delay(t0 + 600L) == -1L, "successful push clears retry timer")
-
-  // Stale superseded failure does not disturb newer sig or arm spurious retries.
-  s.slot_push_answered(t0 + 610L, tkey1, "1:1", Err("stale timeout"))
-  debug_assert(s.slots.last_told.get(tkey1) == Some(sig1), "stale err keeps current last_told")
-  debug_assert(s.slots.delay(t0 + 610L) == -1L, "stale err does not arm retry")
-
-  // Exhausting SLOT_PUSH_RETRY_MAX stops scheduling retries (bounded).
-  let _ = s.slots.last_told.remove(tkey1)
-  s.local_active_changed(t0 + 1000L)
-  let mut now = t0 + 1010L
-  for attempt in 0..<SLOT_PUSH_RETRY_MAX {
-    s.slot_push_answered(now, tkey1, sig1, Err("peer transport busy"))
-    let d = s.slots.delay(now)
-    debug_assert(d > 0L, "retry armed for attempt " + attempt.to_string())
-    now = now + d
-    s.slots_due(now)
-  }
-  s.slot_push_answered(now + 10L, tkey1, sig1, Err("peer transport busy"))
-  debug_assert(s.slots.delay(now + 10L) == -1L, "retry stops after SLOT_PUSH_RETRY_MAX")
-  brd_rm_rf(root)
-}
-
-test "share.slots broadcast filters revoked peer still in state.hosted.told and isolates per-peer retry backoff" {
-  let root = "/tmp/sf-slot-isolate-" + clock_monotonic_us().to_string()
-  let _ = station_sys::mkdir_p(root)
-  let cfg = "{\"profiles\":[{\"id\":\"max\",\"runtime\":\"claude\",\"home\":\"homes/max\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":1,\"share\":{\"id\":\"sh-max\",\"workspaces\":[\"w1\"],\"allow\":[\"peer-a\",\"peer-b\"]}}]}"
-  let _ = station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes())
-  let (s, _) = ss_make_sharing_with_data(root)
-  let t0 = 600000L
-
-  // Seed state.hosted["sh-max"].told with peer-a, peer-b, and peer-revoked (revoked before share.changed(gone) acked).
-  s.state.hosted.set("sh-max", [
-    ("told", base_codec::json_obj([
-      ("peer-a", base_codec::json_int(1)),
-      ("peer-b", base_codec::json_int(1)),
-      ("peer-revoked", base_codec::json_int(1)),
-    ])),
-  ])
-  let tk_a = "sh-max\x00peer-a"
-  let tk_b = "sh-max\x00peer-b"
-  let tk_rev = "sh-max\x00peer-revoked"
-  s.slots.note_slot_peer("sh-max", "peer-revoked", "1:1")
-
-  // Broadcast must push ONLY to peer-a and peer-b, never to peer-revoked, and must purge peer-revoked maps.
-  s.local_active_changed(t0)
-  debug_assert(s.next == 2L, "only the two allowed peers receive share.slots")
-  debug_assert(s.slots.slot_peers.get(tk_rev).is_none(), "revoked peer removed from slot_peers")
-  debug_assert(s.slots.last_told.get(tk_rev).is_none(), "revoked peer removed from last_told")
-  debug_assert(s.slots.slot_push_retries.get(tk_rev).is_none(), "revoked peer removed from slot_push_retries")
-  for id in [1L, 2L] {
-    match s.asks.get(id) {
-      Some(SlotPushed(tk, sg)) => debug_assert((tk == tk_a || tk == tk_b) && sg == "0:1", "unexpected push target: " + tk)
-      _ => panic("expected SlotPushed for ask " + id.to_string())
-    }
-  }
-
-  // Both peer-a and peer-b fail at staggered times: peer-a due at t0+520, peer-b due at t0+700.
-  s.slot_push_answered(t0 + 20L, tk_a, "0:1", Err("peer transport busy"))
-  s.slot_push_answered(t0 + 200L, tk_b, "0:1", Err("peer transport busy"))
-  debug_assert(s.slots.delay(t0 + 200L) == 320L, "next delay is peer-a at t0+520")
-
-  // At t0+520, slots_due retries ONLY peer-a; peer-b remains armed at t0+700 (attempt 1) without early resend.
-  s.slots_due(t0 + 520L)
-  debug_assert(s.next == 3L, "slots_due fires only due peer-a")
-  match s.asks.get(3L) {
-    Some(SlotPushed(tk, sg)) => debug_assert(tk == tk_a && sg == "0:1", "ask 3 targets only peer-a")
-    _ => panic("expected SlotPushed for ask 3")
-  }
-  debug_assert(s.slots.delay(t0 + 520L) == 180L, "peer-b timer preserved at t0+700")
-
-  // Another same-sig broadcast while peer-a retry is in flight and peer-b retry is armed sends 0 asks and preserves attempts.
-  s.local_active_changed(t0 + 550L)
-  debug_assert(s.next == 3L, "same-sig broadcast neither resends armed peer-b nor duplicates in-flight peer-a")
-
-  // When peer-a's in-flight retry fails at t0+560, its attempt count advances to 2 (delay 1000ms), not reset to 1 (500ms).
-  s.slot_push_answered(t0 + 560L, tk_a, "0:1", Err("peer transport busy"))
-  match s.slots.slot_push_retries.get(tk_a) {
-    Some((n, retry_at, sg)) => debug_assert(n == 2 && retry_at == t0 + 1560L && sg == "0:1", "peer-a advanced to attempt 2 with 1000ms backoff")
-    None => panic("expected peer-a retry attempt 2")
-  }
-
-  // At t0+700, slots_due fires ONLY peer-b.
-  s.slots_due(t0 + 700L)
-  debug_assert(s.next == 4L, "slots_due fires due peer-b at t0+700")
-  match s.asks.get(4L) {
-    Some(SlotPushed(tk, sg)) => debug_assert(tk == tk_b && sg == "0:1", "ask 4 targets only peer-b")
-    _ => panic("expected SlotPushed for ask 4")
-  }
-
-  // drop_share cleans only the dropped share's slot_peers/last_told/slot_push_retries without touching other shares.
-  s.slots.note_slot_peer("sh-other", "peer-a", "0:2")
-  s.slots.drop_share("sh-max")
-  debug_assert(s.slots.slot_peers.get(tk_a).is_none() && s.slots.slot_peers.get(tk_b).is_none(), "drop_share purges sh-max slot_peers")
-  debug_assert(s.slots.last_told.get(tk_a).is_none() && s.slots.slot_push_retries.get(tk_a).is_none(), "drop_share purges sh-max last_told/retries")
-  debug_assert(s.slots.slot_peers.get("sh-other\x00peer-a") == Some(true), "drop_share preserves other shares")
-  brd_rm_rf(root)
-}
-
-test "share.slots ignores out-of-order stale slotSeq snapshots and clears host unreachable on inbound push" {
-  let (s, h) = ss_make_sharing()
-  s.state.borrowed.set("sh-max", [("host", base_codec::json_str("peer-host"))])
-  s.note_host_reachability("peer-host", true)
-  debug_assert(h.is_host_unreachable("peer-host"), "host starts unreachable")
-
-  // Inbound share.slots(active=0, seq=2) clears unreachable and records seq=2.
-  let push2 = base_codec::json_obj([
-    ("active", base_codec::json_int(0)),
-    ("cap", base_codec::json_int(1)),
-    ("slotEpoch", base_codec::json_str("ep-a")),
-    ("slotSeq", slot_seq_json(2L)),
-  ])
-  let _ = s.heard_slots("peer-host", "sh-max", push2)
-  debug_assert(!h.is_host_unreachable("peer-host"), "inbound share.slots clears host unreachable")
-  debug_assert(s.slots.borrowed_other_active.get("sh-max") == Some(0), "seq=2 sets active=0")
-
-  // Delayed share.get snapshot (active=1, same epoch, older seq=1) must NOT overwrite active=0 back to 1.
-  let stale = s.slots.apply_borrowed_snapshot("sh-max", base_codec::json_int(1), base_codec::json_int(1), epoch="ep-a", seq=1L)
-  debug_assert(!stale && s.slots.borrowed_other_active.get("sh-max") == Some(0), "older seq=1 does not clobber seq=2")
-
-  // New host epoch accepts seq=1 cleanly.
-  let _ = s.slots.apply_borrowed_snapshot("sh-max", base_codec::json_int(1), base_codec::json_int(1), epoch="ep-b", seq=1L)
-  debug_assert(s.slots.borrowed_other_active.get("sh-max") == Some(1), "new epoch accepts seq=1")
 }

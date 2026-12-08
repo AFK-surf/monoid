@@ -213,7 +213,6 @@ fn Sharing::took(self : Sharing, w : Option[World], m : HostMove, result : Resul
   if m.share != "" {
     let was = self.state.hosted.get(m.share)
     let _ = self.state.hosted.remove(m.share)
-    self.slots.drop_share(m.share)
     if keeps {
       let version = match was { Some(h) => match version_of(h) { Num(n,_) => n.to_int() + 1; _ => 1 }; None => 1 }
       let had : Array[(String,base_codec::Json)] = [("version",base_codec::json_int(version)),("hash",base_codec::json_str("")),("kind",base_codec::json_str("profile")),("name",base_codec::json_str(m.name)),("host",base_codec::json_str(to)),("workspace",base_codec::json_str(m.ws)),("allow",m.allow)]

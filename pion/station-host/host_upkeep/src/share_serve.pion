@@ -82,14 +82,12 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
       let ak = resolve_account_key(self.data,p)
       let cap = resolve_account_cap(self.data,p,self.slots)
       let other_active = self.host_other_active_for(ak,req.peer,sh_now(w))
-      self.slots.note_slot_peer(id,req.peer,slot_sig(other_active,cap))
-      let seq = self.slots.next_slot_seq()
+      self.slots.last_told.set(id + "\x00" + req.peer,slot_sig(other_active,cap))
       let cap_j = match cap { Some(c) => base_codec::json_int(c); None => base_codec::json_null() }
       let get_fields : Array[(String,base_codec::Json)] = [
         ("version",version),("profile",share_lent(p)),("email",match email { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }),
         ("allow",self.allow_now(p)),("workspaces",station_common::json_str_arr(self.shared_in(p))),("quotaRevision",quota),
         ("otherActive",base_codec::json_int(other_active)),("hostCap",cap_j),("slotEpoch",base_codec::json_str(self.slots.epoch)),
-        ("slotSeq",slot_seq_json(seq)),
       ]
       if jtrue(jget(p,"share"),"allowAuto") { get_fields.push(("allowAuto",base_codec::json_bool(true))) }
       answer_json(req,base_codec::json_obj(get_fields))
