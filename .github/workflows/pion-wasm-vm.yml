@@ -112,12 +112,13 @@ jobs:
           "$PIONC" build --release -p wasm_vm_bench -o "$RUNNER_TEMP/vmbench" pion/wasm_vm
           python3 pion/wasm_vm/bench/compare_test.py "$RUNNER_TEMP/vmbench" pion/wasm_vm/bench/bench.wasm
           # Real interleaved speed regression gate against real wasmi 2.0.5 (fuel on + fuel off).
-          # Per-workload calibrated floors ensure even a single-workload 2x regression fails CI.
+          # Fixed per-workload floors calibrated to the validated wasm_vm-v0.1.5 baseline ensure a
+          # single-workload 2x regression from that baseline fails CI (exit 2).
           python3 pion/wasm_vm/bench/compare.py pion/wasm_vm/bench/bench.wasm "$RUNNER_TEMP/vmbench" "$WASMI_REF" 3 --samples 3 \
             --case-floor fib_rec=0.75 \
             --case-floor sieve_100k=0.60 \
             --case-floor sha256_64kb=0.70 \
-            --case-floor cold_instantiate=0.90
+            --case-floor cold_instantiate=1.00
           # Multi-dimensional interleaved speed gate vs real wasmi 2.0.5:
           # f64 arithmetic+sqrt, real upstream CoreMark 1.0 (fixed 60 iters + all 4 upstream CRCs),
           # and raw host-call round-trip (per-kernel floors catch any 2x regression; --expect enforces ground-truth).

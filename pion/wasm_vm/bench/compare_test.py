@@ -249,6 +249,37 @@ class CompareGateTest(unittest.TestCase):
             self.assertIn(f'{target} (fuel)', err)
             self.assertIn(f'{target} (no fuel)', err)
 
+    def test_cold_instantiate_ci_replay_catches_2x(self):
+        # Live GitHub Actions ubuntu-24.04 run 48055492261 timings for cold_instantiate:
+        # fuel: 0.129 ms vs 0.238 ms (1.84x); nofuel: 0.126 ms vs 0.235 ms (1.86x).
+        # With --case-floor cold_instantiate=1.00, healthy passes (0) while a 2x regression
+        # in either fuel (0.258 -> 0.922x) or nofuel (0.252 -> 0.933x) must exit 2.
+        def make_replay(name, fuel_cold, nofuel_cold):
+            p = os.path.join(self.td.name, name)
+            with open(p, 'w') as f:
+                f.write('#!/usr/bin/env python3\nimport sys\n')
+                f.write(f'fc, nc = {fuel_cold!r}, {nofuel_cold!r}\n')
+                f.write('fuel = sys.argv[2]\n')
+                f.write('t = fc if fuel == "fuel" else nc\n')
+                f.write('rows = [\n')
+                f.write('  ("fib_rec", 1.0, "1"), ("sieve_100k", 1.0, "2"), ("sha256_64kb", 1.0, "3"),\n')
+                f.write('  ("json_filter_1k", 1.0, "4"), ("sched_score_100", 1.0, "5"),\n')
+                f.write('  ("cold_instantiate", t, "6"), ("warm_instantiate", 0.01, "7"),\n')
+                f.write(']\n')
+                f.write('for n, v, c in rows:\n  print(f"{n}\\t{v:.6f}\\t1\\t{c}")\n')
+            os.chmod(p, 0o755)
+            return p
+
+        wasmi = make_replay('wasmi_cold_ci', 0.238, 0.235)
+        flags = ('--case-floor', 'cold_instantiate=1.00')
+        self.assertEqual(self.compare(make_replay('vm_cold_ok', 0.129, 0.126), wasmi, *flags)[0], 0)
+        code_f, _o, err_f = self.compare(make_replay('vm_cold_2x_fuel', 0.258, 0.126), wasmi, *flags)
+        self.assertEqual(code_f, 2, err_f)
+        self.assertIn('cold_instantiate (fuel)', err_f)
+        code_n, _o, err_n = self.compare(make_replay('vm_cold_2x_nofuel', 0.129, 0.252), wasmi, *flags)
+        self.assertEqual(code_n, 2, err_n)
+        self.assertIn('cold_instantiate (no fuel)', err_n)
+
 
 def check_real_runner(vm, wasm):
     """One sample of every workload, fuel on and off: checksums as in `expected.txt` (wasmi's)."""
