@@ -1,7 +1,8 @@
 import "codec"
 import "cellbuf"
 import "input"
-import "vt_core"
+import "vt100"
+import "unicode_width"
 
 enum TerminalMode { Watching; Taking; Passthrough }
 
@@ -17,7 +18,7 @@ pub struct RemoteTerminal {
   mut generation : Int
   mut terminal : String
   mut state : codec::Json
-  mut vt : vt_core::Terminal
+  mut vt : vt100::Terminal
   mut mode : TerminalMode
   mut offset : Int
   mut ready : Bool
@@ -38,7 +39,7 @@ pub fn RemoteTerminal::new(station : String, name : String, terminal : String, v
     cwd_at_open: match cwd { Some(path) => path, None => "" },
     chat_at_open: match chat { Some(key) => key, None => "" },
     state: codec::Json::Null,
-    vt: vt_core::Terminal::new(clamp(rows, 1, 500), clamp(cols, 2, 1000), 10000, width=cellbuf::width),
+    vt: vt100::Terminal::new(clamp(rows, 1, 500), clamp(cols, 2, 1000), 10000, width=unicode_width::grapheme_width),
     mode: if terminal == "new" && !read_only { Taking } else { Watching }, offset: 0, ready: false, cols: clamp(cols, 2, 1000),
     rows: clamp(rows, 1, 500), confirm_end: false, leader: false, escape: false,
     output: [], output_at: 0, byte_at: 0, queued: 0,
@@ -154,9 +155,9 @@ pub fn RemoteTerminal::receive(self : RemoteTerminal, view : String, progress : 
   let data = match bytes { Some(data) => data, None => return [] }
   let entering = flag(progress, "screen") && self.mode is Taking && flag(self.state, "types")
   if flag(progress, "screen") {
-    self.vt = vt_core::Terminal::new(
+    self.vt = vt100::Terminal::new(
       clamp(integer(get(self.state, "rows"), self.rows), 1, 500), clamp(integer(get(self.state, "cols"), self.cols), 2, 1000),
-      10000, width=cellbuf::width,
+      10000, width=unicode_width::grapheme_width,
     )
     self.offset = 0
     self.ready = true
@@ -293,19 +294,19 @@ let ansi_colors : Array[Int] = [
 
 fn cube(value : Int) -> Int { if value == 0 { 0 } else { 55 + value * 40 } }
 
-fn vt_color(color : vt_core::Color) -> Int {
+fn vt_color(color : vt100::Color) -> Int {
   match color {
-    vt_core::Color::Default => -1
-    vt_core::Color::Rgb(r, g, b) => (r << 16) | (g << 8) | b
-    vt_core::Color::Indexed(i) if i >= 0 && i < 16 => ansi_colors[i]
-    vt_core::Color::Indexed(i) if i >= 16 && i < 232 =>
+    vt100::Color::Default => -1
+    vt100::Color::Rgb(r, g, b) => (r << 16) | (g << 8) | b
+    vt100::Color::Indexed(i) if i >= 0 && i < 16 => ansi_colors[i]
+    vt100::Color::Indexed(i) if i >= 16 && i < 232 =>
     (cube((i - 16) / 36) << 16) | (cube((i - 16) / 6 % 6) << 8) | cube((i - 16) % 6)
-    vt_core::Color::Indexed(i) if i >= 232 && i < 256 => (8 + (i - 232) * 10) * 65793
+    vt100::Color::Indexed(i) if i >= 232 && i < 256 => (8 + (i - 232) * 10) * 65793
     _ => -1
   }
 }
 
-fn vt_style(s : vt_core::Style) -> cellbuf::Style {
+fn vt_style(s : vt100::Style) -> cellbuf::Style {
   let attrs =
   (if s.bold { 1 } else { 0 }) | (if s.dim { 2 } else { 0 }) |
   (if s.italic { 4 } else { 0 }) | (if s.underline { 8 } else { 0 }) |

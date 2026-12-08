@@ -70,3 +70,60 @@ test "parity(places-drive-main-thread): drive_root_view and drive_roots_view rep
   let _ = station_sys::rmdir(root + "/Desktop")
   let _ = station_sys::rmdir(root)
 }
+
+// Mirrors `station/test/places-drive-main-thread.test.ts:151-174` and
+// `station/test/platform-cloud-disk-main-thread.test.ts:35-47`:
+// - Unseen nonexistent `/Volumes/stillfail-none-...` and symlinked volume (`Macintosh HD -> /`)
+//   resolve directly without routing through Helper (`helped == 0`), while real volume dirs cache as `disk` for 2 s.
+// - `HelperFiles::mounts_soon_with` cold-reads once and serves subsequent calls from cache within 2 s TTL,
+//   while `protected_top_soon` classifies `~/Desktop/x` without extra fetches.
+test "parity(places-drive & mountsSoon): /Volumes nonexistent/symlink direct access and mounts_soon_with 2s cache" {
+  if station_sys::os_name() == "win32" { return }
+  let base_raw = station_sys::tmpdir() + "/places-vol-parity-" + station_sys::random_hex(6).unwrap_or("000000")
+  let _ = station_sys::mkdir_p(base_raw)
+  let base = path_realpath_opt(base_raw).unwrap_or(base_raw)
+  let home = base + "/home"
+  let data = base + "/data"
+  let fake_vol_dir = base + "/RealVol"
+  let fake_vol_link = base + "/SysVolLink"
+  let _ = station_sys::mkdir_p(home + "/Desktop")
+  let _ = station_sys::mkdir_p(data)
+  let _ = station_sys::mkdir_p(fake_vol_dir)
+  debug_assert(test_symlink("/", fake_vol_link) == 0, "symlink SysVolLink -> /")
+  let app = make_release_bundle_fs(base + "/release", "bin-v1", "<plist/>", "sig-v1")
+  let helper = DesktopHelper::with_hooks(data, app, test_now=Some(50000L))
+  let hf = HelperFiles::new(helper, home)
+  let rig = FakeHelperRig::new(home, helper)
+  let backend = rig.backend()
+  let prot = protected_dirs_in_data(data, "")
+  let viewer = DriveViewer::member("ws1", true, true, true, "person@example.test", "en")
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+
+  // 1) Nonexistent /Volumes/stillfail-none-... never looked at before goes directly (no Helper call).
+  let nowhere = "/Volumes/stillfail-none-" + station_sys::random_hex(8).unwrap_or("deadbeef")
+  debug_assert(hf.protected_top_soon(nowhere, []).is_none(), "nonexistent /Volumes path is not protected")
+  debug_assert(helper_place_for(backend, data, prot, viewer, nowhere, "", true, hf, words) is Ok(None), "nonexistent /Volumes path bypasses Helper")
+  debug_assert(rig.asked_ops.length() == 0, "0 helper ops for nonexistent /Volumes path")
+
+  // 2) Symlink to / (like /Volumes/Macintosh HD) caches as link -> None; real dir caches as disk -> Some.
+  debug_assert(hf.volume_soon(fake_vol_link).is_none(), "symlink volume returns None")
+  debug_assert(hf.volume_cached(fake_vol_link).is_none(), "cached symlink volume stays None")
+  debug_assert(hf.volume_soon(fake_vol_dir) == Some(fake_vol_dir), "real volume dir returns Some")
+  debug_assert(hf.volume_cached(fake_vol_dir) == Some(fake_vol_dir), "cached real volume dir stays Some")
+
+  // 3) mounts_soon_with cold read on a fresh HelperFiles runs fetch once; repeated calls within 2s reuse cache without re-fetching.
+  let hf_cold = HelperFiles::new(helper, home)
+  let mut fetch_calls = 0
+  let fake_fetch = fn() -> Option[Array[String]] {
+    fetch_calls = fetch_calls + 1
+    Some([home + "/OrbStack"])
+  }
+  let m1 = hf_cold.mounts_soon_with(fake_fetch)
+  debug_assert(fetch_calls == 1 && m1 == [home + "/OrbStack"], "cold mounts_soon_with fetched once")
+  debug_assert(hf_cold.protected_top_soon(home + "/Desktop/x", m1) == Some(home + "/Desktop"), "Desktop/x classified as protected")
+  debug_assert(hf_cold.protected_top_soon(home + "/OrbStack/vm", m1) == Some(home + "/OrbStack"), "mounted OrbStack classified as protected")
+  let m2 = hf_cold.mounts_soon_with(fake_fetch)
+  debug_assert(fetch_calls == 1 && m2 == m1 && hf_cold.mounts_snapshot() == m1, "hot mounts_soon_with reused cached snapshot")
+
+  helper_rm_tree(base)
+}

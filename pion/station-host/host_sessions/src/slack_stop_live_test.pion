@@ -182,7 +182,10 @@ test "parity(slack-stop): startup queued stop interrupts starting turn immediate
   ).is_ok(), "seed startup session + clock-ahead turn")
 
   let owner = wt_test_owner("")
-  let jobs = station_jobs::JobManager::new("", station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  // A data directory of its own: "" would put jobs/ in whatever directory the tests run from.
+  let jobs_data = station_sys::tmpdir() + "/slack-stop-jobs-" + station_sys::random_hex(6).unwrap_or("000000")
+  if !station_sys::mkdir_p(jobs_data) { panic("mkdir " + jobs_data) }
+  let jobs = station_jobs::JobManager::new(jobs_data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
   let run = ssl_mk_running("turn-start-1", 1L, "1700000000.000100")
   owner.active.set("cl-s:C1:1700000000.000100", run)
 
@@ -239,6 +242,7 @@ test "parity(slack-stop): startup queued stop interrupts starting turn immediate
   }, local_at_override=Some(later_start + 1000L))
   debug_assert(r_after.is_ok() && remote_calls == 1, "remote localAt >= turn.started_at stops turn")
   db.close()
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), jobs_data)
 }
 
 fn ssl_mk_runner_input(key : String, turn : String, inbox : host_runtime::Mailbox[String], stop : host_runtime::CancelToken) -> RunnerInput {

@@ -287,3 +287,150 @@ test "core_schema_ddl SQLite DB supports login.told session lookup and phone_use
   let saved = match station_sys::read_file_strict(hdir + "/logins/history.json") { Ok(b) => b.to_string(); Err(_) => panic("missing history.json") }
   debug_assert(saved.contains("\"relayed\":true") && saved.contains("\"alice@example.com\""), "mark_relayed must persist doneBy/relayed to history.json: " + saved)
 }
+
+test "parity(logins): real OS subprocess $BROWSER shim, UpdateHold deferral, git credential stripping, missing binary error, and history redaction" {
+  let dir = station_sys::tmpdir() + "/sf-logins-live-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir tmp")
+  let lg = open_logins(dir)
+  let starter = station_devices::LoginStarter::{
+    by: station_devices::LoginPerson::{ email: "lin@example.com", name: "Lin" },
+    workspace: Some("ws1"),
+    chat: Some("s1"),
+    chat_title: Some("Login chat"),
+  }
+  let holds_before = host_runtime::update_holds_count()
+
+  // 1) Missing binary fails cleanly without leaking UpdateHold.
+  match lg.start(["/nonexistent-stillfail-login-binary-xyz"], None, starter, None) {
+    Err(e) => debug_assert(e.contains("did not start"), "missing binary error: " + e)
+    Ok(_) => panic("missing binary must fail")
+  }
+  debug_assert(host_runtime::update_holds_count() == holds_before, "failed start leaks no UpdateHold")
+
+  // 2) Real OS subprocess invokes $BROWSER shim, receives git credential stripping env, holds updates until exit.
+  let script_path = dir + "/fake-login.sh"
+  let env_out_path = dir + "/child-env.txt"
+  let script = "#!/bin/sh\nprintf 'GIT_COUNT=%s\\n' \"$GIT_CONFIG_COUNT\" > '" + env_out_path + "'\n\"$BROWSER\" 'https://accounts.example.com/oauth?state=s1'\necho 'Enter code ABCD-1234'\n"
+  debug_assert(station_sys::write_file_atomic(script_path, script.to_bytes(), mode=448), "write fake-login.sh")
+  let view = match lg.start(["sh", script_path], None, starter, None) {
+    Ok(v) => v
+    Err(e) => panic("real login start failed: " + e)
+  }
+  debug_assert(host_runtime::update_holds_count() == holds_before + 1, "active login acquires UpdateHold")
+
+  // Event-driven pump until child exits (zero sleep_ms), capturing .opened before cleanup on exit.
+  let opened_path = dir + "/run/logins/" + view.id + ".opened"
+  let mut opened_seen = ""
+  let mut wait_iters = 0
+  while lg.procs.contains(view.id) && wait_iters < 20 {
+    wait_iters = wait_iters + 1
+    match host_shim::wait(500L) {
+      Some(host_shim::HostEvent::Sys(eid, bytes)) => {
+        if opened_seen == "" {
+          match station_sys::read_file_strict(opened_path) {
+            Ok(b) if b.length() > 0 => opened_seen = b.to_string()
+            _ => ()
+          }
+        }
+        let _ = lg.on_sys(eid, bytes)
+        lg.read_opened(view.id)
+      }
+      _ => ()
+    }
+  }
+  debug_assert(!lg.procs.contains(view.id), "login child exited cleanly")
+  debug_assert(host_runtime::update_holds_count() == holds_before, "UpdateHold released on exit")
+
+  // Verify keychain_out_of_git injected GIT_CONFIG_COUNT (>= 1) into the child process env.
+  let child_env = match station_sys::read_file_strict(env_out_path) {
+    Ok(b) => b.to_string()
+    Err(_) => panic("missing child-env.txt")
+  }
+  debug_assert(
+    child_env.contains("GIT_COUNT=") && !child_env.contains("GIT_COUNT=\n") && !child_env.contains("GIT_COUNT=0\n"),
+    "keychain_out_of_git must inject positive GIT_CONFIG_COUNT: " + child_env,
+  )
+
+  // Verify $BROWSER shim captured URL into <data>/run/logins/<id>.opened before cleanup.
+  debug_assert(opened_seen.contains("https://accounts.example.com/oauth?state=s1"), "$BROWSER shim recorded URL: " + opened_seen)
+
+  // Verify history.json recorded ended login without leaking page URL or device code.
+  let hist = match station_sys::read_file_strict(dir + "/logins/history.json") {
+    Ok(b) => b.to_string()
+    Err(_) => panic("missing history.json")
+  }
+  debug_assert(hist.contains(view.id) && hist.contains("lin@example.com"), "history records id and starter")
+  debug_assert(!hist.contains("accounts.example.com") && !hist.contains("ABCD-1234"), "history redacts URL and code")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "parity(logins): real loopback TCP listener ownership check via /proc/net/tcp, Slack login card blocks, and read-only login_limited" {
+  // 1) Real OS loopback TCP listener ownership check (logins.test.ts:1264-1274).
+  if station_sys::read_dir("/proc/self/fd").is_some() {
+    let (lid, port) = match host_native::sock_listen_local() {
+      Ok(v) => v
+      Err(e) => panic("sock_listen_local failed: " + e)
+    }
+    debug_assert(port > 0, "valid ephemeral port")
+    let inodes : Map[String, String] = Map::new()
+    collect_proc_net_listen_inodes("/proc/net/tcp", false, port, inodes)
+    let mut owned = false
+    match station_sys::read_dir("/proc/" + host_shim::pid().to_string() + "/fd") {
+      Some(fds) => {
+        for fd in fds {
+          match station_sys::readlink("/proc/" + host_shim::pid().to_string() + "/fd/" + fd) {
+            Some(t) if t.starts_with("socket:[") && t.ends_with("]") => {
+              let ino = t.slice(8, t.length() - 1)
+              if inodes.get(ino) == Some("127.0.0.1") { owned = true }
+            }
+            _ => ()
+          }
+        }
+      }
+      None => ()
+    }
+    host_native::sock_listen_close(lid)
+    debug_assert(owned, "current process owns 127.0.0.1 listener on port " + port.to_string())
+  }
+
+  // 2) Slack login card blocks (device-code vs paste vs external-shared hidden).
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let dev_card = base_codec::json_obj([
+    ("type", base_codec::json_str("login")),
+    ("login", base_codec::json_str("lg1")),
+    ("page", base_codec::json_obj([
+      ("url", base_codec::json_str("https://github.com/login/device")),
+      ("domain", base_codec::json_str("github.com")),
+      ("code", base_codec::json_str("ABCD-1234")),
+      ("paste", base_codec::json_bool(false)),
+    ])),
+  ])
+  let dev_blocks = base_codec::json_stringify(base_codec::json_arr(slack_question_blocks("Sign in", dev_card, words, shown=true)))
+  debug_assert(dev_blocks.contains("ABCD-1234") && dev_blocks.contains("sf_login_page") && !dev_blocks.contains("\"sf_code\""), "device card shows code + open button, no paste input")
+
+  let hidden_blocks = base_codec::json_stringify(base_codec::json_arr(slack_question_blocks("Sign in", dev_card, words, shown=false)))
+  debug_assert(!hidden_blocks.contains("ABCD-1234") && !hidden_blocks.contains("sf_login_page"), "external shared channel hides device code and URL")
+
+  let paste_card = base_codec::json_obj([
+    ("type", base_codec::json_str("login")),
+    ("login", base_codec::json_str("lg2")),
+    ("page", base_codec::json_obj([
+      ("url", base_codec::json_str("https://accounts.google.com/o/oauth2/auth")),
+      ("domain", base_codec::json_str("accounts.google.com")),
+      ("paste", base_codec::json_bool(true)),
+    ])),
+  ])
+  let paste_blocks = base_codec::json_stringify(base_codec::json_arr(slack_question_blocks("Paste code", paste_card, words, shown=true)))
+  debug_assert(paste_blocks.contains("sf_login_page") && paste_blocks.contains("\"sf_code\"") && paste_blocks.contains("\"sf_login\""), "paste card shows open button + code input + submit")
+
+  // 3) Read-only login_limited projection strips url, callback, code, code_url, error, browser, screen.
+  let mgr = station_devices::LoginsManager::new(None)
+  let starter = station_devices::LoginStarter::{
+    by: station_devices::LoginPerson::{ email: "lin@example.com", name: "Lin" },
+    workspace: Some("ws1"), chat: Some("s1"), chat_title: None,
+  }
+  let v = match mgr.start_words(["gh", "auth", "login"], starter, None, false, 1000L) { Ok(x) => x; Err(e) => panic(e.message) }
+  let full = station_devices::LoginView::{ ..v, url: Some("https://github.com/login/device"), code: Some("ABCD-1234"), error: Some("secret"), browser: true }
+  let lim = station_devices::login_limited(full)
+  debug_assert(lim.url.is_none() && lim.code.is_none() && lim.error.is_none() && !lim.browser && lim.screen.is_none(), "login_limited strips all sensitive fields")
+}

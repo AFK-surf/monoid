@@ -87,9 +87,16 @@ fn ClientCore::vault_station_of(self : ClientCore, address : String) -> (String,
   (ws, station)
 }
 
-/// A station's stream opened (`also.read`): what it holds of the vault read again.
+/// A station's stream opened (`also.read`): what it holds of the vault read again, then a vault whose keying anew no
+/// station took while it was away keyed anew (`rekeyOn`).
 fn ClientCore::vault_station_opened(self : ClientCore, address : String) -> Unit {
-  self.vault_read_station(address, false)
+  let (ws, _) = self.vault_station_of(address)
+  let epoch = self.account_epoch
+  self.vault_read_station_k(address, false, fn() -> Unit {
+    if self.account_epoch == epoch {
+      self.vault_rekey_gone_soon(ws)
+    }
+  })
 }
 
 /// What a station holds of the vault, read again (`readStation`): its plain library, its requests, its vaults and
