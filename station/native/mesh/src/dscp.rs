@@ -258,8 +258,8 @@ mod tests {
         }
     }
 
-    /// An `EINVAL` caused by an invalid destination (such as a bad peer address on a Mainline DHT socket) must not
-    /// latch `sendmsg_einval` and drop `IP_TOS` DSCP marking on later datagrams sent from the same socket.
+    /// An `EINVAL` caused by an invalid destination (such as port 0 or a route/source mismatch on a Mainline DHT
+    /// socket) must not latch `sendmsg_einval` and drop `IP_TOS` DSCP marking on later datagrams from the same socket.
     #[cfg(target_os = "linux")]
     #[test]
     fn einval_from_bad_destination_does_not_drop_dscp() {
@@ -268,7 +268,7 @@ mod tests {
         let state = UdpSocketState::new((&from).into()).unwrap();
 
         let bad_transmit = Transmit {
-            destination: std::net::SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 1),
+            destination: std::net::SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
             ecn: None,
             contents: b"bad",
             segment_size: None,

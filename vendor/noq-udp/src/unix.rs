@@ -468,9 +468,9 @@ fn send(
                 }
 
                 // stillfail: only latch `sendmsg_einval` once retrying without the `IP_TOS` cmsg
-                // actually succeeds (or stops returning `EINVAL`). A bad destination address (for
-                // example from Mainline DHT) also returns `EINVAL` on Linux and must not disable
-                // `IP_TOS` DSCP marking for all later datagrams on the socket.
+                // succeeds or returns `WouldBlock`. On Linux, an invalid destination such as port 0
+                // or a route/source mismatch (seen on Mainline DHT sockets) also returns `EINVAL`
+                // and must not disable `IP_TOS` DSCP marking for later datagrams on the socket.
                 if e.raw_os_error() == Some(libc::EINVAL)
                     && !state.sendmsg_einval()
                     && !trying_einval_fallback

@@ -206,7 +206,7 @@ fn main() {
                 } else {
                     None
                 };
-                let dscp = match mesh::parse_dscp_env(std::env::var("STILLFAIL_MESH_DSCP").ok().as_deref()) {
+                let dscp = match mesh::parse_dscp_env(std::env::var_os("STILLFAIL_MESH_DSCP").as_deref()) {
                     Ok(v) => v,
                     Err(e) => {
                         eprintln!("stillfail-rescue: invalid STILLFAIL_MESH_DSCP: {e}");
