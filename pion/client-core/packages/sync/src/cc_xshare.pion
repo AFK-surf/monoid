@@ -800,12 +800,16 @@ fn ClientCore::xshare_share(self : ClientCore, a : XshareAskingOf, k : (Result[b
       XshareAnswer::Refused(409, e) => {
         // (only a station from before says one of these three English sentences: it is said in this core's words. Any
         // other answer, a coded one already in the reader's words or not, is the station's own: kept as it is)
-        let other = e.message == "another chat of this agent is shared: stop sharing that one first"
-        if !other && e.message != "this conversation cannot be shared by itself: it goes by an agent of another chat; start a chat for this work and share it" && e.message != "this chat's agent goes by more than one conversation: update the app to share it" {
+        let key = if e.message == "another chat of this agent is shared: stop sharing that one first" {
+          "core-misc.xshare.otherShared"
+        } else if e.message == "this conversation cannot be shared by itself: it goes by an agent of another chat; start a chat for this work and share it" {
+          "core-misc.xshare.notItself"
+        } else if e.message == "this chat's agent goes by more than one conversation: update the app to share it" {
+          "station.refused.xshare.updateApp"
+        } else {
           done(Err(e))
           return
         }
-        let key = if other { "core-misc.xshare.otherShared" } else { "core-misc.xshare.notItself" }
         done(Err(protocol::CoreError::{ code: "http_409", message: i18n::tr(lang, key) }))
         return
       }

@@ -590,6 +590,7 @@ test "chat.xshare: a station with no chat by the key says so, never that it is f
 test "chat.xshare: a 409 of a station from before is said in the core's words; a coded one is kept as the station said it" {
   let other = "{\"error\":\"another chat of this agent is shared: stop sharing that one first\"}"
   let itself = "{\"error\":\"this conversation cannot be shared by itself: it goes by an agent of another chat; start a chat for this work and share it\"}"
+  let update_app = "{\"error\":\"this chat's agent goes by more than one conversation: update the app to share it\"}"
   let coded_other = "{\"error\":\"words of the station\",\"errorCode\":{\"key\":\"station.refused.xshare.otherShared\"}}"
   let coded_not_itself = "{\"error\":\"words of the station\",\"errorCode\":{\"key\":\"station.refused.xshare.notItself\"}}"
   let coded_update = "{\"error\":\"words of the station\",\"errorCode\":{\"key\":\"station.refused.xshare.updateApp\"}}"
@@ -603,7 +604,7 @@ test "chat.xshare: a 409 of a station from before is said in the core's words; a
   let conflict_words = i18n::code_said(base_codec::json_obj([("key", base_codec::json_str("station.refused.conflict")), ("args", base_codec::json_obj([("status", base_codec::json_int(409))]))]), "zh", "")
   // (a chat that moved: its 409 says where, and is the station's own words, kept as it is)
   let moved_body = "{\"error\":\"this chat moved to another station\",\"moved\":{\"station\":\"st2\"}}"
-  let cases = [(moved_body, "this chat moved to another station", itself_words), (other, shared_words, itself_words), (itself, itself_words, shared_words), (coded_other, station_other, itself_words), (coded_not_itself, station_itself, itself_words), (coded_not_itself, station_itself, shared_words), (coded_update, update_words, shared_words), (coded_update, update_words, itself_words), (coded_conflict, conflict_words, shared_words), (coded_conflict, conflict_words, itself_words)]
+  let cases = [(moved_body, "this chat moved to another station", itself_words), (other, shared_words, itself_words), (itself, itself_words, shared_words), (update_app, update_words, itself_words), (coded_other, station_other, itself_words), (coded_not_itself, station_itself, itself_words), (coded_not_itself, station_itself, shared_words), (coded_update, update_words, shared_words), (coded_update, update_words, itself_words), (coded_conflict, conflict_words, shared_words), (coded_conflict, conflict_words, itself_words)]
   let mut id = 1
   for c in cases {
     let rt = effect::Runtime::new()

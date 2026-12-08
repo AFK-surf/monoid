@@ -272,10 +272,16 @@ test("a 409 to a sharing: a station from before is said in this core's words; an
     const said = (key: string | null, error = "words of the station") =>
       xshareConflict(httpError(409, key === null ? { error } : { error, errorCode: { key, ...(key === "station.refused.conflict" ? { args: { status: 409 } } : {}) } }));
     assert.equal(xshareConflict(httpError(409, english)).message, t("core-misc.xshare.otherShared"), `${lang} english`);
-    for (const sentence of [
-      "this conversation cannot be shared by itself: it goes by an agent of another chat; start a chat for this work and share it",
-      "this chat's agent goes by more than one conversation: update the app to share it",
-    ]) assert.equal(xshareConflict(httpError(409, { error: sentence })).message, t("core-misc.xshare.notItself"), `${lang} ${sentence}`);
+    assert.equal(
+      xshareConflict(httpError(409, { error: "this conversation cannot be shared by itself: it goes by an agent of another chat; start a chat for this work and share it" })).message,
+      t("core-misc.xshare.notItself"),
+      `${lang} notItself english`,
+    );
+    assert.equal(
+      xshareConflict(httpError(409, { error: "this chat's agent goes by more than one conversation: update the app to share it" })).message,
+      tr(lang, "station.refused.xshare.updateApp"),
+      `${lang} updateApp english`,
+    );
     // (any other 409 is the station's own: kept, and a chat that moved keeps its code)
     const other = httpError(409, { error: "words of the station" });
     assert.equal(xshareConflict(other), other, `${lang} no code, other words`);
