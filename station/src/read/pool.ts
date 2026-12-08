@@ -827,7 +827,7 @@ export class Readers {
         if (error.message.startsWith(CLOUD_CHAT_PENDING) && this.cloudBack !== null) {
           let threads: unknown;
           try { threads = JSON.parse(error.message.slice(CLOUD_CHAT_PENDING.length)); } catch { throw error; }
-          if (!Array.isArray(threads) || threads.length === 0 || !threads.every(Number.isSafeInteger)) throw error;
+          if (!Array.isArray(threads) || threads.length === 0 || !threads.every((t) => Number.isSafeInteger(t))) throw error;
           await this.cloudBack.chats(threads as number[], signal);
           continue;
         }
