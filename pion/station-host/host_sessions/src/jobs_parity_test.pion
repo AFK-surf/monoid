@@ -266,6 +266,12 @@ test "parity(jobs): stillfail-job screen and show coordinate via POSIX gate and 
     fn(_s : String, t : String) -> Unit { said.push(t) },
     fn(_j : station_jobs::JobRecord) -> Unit {},
   )
+  // Each job's `stillfail-job` is the station's real `stillfail-cli` (pion/cli: `native.ts run cli`).
+  let cli = match station_sys::env_get("STILLFAIL_CLI") {
+    Some(p) if p != "" && station_sys::stat_raw_err(p).is_ok() => p
+    _ => panic("STILLFAIL_CLI does not name the station's stillfail-cli (node scripts/native.ts run cli -- …)")
+  }
+  jp_jobs_must(jobs.install_command(cli, false), "install stillfail-job from " + cli)
 
   // 1. stillfail-job screen: first holds screen until gate opens; next waits then runs after first finishes
   let gate1 = dir + "/gate1"
