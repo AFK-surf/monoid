@@ -542,32 +542,49 @@ fn sc_nonfinite(v : form::Json, path : String) -> Option[String] {
   }
 }
 
+/// Whether `d` has at most 4 decimals: `d` times 10^4 is a whole number but for the error of one multiplication
+/// (judged apart from `round4`, which wrote it).
 fn sc_rounded(d : Double) -> Bool {
-  round4(d) == d
+  let x = d * 10000.0
+  let whole = x.round()
+  let err = if x - whole < 0.0 { whole - x } else { x - whole }
+  let scale = if x < 0.0 { -x } else { x }
+  err <= 1.0e-9 * (if scale > 1.0 { scale } else { 1.0 })
 }
 
-/// The first score part of `out` not rounded to 4 decimals.
+/// `key` of `v` as a finite number, else what it is instead.
+fn sc_finite(v : form::Json, key : String) -> Result[Double, String] {
+  match jget(v, key) {
+    Some(form::Json::Num(d)) => if is_finite(d) { Ok(d) } else { Err(key + " is not finite") }
+    Some(x) => Err(key + " is " + form::json_stringify(x) + ", not a number")
+    None => Err(key + " is missing")
+  }
+}
+
+/// The first score of `out` missing, not a finite number or not rounded to 4 decimals.
 fn sc_unrounded(out : form::Json) -> Option[String] {
   let d = jfield(out, "decision")
   for c in jarr(d, "candidates") {
-    if !sc_rounded(jnum(c, "score", 0.0)) {
-      return Some("candidate score " + form::json_stringify(c))
+    match sc_finite(c, "score") {
+      Ok(x) => if !sc_rounded(x) { return Some("candidate score " + form::json_stringify(c)) }
+      Err(e) => return Some("candidate " + e + ": " + form::json_stringify(c))
     }
   }
-  for s in jarr(jfield(out, "trace"), "scored") {
-    if !sc_rounded(jnum(s, "totalScore", 0.0)) {
-      return Some("totalScore " + form::json_stringify(s))
+  for sc in jarr(jfield(out, "trace"), "scored") {
+    match sc_finite(sc, "totalScore") {
+      Ok(x) => if !sc_rounded(x) { return Some("totalScore " + form::json_stringify(sc)) }
+      Err(e) => return Some("scored " + e + ": " + form::json_stringify(sc))
     }
-    match jfield(s, "breakdown") {
+    match jfield(sc, "breakdown") {
       form::Json::Obj(e) => {
         for kv in e {
           match kv.1 {
-            form::Json::Num(x) => if !sc_rounded(x) { return Some("breakdown " + kv.0 + " " + form::json_stringify(s)) }
-            _ => ()
+            form::Json::Num(x) => if !is_finite(x) || !sc_rounded(x) { return Some("breakdown " + kv.0 + " " + form::json_stringify(sc)) }
+            _ => return Some("breakdown " + kv.0 + " is not a number: " + form::json_stringify(sc))
           }
         }
       }
-      _ => ()
+      _ => return Some("scored without a breakdown: " + form::json_stringify(sc))
     }
   }
   None
@@ -595,8 +612,10 @@ fn sc_order_broken(input : form::Json, out : form::Json) -> Option[String] {
   }
   let cs = jarr(jfield(out, "decision"), "candidates")
   for i in 1..<cs.length() {
-    let a = jnum(cs[i - 1], "score", 0.0)
-    let b = jnum(cs[i], "score", 0.0)
+    let (a, b) = match (sc_finite(cs[i - 1], "score"), sc_finite(cs[i], "score")) {
+      (Ok(x), Ok(y)) => (x, y)
+      _ => return Some("a candidate's score is missing or not finite: " + form::json_stringify(form::Json::Arr(cs)))
+    }
     if a < b || (a == b && str_cmp(jstr(cs[i - 1], "targetId", ""), jstr(cs[i], "targetId", "")) > 0) {
       return Some("candidates " + (i - 1).to_string() + " and " + i.to_string() + " out of order: " + form::json_stringify(form::Json::Arr(cs)))
     }
@@ -618,13 +637,12 @@ fn sc_deterministic(input : form::Json) -> Option[prop::PropFailure] {
   if a != c {
     return sc_fail("sched_deterministic", "the input read back decides otherwise:\n" + a + "\n" + c)
   }
-  let out = match form::parse_json(a) {
-    Ok(v) => v
+  match form::parse_json(a) {
+    Ok(v) => if form::json_stringify(v) != a { return sc_fail("sched_output_json", "the answer reads back as other bytes") }
     Err(e) => return sc_fail("sched_output_json", "the answer does not read back: " + e + "\n" + a)
   }
-  if form::json_stringify(out) != a {
-    return sc_fail("sched_output_json", "the answer reads back as other bytes")
-  }
+  // (the answer itself, never its text: a NaN or infinity is written as `null`)
+  let out = decide_json(input)
   match sc_nonfinite(out, "$") {
     Some(p) => return sc_fail("sched_output_finite", "a number not finite at " + p + "\n" + a)
     None => ()
@@ -788,6 +806,83 @@ fn sc_narrows(n : ScNarrow) -> Option[prop::PropFailure] {
   None
 }
 
+/// The matched rule of `input` (or none: the workload's built-in one) as the policy of no policy would run it: every
+/// target in one tier that takes sleeping ones, metered accounts and backfill, with the rule's own tolerations and its
+/// way of placing (`stationOnly`), so what a policy adds (pools, tiers, constraints, splits, scorers) is all that
+/// differs.
+fn sc_baseline(input : form::Json, rule : Option[form::Json]) -> form::Json {
+  let kind = jstr(jfield(input, "request"), "kind", "")
+  let r : Array[(String, form::Json)] = [
+    ("id", sc_str("base")),
+    ("match", form::Json::Obj([])),
+    ("tiers", form::Json::Arr([form::Json::Obj([("name", sc_str("all")), ("allowSleeping", form::Json::Bool(true)), ("allowMeteredAccounts", form::Json::Bool(true)), ("allowBackfill", form::Json::Bool(true))])])),
+    ("spilloverOn", sc_strs(["any"])),
+    ("strictMeteredPriority", form::Json::Bool(kind == "turn_account_route")),
+  ]
+  match rule {
+    Some(x) => {
+      match jget(x, "tolerations") {
+        Some(t) => r.push(("tolerations", t))
+        None => ()
+      }
+      if jbool(x, "stationOnly", false) {
+        r.push(("stationOnly", form::Json::Bool(true)))
+      }
+    }
+    None => ()
+  }
+  sc_set(input, "policy", form::Json::Obj([("version", sc_num(1.0)), ("rules", form::Json::Arr([form::Json::Obj(r)]))]))
+}
+
+/// What a decision offers, by target for a placement or task, by account for a route: candidates, scored pairs and,
+/// for a task, targets busy for now (`sc_pairs`).
+fn sc_offered(out : form::Json, kind : String) -> Array[String] {
+  let keys : Array[String] = []
+  for k in sc_pairs(out) {
+    let bar = k.index_of("|")
+    keys.push(if kind == "turn_account_route" { k.slice(bar + 1, k.length()) } else { k.slice(0, bar) })
+  }
+  keys
+}
+
+/// `sched_policy_only_narrows` against no policy at all: a policy in force offers nothing the policy of no policy
+/// (`sc_baseline`) would not, for every workload.
+fn sc_narrows_baseline(input : form::Json) -> Option[prop::PropFailure] {
+  let mode = jstr(jfield(input, "policy"), "mode", "enforce")
+  if mode != "enforce" {
+    return None
+  }
+  let kind = jstr(jfield(input, "request"), "kind", "")
+  let full = decide_json(input)
+  if !(jget(full, "ok") is Some(form::Json::Bool(true))) {
+    return None
+  }
+  let rule = sc_rule_of(input, jstr(jfield(full, "trace"), "matchedRuleId", ""))
+  let base = decide_json(sc_baseline(input, rule))
+  // (a task runs on a sandbox only where something asks for one: a pool naming it, `filter.pion` `sandbox_asked`,
+  // which no policy has; so a sandbox a policy's pool names is left out of the comparison)
+  let sandboxes : Array[String] = []
+  for t in jarr(jfield(input, "world"), "targets") {
+    if jstr(t, "kind", "") == "sandbox" {
+      sandboxes.push(jstr(t, "id", ""))
+    }
+  }
+  let offered : Array[String] = []
+  for k in sc_offered(full, kind) {
+    if kind == "turn_account_route" || !has_str(sandboxes, k) {
+      offered.push(k)
+    }
+  }
+  match sc_subset(offered, sc_offered(base, kind)) {
+    Some(k) => sc_fail("sched_policy_only_narrows", "the policy offers " + k + ", which no policy does not\npolicy " + form::json_stringify(full) + "\nnone " + form::json_stringify(base))
+    None => None
+  }
+}
+
+test "pbt sched_core: a policy in force offers nothing no policy would not, for every workload" {
+  prop::check_tape("sched_policy_only_narrows_baseline", prop::config(SC_CASES), sc_input, sc_narrows_baseline, sc_show)
+}
+
 test "pbt sched_core: a constraint more or a plugin filter only narrows a tier" {
   prop::check_tape("sched_policy_only_narrows", prop::config(SC_CASES), sc_narrow_gen, sc_narrows, sc_narrow_show)
 }
@@ -847,30 +942,11 @@ fn sc_fault_hooks(f : ScFault) -> PluginHooks {
   )
 }
 
-/// `out` with its trace's refusals in one order (a filter asks its batch before the refusals it would make one by one
-/// are said, `task.pion`), so two traces that refuse the same pairs for the same reasons compare equal.
-fn sc_sorted_refusals(out : form::Json) -> String {
-  let xs : Array[String] = []
-  for r in jarr(jfield(out, "trace"), "filteredOut") {
-    xs.push(form::json_stringify(r))
-  }
-  stable_sort(xs, str_cmp)
-  let trace = sc_set(jfield(out, "trace"), "filteredOut", sc_strs(xs))
-  form::json_stringify(sc_set(out, "trace", trace))
-}
-
 fn sc_fail_open(f : ScFault) -> Option[prop::PropFailure] {
-  let alone = decide_json(f.input)
-  let hooked = decide_json_with_hooks(f.input, sc_fault_hooks(f))
-  let a = form::json_stringify(jfield(alone, "decision"))
-  let h = form::json_stringify(jfield(hooked, "decision"))
-  if a != h || !form::json_eq(jfield(alone, "ok"), jfield(hooked, "ok")) {
-    return sc_fail("sched_hooks_fail_open", "hooks with no opinion changed the decision:\nalone " + form::json_stringify(alone) + "\nhooked " + form::json_stringify(hooked))
-  }
-  let at = sc_sorted_refusals(alone)
-  let ht = sc_sorted_refusals(hooked)
-  if at != ht {
-    return sc_fail("sched_hooks_fail_open_trace", "hooks with no opinion changed the trace:\nalone " + at + "\nhooked " + ht)
+  let alone = form::json_stringify(decide_json(f.input))
+  let hooked = form::json_stringify(decide_json_with_hooks(f.input, sc_fault_hooks(f)))
+  if alone != hooked {
+    return sc_fail("sched_hooks_fail_open", "hooks with no opinion changed the answer:\nalone " + alone + "\nhooked " + hooked)
   }
   None
 }
@@ -879,17 +955,62 @@ test "pbt sched_core: hooks with no opinion leave decide_json's bytes" {
   prop::check_tape("sched_hooks_fail_open", prop::config(SC_CASES), sc_fault_gen, sc_fail_open, sc_fault_show)
 }
 
-test "pbt sched_core: a task's filter keeping every row refuses no row of an id the hardware already fits" {
-  // Shrunk from `sched_hooks_fail_open`: two rows of one id, the second asleep. Without a filter the second is never
-  // looked at; a filter keeping both once refused it (`TARGET_SLEEPING`) in the trace and the spillover count.
-  let input = match form::parse_json(
-    "{\"policy\":{\"version\":1},\"world\":{\"targets\":[{\"id\":\"s-a\",\"cpus\":4,\"usage\":{\"freeCpuSlots\":0}},{\"id\":\"s-a\",\"wakeState\":\"sleeping\",\"cpus\":4}],\"accounts\":[]},\"request\":{\"kind\":\"compute_task\",\"require\":{\"cpus\":1}},\"nowMs\":1796600000000}",
-  ) {
+fn sc_parse(text : String) -> form::Json {
+  match form::parse_json(text) {
     Ok(v) => v
     Err(e) => panic(e)
   }
-  match sc_fail_open(ScFault::{ input, filter_kind: 1, score_kind: 0 }) {
+}
+
+fn sc_refusals_of(out : form::Json, tier : String) -> Array[String] {
+  let xs : Array[String] = []
+  for r in jarr(jfield(out, "trace"), "filteredOut") {
+    if jstr(r, "tier", "") == tier {
+      xs.push(jstr(r, "targetId", "") + " " + jstr(r, "code", ""))
+    }
+  }
+  xs
+}
+
+test "pbt sched_core: the shrunk task filter cases replay held" {
+  // Two rows of one id, the first full, the second asleep: a filter keeping both says what none says; one refusing
+  // the first still says why the second cannot run (it was once passed over in silence).
+  let dup = sc_parse(
+    "{\"policy\":{\"version\":1},\"world\":{\"targets\":[{\"id\":\"s-a\",\"cpus\":4,\"usage\":{\"freeCpuSlots\":0}},{\"id\":\"s-a\",\"wakeState\":\"sleeping\",\"cpus\":4}],\"accounts\":[]},\"request\":{\"kind\":\"compute_task\",\"require\":{\"cpus\":1}},\"nowMs\":1796600000000}",
+  )
+  match sc_fail_open(ScFault::{ input: dup, filter_kind: 1, score_kind: 0 }) {
     Some(f) => panic(f.property_id + ": " + f.detail)
     None => ()
+  }
+  let deny_all = plugin_hooks(
+    Some(fn(b : HookBatch) -> Array[Option[String]] {
+      let out : Array[Option[String]] = []
+      for _ in 0..<b.pairs().length() {
+        out.push(Some("denied"))
+      }
+      out
+    }),
+    None,
+  )
+  let denied = sc_refusals_of(decide_json_with_hooks(dup, deny_all), "default").join(", ")
+  if denied != "s-a PLUGIN_FILTER, s-a TARGET_SLEEPING" {
+    panic("a filter refusing the first row of an id: " + denied)
+  }
+  // One full target then 200 asleep: past the trace's bound a filter keeping every row keeps the full one's refusal
+  // first, as none does (the hardware's refusals were once said before the rest).
+  let sb = StringBuilder::new()
+  sb.write_string("{\"policy\":{\"version\":1},\"world\":{\"targets\":[{\"id\":\"full\",\"cpus\":4,\"usage\":{\"freeCpuSlots\":0}}")
+  for k in 0..<200 {
+    sb.write_string(",{\"id\":\"z" + k.to_string() + "\",\"wakeState\":\"sleeping\",\"cpus\":4}")
+  }
+  sb.write_string("],\"accounts\":[]},\"request\":{\"kind\":\"compute_task\",\"require\":{\"cpus\":1}},\"nowMs\":1796600000000}")
+  let wide = sc_parse(sb.to_string())
+  match sc_fail_open(ScFault::{ input: wide, filter_kind: 1, score_kind: 0 }) {
+    Some(f) => panic(f.property_id + ": " + f.detail)
+    None => ()
+  }
+  let kept = decide_json_with_hooks(wide, sc_fault_hooks(ScFault::{ input: wide, filter_kind: 1, score_kind: 0 }))
+  if !sc_refusals_of(kept, "default").contains("full CPU_SLOTS_FULL") {
+    panic("the full target's refusal is left out past the bound")
   }
 }

@@ -5,7 +5,9 @@
 //
 // - `chunk_fate_safe`: a chunk not looked at is never dropped, marked or removed; one surely gone is dropped (its row
 //   goes) and never removed; a chunk there is removed only with no grace or once marked at least the grace ago, and
-//   marked only when unmarked under a grace; and once a marked chunk may be removed it may be at every later time.
+//   marked only when unmarked under a grace; one there is marked when first seen unnamed under a grace, removed once
+//   marked the grace ago (or with none) and held before; and once a marked chunk may be removed it may be at every
+//   later time.
 
 import "prop"
 
@@ -77,6 +79,19 @@ fn cf_check(c : CfCase) -> Option[prop::PropFailure] {
       }
       if f == "drop" || f == "again" {
         return cf_fail("a chunk there was " + f)
+      }
+      // (and what it must do: mark one first seen unnamed under a grace, remove one marked at least the grace ago or
+      // with no grace, hold one marked less than the grace ago)
+      let want = if !(c.grace > 0.0) {
+        "remove"
+      } else {
+        match c.gone_at {
+          None => "mark"
+          Some(_) => if aged { "remove" } else { "hold" }
+        }
+      }
+      if f != want {
+        return cf_fail("a chunk there was " + f + ", want " + want)
       }
       if f == "remove" && fate_name(chunk_fate(c.there, c.grace, c.gone_at, c.later)) != "remove" {
         return cf_fail("removable now but kept at a later time")

@@ -397,7 +397,10 @@ test "two rows of one id are two targets to a plugin in a compute task too, and 
         refused = refused + 1
       }
     }
-    plugin_must(refused == 1, order.join("/") + ": the sg row alone is refused: " + form::json_stringify(out))
+    // (the rows are gone through in the world's order once the filter has answered for both: a vn row first fits, so
+    // the sg row after it is passed over as with no plugin; an sg row first is refused, then the vn row fits)
+    let want = if order[0] == "sg" { 1 } else { 0 }
+    plugin_must(refused == want, order.join("/") + ": the sg row is refused only where it comes first: " + form::json_stringify(out))
     let d = sched_core::jfield(out, "decision")
     plugin_must(sched_core::jstr(d, "action", "") == "admit_now", order.join("/") + ": the vn row runs it: " + form::json_stringify(out))
     plugin_must(sched_core::jarr(d, "candidates").length() == 1, order.join("/") + ": one row of the id is a candidate")

@@ -42,15 +42,12 @@ fn Ctx::task(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
     let mut bi = 0
     while bi < pools.length() {
       self.reset_spill()
-      // With a plugin filter, the targets the hardware fits are asked of it as one batch first (every row of the
-      // world, two that say one id included: the filter may keep either); with none, each is taken as it is met, so a
-      // decision without plugins says its refusals in the order it always did. Of the rows kept, the first of an id
-      // fits, as it does with none. A row of an id whose earlier row the hardware already fits is asked too but
-      // refused in silence: with none it is never looked at, so a filter that keeps every row refuses (and spills
-      // for) nothing a decision without it would not.
-      let filtering = self.hooks.custom_filter is Some(_)
-      let hw : Array[(Target, Option[Account])] = []
-      let ready : Array[Candidate] = []
+      // With a plugin filter, every row the hardware fits is asked of it first, in one batch (two rows that say one
+      // id included: the filter may keep either), with nothing said yet. Then the rows are gone through in the
+      // world's order as with none: a row is passed over once an earlier one of its id fits and was kept, else its
+      // hardware refusal, the filter's refusal or what it waits for is said where it stands. A filter that keeps
+      // every row so says (and spills for) exactly what a decision without it does, in the same order.
+      let rows : Array[Int] = []
       let mut i = 0
       while i < self.targets.length() {
         let t = self.targets[i]
@@ -60,29 +57,39 @@ fn Ctx::task(self : Ctx, rule : Rule, fair : Fair) -> form::Json {
           self.in_pool(pools[bi], t)
         }
         if eligible && !has_target(fit, t.id) {
-          if filtering {
-            let fits = if has_pair_target(hw, t.id) {
-              self.task_hardware_fits(t, tier, pools[bi], tols, cs)
-            } else {
-              self.task_hardware_ok(t, tier, pools[bi], tols, cs)
-            }
-            if fits {
-              hw.push((t, None))
-            }
-          } else if self.task_hardware_ok(t, tier, pools[bi], tols, cs) {
-            self.task_fits(t, tier, scorers, tols, fair.penalty, fit, ready)
-          }
+          rows.push(i)
         }
         i = i + 1
       }
-      if filtering {
-        let kept = self.hook_kept(tier, hw)
+      let verdicts : Map[Int, String] = Map::new()
+      if self.hooks.custom_filter is Some(_) {
+        let asked : Array[Int] = []
+        let hw : Array[(Target, Option[Account])] = []
+        for r in rows {
+          if self.task_hardware_fits(self.targets[r], tier, pools[bi], tols, cs) {
+            asked.push(r)
+            hw.push((self.targets[r], None))
+          }
+        }
+        let said = self.hook_verdicts(tier, hw)
         i = 0
-        while i < kept.length() {
-          if !has_target(fit, kept[i].0.id) {
-            self.task_fits(kept[i].0, tier, scorers, tols, fair.penalty, fit, ready)
+        while i < asked.length() {
+          match said[i] {
+            Some(why) => verdicts.set(asked[i], why)
+            None => ()
           }
           i = i + 1
+        }
+      }
+      let ready : Array[Candidate] = []
+      for r in rows {
+        let t = self.targets[r]
+        if has_target(fit, t.id) || !self.task_hardware_ok(t, tier, pools[bi], tols, cs) {
+          continue
+        }
+        match verdicts.get(r) {
+          Some(why) => self.refuse_by_plugin(tier, (t, None), why)
+          None => self.task_fits(t, tier, scorers, tols, fair.penalty, fit, ready)
         }
       }
       if ready.length() > 0 {
@@ -151,17 +158,6 @@ fn Ctx::task_fits(self : Ctx, t : Target, tier : Tier, scorers : Array[Scorer], 
   } else {
     self.refuse(t.id, "", tier.name, blocker_code(why), why)
   }
-}
-
-fn has_pair_target(ps : Array[(Target, Option[Account])], id : String) -> Bool {
-  let mut i = 0
-  while i < ps.length() {
-    if ps[i].0.id == id {
-      return true
-    }
-    i = i + 1
-  }
-  false
 }
 
 fn has_target(ts : Array[Target], id : String) -> Bool {

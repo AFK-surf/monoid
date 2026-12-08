@@ -9,6 +9,8 @@
 //   as it goes once its door had gone) is told back `MemberNote::Gone` once and never again, however its late answer,
 //   further resets and ticks and other asks' endings come after; an ask answered whole, or still streaming, is never
 //   told gone; each `stream_open` of an unknown token is told gone once.
+// - `ask_stop_watched`: a read is watched for its device's reset from the moment it is handed on, a write never (what
+//   the plane must do is the model's, never read back from the plane).
 // - `no_leaked_asked`: the plane keeps exactly the asks still waiting for their answer (`members.asked`), so none
 //   outlives its answer, reset, deadline or door.
 
@@ -106,6 +108,8 @@ struct PgAsk {
   mut state : PgState
   mut answered : Bool
   mut gone : Int
+  /// Whether its work must have been told to stop (`MemberAsk.cancel`): let go while it waited.
+  mut cancelled : Bool
 }
 
 fn pg_door(p : Plane, conn : Int64) -> Door {
@@ -151,7 +155,14 @@ fn pg_run(steps : Array[PmCmd]) -> Option[prop::PropFailure] {
           let path = if read { "/admin/api/events" } else { "/admin/api/threads/1/messages" }
           p.member_ask(doors[d], sid, mac_frame(if read { "GET" } else { "POST" }, path, body=if read { "" } else { "{\"text\":\"hi\"}" }), now)
           match q.try_take() {
-            Some(MemberNote::Asked(a)) => asks.push(PgAsk::{ ask: a, door: d, read, deadline: now + ASKED_MS, state: PgWaiting, answered: false, gone: 0 })
+            Some(MemberNote::Asked(a)) => {
+              // (a read is let go as its device resets it, a write never: serve.ts `readsOf`)
+              let watched = mac_find_ask_stopped(p, a.token()) is Some(_)
+              if watched != read {
+                return pg_fail("ask_stop_watched", (if read { "a read is not" } else { "a write is" }) + " watched for its stream's reset", i)
+              }
+              asks.push(PgAsk::{ ask: a, door: d, read, deadline: now + ASKED_MS, state: PgWaiting, answered: false, gone: 0, cancelled: false })
+            }
             _ => return pg_fail("ask_handed", "an admitted ask was not handed to the part", i)
           }
         }
@@ -159,15 +170,25 @@ fn pg_run(steps : Array[PmCmd]) -> Option[prop::PropFailure] {
       PmStop(k) =>
       if asks.length() > 0 {
         let a = asks[k % asks.length()]
+        let waiting = match a.state {
+          PgWaiting => true
+          _ => false
+        }
         match mac_find_ask_stopped(p, a.ask.token()) {
           Some(id) => {
+            if !a.read {
+              return pg_fail("ask_stop_watched", "a write is watched for its stream's reset", i)
+            }
             let _ = p.member_completed(None, host_shim::ShellDone::{ id, error: "", json: "{}", bytes: None }, now, now / 1000L)
-            match a.state {
-              PgWaiting => a.state = PgEnded
-              _ => ()
+            if waiting {
+              a.state = PgEnded
+              a.cancelled = true
             }
           }
-          None => ()
+          None =>
+          if a.read && waiting {
+            return pg_fail("ask_stop_watched", "a read still waiting is not watched for its stream's reset", i)
+          }
         }
       }
       PmTick(ms) => {
@@ -175,7 +196,10 @@ fn pg_run(steps : Array[PmCmd]) -> Option[prop::PropFailure] {
         p.members_tick(now, now / 1000L)
         for a in asks {
           match a.state {
-            PgWaiting if a.deadline <= now => a.state = PgEnded
+            PgWaiting if a.deadline <= now => {
+              a.state = PgEnded
+              a.cancelled = true
+            }
             _ => ()
           }
         }
@@ -220,7 +244,11 @@ fn pg_run(steps : Array[PmCmd]) -> Option[prop::PropFailure] {
         for a in asks {
           if a.door == d {
             match a.state {
-              PgWaiting | PgStreaming => a.state = PgEnded
+              PgWaiting => {
+                a.state = PgEnded
+                a.cancelled = true
+              }
+              PgStreaming => a.state = PgEnded
               _ => ()
             }
           }
@@ -255,6 +283,9 @@ fn pg_run(steps : Array[PmCmd]) -> Option[prop::PropFailure] {
       }
       if a.gone != want {
         return pg_fail("gone_exactly_once", "ask " + j.to_string() + " (" + (if a.read { "read" } else { "write" }) + " on door " + a.door.to_string() + ", " + pg_state(a.state) + ") told gone " + a.gone.to_string() + " times, want " + want.to_string(), i)
+      }
+      if host_runtime::cancelled(a.ask.cancel) != a.cancelled {
+        return pg_fail("gone_exactly_once", "ask " + j.to_string() + " (" + pg_state(a.state) + ") is " + (if a.cancelled { "not " } else { "" }) + "told to stop its work", i)
       }
       let kept = p.members.asked.contains(a.ask.token())
       let waiting = match a.state {

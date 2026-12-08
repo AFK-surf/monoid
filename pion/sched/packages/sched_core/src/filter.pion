@@ -396,7 +396,8 @@ pub fn Ctx::task_hardware_ok(self : Ctx, t : Target, tier : Tier, pool : String,
   true
 }
 
-///| `task_hardware_ok` with nothing said or counted (a row of an id another row already fits, `task.pion`).
+///| `task_hardware_ok` with nothing said or counted: which rows a task's plugin filter is asked of before any is gone
+///| through (`task.pion`).
 pub fn Ctx::task_hardware_fits(self : Ctx, t : Target, tier : Tier, pool : String, tols : Array[Toleration], cs : Array[(String, Program)]) -> Bool {
   if t.kind == "sandbox" && !self.sandbox_asked(t, pool) {
     return false

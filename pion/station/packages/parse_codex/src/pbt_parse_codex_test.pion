@@ -1,11 +1,12 @@
 // Properties of the Codex app-server notification parser over generated notification sequences (`prop::check_tape`):
 // every method it reads (items started and completed of each type, deltas of messages, reasoning, plans and command
 // output, turns started and completed, errors), with params of any kind under every key it reads (numbers past 2^53,
-// NaN and infinities, lone surrogates of either half, NUL, U+2028, long runs, nesting). Nothing makes it panic, and the
-// live state it keeps between notifications is lossless:
+// NaN and infinities, lone surrogates of either half, NUL, U+2028, long runs, nesting), as lines cut at any byte, with
+// bytes put in or doubled (read as the reader reads lines). Nothing makes it panic (as far as the process lives on: a
+// panic fails the test unshrunk), and the live state it keeps between notifications is lossless:
 //
-// - `codex_state_snapshot`: the state a snapshot says reads back as the same state, and a live parser read back from
-//   it answers every later notification as the one it was taken from.
+// - `codex_state_snapshot`: at a handover point the state reads back as itself, and a parser taken up from it
+//   answers every later notification as the one it was taken from and ends in the same state.
 
 import "js_json"
 import "prop"
@@ -134,34 +135,113 @@ fn cx_params(t : prop::Tape) -> js_json::JValue {
   ])
 }
 
-fn cx_notes(t : prop::Tape) -> Array[(String, js_json::JValue)] {
-  prop::array(t, 12, fn(t2 : prop::Tape) -> (String, js_json::JValue) { (prop::pick(t2, CX_METHODS), cx_params(t2)) })
-}
-
-fn cx_show(ns : Array[(String, js_json::JValue)]) -> String {
-  let out : Array[String] = []
-  for n in ns {
-    out.push(n.0 + " " + cx_str(n.1))
+/// One line of the app server's output as bytes: a notification written out, now and then cut at any byte (inside a
+/// UTF-8 sequence too), with bytes put in, or doubled.
+fn cx_line(t : prop::Tape) -> String {
+  let note = js_json::JValue::Obj([
+    (cx_u("jsonrpc"), js_json::JValue::Str(cx_u("2.0"))),
+    (cx_u("method"), js_json::JValue::Str(cx_u(prop::pick(t, CX_METHODS)))),
+    (cx_u("params"), cx_params(t)),
+  ])
+  let line = cx_str(note).to_bytes()
+  match t.draw(8) {
+    0 => {
+      let cut = t.draw(line.length() + 1)
+      let out = Bytes::new(cut)
+      for k in 0..<cut {
+        out[k] = line[k]
+      }
+      out.to_string()
+    }
+    1 => {
+      let at = t.draw(line.length() + 1)
+      let extra = prop::bytes(t, 8)
+      let out = Bytes::new(line.length() + extra.length())
+      for k in 0..<at {
+        out[k] = line[k]
+      }
+      for k in 0..<extra.length() {
+        out[at + k] = extra[k]
+      }
+      for k in at..<line.length() {
+        out[extra.length() + k] = line[k]
+      }
+      out.to_string()
+    }
+    2 => line.to_string() + line.to_string()
+    _ => line.to_string()
   }
-  out.join("\n")
 }
 
-fn cx_check(ns : Array[(String, js_json::JValue)]) -> Option[prop::PropFailure] {
+/// Lines and where the parser is handed over (to a station that takes its state up).
+struct CxCase {
+  lines : Array[String]
+  handover : Int
+}
+
+fn cx_case(t : prop::Tape) -> CxCase {
+  let lines = prop::array(t, 12, cx_line)
+  CxCase::{ lines, handover: t.draw(lines.length() + 1) }
+}
+
+fn cx_show(c : CxCase) -> String {
+  "handover at " + c.handover.to_string() + "\n" + c.lines.join("\n")
+}
+
+/// Every line read as the reader reads it (a line that is no JSON passed over) by one parser, and from the handover
+/// on by a second taken up from the first's state there: the state reads back as itself, and the second answers every
+/// later notification and ends in the state the first does. (A panic fails the test without a shrunk case: this
+/// property holds the parser to not panicking only as far as the process lives on.)
+fn cx_check(c : CxCase) -> Option[prop::PropFailure] {
   let live = Live::new()
-  for i in 0..<ns.length() {
-    let (method, params) = ns[i]
-    let snap = cx_str(live.state())
-    let restored = Live::of_state(live.state())
-    let again = cx_str(restored.state())
-    if again != snap {
-      return Some(prop::failure("codex_state_snapshot", "note " + i.to_string() + ": state " + snap + " reads back as " + again))
+  let mut taken : Option[Live] = None
+  let mine = StringBuilder::new()
+  let theirs = StringBuilder::new()
+  for i in 0..<(c.lines.length() + 1) {
+    if i == c.handover {
+      let snap = cx_str(live.state())
+      let other = Live::of_state(live.state())
+      let again = cx_str(other.state())
+      if again != snap {
+        return Some(prop::failure("codex_state_snapshot", "state " + snap + " reads back as " + again))
+      }
+      taken = Some(other)
+    }
+    if i == c.lines.length() {
+      break
+    }
+    let note = match js_json::parse(c.lines[i]) {
+      Ok(v) => v
+      Err(_) => continue
+    }
+    let method = match note.get("method") {
+      Some(js_json::JValue::Str(u)) => js_json::text(u)
+      _ => ""
+    }
+    let params = match note.get("params") {
+      Some(v) => v
+      None => js_json::JValue::Null
     }
     let got = cx_str(js_json::JValue::Arr(events_with(live, method, params, cx_fmt)))
-    let got_restored = cx_str(js_json::JValue::Arr(events_with(restored, method, params, cx_fmt)))
-    if got != got_restored {
-      return Some(prop::failure("codex_state_snapshot", "note " + i.to_string() + " answered " + got + " live, " + got_restored + " from its snapshot"))
+    match taken {
+      Some(other) => {
+        mine.write_string(got + "\n")
+        theirs.write_string(cx_str(js_json::JValue::Arr(events_with(other, method, params, cx_fmt))) + "\n")
+      }
+      None => ()
     }
     let _ = classify_error(Some(params), js_json::text(cx_g_units_of(params)))
+  }
+  match taken {
+    Some(other) => {
+      if mine.to_string() != theirs.to_string() {
+        return Some(prop::failure("codex_state_snapshot", "after the handover it answered\n" + theirs.to_string() + "where it would have answered\n" + mine.to_string()))
+      }
+      if cx_str(other.state()) != cx_str(live.state()) {
+        return Some(prop::failure("codex_state_snapshot", "it ends in " + cx_str(other.state()) + ", not " + cx_str(live.state())))
+      }
+    }
+    None => ()
   }
   None
 }
@@ -174,5 +254,5 @@ fn cx_g_units_of(v : js_json::JValue) -> Array[Int] {
 }
 
 test "pbt parse_codex: any notifications parse without panic and the live state hands over losslessly" {
-  prop::check_tape("parse_codex_notes", prop::config(CX_CASES), cx_notes, cx_check, cx_show, max_choices=8192)
+  prop::check_tape("parse_codex_notes", prop::config(CX_CASES), cx_case, cx_check, cx_show, max_choices=8192)
 }

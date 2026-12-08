@@ -3,9 +3,9 @@
 ///| last, decided with one to three of the hand-assembled plugins of `testdata/` that only ever fail (run out of fuel,
 ///| trap out of bounds or by a division by zero, grow past the sandbox, answer no envelope, too much, the wrong count,
 ///| a non-integer or non-finite score, a reason that is no string, a pending or error status), in any order. Its
-///| `decision` is `sched_core::decide_json`'s byte for byte, its trace refuses the same pairs for the same reasons,
-///| every fault is told (`pluginFaults`) wherever a plugin was asked, and the same case decided again on the same
-///| runtime is the same bytes.
+///| answer is `sched_core::decide_json`'s byte for byte but for `pluginFaults` (its trace's refusals too, in their
+///| order, past the trace's bound as well), each plugin asked of scored pairs is told in it by its id for what it does
+///| wrong, and the same case decided again on the same runtime is the same bytes.
 
 import "form"
 import "prop"
@@ -120,30 +120,36 @@ fn pf_fail(id : String, detail : String) -> Option[prop::PropFailure] {
   Some(prop::failure(id, detail))
 }
 
-/// The trace's refusals in one order (a filter asks its batch before the refusals it would make one by one are
-/// said), and the answer without what only plugins add.
+/// The answer without what only plugins add (`pluginFaults`, `pluginFaultsDropped`), byte for byte otherwise.
 fn pf_canonical(out : form::Json) -> String {
-  let xs : Array[String] = []
-  // (past the bound a trace keeps the first refusals said, and a filter says them in another order: which are kept
-  // differs, so only that some were left out is compared)
-  let truncated = sched_core::jfield(sched_core::jfield(out, "trace"), "filteredOutTruncated") is form::Json::Bool(true)
-  for r in if truncated { [] } else { sched_core::jarr(sched_core::jfield(out, "trace"), "filteredOut") } {
-    xs.push(form::json_stringify(r))
-  }
-  sched_core::stable_sort(xs, sched_core::str_cmp)
-  let trace = pf_set(sched_core::jfield(out, "trace"), "filteredOut", sched_core::str_list_json(xs))
   let kept : Array[(String, form::Json)] = []
   match out {
     form::Json::Obj(e) => {
       for kv in e {
         if kv.0 != "pluginFaults" && kv.0 != "pluginFaultsDropped" {
-          kept.push(if kv.0 == "trace" { ("trace", trace) } else { kv })
+          kept.push(kv)
         }
       }
     }
     _ => ()
   }
   form::json_stringify(form::Json::Obj(kept))
+}
+
+/// The fault kinds plugin `key` may be told with: what it does wrong, `plugin_error` for the hook it does not have (an
+/// error envelope, `unsupported_op`), and `disabled` once left out after three.
+fn pf_kinds(key : String) -> Array[String] {
+  if key == "loop" {
+    ["out_of_fuel", "plugin_error", "disabled"]
+  } else if key == "oob" || key == "div_zero" || key == "grow" {
+    ["trap", "plugin_error", "disabled"]
+  } else if key == "huge" {
+    ["answer_too_large", "plugin_error", "disabled"]
+  } else if key == "error_status" {
+    ["plugin_error", "disabled"]
+  } else {
+    ["bad_answer", "plugin_error", "disabled"]
+  }
 }
 
 fn pf_check(inputs : Array[form::Json], compiled : Array[CompiledSchedPlugin]) -> (PfCase) -> Option[prop::PropFailure] {
@@ -167,10 +173,26 @@ fn pf_check(inputs : Array[form::Json], compiled : Array[CompiledSchedPlugin]) -
     if pf_canonical(alone) != pf_canonical(with) {
       return pf_fail("sched_plugin_fail_open_trace", "failing plugins changed the trace:\nalone " + pf_canonical(alone) + "\nwith " + pf_canonical(with))
     }
+    // (pairs were scored: every plugin was asked of them, and each failing one is told by its id, for what it does)
     let asked = sched_core::jarr(sched_core::jfield(alone, "trace"), "scored").length() > 0
-    let faults = sched_core::jarr(with, "pluginFaults").length()
-    if asked && faults == 0 {
-      return pf_fail("sched_plugin_fault_told", "plugins were asked of scored pairs but no fault is told: " + form::json_stringify(with))
+    if asked {
+      let faults = sched_core::jarr(with, "pluginFaults")
+      for p in c.plugins {
+        let id = compiled[p].id()
+        let kinds = pf_kinds(PF_FAULTY[p])
+        let mut told = false
+        for f in faults {
+          if sched_core::jstr(f, "plugin", "") == id {
+            if !kinds.contains(sched_core::jstr(f, "kind", "")) {
+              return pf_fail("sched_plugin_fault_told", PF_FAULTY[p] + " told as " + form::json_stringify(f))
+            }
+            told = true
+          }
+        }
+        if !told {
+          return pf_fail("sched_plugin_fault_told", PF_FAULTY[p] + " (" + id + ") was asked of scored pairs but no fault of it is told: " + form::json_stringify(sched_core::jfield(with, "pluginFaults")))
+        }
+      }
     }
     let again = decide_json_with_plugins(input, rt)
     if form::json_stringify(again) != form::json_stringify(with) {
