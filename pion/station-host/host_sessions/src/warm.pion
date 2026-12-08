@@ -117,6 +117,29 @@ fn evict_all_idle(w : World, owner : TurnOwner) -> Int {
 
 let AGY_CATALOG_RETRY_MS : Array[Int] = [1000, 2000, 4000]
 
+// Test-only: overrides the 3 backoff waits in `AGY_CATALOG_RETRY_MS` (`STILLFAIL_TEST_AGY_RETRY_MS=1,1,1`) so live
+// E2E tests exercise all 4 attempts without sleeping 7 s of wall clock. Length stays fixed at 3; invalid input falls
+// back to production `AGY_CATALOG_RETRY_MS`.
+fn agy_catalog_retry_ms(said : Option[String]) -> Array[Int] {
+  match said {
+    Some(raw) => {
+      let trimmed = raw.trim()
+      if trimmed == "" { return AGY_CATALOG_RETRY_MS }
+      let parts = trimmed.split(",")
+      if parts.length() != AGY_CATALOG_RETRY_MS.length() { return AGY_CATALOG_RETRY_MS }
+      let out : Array[Int] = []
+      for p in parts {
+        match base_codec::parse_int64_str(p.trim()) {
+          Some(n) if n >= 0L && n <= 10000L => out.push(n.to_int())
+          _ => return AGY_CATALOG_RETRY_MS
+        }
+      }
+      out
+    }
+    None => AGY_CATALOG_RETRY_MS
+  }
+}
+
 enum WarmSessionResult {
   Done(Result[Unit,String])
   RetryOpen(String,WarmTurn)
@@ -155,6 +178,7 @@ fn agy_spec_for_attempt(spec : station_drivers::DriverLaunchSpec, data : String,
 
 fn agy_wait_retry(w : World, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, ms : Int) -> Bool {
   if host_runtime::cancelled(stop) || host_runtime::cancelled(leave) { return false }
+  if ms <= 0 { return true }
   let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
   match opened {
     Ok(r) => {
@@ -193,13 +217,14 @@ fn run_agy_spawn_retries(
   run_attempt : (Int, WarmTurn, station_drivers::DriverLaunchSpec, Bool) -> (WarmSessionResult, Bool),
   probe_no_catalog : () -> Option[String],
   sep~ : String = "",
+  retry_ms~ : Array[Int] = AGY_CATALOG_RETRY_MS,
 ) -> (Result[Unit,String], Bool, WarmTurn) {
-  let max_attempts = if spec.runtime is Agy { AGY_CATALOG_RETRY_MS.length() + 1 } else { 1 }
+  let max_attempts = if spec.runtime is Agy { retry_ms.length() + 1 } else { 1 }
   let mut attempt = 0
   let mut active_turn = first
   let mut final_res : (Result[Unit,String], Bool, WarmTurn) = (Err("agent stopped"), true, active_turn)
   while attempt < max_attempts {
-    let can_retry = spec.runtime is Agy && attempt < AGY_CATALOG_RETRY_MS.length()
+    let can_retry = spec.runtime is Agy && attempt < retry_ms.length()
     let attempt_spec = agy_spec_for_attempt(spec,data,key,attempt,next_id,sep=sep)
     let (r, ex) = run_attempt(attempt,active_turn,attempt_spec,can_retry)
     match r {
@@ -214,7 +239,7 @@ fn run_agy_spawn_retries(
         }
         if can_retry && agy_retryable_open_error(e) && !is_stopped() && !is_leaving() {
           active_turn = retry_turn
-          let wait_ms = AGY_CATALOG_RETRY_MS[attempt]
+          let wait_ms = retry_ms[attempt]
           on_retry(attempt,e,wait_ms,attempt_spec,ex)
           if !wait_retry(wait_ms) || is_stopped() || is_leaving() {
             final_res = (Err(if is_leaving() { "station stopped" } else { "agent stopped" }), ex, active_turn)
@@ -786,6 +811,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
           if said is Some(_) { refused[0] = true }
           said
         },
+        retry_ms=agy_catalog_retry_ms(env_get(w,"STILLFAIL_TEST_AGY_RETRY_MS")),
       )
     }
     if exited { forget_who(runners,id) }

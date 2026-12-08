@@ -1567,6 +1567,7 @@ rl.on("line", async (line) => {
     PATH: `${mockBinDir}:${process.env.PATH ?? ""}`,
     STILLFAIL_RUNNER: runnerBin,
     STILLFAIL_NODE: mockBridgeNodePath,
+    STILLFAIL_TEST_AGY_RETRY_MS: "1,1,1",
   };
   const s1 = startStation(stationBin, data, pionReaderBin, envExtra);
   let s2: DaemonHandle | undefined;
@@ -1667,6 +1668,7 @@ rl.on("line", async (line) => {
 
     // 1c) Agy empty model catalog -> AgyNoCatalog rejection (P1-4 real-binary regression!)
     step = "agy_no_catalog";
+    const stderrBeforeNoCat = s1.stderr().length;
     writeFileSync(agyEmptyCatalogFlag, "1");
     const crNoCat = await adminCall(admin1, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ title: "Wave4 agy-nocat", runtime: "agy", model: "gemini-4-neon" })));
     const noCatObj = JSON.parse(crNoCat.body);
@@ -1683,6 +1685,8 @@ rl.on("line", async (line) => {
         return r.some((x) => x.text.includes("could not load its model catalog") || x.text.includes("connection failed"));
       } finally { db.close(); }
     }, 8_000);
+    const noCatRetries = s1.stderr().slice(stderrBeforeNoCat).match(/agy: Antigravity CLI could not load its model catalog: connection failed; retrying after 1 ms/g) ?? [];
+    assert.equal(noCatRetries.length, 3, `expected 3 AgyNoCatalog retries before failure, got ${noCatRetries.length}:\n${s1.stderr().slice(stderrBeforeNoCat)}`);
     const dbNoCat = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
     const noCatRow = dbNoCat.prepare("SELECT runtime_session_id FROM sessions WHERE key = ?").get(noCatObj.key) as { runtime_session_id: string | null };
     dbNoCat.close();
