@@ -11,7 +11,9 @@
 // latest version held anywhere is brought to each station that lacks it (`spread`, `?copy=1`), as it is read or written
 // here. Where no station can take a write now (none in the workspace, none online, none holding vaults yet:
 // `localFallback`), it is kept here alone and brought to each as it is next read (`readStation`, `spreadAll`); a
-// station's refusal by the rules (a conflict, an invalid version) still fails the write.
+// station's refusal by the rules (a conflict, an invalid version) still fails the write. A new key (a vault keyed anew,
+// a member taken out, re-anchored) is never kept here alone where the workspace has a station: two devices would each
+// make one under the same epoch (`#rekey`).
 //
 // Topics:
 //   vaults {workspace}            the vaults this person is in, whether this device is set up, requests to approve
@@ -56,7 +58,7 @@
 //   oauthComplete {query}         what the browser came back with: their token written into `vault` (`{name}`)
 //   lock                          the unlocked keys forgotten now
 //   state                         the `vaults` topic's value, as a call
-import { Deferred, Effect, Option, Semaphore } from "effect";
+import { Deferred, Effect, Exit, Option, Semaphore } from "effect";
 import type { Inner } from "../core.ts";
 import { ulid } from "../accounts.ts";
 import { handlers, hooks } from "../core/execute.ts";
@@ -2215,12 +2217,15 @@ export function install(inner: Inner): void {
   hooks.signOutPreReg = clearAccountPreReg;
   hooks.beforeDeleteAccountPreReg = blockAccountPreReg;
   inner.stations.also.push({
-    read: (address) => readStation(inner, address),
+    read: (address) => Effect.onExit(readStation(inner, address), (exit) => rekeyOn(inner, address, exit)),
     resumed: (address) => {
       const ws = ofAddress(address);
-      return inner.data.record("vault", ws) !== undefined
-        ? Effect.andThen(backfillAsks(inner, address), backfillJoins(inner, address))
-        : readStation(inner, address);
+      return Effect.onExit(
+        inner.data.record("vault", ws) !== undefined
+          ? Effect.andThen(backfillAsks(inner, address), backfillJoins(inner, address))
+          : readStation(inner, address),
+        (exit) => rekeyOn(inner, address, exit),
+      );
     },
     event: (address, name, data) => heard(inner, address, name, data),
   });
@@ -2238,6 +2243,29 @@ export function install(inner: Inner): void {
       inner.startRead("box");
     }),
   );
+}
+
+/// A station's stream opened again (read or resumed), whatever its read came to but its link let go of (interrupted:
+/// the stream gone again, the core closed): a vault waiting to be keyed anew whose keying anew no station took while it
+/// was away (`#rekey` keeps no new key here alone where the workspace has a station) keyed anew now, in a turn of its
+/// own. Not on every read: a keying anew refused `vault_conflict` reads its station again, and would go round.
+function rekeyOn(inner: Inner, address: string, exit: Exit.Exit<unknown, unknown>): Effect.Effect<void> {
+  return Effect.sync(() => {
+    if (Exit.hasInterrupts(exit) || !able(inner)) return;
+    inner.runner.fork(Effect.ignore(new Vaults(inner, ofAddress(address), null).rekeyGone(), { log: "Unhandled", message: "vaults keyed anew" }));
+  });
+}
+
+/// Whether a new key of vault `id` may be kept here alone, no station taking it (`#rekey`): only where the workspace's
+/// view is read, says it is this workspace's and lists no station, and the vault is held on none here. A view not read,
+/// not naming this workspace or not of its shape is no workspace without stations (`memberships.ts` `stationsOf`; Pion `try_list_workspace_stations`):
+/// taken as one, two devices would each make a key of their own under the same epoch.
+function stationless(inner: Inner, ws: string, id: string): boolean {
+  const v = view(inner, ws);
+  if (!isObject(v) || !Array.isArray(v.stations) || v.stations.length > 0) return false;
+  if (v.id !== ws) return false;
+  const h = held(inner, ws);
+  return Object.keys(h.on[id] ?? {}).length === 0 && !h.at[id];
 }
 
 // ── what the stations hold ──
@@ -5451,8 +5479,10 @@ export class Vaults {
       const v = held(inner, self.ws).vaults[id];
       const inHand = v !== undefined && unlocked(inner, self.ws, v);
       if (v !== undefined && !v.deleted && !trusted(lock, v) && canManage(lock, v, who.sub) && inHand && v.keys.some((k) => k.cert.device === who.device) && waitingAs(inner, self.ws, lock, v) !== null) {
-        // (a station that takes no write keys nothing anew: waited for a while, then refused as before, naming it)
-        yield* Effect.timeoutOption(self.#rekey(v.id, v.seq, cap), REKEY_WAIT_MS); // timer: a deadline
+        // (a station that takes no write, or none reached, keys nothing anew: waited for a while, whatever came of it,
+        // then refused as before, naming it, `vault_waiting`; as Pion's `vault_writable_k`)
+        yield* Effect.timeoutOption(Effect.ignore(self.#rekey(v.id, v.seq, cap)), REKEY_WAIT_MS); // timer: a deadline
+        yield* cap.assertValid();
       }
       return yield* self.#vault(lock, id);
     });
@@ -5879,7 +5909,18 @@ export class Vaults {
         yield* cap.assertValid();
         // Send the revoking vault version FIRST without blocking on `PUT /vault/boxes` (keeps the 1.5s foreground
         // rekey wait budget exclusively for revocation). Any pending `/vault/boxes` sync flushes asynchronously after.
-        const first = yield* Effect.result(self.#putVault(made(v.seq, v.epoch + 1), host, cap));
+        // Only a station's receipt of this very version makes the new key, never kept here alone (`localFallback`), but
+        // where the workspace surely has no station (`stationless`). Two devices with the key in hand key it anew at once
+        // as the lock comes; each alone would make a key of its own under the same epoch and write the items again under
+        // it, and a station back would take one device's version and the other's items, none of which then opens with
+        // its vault's key (the locks' end to end on real stations, 2026-12-07). Refused here, it is keyed anew as a
+        // station's stream opens again (`install`'s `read`, `resumed`), one device's version taken there and the other's
+        // refused (`vault_conflict`), read again of the station that refused it (`refusedBy`).
+        let refusedAt = host;
+        const first = yield* Effect.result(self.#putVault(made(v.seq, v.epoch + 1), host, cap, {
+          allowLocalFallback: stationless(inner, self.ws, v.id),
+          refusedBy: (s) => void (refusedAt = s),
+        }));
         let nv: Vault;
         if (first._tag === "Success") {
           nv = first.success;
@@ -5892,7 +5933,7 @@ export class Vaults {
           // chain moved, one the device this one just took out wrote, checked by the state just before that removal
           // (`takeBefore`), as a chain's prefix checks it. Either is keyed anew from as the lock comes. One that checks
           // against neither is not taken, and the vault waits, as on a chain not moved.
-          yield* Effect.ignore(readStation(inner, `${self.ws}/${host}`, { force: true }), { log: "Unhandled", message: "vault station read" });
+          yield* Effect.ignore(readStation(inner, `${self.ws}/${refusedAt}`, { force: true }), { log: "Unhandled", message: "vault station read" });
           const now = held(inner, self.ws).vaults[id];
           if ((now !== undefined && now.seq !== v.seq) || takeBefore(inner, self.ws, id)) {
             inner.runner.fork(Effect.ignore(self.rekeyGone(), { log: "Unhandled", message: "vaults keyed anew" }));
@@ -6070,12 +6111,13 @@ export class Vaults {
   /// `localFallback`), held here alone, no station said to hold it, so each is brought it as it can be (`spreadAll`,
   /// another online at once). A station's refusal by the rules fails it.
   /// Where another station holds the vault too, each is waited on `WRITE_TRY_MS` before the next is tried
-  /// (`writeHosts` order); only a station that cannot take it now passes it on, never one refusing it by the rules.
+  /// (`writeHosts` order); only a station that cannot take it now passes it on, never one refusing it by the rules
+  /// (`refusedBy` told which, as the write fails with its refusal).
   #putVault(
     next: Vault,
     station: string,
     cap: VaultCapability,
-    opts?: { query?: string; allowLocalFallback?: boolean },
+    opts?: { query?: string; allowLocalFallback?: boolean; refusedBy?: (station: string) => void },
   ): Effect.Effect<Vault, CoreError> {
     const self = this;
     return Effect.gen(function* () {
@@ -6105,7 +6147,10 @@ export class Vaults {
           return raw;
         }
         if (res.value.failure.code === "auth_stale") return yield* Effect.fail(res.value.failure);
-        if (!localFallback(res.value.failure)) return yield* Effect.fail(res.value.failure);
+        if (!localFallback(res.value.failure)) {
+          opts?.refusedBy?.(s);
+          return yield* Effect.fail(res.value.failure);
+        }
       }
       if (opts?.allowLocalFallback === false) {
         return yield* fail("vault_station_offline", t("core-misc.vault.removeOffline"));
