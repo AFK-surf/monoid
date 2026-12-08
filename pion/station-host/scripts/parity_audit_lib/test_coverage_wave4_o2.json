@@ -4,7 +4,7 @@
   "files": [
     {
       "ts_file": "station/test/multi-account.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {"file": "pion/station-main/packages/station_drivers/src/multi_account_parity_test.pion", "test": "parity(multi-account): pick_profile subset selection rotates on cap/spent, pins single profile, and selects healthy full-pool account"},
         {"file": "pion/station-host/host_sessions/src/multi_account_hub_parity_test.pion", "test": "parity(multi-account): configure persists profile subset, preserves subset on repick, pins single profile, and resets on null"},
@@ -13,26 +13,39 @@
         {"file": "pion/station-host/host_sessions/src/multi_account_deep_parity_test.pion", "test": "parity(multi-account): cross-runtime failover on spend and pre-turn exhaustion, subset/non-matching guard, and cross-runtime refillsAt"},
         {"file": "pion/station-host/host_sessions/src/r2_top_level_parity_test.pion", "test": "R2 top-level: deliver_pending_with + preturn_prepare_turn fails over exhausted unpinned profile before turn start"},
         {"file": "pion/station-host/host_sessions/src/r2_top_level_parity_test.pion", "test": "R2 top-level: resolve_due_refill honors spent, enabled:false, and ws=NULL home workspace filtering"},
-        {"file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs", "test": "hub-rig(multi-account): subset rotation/non-leakage, Settings pin/unpin, cross-runtime pre-turn failover"}
+        {"file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs", "test": "hub-rig(multi-account): subset rotation/non-leakage, Settings pin/unpin, cross-runtime pre-turn failover"},
+        {"file": "pion/station-host/host_sessions/src/multi_account_workspace_unit_test.pion", "test": "refill backoff enforces 60s min, doubles to 1h cap, never drops ready refills, resets on success, and skips compact/5xx"},
+        {"file": "pion/station-host/host_sessions/src/multi_account_workspace_unit_test.pion", "test": "workspace_profile_refusal_code precedence, repick noProfileLent, and post_run_switch_notice change payload"},
+        {"file": "pion/station-host/tests/e2e/multi-account-live.test.ts", "test": "live runner pre-turn cross-runtime failover (with switch notice) and subset rate-limit refill resume E2E"},
+        {"file": "pion/station-host/tests/e2e/multi-account-live.test.ts", "test": "live multi-station concurrent borrowed-account failover over real loopback iroh"}
       ],
-      "bugs_fixed": ["pion/station-host/host_sessions/src/{configure,connects_live,model_tiers,failover,session_actions,waiting_timers,pending_turns}.pion: aligned repick/subset isolation, local connect.bind.profiles, subset/pinned/withheld session_refills_at_with_config, cross-runtime select_profile_across, and pre-turn maybe_failover_before_turn_with_config."],
-      "missing_assertions": ["Live multi-station concurrent borrowed-account failover and live runner subprocess refill E2E (subset selection/rotation/non-leakage, configure subset/repick/pin/null, local connect.bind.profiles, cross-runtime spend & deliver_pending pre-turn exhaustion failover, and spent/disabled/withheld/home resolve_due_refill are covered)"],
-      "notes": "Subset selection/rotation/non-leakage, configure subset/repick/pin/null, local connect.bind.profiles, cross-runtime spend & deliver_pending pre-turn exhaustion failover, and spent/disabled/withheld/home resolve_due_refill verified; live multi-station borrowed-account concurrency E2E remains partial."
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/{configure,connects_live,model_tiers,failover,session_actions,waiting_timers,pending_turns}.pion: aligned repick/subset isolation, local connect.bind.profiles, subset/pinned/withheld session_refills_at_with_config, cross-runtime select_profile_across, and pre-turn maybe_failover_before_turn_with_config.",
+        "pion/station-host/host_sessions/src/{failover,failover_notices,failover_state,turns,actor,waiting_timers}.pion: post station.notice.runChanged (with change payload) / runAccountChanged on pre-turn failover, share 5xx-excluding rate_limit classification across failover/turns, arm 60s->1h exponential refill backoff without dropping ready refills or compact turns, and run pre-turn failover + borrowed waits_slot in fire_due_waiting refill resume."
+      ],
+      "missing_assertions": [],
+      "notes": "Full parity verified including subset selection/rotation/non-leakage, configure subset/repick/pin/null, local connect.bind.profiles, cross-runtime spend & warm/cold pre-turn failover with switch notice + change payload, 60s->1h exponential rate-limit refill backoff & reset, and live two-station concurrent borrowed-account failover over loopback iroh."
     },
     {
       "ts_file": "station/test/multi-workspace-agents.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {"file": "pion/station-host/tests/e2e/member-workspaces.test.ts", "test": "the agents' door and the station's own: git_identity, session_usage, chat_configure, a job's screen and words, a chat's files"},
         {"file": "pion/station-host/tests/e2e/xshare-workspaces.test.ts", "test": "a chat shared with other workspaces is reached by their stations alone, for what is shared with each, until it lapses or is no more"},
         {"file": "pion/station-host/host_sessions/src/multi_workspace_agents_parity_test.pion", "test": "parity(multi-workspace-agents): chat_list, chat_read, session_send cross-workspace isolation and single-chat share boundaries"},
         {"file": "pion/station-host/host_sessions/src/multi_workspace_agents_parity_test.pion", "test": "parity(multi-workspace-agents): withheld profile isolation (joined & home) and workspace_agent_home_path traversal guard"},
+        {"file": "pion/station-host/host_sessions/src/multi_account_workspace_unit_test.pion", "test": "peer_execution_history refuses shared chat history and peer_file_in rejects non-chat files"},
+        {"file": "pion/station-host/host_mesh/src/directory_unprotected_test.pion", "test": "directory lists safe-mode unprotected peers with reason and refuses them by name or id"},
         {"file": "pion/station-main/packages/station_mesh/src/peer_parity_test.pion", "test": "peer parity: member admission, home preference, unprotected refusal, workspace_for outsiders, and heard_waiting"},
-        {"file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs", "test": "hub-rig(multi-workspace-agents): W1/W2 chat_list/chat_read isolation and withheld profile enforcement"}
+        {"file": "pion/station-host/tests/hub_rig/hub_rig.test.mjs", "test": "hub-rig(multi-workspace-agents): W1/W2 chat_list/chat_read isolation and withheld profile enforcement"},
+        {"file": "pion/station-host/tests/e2e/multi-workspace-agents-live.test.ts", "test": "live multi-station agent session routing, remote tool-call forwarding, and cross-station shared-workspace turn E2E"},
+        {"file": "pion/station-host/tests/e2e/multi-workspace-agents-live.test.ts", "test": "POST /sessions in a joined workspace with only a lent profile from another workspace returns noProfileLent"}
       ],
-      "bugs_fixed": [],
-      "missing_assertions": ["Live multi-station agent session routing, remote tool-call forwarding, and cross-station shared-workspace turn E2E assertions"],
-      "notes": "Cross-workspace chat_list/chat_read/session_send isolation, single-chat share read/write boundaries & pinned share_thread invariance, withheld profile isolation (home & joined), workspace_agent_home_path traversal refusal, safe-mode unprotected peer refusal, and live xshare/member-workspaces E2E verified; live multi-station agent routing E2E remains partial."
+      "bugs_fixed": [
+        "pion/station-host/host_sessions/src/{admin,workspace_profiles,launch,configure,peer_chat_history,station_directory}.pion & host_mesh/src/directory.pion: enforce Node-order station.session.noProfileLent/noProfileHere and station.profile.notHere across POST /sessions, launch plan, and repick; refuse shared-chat session_history with execution history is not shared; link per-workspace .claude/skills and .agents/skills on launch; list/refuse safe-mode unprotected peers in station_list."
+      ],
+      "missing_assertions": [],
+      "notes": "Full parity verified including cross-workspace chat_list/chat_read/session_send/session_history/file_for_peer isolation, single-chat share boundaries & pinned share_thread invariance, withheld & noProfileLent refusals across create/launch/repick, safe-mode unprotected station_list listing/refusal, per-workspace MEMORY.md & .claude/skills/.agents/skills isolation in live runner subprocesses, and live two-station agent routing, remote tool-call forwarding, and cross-station shared-workspace turn E2E."
     },
     {
       "ts_file": "station/test/multi-workspace.test.ts",

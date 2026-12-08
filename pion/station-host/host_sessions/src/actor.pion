@@ -1283,7 +1283,7 @@ fn actor_handle_ended_with(
     return false
   }
   if error.is_none() {
-    owner.failover.note_turn_succeeded(run.profile)
+    owner.failover.note_turn_succeeded(run.profile, key=key)
   } else if !is_compact && handle_turn_ended_failover_with(w_opt, s_opt, engine, db, owner, key, run, error.unwrap_or(""), now_ms, now_mono_ms, on_start=on_start, fail_kind=fail_kind) {
     if owner.active.contains(key) {
       owner.active[key].pending = run.pending
@@ -1310,7 +1310,7 @@ fn actor_handle_ended_with(
     _ => ()
   }
   surface_asked(db, owner, key); cloud_notify_turn_ended(w_opt, db, data, owner, key, now_ms)
-  if error.is_none() { arm_waiting_after_turn(db, owner, key, turn, now_mono_ms) }
+  arm_waiting_after_turn(db, owner, key, turn, now_mono_ms, w_opt=w_opt, now_wall_ms=now_ms)
   on_finished()
   false
 }
