@@ -947,7 +947,7 @@ fn publish_message_block(parent : view::View, src : sfbase::Source, here : Messa
         } else {
           selected.remove(m.seq, loc="src/sfpages/publish.pion@stillfail")
         }
-      }, fn() { sf::t("web-pages.chat.publish.message") }, side=side, corner=sf::theme().rows.check_corner, edge=fn() { sf::theme().p.muted }, loc="src/sfpages/publish.pion@stillfail")
+      }, fn() { sf::t("web-pages.chat.publish.message") }, disabled=fn() { publishing.busy.get() }, side=side, corner=sf::theme().rows.check_corner, edge=fn() { sf::theme().p.muted }, loc="src/sfpages/publish.pion@stillfail")
       sf::hover_ground_node(band, by=tick)
     }, loc="src/sfpages/publish.pion@stillfail")
     |> ignore
@@ -1110,7 +1110,7 @@ fn publish_ticked(parent : view::View, k : String, hung : Bool, draw : (view::Vi
       draw(card)
     }, loc="src/sfpages/publish.pion@stillfail")
     |> ignore
-  }, flip, hung=hung, whole=true, turn=fn(mark) { out.shown(mark) * publish_plus_turn }, loc="src/sfpages/publish.pion@stillfail")
+  }, flip, hung=hung, whole=true, turn=fn(mark) { out.shown(mark) * publish_plus_turn }, disabled=fn() { publishing.busy.get() }, loc="src/sfpages/publish.pion@stillfail")
   |> ignore
 }
 
