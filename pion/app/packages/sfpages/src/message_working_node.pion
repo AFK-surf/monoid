@@ -501,12 +501,14 @@ fn working_words_node(v : view::View, shown : () -> ActivityShown, came : () -> 
       None => {
         k.cuts(.Is(true), loc="src/sfpages/message_working_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
         k.box(fn(w) {
-          // (how wide its words are whole, worked out as they, their face, their style or their size change, not as
-          // they are drawn: what shows told again from another moment, the same words, changes none of those)
+          // (how wide its words are whole, worked out as they, their face, their style's look or their size change, not
+          // as they are drawn or as only their ink changes under a pointer: what shows told again from another moment,
+          // the same words, changes none of those)
           let said = signals::computed(fn(_) { (shown().said.words, shown().said.mono) }, same=fn(a, b) { a == b }, loc="src/sfpages/message_working_node.pion@stillfail")
+          let look = signals::computed(fn(_) { ui::style_words(style()) }, same=fn(a, b) { a == b }, loc="src/sfpages/message_working_node.pion@stillfail")
           let whole = signals::computed(fn(_) {
             let (words, mono) = said.get()
-            cells_wide(working_cells(words, ui::style_words(style()), w.words_scale(), mono=mono))
+            cells_wide(working_cells(words, look.get(), w.words_scale(), mono=mono))
           }, loc="src/sfpages/message_working_node.pion@stillfail")
           working_words(w, fn() { shown().said.words }, fn() { shown().said.mono }, style)
           // (cut short where the line has not the room: now_words' w=Cut, what holds it giving way with it)
