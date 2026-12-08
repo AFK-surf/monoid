@@ -68,7 +68,7 @@ fn Plane::lock_route(self : Plane, viewer : Viewer, method : String, query : Str
         }
       }
     }
-    fields.push(("takes", form::Json::Arr([form::Json::Str("person")])))
+    fields.push(("takes", form::Json::Arr([form::Json::Str("person"), form::Json::Str("settings")])))
     let serves : Array[form::Json] = [
       form::Json::Str("person"),
       form::Json::Str("devices"),

@@ -757,8 +757,9 @@ pub fn ClientCore::absorb_mesh_admission_lock(
   }
   let mut moved_changed = false
   // A web page has no personal pin. Its person's signed log still supplies the effective
-  // workspace state, including `web.remove` (TypeScript `heardOwnOnPage`).
-  if self.device_kind == "web" && self.vault_moved_here(ws) {
+  // workspace state, including `web.remove` (TypeScript `heardOwnOnPage`): where the chain moved, or moved nowhere and
+  // binds its members to their own logs (`bindsLogs`).
+  if self.device_kind == "web" && (self.vault_moved_here(ws) || self.lock_binds_held(ws)) {
     match person_opt {
       Some(base_codec::Json::Arr(chains)) => {
         moved_changed = self.keep_moved_logs(ws, chains) is Ok(true)

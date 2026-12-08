@@ -481,7 +481,7 @@ fn lock_subject_of(e : form::Json) -> Option[String] {
     "device" | "device.remove" => match field("id") { Some(x) => Some("device " + x); None => None }
     "member" | "member.remove" | "person" => match field("sub") { Some(x) => Some("member " + x); None => None }
     "station" | "station.remove" => match field("key") { Some(x) => Some("station " + x); None => None }
-    "disable" => Some("lock")
+    "disable" | "settings" => Some("lock")
     _ => None
   }
 }

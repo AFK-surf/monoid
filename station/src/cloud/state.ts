@@ -12,7 +12,7 @@ import { log } from "../ops/log.ts";
 import { setStationCloud } from "../ops/i18n.ts";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { type Entry, type LockResetReceipt, type LockState, apply, asEntry, bodyHash, canonical, entryHash, fold, genesis, lockChain, lockResetMessage, parseLockResetReceipt, roster4Moved, sayWord, state4, state4Moved, wsTag } from "../../../shared/lock.ts";
+import { type Entry, type LockResetReceipt, type LockState, apply, asEntry, bodyHash, canonical, entryHash, fold, genesis, linearState, lockChain, lockResetMessage, parseLockResetReceipt, roster4Moved, sayWord, state4, state4Moved, wsTag } from "../../../shared/lock.ts";
 import { loadKey } from "./key.ts";
 import { type BodyRefused, LockBodies } from "./lock-bodies.ts";
 import { type Kept, type LogRules, type OffChain, hashOf, keep, rechoose } from "../../../shared/log-keep.ts";
@@ -279,6 +279,26 @@ export function deviceKeysOf(cloud: Cloud): PreRegDeviceKeys {
   return d;
 }
 
+/// A word that changes whenever what state `st` (`on`: how it is in force) says does: its settings, members, bindings,
+/// devices (each with every key it signs with) and stations.
+function wordOf(on: string, st: LockState): string {
+  const deviceSummaries = [
+    ...[...st.devices.values()].map((d) => [d, [...(st.signKeys?.get(d.id) ?? [])].sort()] as const),
+    ...(st.extraDevices?.map((e) => [e.device, [...e.signKeys].sort()] as const) ?? []),
+  ]
+    .map(([d, sks]) => [d.id, d.sub, d.kind, d.sign_key ?? null, sks, d.own, d.exp ?? null] as const)
+    .sort((a, b) => {
+      const ka = canonical(a);
+      const kb = canonical(b);
+      return ka < kb ? -1 : ka > kb ? 1 : 0;
+    });
+  return createHash("sha256").update(canonical({
+    on, origins: st.origins, rp_id: st.rp_id, cloud_keys: st.cloud_keys ?? null,
+    members: [...st.members].sort(([a], [b]) => (a < b ? -1 : 1)), persons: [...st.persons].sort(([a], [b]) => (a < b ? -1 : 1)),
+    devices: deviceSummaries, stations: [...st.stations.keys()].sort(),
+  })).digest("hex");
+}
+
 /// A workspace's state where its chain moved, as made last (Cloud `forceOf`): of which kept lock, which logs and
 /// bodies, good from `from` until `until` by this station's clock (a web device counting or run out between).
 type InForce = {
@@ -294,6 +314,11 @@ type InForce = {
   /// the root's log took it out, which a core from before `ROOT_OUT_FROM_BUILD` reads as nothing.
   rootIn: boolean;
 };
+
+/// A workspace's state where its chain did not move and binds members to their own logs (`persons`), as made last
+/// (Cloud `linearOf`): each bound member's devices as their log says them (shared/lock.ts `linearState`), good from
+/// `from` until `until` by this station's clock (a web page of a bound log counting or run out between).
+type Linear = { lock: KeptLock; ver: number; from: number; until: number; out: { state: LockState }; needs: Set<string>; word: string };
 
 /// A pinned lock as kept: its active chain (`entries`, from its genesis), the entries the rules take that are off it
 /// (`aside`), and the state of the chain (null: its file is broken, nobody is admitted).
@@ -650,6 +675,8 @@ export class Cloud {
   private lockBodies = new Map<string, LockBodies>();
   /// Each moved workspace's state as made last, by its id, and the word of each as last told.
   private inForce = new Map<string, InForce>();
+  /// Each workspace's state whose chain did not move and binds members to their own logs, as made last, by its id.
+  private linears = new Map<string, Linear>();
   private toldWords = new Map<string, string>();
   /// Counts each change of the person logs kept.
   private personsVer = 0;
@@ -800,7 +827,7 @@ export class Cloud {
     const l = this.lockOf(ws);
     if (l === null || l.state?.disabled) return null;
     const root = l.state?.moved;
-    if (root === undefined) return l;
+    if (root === undefined) return this.linearOf(ws ?? null, l)?.out ?? l;
     const f = this.forceOf(ws ?? null, l, root);
     return f.on === "off" ? null : f.out;
   }
@@ -913,7 +940,8 @@ export class Cloud {
   needs(ws: string | null): ReadonlySet<string> {
     const l = this.lockOf(ws);
     const root = l?.state?.disabled ? undefined : l?.state?.moved;
-    if (l === null || root === undefined) return new Set();
+    if (l === null) return new Set();
+    if (root === undefined) return this.linearOf(ws, l)?.needs ?? new Set();
     return this.forceOf(ws, l, root).needs;
   }
 
@@ -1008,10 +1036,10 @@ export class Cloud {
   logsOf(ws: string | null): string[] {
     const l = this.lockOf(ws);
     if (l === null || l.state === null) return [];
-    const needed = this.needs(ws);
+    const needed = l.state.moved === undefined ? new Set<string>() : this.needs(ws);
     if (needed.size > 0) return [...needed];
     const id = this.idOf(ws);
-    const bound = new Set(l.state.persons.values());
+    const bound = new Set(l.state.persons?.values() ?? []);
     return personChainsOf(this).every().filter(([g, es]) => {
       if (bound.has(g)) return true;
       const t = wsTag(id, g);
@@ -1040,7 +1068,8 @@ export class Cloud {
   forceWord(ws: string | null): string {
     const l = this.lockOf(ws);
     const root = l?.state?.disabled ? undefined : l?.state?.moved;
-    if (l === null || root === undefined) return "";
+    if (l === null) return "";
+    if (root === undefined) return this.linearOf(ws, l)?.word ?? "";
     return this.forceOf(ws, l, root).word;
   }
 
@@ -1060,11 +1089,19 @@ export class Cloud {
     let told = false, home = false;
     const locks: [string | null, KeptLock | null][] = [[null, this.lock], ...[...(this.joinedLocks ?? new Map())].map(([ws, l]) => [ws, l] as [string | null, KeptLock | null])];
     for (const [ws, l] of locks) {
-      const root = l?.state?.disabled ? undefined : l?.state?.moved;
-      if (l === null || l === undefined || root === undefined) continue;
+      if (l === null || l === undefined || l.state === null || l.state.disabled) continue;
+      const root = l.state.moved;
       const id = this.idOf(ws);
-      const f = this.forceOf(ws, l, root);
-      const word = `${f.on}:${f.word}`;
+      let word: string;
+      if (root === undefined) {
+        // (one that did not move: its bound members' logs say their devices, `linearOf`)
+        const lin = this.linearOf(ws, l);
+        if (lin === null) continue;
+        word = `linear:${lin.word}`;
+      } else {
+        const f = this.forceOf(ws, l, root);
+        word = `${f.on}:${f.word}`;
+      }
       if (this.toldWords.get(id) === word) continue;
       this.toldWords.set(id, word);
       told = true;
@@ -1072,6 +1109,34 @@ export class Cloud {
     }
     if (home) this.refilter();
     else if (told) this.tell();
+  }
+
+  /// `ws`'s state where its chain `l` did not move and binds members to their own logs (`persons`): each bound member's
+  /// app devices as their log kept here says them now, the chain's copies of them dropped (one they took off their log
+  /// is out of every workspace that binds them at once, with nothing written on its chain), and the web pages their log
+  /// approves counting here as after a move, beside the chain's own web pages of theirs, which stay by their entries
+  /// until removed or run out; a member whose log is not kept here let in by no app device of theirs until it comes
+  /// (`needs` names every log a member is bound by: what person-sync.ts and the mesh's person-sync bring). Made again when the chain or a log
+  /// kept changed, or this station's clock passed a bound web page's `at - SKEW` or `exp`, as `forceOf`. Null where it
+  /// binds nobody (the chain's state is the state then).
+  private linearOf(ws: string | null, l: KeptLock): Linear | null {
+    const st = l.state;
+    if (st === null || st.disabled || st.moved !== undefined || !st.persons?.size) return null;
+    const id = this.idOf(ws);
+    const now = nowSecs();
+    const ver = this.personsVer ?? 0;
+    const linears = (this.linears ??= new Map());
+    const was = linears.get(id);
+    if (was !== undefined && was.lock === l && was.ver === ver && now >= was.from && now < was.until) return was;
+    const r = linearState(st, l.entries, personChainsOf(this).every().map(([, es]) => es), now);
+    const word = wordOf("linear", r.state);
+    sayWord(r.state, word);
+    // (the logs members still in the list stand bound by, as the rules read the bindings: a removed member's, or one a
+    // binding a device off their log signed names, is not asked for)
+    const needs = new Set(r.state.persons.values());
+    const made: Linear = { lock: l, ver, from: r.from, until: r.until, out: { state: r.state }, needs, word };
+    linears.set(id, made);
+    return made;
   }
 
   /// `ws`'s state where its chain `l` moved to the log of genesis `root`: made again when the chain, a log kept or a
@@ -1091,21 +1156,7 @@ export class Cloud {
     const s = state4Moved(id, l.entries, logs.map(([, es]) => es), kept, now);
     const out = s.on === "on" || s.on === "off" ? { state: s.state } : { state: state4(id, root, [], [], now).state, waiting: true as const };
     const st = out.state;
-    const deviceSummaries = [
-      ...[...st.devices.values()].map((d) => [d, [...(st.signKeys?.get(d.id) ?? [])].sort()] as const),
-      ...(st.extraDevices?.map((e) => [e.device, [...e.signKeys].sort()] as const) ?? []),
-    ]
-      .map(([d, sks]) => [d.id, d.sub, d.kind, d.sign_key ?? null, sks, d.own, d.exp ?? null] as const)
-      .sort((a, b) => {
-        const ka = canonical(a);
-        const kb = canonical(b);
-        return ka < kb ? -1 : ka > kb ? 1 : 0;
-      });
-    const word = createHash("sha256").update(canonical({
-      on: s.on, origins: st.origins, rp_id: st.rp_id, cloud_keys: st.cloud_keys ?? null,
-      members: [...st.members].sort(([a], [b]) => (a < b ? -1 : 1)), persons: [...st.persons].sort(([a], [b]) => (a < b ? -1 : 1)),
-      devices: deviceSummaries, stations: [...st.stations.keys()].sort(),
-    })).digest("hex");
+    const word = wordOf(s.on, st);
     sayWord(st, word);
     // (what the state is made of: the root's log, each one a member is bound by, each holding a statement of this
     // workspace)

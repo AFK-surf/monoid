@@ -9,7 +9,7 @@ import type { HubEventStream } from "../api/events.ts";
 import type { Admin } from "../api/admin.ts";
 import { langOfCore, queryPairs } from "../api/request.ts";
 import { BUILD_HEADER, COUNTED_FROM, buildOf, coreTooOld } from "../api/oldest.ts";
-import { LOGS_ANY_FROM_BUILD, LOGS_BEFORE, MOVED_FROM_BUILD, ROOT_OUT_FROM_BUILD } from "../../../shared/moved-from.ts";
+import { LOGS_ANY_FROM_BUILD, LOGS_BEFORE, MOVED_FROM_BUILD, ROOT_OUT_FROM_BUILD, SETTINGS_FROM_BUILD } from "../../../shared/moved-from.ts";
 import { deviceBuildsOf } from "./device-builds.ts";
 import { tr } from "../ops/i18n.ts";
 import type { Cloud } from "../cloud/state.ts";
@@ -345,12 +345,14 @@ export function movedTooOld(cloud: Cloud, viewer: Admitted["viewer"], build: num
 
 /// The build under which a core of a release is too old in `workspace` here (`movedTooOld`'s rule), the highest that
 /// applies: MOVED_FROM_BUILD where its chain moved, ROOT_OUT_FROM_BUILD where the state in force has the root's person
-/// out of `~root`, LOGS_ANY_FROM_BUILD where that state is made of more than LOGS_BEFORE logs; null where the chain did
-/// not move. Told the reader of each connection with its member (served.ts), which refuses its
+/// out of `~root`, LOGS_ANY_FROM_BUILD where that state is made of more than LOGS_BEFORE logs; where the chain did not
+/// move, SETTINGS_FROM_BUILD where it holds a `settings` entry (a core from before refuses it and all after it), else
+/// null. Told the reader of each connection with its member (served.ts), which refuses its
 /// requests by it as Node's routes are refused by `movedTooOld`.
 export function movedFloor(cloud: Cloud, workspace: string): number | null {
   const ws = joinedOf(cloud, workspace);
-  if (typeof cloud.chain(ws)?.state?.moved !== "string") return null;
+  const kept = cloud.chain(ws) as { state: { moved?: string } | null; entries?: Entry[] } | null;
+  if (typeof kept?.state?.moved !== "string") return kept?.entries?.some((e) => e.kind === "settings") === true ? SETTINGS_FROM_BUILD : null;
   // (a Cloud made without the constructor, as tests make one, has none: read on every request, so optional)
   let floor = typeof cloud.rootOut === "function" && cloud.rootOut(ws) ? ROOT_OUT_FROM_BUILD : MOVED_FROM_BUILD;
   if (typeof cloud.needs === "function" && cloud.needs(ws).size > LOGS_BEFORE) floor = Math.max(floor, LOGS_ANY_FROM_BUILD);
@@ -421,7 +423,7 @@ export function lockRoute(cloud: Cloud, method: string, query: [string, string][
     // it names says it, as those of before keep no more)
     const head = lockHead(cloud, ws);
     const reset = head === null ? cloud.lockReset(ws) : null;
-    return [200, { head, entries: cloud.lockAfter(from, ws), ...atHash, ...(reset !== null ? { reset } : {}), takes: ["person"], serves: ["person", "devices", "device-keys", "told", "forks", "bodies", "logs", "builds", "carried", "bind", "rootout", "heads"], builds: deviceBuildsOf(cloud).of(lockDeviceIds(cloud, ws)) }];
+    return [200, { head, entries: cloud.lockAfter(from, ws), ...atHash, ...(reset !== null ? { reset } : {}), takes: ["person", "settings"], serves: ["person", "devices", "device-keys", "told", "forks", "bodies", "logs", "builds", "carried", "bind", "rootout", "heads"], builds: deviceBuildsOf(cloud).of(lockDeviceIds(cloud, ws)) }];
   }
   if (method !== "POST") return [405, { error: "GET or POST" }];
   let entries: (Entry | null)[];
@@ -969,7 +971,7 @@ function admission(m: Members, device: string): Admit {
       // (told again as the state changes, `gone` on every change of the cloud's and the person logs': so the floor
       // rises the moment the root's person goes out, and falls as she is back under `~root`)
       const floor = movedFloor(m.cloud, viewer.workspace);
-      m.served.viewer(conn.handed, viewer, floor !== null, floor);
+      m.served.viewer(conn.handed, viewer, typeof m.cloud.chain(joinedOf(m.cloud, viewer.workspace))?.state?.moved === "string", floor);
     };
     return {
       line,
