@@ -794,10 +794,16 @@ export function meshWire(inner: Inner): StationWire {
     hubChanged: () => inner.hubShown?.changed(),
     hubFor: (workspace) => inner.cloudSync.workspaceHub(workspace),
     workspacesForUrl: (url, account) => inner.cloudSync.workspacesForHubUrl(url, account).filter((ws) => inner.stations.linksWorkspace(ws)),
-    fetchHubToken: (workspace, pkSha256, account) =>
+    fetchHubToken: (workspace, pkSha256, account, session) =>
       Effect.gen(function* () {
         const sub = account ?? (yield* inner.cloudSync.owner(workspace));
+        if (session !== undefined && inner.accounts.sessionId(sub) !== session) {
+          return yield* Effect.fail(new CoreError("auth_stale", t("core-misc.auth.stale")));
+        }
         const ans = yield* inner.provider.request(sub, "POST", "/v1/hub/token", { pk_sha256: pkSha256 });
+        if (session !== undefined && inner.accounts.sessionId(sub) !== session) {
+          return yield* Effect.fail(new CoreError("auth_stale", t("core-misc.auth.stale")));
+        }
         if (ans !== null && typeof ans === "object" && typeof (ans as J).token === "string" && typeof (ans as J).expires_at === "number") {
           const rec = ans as J;
           const workspaces = Array.isArray(rec.workspaces) && rec.workspaces.every((w: unknown) => typeof w === "string")
@@ -827,6 +833,10 @@ export function meshWire(inner: Inner): StationWire {
   inner.data.onChange((topic) => {
     if (topic.topic === "workspace" || topic.topic === "lock" || topic.topic === "*") hub.syncOnDemand();
   });
-  inner.store.authGen.onBoundary(() => hub.authBoundary());
+  inner.store.authGen.onBoundary((ev) => {
+    if (ev.kind === "workspace") hub.authBoundary(ev.workspace);
+    else if (ev.kind === "global") hub.authBoundary();
+  });
+  inner.accounts.onChange(() => hub.syncOnDemand());
   return hub;
 }

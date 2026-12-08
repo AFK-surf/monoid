@@ -194,6 +194,7 @@ export type WorkspaceHubConfig = {
   url: string;
   token?: string;
   account?: string;
+  session?: string;
   readOnly?: boolean;
   /// When true (default), falls back to direct iroh `MeshWire` if Hub is down, station is offline, or payload is too large.
   fallback?: boolean;
@@ -225,7 +226,7 @@ export type HubStationWireEnv = {
   /// Returns true when `workspace` has a workspace lock active (safe mode stays on direct iroh).
   lockActive?: (workspace: string) => boolean;
   /// Fetches a Cloud-signed ML-DSA-87 `monoid-hub+jwt` bound to `pkSha256` when `hubFor` has no static token.
-  fetchHubToken?: (workspace: string, pkSha256: string, account?: string) => Effect.Effect<HubTokenGrant | null, CoreError>;
+  fetchHubToken?: (workspace: string, pkSha256: string, account?: string, session?: string) => Effect.Effect<HubTokenGrant | null, CoreError>;
   /// Optional pre-generated ML-DSA-87 key (tests).
   pqKey?: ClientHubPqKey;
 };
@@ -260,8 +261,11 @@ function hubTokenCovers(grant: HubTokenGrant, normalizedUrl: string, workspaces:
   return true;
 }
 
-function hubLinkKey(normalizedUrl: string, account?: string): string {
-  return account !== undefined && account !== "" ? `${account}\0${normalizedUrl}` : normalizedUrl;
+function hubLinkKey(normalizedUrl: string, account?: string, session?: string): string {
+  const scope = account !== undefined && account !== ""
+    ? (session !== undefined && session !== "" ? `${account}\0${session}` : account)
+    : "";
+  return scope !== "" ? `${scope}\0${normalizedUrl}` : normalizedUrl;
 }
 
 function isHubTokenRefused(error: CoreError): boolean {
@@ -285,6 +289,7 @@ class SharedHubLink {
   readonly #rosterChanged: () => void;
   readonly #connectorsChanged: NonNullable<HubStationWireEnv["connectorsChanged"]>;
   readonly #accountKey: string | undefined;
+  readonly #sessionKey: string | undefined;
   readonly #beforeRetry?: () => Effect.Effect<{ token?: string; workspaces?: string[] } | null, CoreError>;
   #retired = false;
   #workspaces: string[];
@@ -328,7 +333,7 @@ class SharedHubLink {
     env: HubStationWireEnv,
     key: ClientHubPqKey,
     workspaces: string[],
-    opts: { token?: string; account?: string; readOnly?: boolean },
+    opts: { token?: string; account?: string; session?: string; readOnly?: boolean },
     rosterChanged: () => void,
     beforeRetry?: () => Effect.Effect<{ token?: string; workspaces?: string[] } | null, CoreError>,
   ) {
@@ -343,6 +348,7 @@ class SharedHubLink {
     this.#workspaces = [...new Set(workspaces)].sort();
     this.#token = opts.token;
     this.#accountKey = opts.account;
+    this.#sessionKey = opts.session;
     this.#account = opts.account ?? this.#clientId();
     this.#readOnly = opts.readOnly === true;
   }
@@ -570,6 +576,10 @@ class SharedHubLink {
 
   account(): string | undefined {
     return this.#accountKey;
+  }
+
+  session(): string | undefined {
+    return this.#sessionKey;
   }
 
   retired(): boolean {
@@ -915,22 +925,32 @@ type HubTokenFetchResult =
   | { readonly _tag: "Success"; readonly success: HubTokenGrant | null }
   | { readonly _tag: "Failure"; readonly failure: CoreError };
 
+type HubTokenCacheEntry = {
+  readonly grant: HubTokenGrant;
+  readonly url: string;
+  readonly account: string | undefined;
+  readonly session: string | undefined;
+  readonly sampleWorkspace: string;
+};
+
 type HubTokenInFlight = {
   readonly d: Deferred.Deferred<HubTokenFetchResult>;
-  readonly fiber: Fiber.Fiber<void, never>;
-  readonly keyGen: number;
-  readonly authEpoch: number;
+  fiber: Fiber.Fiber<void, never> | undefined;
+  readonly url: string;
+  readonly account: string | undefined;
+  readonly session: string | undefined;
+  readonly sampleWorkspace: string;
   waiters: number;
+  cancelled: boolean;
 };
 
 export class HubStationWire implements StationWire {
   readonly #inner: StationWire;
   readonly #env: HubStationWireEnv;
   readonly #links = new Map<string, SharedHubLink>();
-  readonly #tokens = new Map<string, HubTokenGrant>();
+  readonly #tokens = new Map<string, HubTokenCacheEntry>();
   readonly #tokenInFlight = new Map<string, HubTokenInFlight>();
-  readonly #keyGen = new Map<string, number>();
-  #authEpoch = 0;
+  #closeGen = 0;
   #onDemand = new Set<string>();
   #rosterChanged = Deferred.makeUnsafe<void>();
   #demandMesh: Mesh | null = null;
@@ -952,52 +972,47 @@ export class HubStationWire implements StationWire {
     }), { links: 0, dials: 0, sent: 0, heard: 0 });
   }
 
-  #genOf(key: string): number {
-    return this.#keyGen.get(key) ?? 0;
+  #keyStillActive(key: string, url: string, account: string | undefined, sampleWorkspace: string): boolean {
+    if (this.#env.workspacesForUrl !== undefined) {
+      for (const ws of this.#env.workspacesForUrl(url, account)) {
+        const cfg = this.#env.hubFor(ws);
+        const u = cfg === null ? null : normalizeHubUrl(cfg.url);
+        if (u === url && hubLinkKey(u, cfg?.account, cfg?.session) === key) return true;
+      }
+      return false;
+    }
+    const cfg = this.#env.hubFor(sampleWorkspace);
+    const u = cfg === null ? null : normalizeHubUrl(cfg.url);
+    return u === url && hubLinkKey(u, cfg?.account, cfg?.session) === key;
   }
 
-  #bumpKey(key: string): void {
-    this.#keyGen.set(key, this.#genOf(key) + 1);
-  }
-
-  #cancelInFlight(key: string): void {
+  #cancelInFlight(key: string, reason = "hub token fetch cancelled"): void {
     const entry = this.#tokenInFlight.get(key);
     if (entry === undefined) return;
+    entry.cancelled = true;
     this.#tokenInFlight.delete(key);
-    Deferred.doneUnsafe(entry.d, Effect.succeed({ _tag: "Failure", failure: new CoreError("hub_down", "hub token fetch cancelled") }));
-    this.#env.runner.fork(Fiber.interrupt(entry.fiber));
-  }
-
-  #cancelAllInFlight(reason: string): void {
-    const entries = [...this.#tokenInFlight.values()];
-    this.#tokenInFlight.clear();
-    for (const entry of entries) {
-      Deferred.doneUnsafe(entry.d, Effect.succeed({ _tag: "Failure", failure: new CoreError("hub_down", reason) }));
-      this.#env.runner.fork(Fiber.interrupt(entry.fiber));
-    }
-  }
-
-  /// Called on account sign-in/sign-out boundaries so in-flight token fetches from a previous login session are never
-  /// reused across the boundary even when no SharedHubLink has been constructed yet.
-  authBoundary(): void {
-    this.#authEpoch++;
-    this.#cancelAllInFlight("auth session changed");
-    this.syncOnDemand();
+    Deferred.doneUnsafe(entry.d, Effect.succeed({ _tag: "Failure", failure: new CoreError("hub_down", reason) }));
+    if (entry.fiber !== undefined) this.#env.runner.fork(Fiber.interrupt(entry.fiber));
   }
 
   closeAll(): void {
-    this.#authEpoch++;
+    this.#closeGen++;
     for (const link of this.#links.values()) link.retire();
     this.#links.clear();
     this.#tokens.clear();
-    this.#keyGen.clear();
-    this.#cancelAllInFlight("hub wire closed");
+    const entries = [...this.#tokenInFlight.values()];
+    this.#tokenInFlight.clear();
+    for (const entry of entries) {
+      entry.cancelled = true;
+      Deferred.doneUnsafe(entry.d, Effect.succeed({ _tag: "Failure", failure: new CoreError("hub_down", "hub wire closed") }));
+      if (entry.fiber !== undefined) this.#env.runner.fork(Fiber.interrupt(entry.fiber));
+    }
   }
 
   #linkOf(cfg: WorkspaceHubConfig | null): SharedHubLink | undefined {
     const url = cfg === null ? null : normalizeHubUrl(cfg.url);
     if (url === null) return undefined;
-    return this.#links.get(hubLinkKey(url, cfg?.account));
+    return this.#links.get(hubLinkKey(url, cfg?.account, cfg?.session));
   }
 
   /// Updates existing Hub links to match the currently linked workspaces. Preserves an active link for workspaces
@@ -1007,9 +1022,12 @@ export class HubStationWire implements StationWire {
     if (this.#env.workspacesForUrl === undefined) return;
     const nowSec = Math.floor(this.#env.host.nowMs() / 1000);
     for (const [key, link] of [...this.#links]) {
-      const workspaces = this.#env.workspacesForUrl(link.url, link.account());
+      const workspaces = this.#env.workspacesForUrl(link.url, link.account()).filter((ws) => {
+        const cfg = this.#env.hubFor(ws);
+        const u = cfg === null ? null : normalizeHubUrl(cfg.url);
+        return u === link.url && hubLinkKey(u, cfg?.account, cfg?.session) === key;
+      });
       if (workspaces.length === 0) {
-        this.#bumpKey(key);
         this.#cancelInFlight(key);
         this.#links.delete(key);
         this.#tokens.delete(key);
@@ -1017,7 +1035,7 @@ export class HubStationWire implements StationWire {
         this.syncOnDemand();
         this.#env.hubChanged?.();
       } else {
-        const cached = this.#tokens.get(key);
+        const cached = this.#tokens.get(key)?.grant;
         if (cached !== undefined) {
           const grantUrl = cached.hubUrl === undefined ? link.url : normalizeHubUrl(cached.hubUrl);
           const granted = grantWorkspacesOf(cached);
@@ -1025,7 +1043,6 @@ export class HubStationWire implements StationWire {
             ? []
             : (granted === null ? workspaces : workspaces.filter((ws) => granted.includes(ws)));
           if (covered.length === 0) {
-            this.#bumpKey(key);
             this.#links.delete(key);
             link.retire();
             this.syncOnDemand();
@@ -1036,6 +1053,48 @@ export class HubStationWire implements StationWire {
         } else {
           link.updateConfig(workspaces, {});
         }
+      }
+    }
+    this.#pruneInactiveTokens();
+  }
+
+  /// Handles an `AuthGenTracker` boundary without disturbing unrelated accounts:
+  /// - `workspace` boundary (role/lock/membership digest change): evicts only the Hub key(s) touching `workspace`.
+  /// - `global` boundary (account added/removed/switched): reconciles active `(url, account, session)` keys via `syncOnDemand()`.
+  authBoundary(workspace?: string): void {
+    if (workspace !== undefined) {
+      const affected = new Set<string>();
+      const cfg = this.#env.hubFor(workspace);
+      const cfgUrl = cfg === null ? null : normalizeHubUrl(cfg.url);
+      if (cfgUrl !== null) affected.add(hubLinkKey(cfgUrl, cfg?.account, cfg?.session));
+      for (const [key, link] of this.#links) {
+        if (link.workspaces().includes(workspace)) affected.add(key);
+      }
+      for (const [key, entry] of this.#tokens) {
+        const granted = grantWorkspacesOf(entry.grant);
+        if (entry.sampleWorkspace === workspace || (granted !== null && granted.includes(workspace))) {
+          affected.add(key);
+        }
+      }
+      for (const [key, entry] of this.#tokenInFlight) {
+        if (entry.sampleWorkspace === workspace) affected.add(key);
+      }
+      for (const key of affected) {
+        this.#evictHubKey(key);
+      }
+    }
+    this.syncOnDemand();
+  }
+
+  #pruneInactiveTokens(): void {
+    for (const [key, entry] of [...this.#tokens.entries()]) {
+      if (!this.#keyStillActive(key, entry.url, entry.account, entry.sampleWorkspace)) {
+        this.#tokens.delete(key);
+      }
+    }
+    for (const [key, entry] of [...this.#tokenInFlight.entries()]) {
+      if (!this.#keyStillActive(key, entry.url, entry.account, entry.sampleWorkspace)) {
+        this.#cancelInFlight(key, "auth session changed");
       }
     }
   }
@@ -1054,10 +1113,9 @@ export class HubStationWire implements StationWire {
       const remaining = link.workspaces().filter((ws) => {
         const cfg = this.#env.hubFor(ws);
         const url = cfg === null ? null : normalizeHubUrl(cfg.url);
-        return url !== null && hubLinkKey(url, cfg?.account) === key;
+        return url !== null && hubLinkKey(url, cfg?.account, cfg?.session) === key;
       });
       if (remaining.length === 0) {
-        this.#bumpKey(key);
         this.#cancelInFlight(key);
         this.#links.delete(key);
         this.#tokens.delete(key);
@@ -1066,6 +1124,7 @@ export class HubStationWire implements StationWire {
         link.updateConfig(remaining, {});
       }
     }
+    this.#pruneInactiveTokens();
     const online = new Set([...this.#links.values()].flatMap((link) => link.onlineStations()
       .filter((station) => this.#onlineLink(station) === link).map(String)));
     const mesh = this.#env.meshNow?.() ?? null;
@@ -1109,7 +1168,7 @@ export class HubStationWire implements StationWire {
     const cfg = this.#env.hubFor(workspace);
     const url = cfg === null ? null : normalizeHubUrl(cfg.url);
     if (url === null || !this.hubConfigured(workspace)) return null;
-    const link = this.#links.get(hubLinkKey(url, cfg?.account));
+    const link = this.#links.get(hubLinkKey(url, cfg?.account, cfg?.session));
     const covers = link !== undefined && link.workspaces().includes(workspace);
     const online = covers && link.connected();
     const routed = covers ? link.onlineStationIds(workspace) : [];
@@ -1154,7 +1213,7 @@ export class HubStationWire implements StationWire {
     const cfg = this.#env.hubFor(workspace);
     const url = cfg === null ? null : normalizeHubUrl(cfg.url);
     return url !== null && this.#env.lockActive?.(workspace) !== true &&
-      this.#links.get(hubLinkKey(url, cfg?.account))?.connectorsAvailable(workspace) === true;
+      this.#links.get(hubLinkKey(url, cfg?.account, cfg?.session))?.connectorsAvailable(workspace) === true;
   }
 
   probeConnectors(workspace: string, current: () => boolean): Effect.Effect<void, CoreError> {
@@ -1173,7 +1232,7 @@ export class HubStationWire implements StationWire {
       const cfg = this.#env.hubFor(workspace);
       const maySend = () => {
         const now = this.#env.hubFor(workspace);
-        return now?.url === cfg?.url && now?.account === cfg?.account &&
+        return now?.url === cfg?.url && now?.account === cfg?.account && now?.session === cfg?.session &&
           this.#env.lockActive?.(workspace) !== true && (guard?.() ?? true);
       };
       if (cfg === null || !maySend() || this.#hubWorkspacesFor(workspace, cfg) === null) {
@@ -1212,65 +1271,78 @@ export class HubStationWire implements StationWire {
 
   #fetchTokenSingleFlight(
     key: string,
+    normalized: string,
     workspace: string,
     pkSha256: string,
     account: string | undefined,
-    keyGen: number,
-    authEpoch: number,
-  ): Effect.Effect<{ joined: boolean; result: HubTokenFetchResult }, never> {
+    session: string | undefined,
+  ): Effect.Effect<{ joined: boolean; cancelled: boolean; result: HubTokenFetchResult }, never> {
     const self = this;
     return Effect.suspend(() => {
       const existing = self.#tokenInFlight.get(key);
       let entry: HubTokenInFlight;
       let joined: boolean;
-      if (existing !== undefined && existing.keyGen === keyGen && existing.authEpoch === authEpoch) {
+      if (existing !== undefined && !existing.cancelled) {
         entry = existing;
         entry.waiters++;
         joined = true;
       } else {
-        if (existing !== undefined) self.#cancelInFlight(key);
         const d = Deferred.makeUnsafe<HubTokenFetchResult>();
         const fetcher = self.#env.fetchHubToken!;
-        const fiber = self.#env.runner.fork(
+        let settled = false;
+        const finish = (result: HubTokenFetchResult): void => {
+          if (settled) return;
+          settled = true;
+          if (self.#tokenInFlight.get(key)?.d === d) self.#tokenInFlight.delete(key);
+          Deferred.doneUnsafe(d, Effect.succeed(result));
+        };
+        entry = { d, fiber: undefined, url: normalized, account, session, sampleWorkspace: workspace, waiters: 1, cancelled: false };
+        self.#tokenInFlight.set(key, entry);
+        const forked = self.#env.runner.fork(
           Effect.result(
-            fetcher(workspace, pkSha256, account).pipe(
+            fetcher(workspace, pkSha256, account, session).pipe(
               Effect.timeoutOrElse({
                 duration: HUB_REQ_TIMEOUT_MS,
                 orElse: () => Effect.fail(new CoreError("hub_timeout", "Hub token fetch timed out")),
               }),
             ),
           ).pipe(
-            Effect.ensuring(Effect.sync(() => {
-              if (self.#tokenInFlight.get(key)?.d === d) self.#tokenInFlight.delete(key);
-            })),
-            Effect.flatMap((result) => Effect.sync(() => {
-              Deferred.doneUnsafe(d, Effect.succeed(result));
-            })),
+            Effect.flatMap((result) => Effect.sync(() => finish(result))),
             Effect.onInterrupt(() => Effect.sync(() => {
-              Deferred.doneUnsafe(d, Effect.succeed({ _tag: "Failure", failure: new CoreError("hub_down", "hub token fetch interrupted") }));
+              finish({ _tag: "Failure", failure: new CoreError("hub_down", "hub token fetch interrupted") });
             })),
           ),
         );
-        entry = { d, fiber, keyGen, authEpoch, waiters: 1 };
-        self.#tokenInFlight.set(key, entry);
+        entry.fiber = forked;
+        if (entry.cancelled) self.#env.runner.fork(Fiber.interrupt(forked));
+        if (settled && self.#tokenInFlight.get(key) === entry) self.#tokenInFlight.delete(key);
         joined = false;
       }
+      let counted = true;
+      const releaseWaiter = (interrupted: boolean): void => {
+        if (!counted) return;
+        counted = false;
+        entry.waiters = Math.max(0, entry.waiters - 1);
+        if (interrupted && entry.waiters === 0 && self.#tokenInFlight.get(key) === entry) {
+          entry.cancelled = true;
+          self.#tokenInFlight.delete(key);
+          Deferred.doneUnsafe(entry.d, Effect.succeed({ _tag: "Failure", failure: new CoreError("hub_down", "hub token fetch cancelled") }));
+          if (entry.fiber !== undefined) self.#env.runner.fork(Fiber.interrupt(entry.fiber));
+        }
+      };
       return Deferred.await(entry.d).pipe(
-        Effect.ensuring(Effect.sync(() => {
-          entry.waiters = Math.max(0, entry.waiters - 1);
-          if (entry.waiters === 0 && self.#tokenInFlight.get(key) === entry) {
-            self.#tokenInFlight.delete(key);
-            Deferred.doneUnsafe(entry.d, Effect.succeed({ _tag: "Failure", failure: new CoreError("hub_down", "hub token fetch cancelled") }));
-            self.#env.runner.fork(Fiber.interrupt(entry.fiber));
-          }
+        Effect.onInterrupt(() => Effect.sync(() => releaseWaiter(true))),
+        Effect.ensuring(Effect.sync(() => releaseWaiter(false))),
+        Effect.map((result): { joined: boolean; cancelled: boolean; result: HubTokenFetchResult } => ({
+          joined,
+          cancelled: entry.cancelled,
+          result,
         })),
-        Effect.map((result): { joined: boolean; result: HubTokenFetchResult } => ({ joined, result })),
       );
     });
   }
 
   #evictHubKey(key: string): void {
-    this.#bumpKey(key);
     this.#cancelInFlight(key);
     this.#tokens.delete(key);
     const link = this.#links.get(key);
@@ -1282,34 +1354,32 @@ export class HubStationWire implements StationWire {
     }
   }
 
-  /// Applies a valid Cloud grant whose workspace scope shrank (no longer covering the requested workspace),
-  /// updating the cache and shrinking or retiring any existing link before failing the excluded workspace.
-  #applyNarrowedGrant(key: string, normalized: string, fetched: HubTokenGrant, granted: readonly string[], nowSec: number): void {
+  /// Stores a valid Cloud grant and reconciles any existing SharedHubLink whose negotiated workspaces include
+  /// workspaces no longer granted. Retiring a stale link never invalidates the newly stored grant for valid waiters.
+  #applyExcludedGrant(
+    key: string,
+    normalized: string,
+    account: string | undefined,
+    session: string | undefined,
+    sampleWorkspace: string,
+    fetched: HubTokenGrant,
+    granted: readonly string[],
+  ): void {
     if (granted.length === 0) {
       this.#evictHubKey(key);
       return;
     }
-    const existingCached = this.#tokens.get(key);
-    const existingGranted = existingCached !== undefined ? grantWorkspacesOf(existingCached) : null;
-    const cachedStillValidAndWithin = existingCached !== undefined &&
-      existingCached.expiresAt - nowSec > 300 &&
-      (existingCached.hubUrl === undefined || normalizeHubUrl(existingCached.hubUrl) === normalized) &&
-      existingGranted !== null &&
-      existingGranted.every((ws) => granted.includes(ws));
-    if (!cachedStillValidAndWithin) {
-      this.#tokens.set(key, fetched);
-    }
+    this.#tokens.set(key, { grant: fetched, url: normalized, account, session, sampleWorkspace });
     const link = this.#links.get(key);
     if (link === undefined) return;
     const remaining = link.workspaces().filter((ws) => granted.includes(ws));
     if (remaining.length === 0) {
-      this.#bumpKey(key);
       this.#links.delete(key);
       link.retire();
       this.syncOnDemand();
       this.#env.hubChanged?.();
     } else if (remaining.length !== link.workspaces().length) {
-      link.updateConfig(remaining, { token: cachedStillValidAndWithin ? existingCached!.token : fetched.token });
+      link.updateConfig(remaining, { token: fetched.token });
       this.syncOnDemand();
       this.#env.hubChanged?.();
     }
@@ -1319,6 +1389,7 @@ export class HubStationWire implements StationWire {
     key: string,
     normalized: string,
     account: string | undefined,
+    session: string | undefined,
     linkRef: () => SharedHubLink | undefined,
   ): Effect.Effect<{ token?: string; workspaces?: string[] } | null, CoreError> {
     const self = this;
@@ -1327,9 +1398,14 @@ export class HubStationWire implements StationWire {
       if (link === undefined || link.retired() || self.#links.get(key) !== link) {
         return yield* Effect.fail(new CoreError("hub_down", "hub link retired"));
       }
-      const workspaces = self.#env.workspacesForUrl !== undefined
+      const workspaces = (self.#env.workspacesForUrl !== undefined
         ? self.#env.workspacesForUrl(normalized, account)
-        : [...link.workspaces()];
+        : [...link.workspaces()]
+      ).filter((ws) => {
+        const c = self.#env.hubFor(ws);
+        const u = c === null ? null : normalizeHubUrl(c.url);
+        return u === normalized && hubLinkKey(u, c?.account, c?.session) === key;
+      });
       if (workspaces.length === 0) {
         self.#evictHubKey(key);
         return yield* Effect.fail(new CoreError("hub_down", "no workspaces linked to Hub"));
@@ -1337,7 +1413,7 @@ export class HubStationWire implements StationWire {
       const ws = workspaces[0]!;
       const cfg = self.#env.hubFor(ws);
       const cfgUrl = cfg === null ? null : normalizeHubUrl(cfg.url);
-      if (cfg === null || cfgUrl !== normalized || cfg.account !== account) {
+      if (cfg === null || cfgUrl !== normalized || cfg.account !== account || cfg.session !== session) {
         self.#evictHubKey(key);
         return yield* Effect.fail(new CoreError("auth_stale", t("core-misc.auth.stale")));
       }
@@ -1345,24 +1421,22 @@ export class HubStationWire implements StationWire {
         return { ...(cfg.token !== undefined ? { token: cfg.token } : {}), workspaces };
       }
       const nowSec = Math.floor(self.#env.host.nowMs() / 1000);
-      const cached = self.#tokens.get(key);
+      const cached = self.#tokens.get(key)?.grant;
       if (cached !== undefined && hubTokenCovers(cached, normalized, link.workspaces(), nowSec)) {
         const granted = grantWorkspacesOf(cached);
         const nextWs = granted === null ? workspaces : workspaces.filter((w) => granted.includes(w));
         return { token: cached.token, workspaces: nextWs.length > 0 ? nextWs : [...link.workspaces()] };
       }
       const pqKey = yield* self.#getPqKey();
-      const keyGen = self.#genOf(key);
-      const authEpoch = self.#authEpoch;
-      const outcome: { joined: boolean; result: HubTokenFetchResult } = yield* self.#fetchTokenSingleFlight(
+      const outcome: { joined: boolean; cancelled: boolean; result: HubTokenFetchResult } = yield* self.#fetchTokenSingleFlight(
         key,
+        normalized,
         ws,
         pqKey.pkSha256,
         account,
-        keyGen,
-        authEpoch,
+        session,
       );
-      if (link.retired() || self.#links.get(key) !== link || keyGen !== self.#genOf(key) || authEpoch !== self.#authEpoch) {
+      if (outcome.cancelled || link.retired() || self.#links.get(key) !== link) {
         return yield* Effect.fail(new CoreError("hub_down", "hub link retired"));
       }
       const { result } = outcome;
@@ -1373,10 +1447,10 @@ export class HubStationWire implements StationWire {
         if (grantUrl !== normalized) return yield* Effect.fail(new CoreError("hub_down", "hub token URL mismatch"));
         const covered = granted === null ? workspaces : workspaces.filter((w) => granted.includes(w));
         if (covered.length === 0) {
-          self.#applyNarrowedGrant(key, normalized, fetched, granted ?? [], Math.floor(self.#env.host.nowMs() / 1000));
+          self.#applyExcludedGrant(key, normalized, account, session, ws, fetched, granted ?? []);
           return yield* Effect.fail(new CoreError("hub_down", "hub token does not cover workspaces"));
         }
-        self.#tokens.set(key, fetched);
+        self.#tokens.set(key, { grant: fetched, url: normalized, account, session, sampleWorkspace: ws });
         return { token: fetched.token, workspaces: covered };
       }
       if (result._tag === "Failure" && isHubTokenRefused(result.failure)) {
@@ -1390,16 +1464,20 @@ export class HubStationWire implements StationWire {
   #linkFor(workspace: string, cfg: WorkspaceHubConfig): Effect.Effect<SharedHubLink, CoreError> {
     const self = this;
     return Effect.gen(function* () {
+      const closeAtStart = self.#closeGen;
       const normalized = normalizeHubUrl(cfg.url);
       if (normalized === null) return yield* Effect.fail(new CoreError("bad_hub_url", `invalid hub url: ${cfg.url}`));
-      const key = hubLinkKey(normalized, cfg.account);
+      const key = hubLinkKey(normalized, cfg.account, cfg.session);
       let workspaces = self.#hubWorkspacesFor(workspace, cfg);
       if (workspaces === null) return yield* Effect.fail(new CoreError("hub_down", "workspace is not linked to Hub"));
       const pqKey = yield* self.#getPqKey();
       const verifyOwner = (): string[] | null => {
+        if (self.#closeGen !== closeAtStart) return null;
         const latest = self.#env.hubFor(workspace);
         const latestUrl = latest === null ? null : normalizeHubUrl(latest.url);
-        if (latest === null || latestUrl !== normalized || latest.account !== cfg.account) return null;
+        if (latest === null || latestUrl !== normalized || latest.account !== cfg.account || latest.session !== cfg.session) {
+          return null;
+        }
         return self.#hubWorkspacesFor(workspace, latest);
       };
       const verifiedBefore = verifyOwner();
@@ -1408,7 +1486,7 @@ export class HubStationWire implements StationWire {
       let token = cfg.token;
       if (token === undefined && self.#env.fetchHubToken !== undefined) {
         const nowSec = Math.floor(self.#env.host.nowMs() / 1000);
-        const cachedBefore = self.#tokens.get(key);
+        const cachedBefore = self.#tokens.get(key)?.grant;
         // Fast path: if the cached grant already covers the requested workspace (with >300s left), use it immediately
         // without blocking on any unrelated expansion fetch for newly added workspaces on the same Hub.
         if (cachedBefore !== undefined && hubTokenCovers(cachedBefore, normalized, [workspace], nowSec)) {
@@ -1419,23 +1497,21 @@ export class HubStationWire implements StationWire {
           token = cachedBefore.token;
         } else {
           for (let attempt = 0; attempt < 2; attempt++) {
-            const genAtStart = self.#genOf(key);
-            const epochAtStart = self.#authEpoch;
-            const outcome: { joined: boolean; result: HubTokenFetchResult } = yield* self.#fetchTokenSingleFlight(
+            const outcome: { joined: boolean; cancelled: boolean; result: HubTokenFetchResult } = yield* self.#fetchTokenSingleFlight(
               key,
+              normalized,
               workspace,
               pqKey.pkSha256,
               cfg.account,
-              genAtStart,
-              epochAtStart,
+              cfg.session,
             );
-            const { joined, result } = outcome;
+            const { joined, cancelled, result } = outcome;
             const verifiedAfter = verifyOwner();
             if (verifiedAfter === null) {
               return yield* Effect.fail(new CoreError("auth_stale", t("core-misc.auth.stale")));
             }
-            if (genAtStart !== self.#genOf(key) || epochAtStart !== self.#authEpoch) {
-              return yield* Effect.fail(new CoreError("hub_down", "hub token state changed"));
+            if (cancelled) {
+              return yield* Effect.fail(new CoreError("hub_down", "hub token fetch cancelled"));
             }
             workspaces = verifiedAfter;
             const nowAfter = Math.floor(self.#env.host.nowMs() / 1000);
@@ -1448,10 +1524,10 @@ export class HubStationWire implements StationWire {
               }
               if (granted !== null && !granted.includes(workspace)) {
                 if (joined && attempt === 0) continue;
-                self.#applyNarrowedGrant(key, normalized, fetched, granted, nowAfter);
+                self.#applyExcludedGrant(key, normalized, cfg.account, cfg.session, workspace, fetched, granted);
                 return yield* Effect.fail(new CoreError("hub_down", "hub token does not cover workspace"));
               }
-              self.#tokens.set(key, fetched);
+              self.#tokens.set(key, { grant: fetched, url: normalized, account: cfg.account, session: cfg.session, sampleWorkspace: workspace });
               if (granted !== null) {
                 workspaces = workspaces.filter((ws) => granted.includes(ws));
               }
@@ -1462,7 +1538,7 @@ export class HubStationWire implements StationWire {
               self.#evictHubKey(key);
               return yield* Effect.fail(new CoreError("hub_down", result.failure.message));
             }
-            const cachedAfter = self.#tokens.get(key);
+            const cachedAfter = self.#tokens.get(key)?.grant;
             if (cachedAfter !== undefined && hubTokenCovers(cachedAfter, normalized, [workspace], nowAfter)) {
               const granted = grantWorkspacesOf(cachedAfter);
               if (granted !== null) {
@@ -1486,13 +1562,14 @@ export class HubStationWire implements StationWire {
           {
             ...(token !== undefined ? { token } : {}),
             ...(cfg.account !== undefined ? { account: cfg.account } : {}),
+            ...(cfg.session !== undefined ? { session: cfg.session } : {}),
             ...(cfg.readOnly !== undefined ? { readOnly: cfg.readOnly } : {}),
           },
           () => {
             self.syncOnDemand();
             self.#env.hubChanged?.();
           },
-          () => self.#beforeLinkRetry(key, normalized, cfg.account, () => created),
+          () => self.#beforeLinkRetry(key, normalized, cfg.account, cfg.session, () => created),
         );
         link = created;
         self.#links.set(key, link);
@@ -1531,7 +1608,7 @@ export class HubStationWire implements StationWire {
       const mayHub = () => {
         const now = self.#env.hubFor(station.workspace);
         return self.#env.lockActive?.(station.workspace) !== true &&
-          now?.url === cfg.url && now?.account === cfg.account && (guard?.() ?? true);
+          now?.url === cfg.url && now?.account === cfg.account && now?.session === cfg.session && (guard?.() ?? true);
       };
       if (!mayHub()) return yield* Effect.fail(new CoreError("auth_stale", t("core-misc.auth.stale")));
       const known = self.#linkOf(cfg);

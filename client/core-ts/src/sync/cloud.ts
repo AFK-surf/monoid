@@ -2249,10 +2249,12 @@ export class CloudSync {
       const token = typeof found.hub_token === "string" && found.hub_token !== ""
         ? found.hub_token
         : (typeof me.hub_token === "string" && me.hub_token !== "" ? me.hub_token : undefined);
+      const session = this.#core.accounts.sessionId(account.sub);
       return {
         url,
         ...(token !== undefined ? { token } : {}),
         account: account.sub,
+        ...(session !== "" ? { session } : {}),
         readOnly: found.role === "viewer",
       };
     }
