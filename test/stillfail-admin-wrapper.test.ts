@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -350,18 +350,20 @@ test("bin/stillfail does not concatenate partial stdout when readlink -f fails",
   assert.match(r.stdout, /^Usage: stillfail admin/);
 });
 
-// Windows' scripts keep what replaces or removes the release; every other command is stillfail-cli.exe's alone.
+// Windows' scripts keep what removes the release with no stillfail-cli.exe; every other command is stillfail-cli.exe's
+// alone, `update` and `replace` from a copy of it beside a copy of stillfail.cmd.
 test("bin/stillfail.ps1 and bin/stillfail.cmd have no command of stillfail-cli's of their own", () => {
   const ps1 = readFileSync(join(root, "bin", "stillfail.ps1"), "utf8");
   const branches = ps1.slice(ps1.indexOf("\nswitch ("));
   const firsts = [...branches.matchAll(/^  \{ \$a\[0\] -eq '([a-z-]+)'/gm)].map((m) => m[1]);
-  assert.deepEqual(firsts, ["uninstall", "replace", "update", "screen-service"]);
+  assert.deepEqual(firsts, ["uninstall"]);
+  assert.doesNotMatch(ps1, /replace-prepare|STILLFAIL_ARCHIVE|-Verb RunAs|handover/);
   assert.match(branches, /\n  default \{ RunCli \}\n\}\n$/);
   assert.doesNotMatch(ps1, /admin-cli|stillfail-station-pion'|STILLFAIL_NODE'/);
   assert.doesNotMatch(ps1, /\$a\[\d+\.\.\(\$a\.Count\)\]/, "no unguarded slice ending at $a.Count");
   const cmd = readFileSync(join(root, "bin", "stillfail.cmd"), "utf8");
   const gotos = [...cmd.matchAll(/^if \/i "%~([12])"=="([a-z-]+)" goto (\w+)/gm)].map((m) => m.slice(1).join(" "));
-  assert.deepEqual(gotos, ["1 uninstall uninstall", "1 update script", "1 replace script", "1 screen-service screen", "2 install script", "2 uninstall script"]);
+  assert.deepEqual(gotos, ["1 uninstall aside", "1 update aside", "1 replace aside", "1 uninstall uninstall"]);
 });
 
 // A PowerShell literal: single-quoted, its quotes doubled.
@@ -519,6 +521,32 @@ require("node:child_process").spawn(process.execPath, ["left"], { detached: true
   assert.deepEqual(version, usage, "stillfail-cli's own words are no command of stillfail's");
   const screen = await call(["screen-service", "status"]);
   assert.equal(screen.code === 1 ? screen.stderr.trim() : "", `stillfail screen-service: stillfail-screen-svc.exe not found in ${app}`);
+  for (const sub of ["install", "uninstall"]) {
+    const missing = await call(["screen-service", sub]);
+    assert.equal(missing.code === 1 ? missing.stderr.trim() : "", `stillfail screen-service: stillfail-screen-svc.exe not found in ${app}`);
+  }
+  // update and replace: from copies of stillfail.cmd and of stillfail-cli.exe in the temporary folder (the program's
+  // taken away after), the launcher's `update` (Node running the script `update` here) saying what to run: Windows PowerShell's installer, told the data and
+  // what the launcher let through, its exit code the command's.
+  const toldFile = join(home, "told");
+  const asked = join(home, "asked");
+  const installer = join(home, "installer.ps1");
+  writeFileSync(installer, `[IO.File]::WriteAllLines(${psLiteral(toldFile)}, [string[]]@(Get-ChildItem env: | Where-Object { $_.Name -like 'STILLFAIL_*' } | Sort-Object Name | ForEach-Object { $_.Name + '=' + $_.Value }))\nexit 5\n`);
+  const plan = [`script=${installer}`, "STILLFAIL_ORIGIN=https://cloud.example.test", "STILLFAIL_CHANNEL=beta", "STILLFAIL_RELEASE_SHA256=aa11", "STILLFAIL_NODE_SHA256=bb22", "STILLFAIL_INSTALL_LANG=zh", "STILLFAIL_ARCHIVE=C:\\a b\\made.tar", "STILLFAIL_OTHER=no"];
+  writeFileSync(join(cwd, "update"), `require("node:fs").writeFileSync(${JSON.stringify(asked)}, JSON.stringify(process.argv.slice(2)));
+if (process.argv.includes("--replace-status")) { console.log("replace status"); process.exitCode = 3; } else console.log(${JSON.stringify(plan.join("\n"))});`);
+  const copies = () => readdirSync(tmpdir()).filter((n) => /^stillfail-\d+-cli\.exe$/i.test(n)).sort();
+  const before = copies();
+  const updated = await call(["update", "--beta"]);
+  assert.equal(updated.code, 5, updated.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(asked, "utf8")), ["--beta", "--app", app, "--data", own]);
+  const passed = readFileSync(toldFile, "utf8").trim().split(/\r?\n/).filter((l) => !/^STILLFAIL_(STATION_BIN|NODE|STATION_ENGINE)=/.test(l));
+  assert.deepEqual(passed, ["STILLFAIL_ARCHIVE=C:\\a b\\made.tar", "STILLFAIL_CHANNEL=beta", `STILLFAIL_DATA=${own}`, "STILLFAIL_INSTALL_LANG=zh", "STILLFAIL_NODE_SHA256=bb22", "STILLFAIL_ORIGIN=https://cloud.example.test", "STILLFAIL_RELEASE_SHA256=aa11"]);
+  const status = await call(["replace", "--status"]);
+  assert.equal(status.code, 3, status.stderr);
+  assert.equal(status.stdout.trim(), "replace status");
+  assert.deepEqual(JSON.parse(readFileSync(asked, "utf8")), ["--replace-status", "--app", app, "--data", own]);
+  assert.deepEqual(copies(), before, "the copies of stillfail-cli.exe are taken away");
   // Another stillfail-cli.exe than the release's, then none.
   rmSync(join(app, "station", "stillfail-cli.exe"));
   assert.equal(parseReport((await call(["status"], { STILLFAIL_CLI: stillfailCli })).stdout).who, "status");

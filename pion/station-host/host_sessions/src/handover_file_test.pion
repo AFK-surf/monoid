@@ -417,3 +417,66 @@ test "parity(handover-undeclared-end): production MCP chat_state post_state_at r
   }
   db.close()
 }
+
+test "parity(handover-kept-sends): write_handover_file fails closed on EACCES, ENOTDIR, EISDIR, and symlink target with zero .tmp leftovers" {
+  if station_sys::os_name() == "win32" { return }
+  let base = scratch("handover-atomic-fail")
+  let run = base + "/run"
+  debug_assert(station_sys::mkdir_p(run), "mkdir run")
+
+  // Seed valid existing handover.json.
+  let orig = "{\"sessions\":[{\"key\":\"chat:keep\"}]}"
+  debug_assert(station_sys::write_file_mode(run + "/handover.json", orig.to_bytes(), 384, false), "seed handover.json")
+
+  // 1) Read-only directory (EACCES when non-root): write_handover_file fails closed, preserves existing file, zero .tmp files.
+  if station_sys::geteuid() != 0 {
+    debug_assert(station_sys::chmod(run, 365), "chmod 0555 run")
+    debug_assert(write_handover_file(run, []).is_err(), "EACCES must fail closed")
+    debug_assert(station_sys::chmod(run, 493), "restore 0755 run")
+    let kept = match station_sys::read_file_strict(run + "/handover.json") { Ok(b) => b.to_string(); Err(_) => "" }
+    debug_assert(kept == orig, "existing handover.json preserved after EACCES")
+  }
+
+  // 2) Parent path is a regular file (ENOTDIR): fails closed cleanly.
+  let file_parent = base + "/not-a-dir"
+  debug_assert(station_sys::write_file_mode(file_parent, "x".to_bytes(), 384, false), "seed file_parent")
+  debug_assert(write_handover_file(file_parent, []).is_err(), "ENOTDIR must fail closed")
+
+  // 3) Target is a directory (EISDIR): fails closed, directory and its contents stay intact, zero .tmp leftovers.
+  let dir_run = base + "/dir-target"
+  debug_assert(station_sys::mkdir_p(dir_run + "/handover.json"), "mkdir target dir")
+  debug_assert(station_sys::write_file_mode(dir_run + "/handover.json/keep", "v".to_bytes(), 384, false), "seed keep")
+  debug_assert(write_handover_file(dir_run, []).is_err(), "EISDIR must fail closed")
+  debug_assert(station_sys::stat_raw_err(dir_run + "/handover.json/keep").is_ok(), "directory target untouched")
+  match station_sys::read_dir(dir_run) {
+    Some(names) => {
+      for n in names { debug_assert(!n.contains(".tmp"), "no .tmp left after EISDIR: " + n) }
+    }
+    None => panic("read_dir dir_run failed")
+  }
+
+  // 4) Symlink target: write_handover_file never follows symlink into outside file and leaves zero .tmp leftovers.
+  let sym_run = base + "/sym-run"
+  let outside = base + "/outside.json"
+  debug_assert(station_sys::mkdir_p(sym_run), "mkdir sym_run")
+  debug_assert(station_sys::write_file_mode(outside, orig.to_bytes(), 384, false), "seed outside")
+  debug_assert(station_sys::symlink(outside, sym_run + "/handover.json"), "symlink handover.json -> outside")
+  let _ = write_handover_file(sym_run, [])
+  let outside_after = match station_sys::read_file_strict(outside) { Ok(b) => b.to_string(); Err(_) => "" }
+  debug_assert(outside_after == orig, "outside symlink target must stay untouched")
+  match station_sys::read_dir(sym_run) {
+    Some(names) => {
+      for n in names { debug_assert(!n.contains(".tmp"), "no .tmp left in sym_run: " + n) }
+    }
+    None => panic("read_dir sym_run failed")
+  }
+
+  // 5) Zero .tmp leftovers in run dir.
+  match station_sys::read_dir(run) {
+    Some(names) => {
+      for n in names { debug_assert(!n.contains(".tmp"), "no .tmp left in run: " + n) }
+    }
+    None => panic("read_dir run failed")
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(base)
+}

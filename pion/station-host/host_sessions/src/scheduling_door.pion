@@ -35,6 +35,7 @@ fn Remoting::scheduling_route(self : Remoting, w : World, owner : TurnOwner, poo
   let a = settings_ask(ask)
   match (ask.method,path) {
     ("GET","/scheduling/policy") => SettingsAnswered(sched_policy_get(self.db,a,self.sched.shadow))
+    ("GET","/scheduling/replay-samples") => sched_replay_samples(self.db,ask,self.sched.shadow)
     ("PUT","/scheduling/policy") => {
       let (r,changed) = sched_policy_put(self.db,self.events,a)
       if changed {
@@ -63,6 +64,17 @@ fn sched_policy_get(db : sql_db::Db, ask : SettingsAsk, shadow : SchedShadow) ->
       sched_reply(200,fields)
     }
     Err(e) => said(500,e)
+  }
+}
+
+// The workspace's last placements its policy in shadow judged here (scheduling_observe.pion `replay_lines`), as
+// `stillfail-sched replay` reads a log: NDJSON (`application/x-ndjson`), one line each, for its owners and admins
+// alone, as they change the policy: what others asked is no member's to read.
+fn sched_replay_samples(db : sql_db::Db, ask : host_mesh::MemberAsk, shadow : SchedShadow) -> SettingsRouted {
+  if !sched_member(ask.viewer) || !ask.viewer.manages() { return SettingsAnswered(said(403,"only workspace owners and admins read the scheduler's replay samples")) }
+  match sched_policy_read(db,ask.viewer.workspace) {
+    Ok(p) => { ask.answer(200,"application/x-ndjson",shadow.replay_lines(ask.viewer.workspace,p.mark(),p.policy())); SettingsLater }
+    Err(e) => SettingsAnswered(said(500,e))
   }
 }
 

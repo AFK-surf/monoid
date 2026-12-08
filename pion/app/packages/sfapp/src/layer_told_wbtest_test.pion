@@ -179,6 +179,7 @@ fn preview_with_video() -> codec::Json {
 /// still, nothing out yet.
 fn publish_busy() -> ui::Tester {
   let t = publish_shown(preview=preview_with_video, finish=false)
+  t.click(.Button, label="全选")
   let (bx, by, bw, bh) = t.get(.Button, label="保存到相册").rect
   t.touch_at(0, bx + bw / 2.0, by + bh / 2.0, t.time())
   t.touch_at(2, bx + bw / 2.0, by + bh / 2.0, t.time())
