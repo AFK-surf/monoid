@@ -397,32 +397,23 @@ fn ComposerManager::before_draft_json(self : ComposerManager, key : String) -> (
   }
 }
 
-fn ComposerManager::read_state_checked(self : ComposerManager, key : String) -> (ComposerState, Bool) {
+fn ComposerManager::read_state_checked(self : ComposerManager, key : String) -> Option[ComposerState] {
   match self.kept_draft_read(key) {
-    DraftRead::Found(j) => (self.state_from_draft(j), true)
-    DraftRead::ReadErr => {
-      let s = self.state_from_draft(base_codec::json_null())
-      s.read_failed = true
-      (s, false)
-    }
+    DraftRead::Found(j) => Some(self.state_from_draft(j))
+    DraftRead::ReadErr => None
     DraftRead::Missing => match self.before_draft_json(key) {
-      (Some(b), ok) => {
-        let s = self.state_from_draft(b)
-        if !ok { s.read_failed = true }
-        (s, ok)
-      }
-      (None, ok) => {
-        let s = self.state_from_draft(base_codec::json_null())
-        if !ok { s.read_failed = true }
-        (s, ok)
-      }
+      (Some(b), true) => Some(self.state_from_draft(b))
+      (None, true) => Some(self.state_from_draft(base_codec::json_null()))
+      (_, false) => None
     }
   }
 }
 
 fn ComposerManager::read_state(self : ComposerManager, key : String) -> ComposerState {
-  let (s, _) = self.read_state_checked(key)
-  s
+  match self.read_state_checked(key) {
+    Some(s) => s
+    None => self.state_from_draft(base_codec::json_null())
+  }
 }
 
 fn ComposerManager::forget_key(self : ComposerManager, key : String) -> Unit {
@@ -436,8 +427,8 @@ fn ComposerManager::forget_key(self : ComposerManager, key : String) -> Unit {
 
 /// `composer.ts` `#state(key)`: joins `[original, made]` aliases keeping the latest actual user edit
 /// (`edited`), falling back to persisted canonical `alias` draft on reload, and consolidating atomically in SQLite.
-fn ComposerManager::state_for(self : ComposerManager, raw_key : String) -> ComposerState {
-  self.last_read_failed = false
+/// Returns `None` if SQLite fails while loading either key so callers never mutate or overwrite an unreadable draft.
+fn ComposerManager::try_state_for(self : ComposerManager, raw_key : String) -> Option[ComposerState] {
   let keys = self.alias_keys(raw_key)
   let key = keys[0]
   let before = self.states.get(key)
@@ -445,17 +436,15 @@ fn ComposerManager::state_for(self : ComposerManager, raw_key : String) -> Compo
     match before {
       Some(existing) => {
         self.touch_state_lru(key)
-        return existing
+        return Some(existing)
       }
-      None => {
-        let (s, cache_ok) = self.read_state_checked(key)
-        if cache_ok {
+      None => match self.read_state_checked(key) {
+        Some(s) => {
           self.states.set(key, s)
           self.touch_state_lru(key)
-        } else {
-          self.last_read_failed = true
+          return Some(s)
         }
-        return s
+        None => return None
       }
     }
   }
@@ -464,24 +453,13 @@ fn ComposerManager::state_for(self : ComposerManager, raw_key : String) -> Compo
   match (before, other) {
     (Some(b), None) => if b.joined == Some(alias) {
       self.touch_state_lru(key)
-      return b
+      return Some(b)
     }
     _ => ()
   }
   let saved_alias = self.kept_draft_read(alias)
   if saved_alias is DraftRead::ReadErr {
-    self.last_read_failed = true
-    return match before {
-      Some(b) => ComposerState::{ ..b, read_failed: true }
-      None => match other {
-        Some(o) => ComposerState::{ ..o, read_failed: true }
-        None => {
-          let e = self.state_from_draft(base_codec::json_null())
-          e.read_failed = true
-          e
-        }
-      }
-    }
+    return None
   }
   let other_edited = match other { Some(o) => o.edited; None => 0 }
   let s = match before {
@@ -495,13 +473,9 @@ fn ComposerManager::state_for(self : ComposerManager, raw_key : String) -> Compo
         }
         _ => match before {
           Some(b) => b
-          None => {
-            let (st_read, cache_ok) = self.read_state_checked(key)
-            if !cache_ok {
-              self.last_read_failed = true
-              return st_read
-            }
-            st_read
+          None => match self.read_state_checked(key) {
+            Some(st_read) => st_read
+            None => return None
           }
         }
       }
@@ -544,7 +518,7 @@ fn ComposerManager::state_for(self : ComposerManager, raw_key : String) -> Compo
     s.rev = was_rev
     s.version = was_ver
     s.joined = was_joined
-    return s
+    return Some(s)
   }
   self.draft_saves.remove(key)
   self.draft_saves.remove(alias)
@@ -557,7 +531,15 @@ fn ComposerManager::state_for(self : ComposerManager, raw_key : String) -> Compo
     (self.on_tell)(keys)
     self.telling = false
   }
-  s
+  Some(s)
+}
+
+/// Read-only view accessor: returns an uncached empty state when SQLite cannot read the draft.
+fn ComposerManager::state_for(self : ComposerManager, raw_key : String) -> ComposerState {
+  match self.try_state_for(raw_key) {
+    Some(s) => s
+    None => self.state_from_draft(base_codec::json_null())
+  }
 }
 
 /// `composer.ts` `made(station, key)`: join any live composers immediately when the creation reply arrives.
@@ -568,8 +550,11 @@ pub fn ComposerManager::made(self : ComposerManager, station : String, pending_k
 /// `composer.attach` (`attach`): files of a message that did not go, back in what is written as it is taken back to be
 /// written again: each as the station keeps it already (its `path` there), so nothing goes up; one what is written
 /// holds already is not put twice, one the station does not have yet (`upload:<id>`) not at all.
-pub fn ComposerManager::attach(self : ComposerManager, key : String, files : Array[base_codec::Json]) -> Int {
-  let s = self.state_for(key)
+pub fn ComposerManager::attach(self : ComposerManager, key : String, files : Array[base_codec::Json]) -> Option[Int] {
+  let s = match self.try_state_for(key) {
+    Some(s) => s
+    None => return None
+  }
   let held : Map[String, Bool] = Map::new()
   for i in 0..<s.files.length() {
     match s.files[i].done {
@@ -607,7 +592,7 @@ pub fn ComposerManager::attach(self : ComposerManager, key : String, files : Arr
     put = true
   }
   if !put {
-    return s.version
+    return Some(s.version)
   }
-  self.changed(key, s, count=true)
+  Some(self.changed(key, s, count=true))
 }

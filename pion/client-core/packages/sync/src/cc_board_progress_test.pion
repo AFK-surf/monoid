@@ -671,17 +671,38 @@ test "composer: cold read error on aliased draft and wire composer.append return
     if st == "ws/st1" && (sess == "orig" || sess == "made") { Some(("orig", "made")) } else { None }
   }
   fail_read[0] = true
-  let _ = cm.text("ws/st1:made", "new input")
-  bp_must(cm.take_read_failed(), "aliased cold read error must report read_failed")
+  bp_must(cm.text("ws/st1:made", "new input").is_none(), "aliased cold read error must refuse text mutation")
   fail_read[0] = false
   let recovered = cm.state_for("ws/st1:made")
   bp_must(recovered.text == "keep me" && recovered.files.length() == 1, "aliased draft + attachment preserved: " + saved_row[0].unwrap_or(""))
-  // Wire composer.append under read failure must return sql_error, not ok.
-  let st = CarryStation::new()
-  let core = ClientCore::new("ws", "ws/st1", rt, db, st.transport(), fn() -> Unit {})
+  // Wire composer.append, composer.take, composer.carry, draft.put, and composer.quote under read failure must return sql_error and leave cached/disk state intact.
+  let core = bp_core(rt, CarryStation::new())
+  core.composers.switch_db(db)
   fail_read[0] = true
   let reply = bp_call(core, 15, "composer.append", "{\"key\":\"ws/st1:orig\",\"words\":\"extra\"}")
   bp_must(reply.contains("sql_error") && !reply.contains("\"ok\""), "wire composer.append on cold read error must fail with sql_error: " + reply)
+  // 1. composer.take on failed read must fail with sql_error instead of dropping attachments.
+  let bad_take = bp_call(core, 16, "composer.take", "{\"key\":\"ws/st1:orig\",\"text\":\"override\"}")
+  bp_must(bad_take.contains("sql_error") && !bad_take.contains("\"ok\""), "wire composer.take on cold read error must fail with sql_error: " + bad_take)
+  // 2. composer.carry on failed source read with cached destination must fail with sql_error.
+  core.composers.states.set("ws/st1:dest", core.composers.state_from_draft(base_codec::json_null()))
+  let bad_carry = bp_call(core, 17, "composer.carry", "{\"key\":\"ws/st1:orig\",\"to\":\"ws/st1:dest\"}")
+  bp_must(bad_carry.contains("sql_error") && !bad_carry.contains("\"ok\""), "wire composer.carry on failed source read must fail with sql_error: " + bad_carry)
+  bp_must(core.composers.state_for("ws/st1:dest").text == "", "destination stays empty after failed carry")
+  // 3. draft.put on failed read must not overwrite omitted recallEdits on disk.
+  saved_row[0] = Some("{\"text\":\"old words\",\"recallEdits\":{\"s:3\":\"edited words\"}}")
+  let bad_put = bp_call(core, 18, "draft.put", "{\"key\":\"" + OPS_WS + "/st1:orig\",\"value\":{\"text\":\"new words\"}}")
+  bp_must(bad_put.contains("sql_error") && !bad_put.contains("\"ok\""), "wire draft.put on cold read error must fail with sql_error: " + bad_put)
+  bp_must(saved_row[0].unwrap_or("").contains("edited words"), "disk recallEdits preserved after failed draft.put: " + saved_row[0].unwrap_or(""))
+  // 4. composer.quote on failed alias read must return sql_error and leave cached primary state untouched.
+  fail_read[0] = false
+  let warm = core.composers.state_for("ws/st1:orig")
+  bp_must(warm.quotes.length() == 0, "warmed primary starts with 0 quotes")
+  core.composers.resolve_alias = fn(_st : String, _sess : String) -> Option[(String, String)] { Some(("orig", "made")) }
+  fail_read[0] = true
+  let bad_quote = bp_call(core, 19, "composer.quote", "{\"key\":\"ws/st1:orig\",\"quote\":{},\"id\":\"q-1\"}")
+  bp_must(bad_quote.contains("sql_error") && !bad_quote.contains("\"ok\""), "wire composer.quote on alias read error must fail with sql_error: " + bad_quote)
+  bp_must(warm.quotes.length() == 0, "warmed primary quotes must stay 0 after refused quote")
 }
 
 test "board.drafts rejects remove:null with invalid_params without deleting existing drafts" {

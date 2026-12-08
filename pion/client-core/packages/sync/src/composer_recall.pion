@@ -105,8 +105,11 @@ fn recall_same(a : Array[(String, String)], b : Array[(String, String)]) -> Bool
 
 /// `composer.recall` (`recall`): what was said before and changed in the composer's history, as the page has it now,
 /// kept with the draft (`edits`: the whole of it; none: only read). Answers it, as kept; not counted (the page has it).
-pub fn ComposerManager::recall(self : ComposerManager, key : String, edits : Option[Array[(String, String)]]) -> base_codec::Json {
-  let s = self.state_for(key)
+pub fn ComposerManager::recall(self : ComposerManager, key : String, edits : Option[Array[(String, String)]]) -> Option[base_codec::Json] {
+  let s = match self.try_state_for(key) {
+    Some(s) => s
+    None => return None
+  }
   match edits {
     Some(next) => if !recall_same(next, s.recall) {
       s.recall = next
@@ -114,7 +117,7 @@ pub fn ComposerManager::recall(self : ComposerManager, key : String, edits : Opt
     }
     None => ()
   }
-  base_codec::json_obj([("version", base_codec::json_int(s.version)), ("edits", recall_json(s.recall))])
+  Some(base_codec::json_obj([("version", base_codec::json_int(s.version)), ("edits", recall_json(s.recall))]))
 }
 
 /// `composer.restore`
@@ -123,19 +126,22 @@ pub fn ComposerManager::restore(
   key : String,
   err : Option[String],
   unless_written : Bool,
-) -> base_codec::Json {
-  let s = self.state_for(key)
+) -> Option[base_codec::Json] {
+  let s = match self.try_state_for(key) {
+    Some(s) => s
+    None => return None
+  }
   let back = match s.taken {
-    None => return base_codec::json_obj([("version", base_codec::json_int(s.version)), ("back", base_codec::json_bool(false))])
+    None => return Some(base_codec::json_obj([("version", base_codec::json_int(s.version)), ("back", base_codec::json_bool(false))]))
     Some(t) => t
   }
   // (taken with words of its own: its quotes and files back after what is there now, the words as they are now)
   if back.kept {
-    return self.restore_kept(key, s, back, err)
+    return Some(self.restore_kept(key, s, back, err))
   }
   if unless_written && (trim_ws_cm(s.text).length() > 0 || s.files.length() > 0 || s.quotes.length() > 0) {
     s.taken = None
-    return base_codec::json_obj([("version", base_codec::json_int(s.version)), ("back", base_codec::json_bool(false))])
+    return Some(base_codec::json_obj([("version", base_codec::json_int(s.version)), ("back", base_codec::json_bool(false))]))
   }
   s.taken = None
   s.text = back.text
@@ -145,7 +151,7 @@ pub fn ComposerManager::restore(
   s.id = back.id
   s.error = err
   let v = self.changed(key, s, count=true)
-  base_codec::json_obj([("version", base_codec::json_int(v)), ("back", base_codec::json_bool(true))])
+  Some(base_codec::json_obj([("version", base_codec::json_int(v)), ("back", base_codec::json_bool(true))]))
 }
 
 /// `restore` of what was taken with words of its own: its quotes and files back after what is there now (each once),
@@ -213,16 +219,19 @@ fn ComposerManager::drop_state_key(self : ComposerManager, key : String) -> Opti
 }
 
 /// `composer.carry`
-pub fn ComposerManager::carry(self : ComposerManager, raw_from : String, raw_to : String) -> Int {
+pub fn ComposerManager::carry(self : ComposerManager, raw_from : String, raw_to : String) -> Option[Int] {
   let from = self.alias_keys(raw_from)[0]
   let to = self.alias_keys(raw_to)[0]
-  let s = self.state_for(from)
-  if from == to {
-    return s.version
+  let s = match self.try_state_for(from) {
+    Some(s) => s
+    None => return None
   }
-  let was = self.state_for(to)
-  if s.read_failed || was.read_failed {
-    return s.version
+  if from == to {
+    return Some(s.version)
+  }
+  let was = match self.try_state_for(to) {
+    Some(w) => w
+    None => return None
   }
   let next_taken = match s.taken {
     Some(t) => Some(t)
@@ -242,7 +251,6 @@ pub fn ComposerManager::carry(self : ComposerManager, raw_from : String, raw_to 
     taken: next_taken,
     id: s.id,
     recall: s.recall,
-    read_failed: false,
   }
   let next_from = ComposerState::{
     edited: s.edited,
@@ -258,14 +266,13 @@ pub fn ComposerManager::carry(self : ComposerManager, raw_from : String, raw_to 
     taken: None,
     id: "",
     recall: [],
-    read_failed: false,
   }
   self.states.set(to, next_to)
   self.states.set(from, next_from)
   self.touch_state_lru(from)
   self.touch_state_lru(to)
   let _ = self.changed(from, next_from, count=true)
-  self.changed(to, next_to, count=true)
+  Some(self.changed(to, next_to, count=true))
 }
 
 /// Atomically move `(origin, session)`'s saved draft and cached composer state (including `taken`)

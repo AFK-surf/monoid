@@ -1201,7 +1201,10 @@ fn ClientCore::composer_held_go(self : ClientCore, key : String, id : String) ->
 /// A file of draft `key` this device has none of put in it as it is kept elsewhere (`take`'s board files): false where it
 /// is there already.
 pub fn ComposerManager::add_held_file(self : ComposerManager, key : String, id : String, name : String, size : Int64) -> Bool {
-  let s = self.state_for(key)
+  let s = match self.try_state_for(key) {
+    Some(s) => s
+    None => return false
+  }
   for f in s.files {
     if f.id == id {
       return false
