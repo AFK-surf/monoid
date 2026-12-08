@@ -1,0 +1,13 @@
+[workspace]
+members = [
+  "packages/job_cli",
+  "packages/main_cli",
+  "packages/stillfail_cli",
+]
+
+[workspace.dependencies]
+job_cli = { path = "packages/job_cli" }
+main_cli = { path = "packages/main_cli" }
+os = { git = "https://github.com/AFK-surf/pion.git", rev = "d5c7e5fb844feb7f4dc94174f43dfefbab1027ed", subdir = "std/os" }
+proc = { git = "https://github.com/AFK-surf/pion.git", rev = "d5c7e5fb844feb7f4dc94174f43dfefbab1027ed", subdir = "std/proc" }
+http = { git = "https://github.com/AFK-surf/pion.git", rev = "d5c7e5fb844feb7f4dc94174f43dfefbab1027ed", subdir = "std/http" }

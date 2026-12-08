@@ -240,7 +240,8 @@ fn invite_node(v : view::View, src : sfbase::Source) -> Unit {
       InvitePaste => {
         lead(fn() { sfbase::fill("android-misc.invite.pasteLink", [("app", sf::product())]) })
         // (the link pasted in a rectangle with rounded corners (invite_corner), two lines of it at most, not a capsule)
-        sf::textarea_node(p, invite.field, rows=1, most=2, corner=invite_corner, placeholder="https://app.still.fail/invite#…")
+        // (its hint an invitation's link as this product's cloud gives them: Monoid's on Monoid, the test channel's own)
+        sf::textarea_node(p, invite.field, rows=1, most=2, corner=invite_corner, placeholder=sfbase::browser_link_origin() + "/invite#…")
         |> ignore
         buttons(fn(b) {
           sf::button_node(b, fn() { sfbase::tr("common.cancel") }, fn() {

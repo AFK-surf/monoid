@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { wall } from "../ops/fibers.ts";
 import type { Env, Found, Host, HostSample, Platform, ProcessInfo } from "./index.ts";
-import { holder, osCpuTicks } from "./processes.ts";
+import { holder, installJobCli, jobCliFound, osCpuTicks } from "./processes.ts";
 import { cmdlineUsesProfile, elasticMemory, fieldOrNull, firstWord, idleOfIoreg, isDom0MemAnswer, isPageSize, isMonoidStationVm, parseF64, parseLsof, parseAuxvPageSize, parseMounts, parseProcStat, parsePs, parseTopMem, parseU64, pressureOfAvailable, pressureOfLevel, pressureOfMemoryPsi, pressureOfSwap, pressureOfSwaplessAnon, procStatTicks, swapoutsOf, swapUsedOf, trim, worsePressure } from "./text.ts";
 
 const MACOS = process.platform === "darwin";
@@ -604,8 +604,9 @@ export const unix: Platform = {
     chmodSync(path, 0o755);
     return path;
   },
-  installJobCommand(binDir, name, script) {
-    return unix.makeCommand(join(binDir, name), script);
+  installJobCommand(binDir) {
+    const cli = jobCliFound();
+    return cli === null ? null : installJobCli(binDir, cli, false);
   },
   async makeCommandSoon(path, script) {
     // (one there already as it is to be kept: a command running it may hold it)

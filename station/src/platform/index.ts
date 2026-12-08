@@ -120,11 +120,9 @@ export type Platform = {
   /// `makeCommand` off the station's thread, each file written beside and renamed into place: a command that runs it
   /// meanwhile finds the one before or this one whole, never half of it. One already as it is to be is left alone.
   makeCommandSoon(path: string, script: string, noop?: boolean): Promise<string>;
-  /// Installs the `stillfail-job` helper command into `binDir`. On Unix writes the executable POSIX script via
-  /// `makeCommand`; on Windows keeps the POSIX script for Git Bash (avoiding MSYS2 path rewriting) and installs the
-  /// native multi-call `stillfail-job.exe` from `stillfail-runner.exe` (removing `.cmd`), falling back to `makeCommand`
-  /// if no runner binary is available or if installing it fails (calling `onNativeError` when installation throws).
-  installJobCommand(binDir: string, name: string, script: string, onNativeError?: (error: unknown) => void): string;
+  /// Installs `stillfail-job` (the station's `stillfail-cli`, processes.ts `installJobCli`) into `binDir`: the path a
+  /// program is given for it, or null where the station has no `stillfail-cli` (a checkout that did not build it).
+  installJobCommand(binDir: string): string | null;
   /// An endpoint the secret-run ssh-agent listens on (`SSH_AUTH_SOCK`): a Unix socket in a fresh private temp
   /// directory on Unix (`cleanup` removes it), or a random Windows named pipe (`\\.\pipe\sf-ssh-…`, gone when closed).
   sshAgentEndpoint(): Promise<{ path: string; cleanup?: () => Promise<void> }>;

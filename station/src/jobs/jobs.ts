@@ -9,7 +9,7 @@
 // child) by its exit file appearing (a watch on jobs/exit), with a look at its leader once a second for the one end
 // that writes no file (its shell killed) — Node has no exit event for a process that is not its child.
 import { randomBytes } from "node:crypto";
-import { type FSWatcher, existsSync, mkdirSync, readFileSync, watch } from "node:fs";
+import { type FSWatcher, mkdirSync, readFileSync, watch } from "node:fs";
 import { access, appendFile, lstat, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { Clock, Effect, Exit, FiberSet, Schedule, Scope } from "effect";
@@ -69,77 +69,6 @@ export const WRAPPER = `/bin/sh -c "$1"; code=$?; printf '%s' "$code" > "$2.tmp"
 /// A word for sh, as it is.
 const quoted = (word: string) => `'${word.replace(/'/g, `'\\''`)}'`;
 
-/// What `stillfail-job` is, in each job's PATH: `stillfail-job notify <words>` (or the words on stdin) tells the agent;
-/// `stillfail-job screen <command>…` runs the command with the machine's screen (jobs/admit.ts: one task's at a time),
-/// asking for it again each second while another has it (/jobs/screen, `screenEndpoint`), and gives it back when the
-/// command ends; killed before it could, the station finds its shell gone. `stillfail-job show <command>…` puts up a
-/// window for a person and leaves it (a virtual machine, a simulator to look at): it waits as `screen` does, so the
-/// window does not come up under another task's work, then gives the screen back at once and runs the command,
-/// holding nothing however long it lasts. A job of a station from before it (no
-/// STILLFAIL_JOB_SCREEN) runs the command as it is; one whose station has not answered for a minute runs it, said.
-export const JOB_COMMAND = `#!/bin/sh
-# stillfail-job notify <words>: tells the agent that started this job (the words, or stdin's).
-# stillfail-job screen <command>...: runs the command with this machine's screen (windows, a simulator, screenshots),
-# one task's at a time: it waits while another task has it, and gives it back when the command ends. For work done in
-# minutes; a window kept up for a person is show's.
-# stillfail-job show <command>...: puts up a window for a person (a virtual machine, a simulator to look at) and leaves
-# it: waits for the screen to be free, then runs the command holding nothing.
-token=\${STILLFAIL_JOB_TOKEN:-}
-notify=\${STILLFAIL_JOB_NOTIFY:-}
-case "$1" in
-  notify)
-    shift
-    if [ "$#" -gt 0 ]; then printf '%s' "$*"; else cat; fi |
-      curl -fsS -X POST -H "Authorization: Bearer $token" -H "content-type: text/plain; charset=utf-8" --data-binary @- "$notify" >/dev/null
-    ;;
-  screen|show)
-    how=$1
-    shift
-    [ "$#" -gt 0 ] || { echo "usage: stillfail-job $how <command>..." >&2; exit 2; }
-    screen=\${STILLFAIL_JOB_SCREEN:-}
-    [ -n "$screen" ] || exec "$@"
-    # (the process the station looks at: under Git's sh on Windows, Windows' own)
-    pid=$$
-    [ -r /proc/$$/winpid ] && pid=$(cat /proc/$$/winpid)
-    ask() { curl -sS -X POST -H "Authorization: Bearer $token" --data-binary "$1 $pid" "$screen" 2>&1; }
-    told=0 unheard=0
-    while :; do
-      said=$(ask take)
-      case "$said" in
-        *'"yours"'*) break ;;
-        *'"waiting"'*)
-          unheard=0
-          # (who has it: said once, and again when it is someone else)
-          who=$(printf '%s' "$said" | sed -n 's/.*"who":"\\([^"]*\\)".*/\\1/p')
-          if [ "$told" != 1 ] || [ "$who" != "$was" ]; then
-            echo "stillfail-job $how: waiting for the screen (\${who:-another task has it})" >&2
-          fi
-          told=1 was=$who ;;
-        *'"error"'*) echo "stillfail-job screen: $said" >&2; exit 1 ;;
-        *)
-          # (the station not answering: restarting, or gone)
-          unheard=$((unheard + 1))
-          if [ "$unheard" -ge 60 ]; then
-            echo "stillfail-job screen: the station has not answered for a minute; running it without waiting for the screen" >&2
-            break
-          fi ;;
-      esac
-      sleep 1
-    done
-    give() { ask give >/dev/null; }
-    # (show: the screen free, the window put up holding nothing)
-    if [ "$how" = show ]; then give; exec "$@"; fi
-    trap 'give; exit 129' HUP
-    trap 'give; exit 130' INT
-    trap 'give; exit 143' TERM
-    "$@"
-    code=$?
-    give
-    exit "$code"
-    ;;
-  *) echo "usage: stillfail-job notify <words> | stillfail-job screen <command>... | stillfail-job show <command>..." >&2; exit 2 ;;
-esac
-`;
 export const JOB_COMMAND_NAME = "stillfail-job";
 
 /// Tells a session's agent something (the hub's notify).
@@ -325,19 +254,12 @@ export class Jobs {
     this.homeWorkspace = options.homeWorkspace ?? (() => null);
     this.fence = options.fence ?? jobFence;
     for (const sub of ["logs", "bin", "exit"]) mkdirSync(join(dir, sub), { recursive: true }); // sync: once, as Jobs is made, before the station serves
-    // Runnable by name from any shell or runtime. On Windows, `platform.installJobCommand` keeps the POSIX script for
-    // Git Bash while installing the native multi-call `stillfail-job.exe` (falling back to `.cmd` when no runner is
-    // present).
-    const bin = join(dir, "bin");
-    const script = join(bin, JOB_COMMAND_NAME);
+    // `stillfail-job`, runnable by name from any shell or runtime (pion/cli: `notify`, `screen`, `show`; see
+    // notifyEndpoint and screenEndpoint): the station's `stillfail-cli`, installed in each job's PATH.
     try {
-      platform.installJobCommand(bin, JOB_COMMAND_NAME, JOB_COMMAND, (error) => {
-        log.warn("jobs", "failed to install native stillfail-job.exe, falling back to script wrapper", { error: String(error) });
-      });
+      if (platform.installJobCommand(join(dir, "bin")) === null) log.warn("jobs", "no stillfail-cli: jobs have no stillfail-job");
     } catch (error) {
-      // The script is there for a POSIX shell; only another shell's way to it (no Git's sh on Windows) is missing.
-      if (!existsSync(script)) throw error; // sync: once, as Jobs is made, before the station serves
-      log.warn("jobs", "no stillfail-job for cmd and PowerShell", { error: String(error) });
+      log.warn("jobs", "could not install stillfail-job", { error: String(error) });
     }
     this.scope = Effect.runSync(Scope.make());
     const runtime = Scope.provide(FiberSet.makeRuntimePromise<never, void, never>(), this.scope);

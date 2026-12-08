@@ -228,7 +228,10 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
     device.push(settings_row(.BarSettings, "bars", "view-columns", sf::t("android-misc.bar.title"), value=settings::bars_value(core), words=settings_words_bars))
   }
   let platform = ui::platform()
-  if platform == 0 || platform == 3 || platform == 5 {
+  // (where there are keys: a computer's, a browser's on one, a tablet's or a phone's with a keyboard at hand (never a
+  // phone's browser with the screen's keyboard alone); how a message is sent is chosen there on each of them, the keys
+  // themselves changed in the desktop app alone: the core's `changeable`)
+  if platform == 0 || platform == 3 || platform == 5 || sf::keys_at_hand() {
     device.push(settings_row(.Shortcuts, "shortcuts", "keyboard", sf::t("web-pages.settings.nav.shortcuts"), words=settings_words_shortcuts))
   }
   if settings::local_station_managed() {

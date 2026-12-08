@@ -617,6 +617,39 @@ const PARTS: Record<string, Part> = {
       run("bash", [join(ROOT, "pion/station-host/scripts/build.sh"), t, join(out, exe("stillfail-station-pion")(t))], { env });
     },
   },
+  // `stillfail-cli` (pion/cli), the station's one small native command: each job's `stillfail-job` on every platform
+  // (station/src/platform/processes.ts `installJobCli`) and what `stillfail` does (bin/stillfail, bin/stillfail.cmd). Pure Pion with the pinned pionc and zig (pion/cli/scripts/
+  // build.sh), on a Mac or a Linux x86-64 machine; it links nothing but the system's, no shell library.
+  cli: {
+    files: (t) => [exe("stillfail-cli")(t)],
+    targets: STATION_BINS,
+    publish: STATION_BINS,
+    env: "STILLFAIL_CLI",
+    rust: false,
+    inputs: [
+      "pion/cli",
+      "pion/station/TOOLCHAIN",
+      "pion/station/scripts/ensure-pionc.sh",
+      ":(exclude,glob)pion/cli/**/*_test.pion",
+      ":(exclude,glob)pion/cli/**/AGENTS.md",
+      ":(exclude,glob)pion/cli/**/CLAUDE.md",
+      ":(exclude,glob)pion/cli/scripts/test.sh",
+      ":(exclude,glob)pion/cli/scripts/fake_station.py",
+      ":(exclude,glob)pion/cli/scripts/parity-stillfail.sh",
+      ":(exclude,glob)pion/cli/scripts/reference-stillfail.sh",
+    ],
+    recipe: () => ({ pion: "native release" }),
+    build(t, out) {
+      const mac = osPlatform() === "darwin" && osArch() === "arm64";
+      const linux = osPlatform() === "linux" && osArch() === "x64";
+      if (!mac && !(linux && t !== "darwin-arm64")) {
+        throw new Error(`stillfail-cli for ${t} is built on an Apple Silicon Mac${t !== "darwin-arm64" ? " or a Linux x86-64 machine" : ""}`);
+      }
+      const env: NodeJS.ProcessEnv = { ...process.env, PION_REQUIRE_PINNED: "1" };
+      for (const k of ["PIONC", "PION_QBE", "PION_RT_DIR", "PION_REPO_URL", "PION_TOOLCHAIN_FILE", "ZIG_BIN", "CLI_HOST_CC"]) delete env[k];
+      run("bash", [join(ROOT, "pion/cli/scripts/build.sh"), t, join(out, exe("stillfail-cli")(t))], { env });
+    },
+  },
   // The core tests' stand-in station in Pion (pion/station-test-harness/packages/station_core_harness, `--builder
   // harness-*`): the station's own Pion code driven over line JSON by client/core-ts/test/harness.ts, built as
   // station-pion is (build.sh --core), for this machine's tests and CI's check-core alone.
