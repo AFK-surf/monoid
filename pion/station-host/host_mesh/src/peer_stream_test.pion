@@ -142,7 +142,7 @@ test "an ask with a file still queued as the plane stops is told so, its file cl
   let f = match station_sys::file_open_ro(path) { Ok(f) => f; Err(_) => { debug_assert(false,"opened"); return } }
   let inbox = PlaneInbox::new()
   let queue = ReplyQueue::new(1)
-  let message = PlaneMessage::AskFile(None,"st","{}",f.handle,f.size,Reply::{queue:queue,token:0L,wake:0L})
+  let message = PlaneMessage::AskFile(None,"st","{}",f.handle,f.size,false,false,Reply::{queue:queue,token:0L,wake:0L})
   debug_assert(inbox.input.send(move message), "queued")
   // (no plane reads it: the stop waits its bound, then answers what is left)
   inbox.stop(10L)

@@ -60,6 +60,7 @@ pub struct PeerReply {
   pub result : Result[PeerAnswer, String]
   pub unreached : Bool
   pub stopped : Bool
+  pub no_bytes : Bool
 }
 
 // Strictly non-blocking queue for `PeerReply`s backed by Pion's unbounded `Channel::new(0)`:
@@ -111,8 +112,8 @@ pub fn Reply::tell(self : Reply, result : Result[PeerAnswer,String]) -> Unit { s
 // The other station not reached: `why`, told as a failure of the transport (`stopped`: true only when an already-connected peer closed without answering).
 pub fn Reply::tell_unreached(self : Reply, why : String, stopped : Bool = false) -> Unit { self.told(Err(why),true,stopped) }
 
-fn Reply::told(self : Reply, result : Result[PeerAnswer,String], unreached : Bool, stopped : Bool) -> Unit {
-  let r=PeerReply::{token:self.token,result:result,unreached:unreached,stopped:stopped}
+fn Reply::told(self : Reply, result : Result[PeerAnswer,String], unreached : Bool, stopped : Bool, no_bytes : Bool = false) -> Unit {
+  let r=PeerReply::{token:self.token,result:result,unreached:unreached,stopped:stopped,no_bytes:no_bytes}
   if self.queue.try_send(move r) && self.wake!=0L { sth_push_sys(self.wake,ptr_null(),0L) }
 }
 
@@ -324,9 +325,9 @@ struct Exchange {
   mut spool_gate : Option[SpoolGate]
   mut spool_watch : Int64
   frame : Frame
-  // The file an ask sends after its head (`ask_file`), and how much of it went.
   mut source : Option[station_sys::ReadOnlyFile]
   mut source_at : Int64
+  mut keep_on_no_bytes : Bool
   mut allow_lock_off : Bool
   // An ask to a peer of a joined workspace whose moved chain was offered (`peer_moved_pin.pion`).
   mut allow_moved_offered : Bool
@@ -447,7 +448,7 @@ fn exchange_for(peer : String, ws : String, head : Bytes, body : Option[Bytes], 
     priority:if answer.is_some() { Some(false) } else { None },background:false,
     deadline:deadline,peer:peer,workspace:ws,method:"",head:head,body:body,listed:listed,answer:answer,connection:connection,stream:-1L,stage:stage,call_id:0L,
     read_call_id:0L,write_call_id:0L,write_done:false,source_err:"",
-    cancel:host_runtime::CancelToken::new(),cancel_reason:"",spool_gate:None,spool_watch:0L,frame:Frame::new(),source:None,source_at:0L,allow_lock_off:false,allow_moved_offered:false,allow_rig:false,bootstrap_peer:false,outsider:false,outside:false,outside_as:"",outside_chat:"",outside_put_to:"",outside_owed:false,outside_reply_ok:false,req_cancelled:None,
+    cancel:host_runtime::CancelToken::new(),cancel_reason:"",spool_gate:None,spool_watch:0L,frame:Frame::new(),source:None,source_at:0L,keep_on_no_bytes:false,allow_lock_off:false,allow_moved_offered:false,allow_rig:false,bootstrap_peer:false,outsider:false,outside:false,outside_as:"",outside_chat:"",outside_put_to:"",outside_owed:false,outside_reply_ok:false,req_cancelled:None,
   }
 }
 
@@ -654,7 +655,7 @@ fn Plane::start_body_duplex(self : Plane, q : Exchange, now : Int64) -> Unit {
 }
 
 // Start dialing `id` with `request` without touching `answer` on synchronous pre-dial refusal.
-fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : base_codec::Json,body : Option[Bytes],listed : Option[String],answer : Reply,now : Int64,secs : Int64,source : Option[station_sys::ReadOnlyFile]=None,allow_lock_off : Bool=false,allow_rig : Bool=false,allow_moved_offered : Bool=false) -> Result[Unit,(String,Bool)] {
+fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : base_codec::Json,body : Option[Bytes],listed : Option[String],answer : Reply,now : Int64,secs : Int64,source : Option[station_sys::ReadOnlyFile]=None,allow_lock_off : Bool=false,allow_rig : Bool=false,allow_moved_offered : Bool=false,keep_on_no_bytes : Bool=false) -> Result[Unit,(String,Bool)] {
   let store=self.client.store
   let method=station_common::json_str_field(request,"method").unwrap_or("")
   let has_bytes=body.is_some() || source.is_some()
@@ -679,19 +680,19 @@ fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : b
   q.method=method
   q.priority=priority
   q.background=background
-  q.source=source; q.allow_lock_off=allow_lock_off; q.allow_moved_offered=used_moved_offered; q.allow_rig=used_rig; q.bootstrap_peer=(allow_rig && method=="rig.proof"); q.outside=outside.is_some(); q.outside_owed=outside.is_some() && outside_owed
+  q.source=source; q.keep_on_no_bytes=keep_on_no_bytes; q.allow_lock_off=allow_lock_off; q.allow_moved_offered=used_moved_offered; q.allow_rig=used_rig; q.bootstrap_peer=(allow_rig && method=="rig.proof"); q.outside=outside.is_some(); q.outside_owed=outside.is_some() && outside_owed
   self.dial_peer_exchange(q,addr.relays,ips,secs)
   Ok(())
 }
 
 // Dial `id` and ask it `request` in workspace `wanted` (the shared one when absent).
-fn Plane::ask(self : Plane,wanted : Option[String],id : String,request : base_codec::Json,body : Option[Bytes],listed : Option[String],answer : Reply,now : Int64,secs : Int64,source : Option[station_sys::ReadOnlyFile]=None,allow_rig : Bool=false) -> Unit {
+fn Plane::ask(self : Plane,wanted : Option[String],id : String,request : base_codec::Json,body : Option[Bytes],listed : Option[String],answer : Reply,now : Int64,secs : Int64,source : Option[station_sys::ReadOnlyFile]=None,allow_rig : Bool=false,keep_on_no_bytes : Bool=false) -> Unit {
   if body.is_none() && source.is_none() && self.hub_ask(wanted,id,request,listed,answer,now,secs) { return }
-  match self.ask_start(wanted,id,request,body,listed,answer,now,secs,source=source,allow_rig=allow_rig) {
+  match self.ask_start(wanted,id,request,body,listed,answer,now,secs,source=source,allow_rig=allow_rig,keep_on_no_bytes=keep_on_no_bytes) {
     Ok(_) => ()
     Err((why,unreached)) => {
       if unreached && self.net.endpoint < 0L && self.mesh_bind_eligible() && self.net.bus.wait_ms > 0L && self.inbox.stopping.load() == 0 {
-        self.net.bus.enqueue_pending(PendingAsk::{ wanted: wanted, peer: id, request: request, body: body, listed: listed, answer: answer, source: source, allow_rig: allow_rig, deadline_ms: now + self.net.bus.wait_ms })
+        self.net.bus.enqueue_pending(PendingAsk::{ wanted: wanted, peer: id, request: request, body: body, listed: listed, answer: answer, source: source, allow_rig: allow_rig, keep_on_no_bytes: keep_on_no_bytes, deadline_ms: now + self.net.bus.wait_ms })
         return
       }
       match source { Some(f) => { let _=f.close() }; None => () }
@@ -776,10 +777,7 @@ fn Plane::answered(self : Plane,token : Int64,result : Result[PeerAnswer,String]
   let secs=host_shim::wall_ms()/1000L
   let checked=if q.outside { match result { Ok(_) if !outside_still(self.client.store,self.inbox.reach,q,secs) => Err("peer membership changed"); _ => result } }
   else { still_admitted(self.client.store,q.workspace,q.peer,secs,result,allow_rig=q.allow_rig,bootstrap_peer=q.bootstrap_peer) }
-  match checked {
-    Ok(a) => { q.outside_reply_ok = q.outside; self.reply(q,station_mesh::encode_peer_answer_ok(a.json(),a.raw.is_some(),true),a.bytes()) }
-    Err(e) => { q.outside_reply_ok = false; self.reply(q,station_mesh::encode_peer_answer_err(e,true),None) }
-  }
+  self.answered_reply(q, checked)
 }
 
 // An answer a part gave, as it goes out: one for a station no longer admitted in the request's workspace as the store

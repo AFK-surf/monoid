@@ -173,7 +173,7 @@ fn Plane::flush_peer_relay_waiters(self : Plane, peer : String, err : String, us
         } else {
           let off = if use_per_dial { self.dial_addr(q.workspace, peer, secs).disabled_relays } else { [] }
           let mscope = self.mesh_scope_for(q.workspace, peer)
-          self.exchange(q, Connect, mesh_door::direct_iroh_connect(self.net.endpoint, peer, station_mesh::PEER_BYTES_ALPN, [], relays, ips=ips, disabled_relays=off, mesh_scope=mscope))
+          self.exchange(q, Connect, mesh_door::direct_iroh_connect(self.net.endpoint, peer, station_mesh::PEER_BYTES_ALPN, [station_mesh::PEER_ALPN], relays, ips=ips, disabled_relays=off, mesh_scope=mscope))
         }
       }
       WaitTunnel(t, relays, ips) => {

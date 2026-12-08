@@ -265,7 +265,7 @@ test "parity(mesh-announcements): in-flight meshConfigure vs scope removal, unac
   let _ = st.dir.asks.remove(cfg_token)
   // Late Configure completes: must NOT publish or mark applied, and must issue meshRemove!
   let desc = md_descriptor(st.seed, sid, 1234L)
-  st.dir.heard(cfg_ask, PeerReply::{ token: cfg_token, result: Ok(PeerAnswer::of(desc, None)), unreached: false, stopped: false }, 100L)
+  st.dir.heard(cfg_ask, PeerReply::{ token: cfg_token, result: Ok(PeerAnswer::of(desc, None)), unreached: false, stopped: false, no_bytes: false }, 100L)
   debug_assert(!st.dir.applied.contains(sid), "late completion must not mark removed scope applied")
   debug_assert(st.dir.records(sid).length() == 0, "late completion must not publish removed scope")
   let mut saw_remove = false

@@ -116,7 +116,7 @@ test "ways: a station from before is level, a rig is brought level as a station 
   let k = ways_sync_key("w1", "st-b")
   p.ways_sync.inflight.set(k, true)
   p.ways_sync.pending.set(1L, WaysSyncPending::{ ws: "w1", peer: "st-b", fp: "0:", phase: WaysSyncPhase::Get })
-  let _ = p.ways_sync.replies.send(PeerReply::{ token: 1L, result: Err("unknown method ways.get"), unreached: false, stopped: false })
+  let _ = p.ways_sync.replies.send(PeerReply::{ token: 1L, result: Err("unknown method ways.get"), unreached: false, stopped: false, no_bytes: false })
   p.drain_ways_sync_replies(1000L, WR_SECS)
   debug_assert(p.ways_sync.level.get(k) == Some("0:") && !p.ways_sync.retries.contains(k), "level with a station from before, not tried again")
 }
@@ -293,7 +293,7 @@ test "ways: a local change arriving while ways.put is in flight is not stamped s
   p.ways_changed("w1", 2000L, WR_SECS)
   debug_assert(p.ways_sync.inflight.contains(k) && !p.ways_sync.dirty && p.ways_sync.rescan_on_free && p.ways_sync.pending.length() == 1, "waiting on put(T1) with rescan_on_free armed and dirty false")
   // When put(T1) answers, level must be stamped with T1 (not T2) and a follow-up sync for T2 must start immediately.
-  let _ = p.ways_sync.replies.send(PeerReply::{ token: 1L, result: Ok(PeerAnswer::of(base_codec::json_obj([("taken", base_codec::json_bool(true))]), None)), unreached: false, stopped: false })
+  let _ = p.ways_sync.replies.send(PeerReply::{ token: 1L, result: Ok(PeerAnswer::of(base_codec::json_obj([("taken", base_codec::json_bool(true))]), None)), unreached: false, stopped: false, no_bytes: false })
   p.drain_ways_sync_replies(2001L, WR_SECS)
   debug_assert(p.ways_sync.level.get(k) == Some("1000:st-a"), "put(T1) stamps T1, never T2")
   debug_assert(p.ways_sync.inflight.contains(k) && p.ways_sync.pending.length() == 1, "follow-up sync started immediately")
@@ -301,13 +301,13 @@ test "ways: a local change arriving while ways.put is in flight is not stamped s
   let pend2 = match p.ways_sync.pending.get(tok2) { Some(v) => v; None => { debug_assert(false, "pend2"); return } }
   debug_assert(pend2.fp == "2000:st-a" && (pend2.phase is WaysSyncPhase::Get), "follow-up ways.get carries T2 fingerprint")
   // Peer answers ways.get with T1 -> station issues ways.put(T2) -> put(T2) finishes and stamps T2.
-  let _ = p.ways_sync.replies.send(PeerReply::{ token: tok2, result: Ok(PeerAnswer::of(base_codec::json_obj([("record", station_mesh::ways_record_to_json(rec1))]), None)), unreached: false, stopped: false })
+  let _ = p.ways_sync.replies.send(PeerReply::{ token: tok2, result: Ok(PeerAnswer::of(base_codec::json_obj([("record", station_mesh::ways_record_to_json(rec1))]), None)), unreached: false, stopped: false, no_bytes: false })
   p.drain_ways_sync_replies(2002L, WR_SECS)
   debug_assert(p.ways_sync.pending.length() == 1, "ways.put(T2) issued")
   let tok3 = p.ways_sync.pending.keys()[0]
   let pend3 = match p.ways_sync.pending.get(tok3) { Some(v) => v; None => { debug_assert(false, "pend3"); return } }
   debug_assert(pend3.fp == "2000:st-a" && (pend3.phase is WaysSyncPhase::Put), "ways.put carries T2 fingerprint")
-  let _ = p.ways_sync.replies.send(PeerReply::{ token: tok3, result: Ok(PeerAnswer::of(base_codec::json_obj([("taken", base_codec::json_bool(true))]), None)), unreached: false, stopped: false })
+  let _ = p.ways_sync.replies.send(PeerReply::{ token: tok3, result: Ok(PeerAnswer::of(base_codec::json_obj([("taken", base_codec::json_bool(true))]), None)), unreached: false, stopped: false, no_bytes: false })
   p.drain_ways_sync_replies(2003L, WR_SECS)
   debug_assert(p.ways_sync.level.get(k) == Some("2000:st-a") && !p.ways_sync.inflight.contains(k) && p.ways_sync.pending.length() == 0, "converged at T2")
 }
@@ -467,14 +467,14 @@ test "ways: stale inflight failure triggers immediate resync of newer ways while
   p.ways_changed("w1", 2000L, WR_SECS)
   debug_assert(p.ways_sync.inflight.contains(k) && p.ways_sync.rescan_on_free && p.ways_sync.pending.length() == 1, "T1 still in flight with rescan_on_free armed")
   // T1 times out late -> must NOT suppress T2 with a 5s backoff; T2 ways.get starts immediately.
-  let _ = p.ways_sync.replies.send(PeerReply::{ token: 1L, result: Err("connection timed out"), unreached: true, stopped: false })
+  let _ = p.ways_sync.replies.send(PeerReply::{ token: 1L, result: Err("connection timed out"), unreached: true, stopped: false, no_bytes: false })
   p.drain_ways_sync_replies(2001L, WR_SECS)
   debug_assert(p.ways_sync.pending.length() == 1 && !p.ways_sync.retries.contains(k), "stale failure immediately starts fresh T2 sync")
   let tok2 = p.ways_sync.pending.keys()[0]
   let pend2 = match p.ways_sync.pending.get(tok2) { Some(v) => v; None => { debug_assert(false, "pend2"); return } }
   debug_assert(pend2.fp == "2000:st-a", "fresh sync carries T2 fingerprint")
   // If T2 itself fails while still current, exponential backoff IS armed.
-  let _ = p.ways_sync.replies.send(PeerReply::{ token: tok2, result: Err("connection timed out"), unreached: true, stopped: false })
+  let _ = p.ways_sync.replies.send(PeerReply::{ token: tok2, result: Err("connection timed out"), unreached: true, stopped: false, no_bytes: false })
   p.drain_ways_sync_replies(2002L, WR_SECS)
   debug_assert(p.ways_sync.pending.length() == 0 && p.ways_sync.retries.contains(k), "current version failure keeps backoff")
 }
@@ -571,7 +571,7 @@ test "parity(ways): two-station followWays backoff retry and bidirectional conve
   let tok1 = a.ways_sync.serial
   debug_assert(a.ways_sync.pending.contains(tok1), "ways.get issued to st-b")
   a.net.active.clear()
-  let _ = a.ways_sync.replies.send(PeerReply::{ token: tok1, result: Err("peer unreachable"), unreached: true, stopped: false })
+  let _ = a.ways_sync.replies.send(PeerReply::{ token: tok1, result: Err("peer unreachable"), unreached: true, stopped: false, no_bytes: false })
   a.drain_ways_sync_replies(1000L, WR_SECS)
   let k_ab = ways_sync_key("w1", "st-b")
   match a.ways_sync.retries.get(k_ab) {
@@ -591,7 +591,7 @@ test "parity(ways): two-station followWays backoff retry and bidirectional conve
     Some(Ok(v)) => v
     _ => panic("b answer ways.get")
   }
-  let _ = a.ways_sync.replies.send(PeerReply::{ token: tok2, result: Ok(PeerAnswer::of(b_get_ans, None)), unreached: false, stopped: false })
+  let _ = a.ways_sync.replies.send(PeerReply::{ token: tok2, result: Ok(PeerAnswer::of(b_get_ans, None)), unreached: false, stopped: false, no_bytes: false })
   a.drain_ways_sync_replies(6000L, WR_SECS)
   let tok3 = a.ways_sync.serial
   debug_assert(tok3 == tok2 + 1L && a.ways_sync.pending.contains(tok3), "A issued ways.put after ways.get showed B behind: tok3=" + tok3.to_string() + " pend=" + a.ways_sync.pending.length().to_string())
@@ -605,7 +605,7 @@ test "parity(ways): two-station followWays backoff retry and bidirectional conve
     Some(Ok(v)) => v
     _ => panic("b answer ways.put")
   }
-  let _ = a.ways_sync.replies.send(PeerReply::{ token: tok3, result: Ok(PeerAnswer::of(b_put_ans, None)), unreached: false, stopped: false })
+  let _ = a.ways_sync.replies.send(PeerReply::{ token: tok3, result: Ok(PeerAnswer::of(b_put_ans, None)), unreached: false, stopped: false, no_bytes: false })
   a.drain_ways_sync_replies(6001L, WR_SECS)
   debug_assert(b.ways.view("w1").relays.length() == 1 && b.ways.view("w1").relays[0].url == "https://relay.pvg.test:8445", "B converged to A's relay")
   debug_assert(!a.ways_sync.retries.contains(k_ab), "backoff cleared after convergence")

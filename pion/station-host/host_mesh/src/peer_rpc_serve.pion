@@ -210,10 +210,23 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
   match q.stage {
     Connect => {
       self.probe_peer_rtt(q.connection, q.peer)
+      let alpn = self.conn_value(q.connection, "alpn")
+      if (q.body.is_some() || q.source.is_some()) && is_v1_peer_alpn(alpn) {
+        self.end_no_bytes(q, "that station takes files only in chunks (it is not updated yet)")
+        return true
+      }
       if q.listed.is_none() { q.deadline=now+ANSWER_MS }
       self.exchange(q,Open,mesh_door::direct_conn_open_bi(q.connection))
     }
-    Open => { q.stream=handle; self.exchange(q,Write,mesh_door::direct_istream_write(handle,q.head)) }
+    Open => {
+      q.stream=handle
+      let head_out = if is_v1_peer_alpn(self.conn_value(q.connection, "alpn")) && q.head.length() > 0 && q.head[q.head.length() - 1] == (10 as Byte) {
+        q.head.slice(0, q.head.length() - 1)
+      } else {
+        q.head
+      }
+      self.exchange(q,Write,mesh_door::direct_istream_write(handle,head_out))
+    }
     Write => match (q.source,q.body) {
       (Some(_),_) => self.start_body_duplex(q,now)
       (None,Some(b)) if b.length()>0 => self.start_body_duplex(q,now)
@@ -243,6 +256,20 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
           return true
         }
         Ok(_) => ()
+      }
+      if q.frame.eof && q.frame.head.is_none() && q.frame.head_parts.length() > 0 && is_v1_peer_alpn(self.conn_value(q.connection, "alpn")) {
+        let text = station_common::bytes_concat_all(q.frame.head_parts).to_string()
+        match base_codec::json_parse(text) {
+          Ok(v) => q.frame.head = Some(v)
+          Err(_) => {
+            if inbound {
+              self.reply(q, station_mesh::encode_peer_answer_err("invalid peer head", true), None)
+            } else {
+              self.end_exchange(q, Err("invalid peer head"))
+            }
+            return true
+          }
+        }
       }
       if inbound && !q.frame.decided && q.frame.head.is_some() {
         match self.spool_decide(q,secs) {
@@ -393,7 +420,8 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
   }
   q.detach_gate()
   let req_cancelled = AtomicInt::new(0)
-  let asked = PeerRequest::{workspace:env.workspace,peer:q.peer,request:base_codec::json_stringify(env.request),raw:raw,spool:spool,allow_rig:req_is_rig,bootstrap_peer:req_bootstrap,outside:false,token:token,inbox:self.inbox,cancelled:req_cancelled}
+  let eff_req = if is_v1_peer_alpn(self.conn_value(q.connection, "alpn")) { strip_whole_field(env.request) } else { env.request }
+  let asked = PeerRequest::{workspace:env.workspace,peer:q.peer,request:base_codec::json_stringify(eff_req),raw:raw,spool:spool,allow_rig:req_is_rig,bootstrap_peer:req_bootstrap,outside:false,token:token,inbox:self.inbox,cancelled:req_cancelled}
   match dispatch_peer_request(self.net.sinks, method, move asked) {
     Queued => {
       self.serial = token
@@ -416,4 +444,88 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
     Unsupported => ()
   }
   self.reply(q,station_mesh::encode_peer_answer_err("unsupported peer request",true),None)
+}
+
+fn strip_whole_field(req : base_codec::Json) -> base_codec::Json {
+  match req {
+    Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for kv in fs { if kv.0 != "whole" { out.push(kv) } }
+      base_codec::json_obj(out)
+    }
+    _ => req
+  }
+}
+
+fn Plane::answered_reply(self : Plane, q : Exchange, checked : Result[PeerAnswer, String]) -> Unit {
+  let v1 = is_v1_peer_alpn(self.conn_value(q.connection, "alpn"))
+  match checked {
+    Ok(a) => {
+      if v1 && a.raw.is_some() {
+        q.outside_reply_ok = false
+        self.reply(q, station_mesh::encode_peer_answer_err("this answer has bytes the caller's transport cannot take", false), None)
+        return
+      }
+      q.outside_reply_ok = q.outside
+      self.reply(q, station_mesh::encode_peer_answer_ok(a.json(), a.raw.is_some(), !v1), if v1 { None } else { a.bytes() })
+    }
+    Err(e) => {
+      q.outside_reply_ok = false
+      self.reply(q, station_mesh::encode_peer_answer_err(e, !v1), None)
+    }
+  }
+}
+
+fn is_v1_peer_alpn(alpn : String) -> Bool {
+  alpn != "" && alpn != hex_of(station_mesh::PEER_BYTES_ALPN) && alpn != station_mesh::PEER_BYTES_ALPN
+}
+
+// Non-blocking `ask_file` for actor callers: streams `file` a piece at a time on the plane actor and closes it when done
+// (unless `keep_on_no_bytes=true` and typed `NoBytes` is delivered, returning `file` ownership to the caller).
+pub fn PlaneInbox::ask_file_to(
+  self : PlaneInbox,
+  ws : Option[String],
+  peer : String,
+  request : base_codec::Json,
+  file : station_sys::ReadOnlyFile,
+  reply : Reply,
+  allow_rig~ : Bool = false,
+  keep_on_no_bytes~ : Bool = false,
+) -> Bool {
+  let msg = PlaneMessage::AskFile(ws, peer, base_codec::json_stringify(request), file.handle, file.size, allow_rig, keep_on_no_bytes, reply)
+  if !self.input.send(move msg) {
+    let _ = file.close()
+    reply.tell(Err("station mesh stopped"))
+    return false
+  }
+  true
+}
+
+fn Reply::tell_no_bytes_checked(self : Reply, why : String) -> Bool {
+  let r = PeerReply::{ token: self.token, result: Err(why), unreached: false, stopped: false, no_bytes: true }
+  let ok = self.queue.try_send(move r)
+  if ok && self.wake != 0L { sth_push_sys(self.wake, ptr_null(), 0L) }
+  ok
+}
+
+// The peer speaks an ALPN that carries no trailing binary bytes (`stillfail/station/1`): tell the asker by type.
+pub fn Reply::tell_no_bytes(self : Reply, why : String) -> Unit { let _ = self.tell_no_bytes_checked(why) }
+
+fn Plane::end_no_bytes(self : Plane, q : Exchange, why : String) -> Unit {
+  if q.connection >= 0L { self.inbox.peer_rtts.on_conn_close(q.connection, q.peer) }
+  let delivered = match q.answer {
+    Some(reply) => {
+      q.answer = None
+      reply.tell_no_bytes_checked(why)
+    }
+    None => false
+  }
+  if q.keep_on_no_bytes && delivered {
+    q.source = None
+  }
+  q.let_go()
+  self.on_outbound_freed(q)
+  if q.connection >= 0L {
+    let _ = self.issue(mesh_door::direct_conn_close(q.connection, 0, "no bytes alpn"))
+  }
 }

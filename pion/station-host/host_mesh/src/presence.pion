@@ -15,8 +15,8 @@ pub enum PlaneMessage {
   Completion(Int64,String,String,Option[String])
   List(Option[String],String,Reply)
   Ask(Option[String],String,String,Option[String],Bool,Reply)
-  // An ask with a file's bytes after its head (peer_stream.pion `ask_file`): its read-only handle and size.
-  AskFile(Option[String],String,String,Int64,Int64,Reply)
+  // An ask with a file's bytes after its head (peer_stream.pion `ask_file`): handle, size, allow_rig, keep_on_no_bytes.
+  AskFile(Option[String],String,String,Int64,Int64,Bool,Bool,Reply)
   // Methods, `describe`, the queue and its wake; those of the methods whose bytes are written into a file, where, and
   // the gate saying which requests' bytes are.
   Serve(String,String,PeerQueue,Int64,String,String,Option[SpoolGate])
@@ -242,8 +242,8 @@ pub fn PlaneInbox::ask_reply(self : PlaneInbox, ws : Option[String], peer : Stri
   let _ = self.ask_to(ws, peer, request, bytes, Reply::{ queue: queue, token: 0L, wake: 0L }, allow_rig=allow_rig)
   match queue.recv_timeout(75000L) {
     Ok(Some(r)) => r
-    Ok(None) => PeerReply::{ token: 0L, result: Err("station mesh stopped"), unreached: false, stopped: false }
-    Err(_) => PeerReply::{ token: 0L, result: Err("peer request timed out"), unreached: false, stopped: false }
+    Ok(None) => PeerReply::{ token: 0L, result: Err("station mesh stopped"), unreached: false, stopped: false, no_bytes: false }
+    Err(_) => PeerReply::{ token: 0L, result: Err("peer request timed out"), unreached: false, stopped: false, no_bytes: false }
   }
 }
 
@@ -745,7 +745,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       }
       Ok(Some(List(ws,name,reply))) => p.lookup(ws,name,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
       Ok(Some(Ask(ws,peer,request,bytes,allow_rig,reply))) => p.ask(ws,peer,decoded(request),match bytes { Some(b) => Some(b.to_bytes()); None => None },None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,allow_rig=allow_rig)
-      Ok(Some(AskFile(ws,peer,request,handle,size,reply))) => p.ask(ws,peer,decoded(request),None,None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,source=Some(station_sys::ReadOnlyFile::{handle:handle,size:size}))
+      Ok(Some(AskFile(ws,peer,request,handle,size,allow_rig,keep_nb,reply))) => p.ask(ws,peer,decoded(request),None,None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,source=Some(station_sys::ReadOnlyFile::{handle:handle,size:size}),allow_rig=allow_rig,keep_on_no_bytes=keep_nb)
       Ok(Some(Serve(methods,describe,queue,wake,spooled,dir,gate))) => p.serve(methods.split(","),decoded(describe),queue,wake,if spooled=="" { [] } else { spooled.split(",") },dir,gate)
       Ok(Some(Answered(token,result,chat))) => p.answered(token,result,chat)
       Ok(Some(OutsideChat(token,chat))) => p.outside_chat(token,chat)

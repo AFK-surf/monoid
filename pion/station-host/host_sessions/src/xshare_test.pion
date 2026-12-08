@@ -411,7 +411,7 @@ test "xshare: unresponsive peer in flight never head-of-line blocks other peers 
     match x.asks.get(tok) {
       Some(a) => {
         let _ = x.asks.remove(tok)
-        x.answered(a, host_mesh::PeerReply::{ token: tok, result: Err("not trusted"), unreached: false, stopped: false })
+        x.answered(a, host_mesh::PeerReply::{ token: tok, result: Err("not trusted"), unreached: false, stopped: false, no_bytes: false })
       }
       None => panic("missing XTell ask")
     }
@@ -469,7 +469,7 @@ test "xshare: unresponsive peer in flight never head-of-line blocks other peers 
   match x.asks.get(tok_trust) {
     Some(a) => {
       let _ = x.asks.remove(tok_trust)
-      x.answered(a, host_mesh::PeerReply::{ token: tok_trust, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("trusted", base_codec::json_bool(false))]), None)), unreached: false, stopped: false })
+      x.answered(a, host_mesh::PeerReply::{ token: tok_trust, result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("trusted", base_codec::json_bool(false))]), None)), unreached: false, stopped: false, no_bytes: false })
     }
     None => panic("missing XTrusts ask")
   }

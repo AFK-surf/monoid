@@ -1,0 +1,265 @@
+// R6 regression tests for dirsync `station_file` upload routing, actor yielding, peak FD bound,
+// and distinct-seed atomic replacement.
+
+import "base_codec"
+import "host_native"
+import "host_shim"
+import "station_sys"
+
+fn ds_count_open_fds_matching(suffix : String, prefix : String) -> Int {
+  let mut n = 0
+  for fd_name in station_sys::read_dir("/proc/self/fd").unwrap_or([]) {
+    match station_sys::readlink("/proc/self/fd/" + fd_name) {
+      Some(t) => if (suffix != "" && t.ends_with(suffix)) || (prefix != "" && t.starts_with(prefix)) { n += 1 }
+      None => ()
+    }
+  }
+  n
+}
+
+fn ds_find_new_spool_part(spool_dir : String, before : Map[String, Bool]) -> Option[String] {
+  for name in station_sys::read_dir(spool_dir).unwrap_or([]) {
+    if !before.get(name).unwrap_or(false) {
+      return Some(spool_dir + "/" + name)
+    }
+  }
+  None
+}
+
+test "dirsync upload parity: remote Colab routing, local multi-chunk actor yield, peak FD bound, distinct-seed atomic replace" {
+  let tmp = station_sys::tmpdir() + "/sf-ds-up-r6-" + host_shim::pid().to_string()
+  ds_must(station_sys::mkdir_p(tmp), "mkdir tmp")
+  ds_must(host_native::acquire_shell(tmp), "acquire_shell")
+  let h = DsHarness::open("up-r6")
+  let home = h.root + "/home"
+  let home2 = h.root + "/home2"
+  let _ = station_sys::mkdir_p(home)
+  let _ = station_sys::mkdir_p(home2)
+  h.a.register_session("s1", home, h.clock[0])
+  h.a.register_session("s2", home2, h.clock[0])
+
+  // 1. P1: Remote Colab upload `sandbox:station-B:gpu` routes to station-B (NEVER station-A).
+  let boxes = base_codec::json_obj([
+    ("ws1", base_codec::json_arr([
+      base_codec::json_obj([
+        ("name", base_codec::json_str("gpu")),
+        ("gpu", base_codec::json_str("T4")),
+        ("accounts", base_codec::json_int(1)),
+      ]),
+    ])),
+  ])
+  h.b.plane.set_host_description(base_codec::json_obj([("cpus", base_codec::json_int(4))]), false, false, boxes, "")
+  let cb_prep : Array[Result[base_codec::Json, String]] = []
+  h.a.remoting.tool("station_task", "s1", base_codec::json_obj([
+    ("station", base_codec::json_str("sandbox:station-B:gpu")),
+    ("key", base_codec::json_str("cb-up")),
+    ("action", base_codec::json_str("prepare")),
+    ("command", base_codec::json_str("true")),
+  ]), fn(r : Result[base_codec::Json, String]) -> Unit { cb_prep.push(r) })
+  for _ in 0..<100 { h.drain(); if cb_prep.length() >= 1 { break }; let _ = h.pump_shell_events(10L) }
+  match cb_prep[0] {
+    Ok(_) => ()
+    Err(e) => panic("remote Colab prepare on sandbox:station-B:gpu failed: " + e)
+  }
+
+  let cb_payload = ds_incompressible_bytes_seeded(300 * 1024 + 13, 0x3141592653589793L)
+  let cb_in = home + "/colab-up.bin"
+  ds_write_bytes(cb_in, cb_payload)
+  let cb_up : Array[Result[base_codec::Json, String]] = []
+  h.a.remoting.tool("station_file", "s1", base_codec::json_obj([
+    ("station", base_codec::json_str("sandbox:station-B:gpu")),
+    ("key", base_codec::json_str("cb-up")),
+    ("direction", base_codec::json_str("upload")),
+    ("local", base_codec::json_str(cb_in)),
+    ("path", base_codec::json_str("cb-out.bin")),
+  ]), fn(r : Result[base_codec::Json, String]) -> Unit { cb_up.push(r) })
+  for _ in 0..<200 { h.drain(); if cb_up.length() >= 1 { break }; let _ = h.pump_shell_events(10L) }
+  match cb_up[0] {
+    Ok(_) => ()
+    Err(e) => panic("remote Colab upload to sandbox:station-B:gpu failed: " + e)
+  }
+  let mut cb_got : Option[Bytes] = None
+  for rname in station_sys::read_dir(h.b.remoting.root + "/sessions").unwrap_or([]) {
+    match station_sys::read_file_strict(h.b.remoting.root + "/sessions/" + rname + "/work/cb-out.bin") {
+      Ok(b) => { cb_got = Some(b); break }
+      Err(_) => ()
+    }
+  }
+  match cb_got {
+    Some(b) => ds_must(ds_bytes_eq(b, cb_payload), "station-B received exact remote Colab upload bytes")
+    None => panic("station-B missing cb-out.bin under " + h.b.remoting.root + "/sessions")
+  }
+  for rname in station_sys::read_dir(h.a.remoting.root + "/sessions").unwrap_or([]) {
+    ds_must(station_sys::lstat_raw(h.a.remoting.root + "/sessions/" + rname + "/work/cb-out.bin").is_none(), "station-A must NOT receive remote Colab upload")
+  }
+  let a_room = ds_room_of(h.a, "s1")
+
+  // Prepare local task on station-A for tests 2, 3, 4.
+  let self_prep : Array[Result[base_codec::Json, String]] = []
+  h.a.remoting.tool("station_task", "s1", base_codec::json_obj([
+    ("station", base_codec::json_str("station-A")),
+    ("key", base_codec::json_str("local-r6")),
+    ("action", base_codec::json_str("prepare")),
+    ("command", base_codec::json_str("true")),
+  ]), fn(r : Result[base_codec::Json, String]) -> Unit { self_prep.push(r) })
+  for _ in 0..<100 { h.drain(); if self_prep.length() >= 1 { break }; let _ = h.pump_shell_events(10L) }
+  ds_must(self_prep.length() == 1 && self_prep[0].is_ok(), "local-r6 prepare")
+
+  // 2. P1: Local multi-chunk (4 MiB = 16 chunks) copy yields back to sessions actor between chunks;
+  // another session (`s2`) gets its response BEFORE the 4 MiB file is published!
+  let big_buf = ds_incompressible_bytes_seeded(4 * 1024 * 1024, 0x4242424242424242L)
+  let big_in = home + "/big-yield.bin"
+  ds_write_bytes(big_in, big_buf)
+  let big_dst = a_room + "/work/big-yield.bin"
+  let big_res : Array[Result[base_codec::Json, String]] = []
+  h.a.remoting.tool("station_file", "s1", base_codec::json_obj([
+    ("station", base_codec::json_str("station-A")),
+    ("key", base_codec::json_str("local-r6")),
+    ("direction", base_codec::json_str("upload")),
+    ("local", base_codec::json_str(big_in)),
+    ("path", base_codec::json_str("big-yield.bin")),
+  ]), fn(r : Result[base_codec::Json, String]) -> Unit { big_res.push(r) })
+  // Wait until chunk 0 has opened the temp spool file and deferred chunk 1!
+  for _ in 0..<50 {
+    h.a.engine.tr.drain()
+    let _ = h.pump_plane(h.a)
+    if h.a.remoting.deferred_steps.length() > 0 { break }
+    let _ = DsHarness::pump_replies(h.a)
+    let _ = h.pump_shell_events(10L)
+  }
+  ds_must(h.a.remoting.deferred_steps.length() > 0, "4 MiB local copy yielded to deferred_steps after chunk 0")
+  // One production `drain_replies` pass runs ONLY chunk 1 and returns while 4 MiB copy is still unpublished!
+  let _ = DsHarness::pump_replies(h.a)
+  ds_must(big_res.length() == 0 && station_sys::lstat_raw(big_dst).is_none() && h.a.remoting.deferred_steps.length() > 0, "4 MiB local copy must yield before publishing in a single drain pass")
+  // Submit a request from ANOTHER session `s2` while `s1`'s 4 MiB local copy is mid-flight.
+  let s2_res : Array[Result[base_codec::Json, String]] = []
+  h.a.remoting.tool("station_task", "s2", base_codec::json_obj([
+    ("station", base_codec::json_str("station-A")),
+    ("action", base_codec::json_str("list")),
+  ]), fn(r : Result[base_codec::Json, String]) -> Unit { s2_res.push(r) })
+  for _ in 0..<10 {
+    h.a.engine.tr.drain()
+    let _ = h.pump_plane(h.a)
+    let _ = DsHarness::pump_replies(h.a)
+    let _ = h.pump_shell_events(10L)
+    h.a.engine.tr.drain()
+    if s2_res.length() >= 1 { break }
+  }
+  ds_must(s2_res.length() == 1 && s2_res[0].is_ok(), "another session s2 received response during active multi-chunk local copy (len=" + s2_res.length().to_string() + " big_len=" + big_res.length().to_string() + " def=" + h.a.remoting.deferred_steps.length().to_string() + " last_op=" + h.a.last_op[0] + ")")
+  ds_must(big_res.length() == 0 && station_sys::lstat_raw(big_dst).is_none(), "s2 responded BEFORE s1's 4 MiB local file finished publishing")
+  for _ in 0..<200 { h.drain(); if big_res.length() >= 1 { break }; let _ = h.pump_shell_events(10L) }
+  ds_must(big_res.length() == 1 && big_res[0].is_ok(), "4 MiB local upload eventually succeeded")
+  let big_got = match station_sys::read_file_strict(big_dst) { Ok(b) => b; Err(_) => panic("read big-yield.bin") }
+  ds_must(ds_bytes_eq(big_got, big_buf), "4 MiB local upload byte-for-byte identical")
+
+  // 3. P2: Batch of 8 queued 600 KiB uploads holds slot until publish/cleanup; peak FD count <= 2 across entire batch!
+  let head_in = home + "/batch-head.bin"
+  ds_write(head_in, "batch-head\n")
+  let batch_buf = ds_incompressible_bytes_seeded(600 * 1024, 0x7777777777777777L)
+  let batch_paths : Array[String] = []
+  for i in 0..<8 {
+    let p = home + "/batch-fd-" + i.to_string() + ".bin"
+    ds_write_bytes(p, batch_buf)
+    batch_paths.push(p)
+  }
+  let head_res : Array[Result[base_codec::Json, String]] = []
+  let batch_ok : Array[Int] = [0]
+  let batch_err : Array[String] = []
+  h.faults.hold_file_put = true
+  h.a.remoting.tool("station_file", "s1", base_codec::json_obj([
+    ("station", base_codec::json_str("sandbox:station-B:gpu")),
+    ("key", base_codec::json_str("cb-up")),
+    ("direction", base_codec::json_str("upload")),
+    ("local", base_codec::json_str(head_in)),
+    ("path", base_codec::json_str("batch-head.bin")),
+  ]), fn(r : Result[base_codec::Json, String]) -> Unit { head_res.push(r) })
+  for _ in 0..<100 { h.drain(); if h.faults.held.length() >= 1 { break }; let _ = h.pump_shell_events(10L) }
+  ds_must(h.faults.held.length() == 1, "batch head upload held")
+  for i in 0..<8 {
+    h.a.remoting.tool("station_file", "s1", base_codec::json_obj([
+      ("station", base_codec::json_str("station-A")),
+      ("key", base_codec::json_str("local-r6")),
+      ("direction", base_codec::json_str("upload")),
+      ("local", base_codec::json_str(batch_paths[i])),
+      ("path", base_codec::json_str("batch-out-" + i.to_string() + ".bin")),
+    ]), fn(r : Result[base_codec::Json, String]) -> Unit {
+      match r { Ok(_) => batch_ok[0] += 1; Err(e) => batch_err.push(e) }
+    })
+  }
+  h.a.engine.tr.drain()
+  let spool_prefix = h.a.remoting.root + "/spool/up-"
+  let queued_src_fds = ds_count_open_fds_matching(".bin", "")
+  let queued_spool_fds = ds_count_open_fds_matching("", spool_prefix)
+  ds_must(queued_src_fds == 0 && queued_spool_fds == 0, "0 batch FDs open while head is held (src=" + queued_src_fds.to_string() + " spool=" + queued_spool_fds.to_string() + ")")
+  // Release head and sample peak open FDs across every step of the 8-upload batch!
+  h.faults.hold_file_put = false
+  let _ = h.release_held()
+  let mut peak_batch_fds = 0
+  for _ in 0..<600 {
+    h.a.engine.tr.drain()
+    h.b.engine.tr.drain()
+    let _ = h.pump_plane(h.a)
+    let _ = h.pump_plane(h.b)
+    let _ = DsHarness::pump_replies(h.a)
+    let _ = DsHarness::pump_replies(h.b)
+    let open_now = ds_count_open_fds_matching("", home + "/batch-fd-") + ds_count_open_fds_matching("", spool_prefix)
+    if open_now > peak_batch_fds { peak_batch_fds = open_now }
+    if head_res.length() >= 1 && batch_ok[0] + batch_err.length() == 8 { break }
+    let _ = h.pump_shell_events(1L)
+  }
+  ds_must(batch_err.length() == 0 && batch_ok[0] == 8, "all 8 batch uploads succeeded (ok=" + batch_ok[0].to_string() + " errs=" + batch_err.join(",") + ")")
+  ds_must(peak_batch_fds <= 2, "peak open FDs across 8 queued uploads must be <= 2, got " + peak_batch_fds.to_string())
+  let after_batch_fds = ds_count_open_fds_matching("", home + "/batch-fd-") + ds_count_open_fds_matching("", spool_prefix)
+  ds_must(after_batch_fds == 0, "0 leaked FDs after batch completion, got " + after_batch_fds.to_string())
+
+  // 4. P2: Atomic replace with DIFFERENT seeds; verify chunk 0 (>= 256 KiB) written to temp file before truncate,
+  // then verify old 512 KiB target is byte-for-byte intact AND temp spool file is deleted!
+  let orig_512k = ds_incompressible_bytes_seeded(512 * 1024, 0x2545F4914F6CDD1DL)
+  let new_600k = ds_incompressible_bytes_seeded(600 * 1024, 0x9E3779B97F4A7C15L)
+  ds_must(orig_512k[0] != new_600k[0] && orig_512k[1024] != new_600k[1024], "distinct seeds produce distinct chunk-0 bytes")
+  let preserve_dst = a_room + "/work/distinct-preserve.bin"
+  ds_write_bytes(preserve_dst, orig_512k)
+  let bad_src = home + "/distinct-trunc.bin"
+  ds_write_bytes(bad_src, new_600k)
+  let spool_dir = h.a.remoting.root + "/spool"
+  let before_map : Map[String, Bool] = Map::new()
+  for name in station_sys::read_dir(spool_dir).unwrap_or([]) { before_map.set(name, true) }
+  let bad_res : Array[Result[base_codec::Json, String]] = []
+  h.a.remoting.tool("station_file", "s1", base_codec::json_obj([
+    ("station", base_codec::json_str("station-A")),
+    ("key", base_codec::json_str("local-r6")),
+    ("direction", base_codec::json_str("upload")),
+    ("local", base_codec::json_str(bad_src)),
+    ("path", base_codec::json_str("distinct-preserve.bin")),
+  ]), fn(r : Result[base_codec::Json, String]) -> Unit { bad_res.push(r) })
+  let mut part_path = ""
+  for _ in 0..<50 {
+    h.a.engine.tr.drain()
+    let _ = h.pump_plane(h.a)
+    match ds_find_new_spool_part(spool_dir, before_map) {
+      Some(p) if file_size(p).unwrap_or(0L) >= 262144L => { part_path = p; break }
+      _ => ()
+    }
+    let _ = DsHarness::pump_replies(h.a)
+    match ds_find_new_spool_part(spool_dir, before_map) {
+      Some(p) if file_size(p).unwrap_or(0L) >= 262144L => { part_path = p; break }
+      _ => ()
+    }
+    let _ = h.pump_shell_events(10L)
+  }
+  ds_must(part_path != "", "temp spool file received >= 256 KiB chunk 0 before truncate")
+  ds_must(station_sys::truncate_in_place(bad_src, 100L), "truncate distinct bad_src in place")
+  for _ in 0..<200 { h.drain(); if bad_res.length() >= 1 { break }; let _ = h.pump_shell_events(10L) }
+  ds_must(bad_res.length() == 1, "distinct-seed truncated upload completed")
+  match bad_res[0] {
+    Err(e) => ds_must(e.contains("shorter"), "truncated upload failed closed with shorter: " + e)
+    Ok(_) => panic("truncated upload must fail closed")
+  }
+  let after_preserve = match station_sys::read_file_strict(preserve_dst) { Ok(b) => b; Err(_) => panic("read preserved 512 KiB target") }
+  ds_must(ds_bytes_eq(after_preserve, orig_512k), "512 KiB target byte-for-byte identical to distinct seed A")
+  ds_must(station_sys::lstat_raw(part_path).is_none(), "temp spool file deleted after failed upload: " + part_path)
+
+  h.close()
+  host_native::release_shell()
+  ds_rm_rf(tmp)
+}

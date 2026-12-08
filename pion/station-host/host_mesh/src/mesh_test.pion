@@ -409,6 +409,7 @@ test "RosterLatch coalesces 256 unconsumed roster notifications into 1 while Rep
       result: Ok(PeerAnswer::of(base_codec::json_obj([("n", base_codec::json_int(i))]), None)),
       unreached: false,
       stopped: false,
+      no_bytes: false,
     })
     debug_assert(ok, "ReplyQueue::send must not drop terminal RPC reply")
   }

@@ -459,17 +459,17 @@ fn spool_root(data : String) -> String {
 // its head, waited for on the calling thread (never an actor's). The plane reads it a piece at a time as the stream
 // takes it and closes it once the ask ended, whatever way. A file that ends before `size` fails it ("got shorter");
 // one that changed as it was read is refused there by its hash. `unreached` as for `ask_to`.
-pub fn PlaneInbox::ask_file(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, file : station_sys::ReadOnlyFile) -> PeerReply {
+pub fn PlaneInbox::ask_file(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, file : station_sys::ReadOnlyFile, allow_rig : Bool = false) -> PeerReply {
   let queue = ReplyQueue::new(1)
-  let message = PlaneMessage::AskFile(ws,peer,base_codec::json_stringify(request),file.handle,file.size,Reply::{queue:queue,token:0L,wake:0L})
+  let message = PlaneMessage::AskFile(ws,peer,base_codec::json_stringify(request),file.handle,file.size,allow_rig,false,Reply::{queue:queue,token:0L,wake:0L})
   if !self.input.send(move message) {
     let _ = file.close()
-    return PeerReply::{token:0L,result:Err("station mesh stopped"),unreached:false, stopped: false}
+    return PeerReply::{token:0L,result:Err("station mesh stopped"),unreached:false, stopped: false, no_bytes: false}
   }
   match queue.recv_timeout(FILE_WAIT_MS) {
     Ok(Some(r)) => r
-    Ok(None) => PeerReply::{token:0L,result:Err("station mesh stopped"),unreached:false, stopped: false}
-    Err(_) => PeerReply::{token:0L,result:Err("peer request timed out"),unreached:true, stopped: false}
+    Ok(None) => PeerReply::{token:0L,result:Err("station mesh stopped"),unreached:false, stopped: false, no_bytes: false}
+    Err(_) => PeerReply::{token:0L,result:Err("peer request timed out"),unreached:true, stopped: false, no_bytes: false}
   }
 }
 
@@ -478,7 +478,7 @@ pub fn PlaneInbox::ask_file(self : PlaneInbox, ws : Option[String], peer : Strin
 fn refuse_left(message : PlaneMessage) -> Unit {
   let gone : Result[PeerAnswer,String] = Err("station mesh stopped")
   match message {
-    AskFile(_,_,_,handle,size,reply) => { let _ = station_sys::ReadOnlyFile::{handle:handle,size:size}.close(); reply.tell(gone) }
+    AskFile(_,_,_,handle,size,_,_,reply) => { let _ = station_sys::ReadOnlyFile::{handle:handle,size:size}.close(); reply.tell(gone) }
     Ask(_,_,_,_,_,reply) => reply.tell(gone)
     ConnectorStream(_,_,_,body,_,reply) => { close_connector_body(body); reply.tell(gone) }
     List(_,_,reply) => reply.tell(gone)
