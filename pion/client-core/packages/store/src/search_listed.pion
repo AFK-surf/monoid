@@ -106,14 +106,14 @@ pub fn search_picker_recent(db : sql::Sql, stations : Array[String], exclude : S
 
 fn sql_search_messages_with(extra_where : String) -> String {
   "WITH words AS (SELECT value AS word FROM json_each(?2)), " +
-  "matches AS (SELECT s.station, s.thread, s.seq, s.at, s.text, c.id, c.last_active, c.json, c.pinned_at, c.unread FROM json_each(?1) AS scope " +
+  "matches AS (SELECT s.station, s.thread, s.seq, s.at, s.text, c.id, c.last_active, c.json, c.pinned_at, c.unread, s.id AS said_id FROM json_each(?1) AS scope " +
   "CROSS JOIN said AS s ON s.station = scope.value CROSS JOIN chat AS c ON c.station = s.station AND c.thread = s.thread AND c.archived = 0 " +
   "WHERE s.thread > 0 AND coalesce(json_extract(c.json, '$.pending'), 0) <> 1 AND " + search_chat_excluded("c", "?3") + extra_where +
   " AND NOT EXISTS (SELECT 1 FROM words WHERE instr(lower(s.text), word) = 0) " +
-  "ORDER BY s.at DESC, s.seq DESC, s.station, s.thread LIMIT ?4) " +
+  "ORDER BY s.at IS NULL, s.at DESC, s.seq DESC, s.station ASC, s.id ASC LIMIT ?4) " +
   "SELECT m.station, m.thread, m.seq, m.at, m.text, m.id, m.last_active, m.json, e.json, m.pinned_at, m.unread FROM matches AS m " +
   "LEFT JOIN entry AS e ON e.station = m.station AND e.thread = m.thread AND e.n = m.seq " +
-  "ORDER BY m.at DESC, m.seq DESC, m.station, m.thread"
+  "ORDER BY m.at IS NULL, m.at DESC, m.seq DESC, m.station ASC, m.said_id ASC"
 }
 
 pub fn sql_search_listed_messages() -> String {

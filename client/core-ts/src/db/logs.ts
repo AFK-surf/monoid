@@ -177,7 +177,7 @@ export class LogsStore {
     if (plan.postTerms.length === 0) {
       const baseWhere = [`s.station IN (${stations.map(() => "?").join(", ")})`, ...plan.where];
       found = this.#env.sql
-        .all(`SELECT s.station, s.thread, s.seq, s.at, s.text FROM said s WHERE ${baseWhere.join(" AND ")} ORDER BY s.at IS NULL, s.at DESC, s.seq DESC LIMIT ?`, [...stations, ...plan.params, limit])
+        .all(`SELECT s.station, s.thread, s.seq, s.at, s.text FROM said s WHERE ${baseWhere.join(" AND ")} ORDER BY s.at IS NULL, s.at DESC, s.seq DESC, s.station ASC, s.id ASC LIMIT ?`, [...stations, ...plan.params, limit])
         .map((r) => ({ station: String(r[0]), thread: Number(r[1]), seq: Number(r[2]), at: typeof r[3] === "number" ? r[3] : null, text: String(r[4]) }));
     } else {
       type SaidHit = { station: string; thread: number; seq: number; at: number | null; text: string; id: number };
@@ -285,6 +285,7 @@ export class LogsStore {
         if (aNull !== bNull) return aNull < bNull;
         if (a.at !== b.at) return a.at! > b.at!;
         if (a.seq !== b.seq) return a.seq > b.seq;
+        if (a.station !== b.station) return a.station < b.station;
         return a.id < b.id;
       };
       const cursors: Cursor[] = uniqueStations.map((station) => ({

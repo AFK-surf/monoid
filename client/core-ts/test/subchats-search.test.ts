@@ -523,3 +523,23 @@ test("findSaid and findInThread cap per-batch candidate reads at <=256 for near-
   assert.deepEqual(logs.findInThread("s", 1, ["café"]), []);
   assert.ok(Math.max(...pages) <= 256, `findInThread max batch must be <= 256, got ${Math.max(...pages)}`);
 });
+
+test("findSaid breaks equal-(at, seq) ties identically across ASCII fast path and Unicode path for reverse-inserted and cross-station rows", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { LogsStore } = await import("../src/db/logs.ts");
+  for (const at of [null, 100]) {
+    const db = new DatabaseSync(":memory:");
+    const sql = new NodeSql(db);
+    db.exec("CREATE TABLE said(id INTEGER PRIMARY KEY,station TEXT NOT NULL,thread INTEGER NOT NULL,seq INTEGER NOT NULL,n INTEGER NOT NULL,at INTEGER,text TEXT NOT NULL, UNIQUE(station,thread,seq)); CREATE INDEX said_station_at ON said(station,at DESC,seq DESC);");
+    const put = db.prepare("INSERT INTO said VALUES(NULL,?,?,?,?,?,?)");
+    put.run("ws/maple", 9, 1, 1, at, "CAFÉ");
+    put.run("ws/maple", 2, 1, 1, at, "CAFÉ");
+    put.run("ws/ash", 5, 1, 1, at, "CAFÉ");
+    const logs = new LogsStore({ sql } as never, {} as never);
+    logs.openSaid(true);
+    for (const q of ["caf", "café"]) {
+      assert.deepEqual(logs.findSaid(["ws/maple"], [q], 2).map((h) => h.thread), [9, 2], `single (${at}, ${q})`);
+      assert.deepEqual(logs.findSaid(["ws/maple", "ws/ash"], [q], 3).map((h) => `${h.station}:${h.thread}`), ["ws/ash:5", "ws/maple:9", "ws/maple:2"], `multi (${at}, ${q})`);
+    }
+  }
+});
