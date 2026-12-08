@@ -133,5 +133,29 @@ test "runtime: handshaked calls stamp conn and authGen on both core and runtime 
   rsg_must(sess.core.peek_call_wire_gen(70L).is_none(), "initiating slot A consumed id=70")
   rsg_must(slot_b.core.peek_call_wire_gen(70L).is_some(), "existing slot B kept its own id=70 untouched")
   let _ = finished70
+  // 6. Delegated re-login with `answer_null=false` where slot B stops mid-`/v1/me` profile fetch:
+  // initiating slot A receives exactly one stamped `login_expired` error, A releases id=71, and B's id=71 stays untouched.
+  slot_b.core.adopt_call_wire_gen(71L, protocol::WireOutGen::{ conn, auth_gen: Some(ag + 11), vault_gen: None })
+  sess.core.adopt_call_wire_gen(71L, protocol::WireOutGen::{ conn, auth_gen: Some(ag + 3), vault_gen: None })
+  let mut finished71 = false
+  let _ = h.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    finish_verified_auth_complete_k(sess, 71L, sess.login_gen, IT_ORIGIN, re_stored, "s-b3", "", fn() -> Unit {
+      finished71 = true
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  let pf = match h.take_fetch(IT_ORIGIN + "/v1/me") {
+    Some(c) => c
+    None => panic("runtime sub gen: expected pending profile /v1/me fetch")
+  }
+  slot_b.stopped = true
+  h.reply(pf, 200, "{\"user\":{\"name\":\"B\"}}")
+  let _ = h.rt.run_ready()
+  let frames71 = rsg_frames(71)
+  rsg_must(finished71 && frames71.length() == 1, "on_stop emitted exactly one reply to initiating slot A: " + frames71.length().to_string())
+  rsg_must(frames71[0].contains("\"login_expired\"") && frames71[0].contains("\"conn\":" + conn.to_string()) && frames71[0].contains("\"authGen\":" + (ag + 3).to_string()), "on_stop reply stamped from slot A: " + frames71[0])
+  rsg_must(sess.core.peek_call_wire_gen(71L).is_none(), "slot A released id=71 on target slot stop")
+  rsg_must(slot_b.core.peek_call_wire_gen(71L).is_some(), "slot B kept its own id=71 untouched")
   g_session[0] = None
 }

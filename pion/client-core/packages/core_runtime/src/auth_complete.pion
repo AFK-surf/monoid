@@ -157,6 +157,9 @@ fn finish_verified_auth_complete_k(
       fn(ures : Result[(Array[views::StoredAccount], Map[String, String]), String]) -> Unit {
         if sess.stopped {
           release_staged_db(sess, staged_opt)
+          if !physical_equal(reply_to, sess) && !reply_to.stopped {
+            emit_call_err(reply_to, id, "login_expired", i18n::tr(sess_lang(reply_to), "core-logic.accounts.login.expired"))
+          }
           done()
           return
         }
@@ -258,7 +261,12 @@ fn finish_verified_auth_complete_k(
               }
               emit_reply(reply_to, ok_ev)
               done()
-            }, done)
+            }, fn() -> Unit {
+              if !physical_equal(reply_to, sess) && !reply_to.stopped {
+                emit_call_err(reply_to, id, "login_expired", i18n::tr(sess_lang(reply_to), "core-logic.accounts.login.expired"))
+              }
+              done()
+            })
           }
         }
       },
