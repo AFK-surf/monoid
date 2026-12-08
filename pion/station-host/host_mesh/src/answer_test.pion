@@ -186,7 +186,7 @@ test "R5 P1: ReplyQueue never drops replies past 128 and PlaneInbox::stop never 
   let inbox = PlaneInbox::new()
   let shared_q = ReplyQueue::new(128)
   for i in 0..<128 {
-    debug_assert(shared_q.try_send(PeerReply::{ token: i.to_int64(), result: Err("prior"), unreached: false, stopped: false }), "preload shared ReplyQueue")
+    debug_assert(shared_q.try_send(PeerReply::{ token: i.to_int64(), result: Err("prior"), unreached: false, stopped: false, stopping: false }), "preload shared ReplyQueue")
   }
   let ok_q = ReplyQueue::new(1)
   let _ = inbox.ask_to(Some("w1"), "st-b", base_codec::json_obj([("method", base_codec::json_str("task.run"))]), None, Reply::{ queue: shared_q, token: 500L, wake: 0L })
@@ -211,5 +211,5 @@ test "R5 P1: ReplyQueue never drops replies past 128 and PlaneInbox::stop never 
     }
   }
   debug_assert(kept == 129 && got_500, "shared ReplyQueue kept all 128 prior items plus token 500 refusal")
-  debug_assert(shared_q.try_send(PeerReply::{ token: 999L, result: Err("after"), unreached: false, stopped: false }), "shared ReplyQueue still open")
+  debug_assert(shared_q.try_send(PeerReply::{ token: 999L, result: Err("after"), unreached: false, stopped: false, stopping: false }), "shared ReplyQueue still open")
 }

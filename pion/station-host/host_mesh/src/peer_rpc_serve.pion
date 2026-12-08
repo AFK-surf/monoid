@@ -40,11 +40,9 @@ fn Plane::accepted(self : Plane,handle : Int64,now : Int64,secs : Int64) -> Unit
     return
   }
   self.storms_watch(handle,id,now)
-  if allowed { self.peer_relays_arrived(id,secs) }
+  if allowed { self.peer_relays_arrived(id,secs); self.pool_peer_arrived(id,handle) }
   if is_peer_http { self.serve_forwarded(handle,id,now); return }
-  let q=exchange_for(id,"",Bytes::new(0),None,None,None,handle,AcceptStream,now+ANSWER_MS)
-  q.outsider=outsider
-  self.exchange(q,AcceptStream,mesh_door::direct_conn_accept_bi(handle))
+  self.pool_accept_inbound(handle,id,outsider,now)
 }
 
 fn hex_of(s : String) -> String {
@@ -56,7 +54,7 @@ fn hex_of(s : String) -> String {
 }
 
 fn Plane::mesh_completed(self : Plane,w : World,d : host_shim::ShellDone,now : Int64,secs : Int64) -> Bool {
-  self.peer_completed(d,now,secs) || self.relay_sample_done(d,now,w_opt=Some(w)) || self.relay_completed(d,now) || self.peer_relays_completed(d,secs) || self.member_completed(Some(w),d,now,secs) || self.gate_completed(d,now,secs) || self.forward_completed(d,now,secs)
+  self.peer_completed(d,now,secs) || self.relay_sample_done(d,now,w_opt=Some(w)) || self.relay_completed(d,now) || self.peer_relays_completed(d,secs,now=now) || self.member_completed(Some(w),d,now,secs) || self.gate_completed(d,now,secs) || self.forward_completed(d,now,secs)
 }
 
 fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs : Int64) -> Bool {
@@ -113,6 +111,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     self.accepted(handle,now,secs)
     return true
   }
+  if self.pool_completed(d,now) { return true }
   let q=match n.active.get(d.id) { Some(q) => q; None => return false }
   let _=n.active.remove(d.id)
   let is_duplex_read = q.read_call_id == d.id
@@ -125,15 +124,16 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       let why = if q.cancel_reason != "" { q.cancel_reason } else { "stream cancelled" }
       self.remove_active(q)
       if q.stream >= 0L { let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED)) }
-      self.end_exchange(q, Err(why))
+      self.end_exchange(q, Err(why), now)
       return true
     }
     if d.error != "" || q.deadline <= now {
       match q.source { Some(f) => { let _ = f.close(); q.source = None }; None => () }
       q.body = None
       if q.read_call_id != 0L { return true }
-      if q.source_err != "" { self.end_exchange(q, Err(q.source_err)) }
-      else { self.end_unreached(q, "the other station's connection was gone: the request got no answer from it", stopped=(d.error != "" && q.deadline > now)) }
+      if q.source_err != "" { self.end_exchange(q, Err(q.source_err), now) }
+      else if q.pooled && d.error != "" && q.deadline > now { self.pool_handle_stream_error(q, d.error, now, false) }
+      else { self.end_unreached(q, "the other station's connection was gone: the request got no answer from it", now, stopped=(d.error != "" && q.deadline > now)) }
       return true
     }
     match q.stage {
@@ -155,22 +155,24 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       let why = if q.cancel_reason != "" { q.cancel_reason } else { "stream cancelled" }
       self.remove_active(q)
       if q.stream >= 0L { let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED)) }
-      self.end_exchange(q, Err(why))
+      self.end_exchange(q, Err(why), now)
       return true
     }
     if d.error != "" || q.deadline <= now {
       self.remove_active(q)
-      if q.source_err != "" { self.end_exchange(q, Err(q.source_err)) }
-      else { self.end_unreached(q, "the other station's connection was gone: the request got no answer from it", stopped=(d.error != "" && q.deadline > now)) }
+      if q.source_err != "" { self.end_exchange(q, Err(q.source_err), now) }
+      else if q.pooled && d.error != "" && q.deadline > now { self.pool_handle_stream_error(q, d.error, now, false) }
+      else { self.end_unreached(q, "the other station's connection was gone: the request got no answer from it", now, stopped=(d.error != "" && q.deadline > now)) }
       return true
     }
-    match q.came(d.bytes, now) { Err(e) => { self.remove_active(q); self.end_exchange(q, Err(e)); return true }; Ok(_) => () }
+    if q.pooled { self.pool_note_heard(q.connection, now) }
+    match q.came(d.bytes, now) { Err(e) => { self.remove_active(q); self.end_exchange(q, Err(e), now); return true }; Ok(_) => () }
     let complete = q.frame.head.is_some() && (q.frame.eof || !q.frame.wants_body())
     if !complete {
       if q.frame.eof {
         self.remove_active(q)
-        if q.source_err != "" { self.end_exchange(q, Err(q.source_err)) }
-        else { self.end_unreached(q, "the other station answered nothing", stopped=true) }
+        if q.source_err != "" { self.end_exchange(q, Err(q.source_err), now) }
+        else { self.end_unreached(q, "the other station answered nothing", now, stopped=true) }
         return true
       }
       self.exchange_read(q)
@@ -183,28 +185,41 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     }
     self.remove_active(q)
     let head = q.frame.head.unwrap_or(base_codec::json_null())
-    self.answer_head(q, head, secs)
+    self.answer_head(q, head, secs, now)
     return true
   }
   if q.stage is Connect { q.connection=handle }
   if q.stage is Connect && host_runtime::cancelled(q.cancel) {
     let why = if q.cancel_reason != "" { q.cancel_reason } else { "stream cancelled" }
-    self.end_exchange(q, Err(why))
+    self.end_exchange(q, Err(why), now)
     return true
   }
-  if q.stage is AcceptStream && (d.error!="" || handle<0L) {
-    // The other station closed its connection: nothing more to serve on it.
-    let _=self.issue(mesh_door::direct_conn_close(q.connection,0,"served"))
+  if q.stage is AcceptStream {
+    if d.error!="" || handle<0L {
+      self.pool_inbound_closed(q.connection, "served")
+      return true
+    }
+    self.pool_accept_stream(q, handle, now)
+    return true
+  }
+  if q.stage is Open && d.error != "" && self.take_handoff_error(d.id) {
+    self.end_unreached(q, "local stream handoff: " + d.error, now, stopped=false)
     return true
   }
   if q.connection<0L || d.error!="" || q.deadline<=now {
+    let pre_write = q.stage is Connect || q.stage is Open
+    if q.pooled && d.error != "" && q.deadline > now && !(q.stage is Connect) {
+      let why = if q.stage is Open { "the other station could not open stream before write: " + d.error } else { d.error }
+      self.pool_handle_stream_error(q, why, now, pre_write)
+      return true
+    }
     let was_connected = !(q.stage is Connect) && q.connection >= 0L && d.error != "" && q.deadline > now
     let why = match q.stage {
       Connect => "the other station could not be reached: " + (if d.error!="" { d.error } else { "connect failed" })
       Open => "the other station could not open stream before write: " + (if d.error!="" { d.error } else { "open stream failed" })
       _ => "the other station's connection was gone: the request got no answer from it"
     }
-    self.end_unreached(q,why,stopped=was_connected)
+    self.end_unreached(q, why, now, stopped=was_connected)
     return true
   }
   match q.stage {
@@ -213,20 +228,24 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       if q.listed.is_none() { q.deadline=now+ANSWER_MS }
       self.exchange(q,Open,mesh_door::direct_conn_open_bi(q.connection))
     }
-    Open => { q.stream=handle; self.exchange(q,Write,mesh_door::direct_istream_write(handle,q.head)) }
-    Write => match (q.source,q.body) {
-      (Some(_),_) => self.start_body_duplex(q,now)
-      (None,Some(b)) if b.length()>0 => self.start_body_duplex(q,now)
-      _ => self.exchange(q,Finish,mesh_door::direct_istream_finish(q.stream))
+    Open => { q.stream=handle; if q.pooled { self.pool_note_heard(q.connection, now) }; self.exchange(q,Write,mesh_door::direct_istream_write(handle,q.head)) }
+    Write => {
+      q.sent_at = now
+      match (q.source,q.body) {
+        (Some(_),_) => self.start_body_duplex(q,now)
+        (None,Some(b)) if b.length()>0 => self.start_body_duplex(q,now)
+        _ => self.exchange(q,Finish,mesh_door::direct_istream_finish(q.stream))
+      }
     }
     WriteBody => match q.source {
       Some(_) => self.send_piece(q,now)
       None => { q.body=None; q.deadline=now+ANSWER_MS; self.exchange(q,Finish,mesh_door::direct_istream_finish(q.stream)) }
     }
-    Finish => self.exchange(q,Read,mesh_door::direct_istream_read(q.stream))
+    Finish => { q.sent_at = now; self.exchange(q,Read,mesh_door::direct_istream_read(q.stream)) }
     AcceptStream => { q.stream=handle; q.deadline=now+ANSWER_MS; self.exchange(q,Read,mesh_door::direct_istream_read(handle)) }
     Read => {
       let inbound = q.answer.is_none() && q.listed.is_none()
+      if !inbound && q.pooled { self.pool_note_heard(q.connection, now) }
       if inbound && host_runtime::cancelled(q.cancel) {
         q.let_go()
         let why = if q.cancel_reason != "" { q.cancel_reason } else { "not taken here: not begun, or no longer coming" }
@@ -238,7 +257,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
           if inbound {
             self.reply(q, station_mesh::encode_peer_answer_err(e, true), None)
           } else {
-            self.end_exchange(q,Err(e))
+            self.end_exchange(q, Err(e), now)
           }
           return true
         }
@@ -260,12 +279,12 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       }
       let complete=q.frame.head.is_some() && (q.frame.eof || !q.frame.wants_body())
       if !complete {
-        if q.frame.eof { self.end_unreached(q,"the other station answered nothing", stopped=true); return true }
+        if q.frame.eof { self.end_unreached(q, "the other station answered nothing", now, stopped=true); return true }
         self.exchange(q,Read,mesh_door::direct_istream_read(q.stream))
         return true
       }
       let head=q.frame.head.unwrap_or(base_codec::json_null())
-      if q.answer.is_some() || q.listed.is_some() { self.answer_head(q,head,secs) } else { self.request_head(q,head,now,secs) }
+      if q.answer.is_some() || q.listed.is_some() { self.answer_head(q, head, secs, now) } else { self.request_head(q,head,now,secs) }
     }
     Reply => {
       let revoked = if q.outside_reply_ok {
@@ -278,7 +297,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       if revoked {
         q.body=None
         if q.stream>=0L { let _=self.issue(mesh_door::direct_istream_reset(q.stream,STREAM_STOPPED)) }
-        self.end_exchange(q,Err("peer membership changed"))
+        self.end_exchange(q, Err("peer membership changed"), now)
         return true
       }
       match q.body {
@@ -297,38 +316,55 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       }
       if revoked {
         if q.stream>=0L { let _=self.issue(mesh_door::direct_istream_reset(q.stream,STREAM_STOPPED)) }
-        self.end_exchange(q,Err("peer membership changed"))
+        self.end_exchange(q, Err("peer membership changed"), now)
         return true
       }
       self.exchange(q,End,mesh_door::direct_istream_finish(q.stream))
     }
-    // Serve the connection's next stream; the asking station closes it once answered.
+    // Inbound stream reply finished: release slot on pooled inbound connection (or re-arm for standalone legacy tests).
     End => {
-      let next=exchange_for(q.peer,"",Bytes::new(0),None,None,None,q.connection,AcceptStream,now+(if q.outsider { ANSWER_MS } else { IDLE_MS }))
-      next.outsider=q.outsider
-      self.exchange(next,AcceptStream,mesh_door::direct_conn_accept_bi(q.connection))
+      if !self.pool_release_inbound(q, now) {
+        let next=exchange_for(q.peer,"",Bytes::new(0),None,None,None,q.connection,AcceptStream,now+(if q.outsider { ANSWER_MS } else { IDLE_MS }))
+        next.outsider=q.outsider
+        self.exchange(next,AcceptStream,mesh_door::direct_conn_accept_bi(q.connection))
+      }
     }
     Handle => ()
   }
   true
 }
 
-fn Plane::answer_head(self : Plane,q : Exchange,head : base_codec::Json,secs : Int64) -> Unit {
-  if !(if q.outside { outside_still(self.client.store,self.inbox.reach,q,secs) } else { exchange_admitted(self.client.store,self.client.key.id,q,secs) }) { self.end_exchange(q,Err("peer membership changed")); return }
-  match station_common::json_str_field(head,"error") {
-    Some(e) => { self.end_exchange(q,Err(e)); return }
+fn Plane::answer_head(self : Plane, q : Exchange, head : base_codec::Json, secs : Int64, now : Int64) -> Unit {
+  if !(if q.outside { outside_still(self.client.store, self.inbox.reach, q, secs) } else { exchange_admitted(self.client.store, self.client.key.id, q, secs) }) {
+    self.end_exchange(q, Err("peer membership changed"), now)
+    return
+  }
+  match station_common::json_str_field(head, "error") {
+    Some(e) => {
+      self.end_exchange(q, Err(e), now)
+      return
+    }
     None => ()
   }
-  let answer=base_codec::json_get(head,"result").unwrap_or(base_codec::json_null())
-  let bytes=if q.frame.wants_body() { Some(q.frame.body()) } else { None }
-  match q.listed {
-    None => self.end_exchange(q,Ok(PeerAnswer::of(answer,bytes)))
-    Some(text) => match (answer,base_codec::json_parse(text)) {
-      (Obj(_),Ok(row)) => {
-        self.rescue_heard(q.workspace,q.peer,station_common::json_str_field(row,"name").unwrap_or(""),answer,host_shim::wall_ms()/1000L)
-        self.end_exchange(q,Ok(PeerAnswer::of(described_station(row,answer),None)))
+  let answer = base_codec::json_get(head, "result").unwrap_or(base_codec::json_null())
+  if q.method == "describe" || q.listed.is_some() {
+    match answer {
+      Obj(_) => {
+        let capable = station_common::json_bool_field(answer, "peerPool").unwrap_or(false)
+        self.net.pool.set_mux_capable(q.peer, capable)
       }
-      _ => self.end_exchange(q,Err("peer refused describe"))
+      _ => ()
+    }
+  }
+  let bytes = if q.frame.wants_body() { Some(q.frame.body()) } else { None }
+  match q.listed {
+    None => self.end_exchange(q, Ok(PeerAnswer::of(answer, bytes)), now)
+    Some(text) => match (answer, base_codec::json_parse(text)) {
+      (Obj(_), Ok(row)) => {
+        self.rescue_heard(q.workspace, q.peer, station_common::json_str_field(row, "name").unwrap_or(""), answer, host_shim::wall_ms() / 1000L)
+        self.end_exchange(q, Ok(PeerAnswer::of(described_station(row, answer), None)), now)
+      }
+      _ => self.end_exchange(q, Err("peer refused describe"), now)
     }
   }
 }
@@ -401,6 +437,7 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
       q.deadline = now + HANDLE_MS
       q.req_cancelled = Some(req_cancelled)
       self.net.waiting.set(token, q)
+      self.pool_watch_stream_stopped(q.stream)
       return
     }
     Busy => {

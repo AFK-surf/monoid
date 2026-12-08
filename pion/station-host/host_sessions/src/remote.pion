@@ -705,7 +705,7 @@ fn Remoting::close(self : Remoting) -> Unit {
   flush_left_behind_jobs(self.left_behind)
   for token in self.asks.keys() {
     match self.asks.get(token) {
-      Some(done) => done(host_mesh::PeerReply::{ token, result: Err("station stopping"), unreached: false, stopped: false })
+      Some(done) => done(host_mesh::PeerReply::{ token, result: Err("station stopping"), unreached: false, stopped: false, stopping: false })
       None => ()
     }
   }

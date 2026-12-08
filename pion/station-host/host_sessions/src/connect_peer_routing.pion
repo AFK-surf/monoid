@@ -269,14 +269,34 @@ fn may_have_taken_connect_error(err : String) -> Bool {
   if low.contains("the request got no answer from it") || low.contains("connection was gone") || low.contains("the other station answered nothing") || low.contains("answered nothing") || low.contains("peer request timed out; execution may have happened") {
     return true
   }
-  if low == "peer request timed out" || low.contains("the other station did not answer: its connection timed out") || low.contains("peer transport busy") || low.contains("could not open stream before write") || low.contains("before write") || low.contains("the other station could not be reached") || low.contains("no link") || low.contains("no route") || low.contains("not connected") || low.contains("unavailable") || low.contains("offline") || low.contains("cancelled") || low.contains("dial") || low.contains("connect failed") || low.contains("unknown station") || low.contains("refused") || low.contains("no such connect") || low.contains("wrong workspace") {
+  if low == "peer request timed out" || low.contains("the other station did not answer: its connection timed out") || low.contains("peer transport busy") || low.contains("the station is busy") || low.contains("could not open stream before write") || low.contains("before write") || low.contains("the other station could not be reached") || low.contains("no link") || low.contains("no route") || low.contains("not connected") || low.contains("unavailable") || low.contains("offline") || low.contains("cancelled") || low.contains("dial") || low.contains("connect failed") || low.contains("unknown station") || low.contains("refused") || low.contains("no such connect") || low.contains("wrong workspace") {
     return false
   }
   true
 }
 
-fn is_peer_stopping_error(err : String) -> Bool {
-  station_common::ascii_lower(err).contains("the other station is stopping")
+/// Typed `mayHaveTaken` (`station/src/connects/workspace.ts:125-129`):
+/// - `!rep.unreached` (`Declined`): only the relayed ambiguous-timeout error returns `true`; every other
+///   structured peer refusal (including `"the station is busy; try again shortly"`) returns `false` by type.
+/// - `rep.unreached`: `rep.stopped` (`mayHaveRun`) separates post-write drops/timeouts (`true`) from
+///   pre-write dial/open/capacity failures (`false`).
+fn may_have_taken_peer_reply(rep : host_mesh::PeerReply) -> Bool {
+  if !rep.unreached {
+    return match rep.result {
+      Err(e) => {
+        let low = station_common::ascii_lower(e)
+        low.starts_with("peer request timed out; execution may have happened") ||
+        low == "station stopping" ||
+        low == "station mesh stopped" ||
+        low == "peer membership changed" ||
+        low == "invalid peer head" ||
+        low == "peer head too large" ||
+        low == "peer message too large"
+      }
+      Ok(_) => false
+    }
+  }
+  rep.stopped
 }
 
 fn connect_event_forbids_stopping_retry(request : base_codec::Json) -> Bool {
@@ -287,14 +307,13 @@ fn connect_event_forbids_stopping_retry(request : base_codec::Json) -> Bool {
 fn ask_connect_event_with_stopping_retry_with(
   stop : host_runtime::CancelToken,
   request : base_codec::Json,
-  ask_fn : () -> Result[host_mesh::PeerAnswer, String],
-) -> Result[host_mesh::PeerAnswer, String] {
-  match ask_fn() {
-    Ok(ans) => Ok(ans)
-    Err(e) if is_peer_stopping_error(e) && !connect_event_forbids_stopping_retry(request) && !host_runtime::cancelled(stop) =>
-    ask_fn()
-    Err(e) => Err(e)
+  ask_fn : () -> host_mesh::PeerReply,
+) -> host_mesh::PeerReply {
+  let first = ask_fn()
+  if first.stopping && !connect_event_forbids_stopping_retry(request) && !host_runtime::cancelled(stop) {
+    return ask_fn()
   }
+  first
 }
 
 /// Forward `connect.event` once, retrying once if the peer connection closed with `STOPPING` (handover)
@@ -305,9 +324,9 @@ fn ask_connect_event_with_stopping_retry(
   ws : String,
   dest : String,
   request : base_codec::Json,
-) -> Result[host_mesh::PeerAnswer, String] {
-  ask_connect_event_with_stopping_retry_with(stop, request, fn() -> Result[host_mesh::PeerAnswer, String] {
-    plane.ask_cancel(stop, Some(ws), dest, request, None)
+) -> host_mesh::PeerReply {
+  ask_connect_event_with_stopping_retry_with(stop, request, fn() -> host_mesh::PeerReply {
+    plane.ask_cancel_reply(stop, Some(ws), dest, request, None)
   })
 }
 
@@ -627,7 +646,7 @@ fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World, cache : host_
         let ok = if dest == station_mesh::HUB_PEER {
           self.plane.connector_ask(self.stop, self.ws, "connect.call", self.request).is_ok()
         } else {
-          match ask_connect_event_with_stopping_retry(self.plane, self.stop, self.ws, dest, self.request) {
+          match ask_connect_event_with_stopping_retry(self.plane, self.stop, self.ws, dest, self.request).result {
             Ok(ans) => match prop(ans.json(), "delivered") { Bool(false) => false; _ => true }
             Err(e) => {
               io_eprintln(w, "connect.event forward to " + dest + " failed: " + e)
@@ -698,13 +717,14 @@ fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World, cache : host_
       return
     }
     let want = pool[0]
-    match ask_connect_event_with_stopping_retry(self.plane, self.stop, self.ws, want, self.request) {
+    let rep = ask_connect_event_with_stopping_retry(self.plane, self.stop, self.ws, want, self.request)
+    match rep.result {
       Ok(_) => {
         match self.on_done { Some(cb) => cb(w, true); None => () }
         self.settle(Some((self.connect_id, self.ev.channel, self.ev.thread_ts, want)), None, None)
       }
       Err(e) => {
-        if may_have_taken_connect_error(e) {
+        if may_have_taken_peer_reply(rep) {
           io_eprintln(w, "connect.event fresh hand-off ambiguous; pinning to " + want + " without local fallback: " + e)
           match self.on_done { Some(cb) => cb(w, false); None => () }
           self.settle(Some((self.connect_id, self.ev.channel, self.ev.thread_ts, want)), None, None)
@@ -732,7 +752,8 @@ fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World, cache : host_
       self.settle(None, drop_old, Some(self.local_item))
       return
     }
-    match ask_connect_event_with_stopping_retry(self.plane, self.stop, self.ws, cand.station, self.request) {
+    let rep = ask_connect_event_with_stopping_retry(self.plane, self.stop, self.ws, cand.station, self.request)
+    match rep.result {
       Ok(_) => {
         rr_cursor_set(self.connect_id, (cand.idx + 1) % pool.length())
         inflight_add(self.connect_id, cand.station, -1)
@@ -741,7 +762,7 @@ fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World, cache : host_
         return
       }
       Err(e) => {
-        let amb = may_have_taken_connect_error(e)
+        let amb = may_have_taken_peer_reply(rep)
         inflight_add(self.connect_id, cand.station, -1)
         if amb {
           rr_cursor_set(self.connect_id, (cand.idx + 1) % pool.length())

@@ -391,7 +391,7 @@ test "P2-2: front failure backoff grows across roster refreshes and resets only 
   let rosters = md_rosters([a.dir.id, b_id])
   let step_roster_then_fail = fn(at : Int64) -> Unit {
     a.dir.asking_rosters = true
-    a.dir.heard(AskedRosters, PeerReply::{ token: 0L, result: Ok(PeerAnswer::of(rosters, None)), unreached: false, stopped: false }, at)
+    a.dir.heard(AskedRosters, PeerReply::{ token: 0L, result: Ok(PeerAnswer::of(rosters, None)), unreached: false, stopped: false, stopping: false }, at)
     let mut found_op = false
     while true {
       match a.plane.input.try_recv() {
@@ -417,7 +417,7 @@ test "P2-2: front failure backoff grows across roster refreshes and resets only 
   debug_assert(a.dir.roster_wait == 4000L && a.dir.roster_due == 7000L, "third failure doubles to 4s")
   // Now roster + configure succeeds -> roster_wait resets to 0
   a.dir.asking_rosters = true
-  a.dir.heard(AskedRosters, PeerReply::{ token: 0L, result: Ok(PeerAnswer::of(rosters, None)), unreached: false, stopped: false }, 7000L)
+  a.dir.heard(AskedRosters, PeerReply::{ token: 0L, result: Ok(PeerAnswer::of(rosters, None)), unreached: false, stopped: false, stopping: false }, 7000L)
   debug_assert(a.dir.roster_wait == 4000L, "still 4s until configure answers")
   let mut found_ok = false
   while true {

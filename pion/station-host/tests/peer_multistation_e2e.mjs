@@ -15,7 +15,7 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
 const { WebSocket, WebSocketServer } = createRequire(new URL("../../../station/package.json", import.meta.url))("ws");
-const binary = process.argv[2];
+const binary = process.env.STILLFAIL_MB_STATION_BIN || process.argv[2];
 
 const sha = (buf) => createHash("sha256").update(buf).digest("hex");
 

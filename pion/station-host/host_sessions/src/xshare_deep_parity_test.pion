@@ -316,7 +316,7 @@ test "parity(xshare): multi-workspace host W1+W3, same chat id isolation, legacy
   let stale_payload = base_codec::json_obj([("from", base_codec::json_str("w1")), ("fromName", base_codec::json_str("One")), ("chats", base_codec::json_arr([
     base_codec::json_obj([("chat", base_codec::json_str("c1")), ("title", base_codec::json_str("C1")), ("link", base_codec::json_str("https://still.fail/o/w1/st-a/c1")), ("write", base_codec::json_bool(false)), ("version", base_codec::json_int(1))]),
   ]))])
-  b.x.answered(XAsk::XList(list_key, mark_before), host_mesh::PeerReply::{ token: 999L, result: Ok(host_mesh::PeerAnswer::of(stale_payload, None)), unreached: false, stopped: false })
+  b.x.answered(XAsk::XList(list_key, mark_before), host_mesh::PeerReply::{ token: 999L, result: Ok(host_mesh::PeerAnswer::of(stale_payload, None)), unreached: false, stopped: false, stopping: false })
   debug_assert(b.x.state.borrowed_matches("st-a", "c1", "w2", Some("w1"), "w2").length() == 0, "stale list reply discarded and did not resurrect c1")
 
   // Chat move W3 -> W1 on A flushes stale_from to B (even if B was offline during move).

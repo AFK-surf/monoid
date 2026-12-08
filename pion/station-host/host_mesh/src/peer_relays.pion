@@ -161,15 +161,17 @@ fn Plane::mesh_scope_for(self : Plane, workspace : String, peer : String) -> Opt
   }
 }
 
-fn Plane::flush_peer_relay_waiters(self : Plane, peer : String, err : String, use_per_dial : Bool, secs : Int64) -> Unit {
+fn Plane::flush_peer_relay_waiters(self : Plane, peer : String, err : String, use_per_dial : Bool, now : Int64, secs : Int64) -> Unit {
   let pr = self.ways_sync.peer_relays
   let list = match pr.waiters.get(peer) { Some(xs) => xs; None => return }
   let _ = pr.waiters.remove(peer)
   for w in list {
     match w {
       WaitAsk(q, relays, ips) => {
-        if err != "" {
-          self.end_unreached(q, err)
+        if q.pooled {
+          self.pool_dial_connect(q, relays, ips, use_per_dial, err, now, secs)
+        } else if err != "" {
+          self.end_unreached(q, err, now)
         } else {
           let off = if use_per_dial { self.dial_addr(q.workspace, peer, secs).disabled_relays } else { [] }
           let mscope = self.mesh_scope_for(q.workspace, peer)
@@ -202,7 +204,7 @@ fn Plane::hold_peer_relays(self : Plane, peer : String, waiter : PeerRelayWaiter
     let xs = pr.waiters.get(peer).unwrap_or([])
     xs.push(waiter)
     pr.waiters.set(peer, xs)
-    self.flush_peer_relay_waiters(peer, "", true, secs)
+    self.flush_peer_relay_waiters(peer, "", true, 0L, secs)
     return
   }
   let policy = peer_disabled_for(self.ways_roster(secs), self.effective_ways(secs), peer)
@@ -222,7 +224,7 @@ fn Plane::hold_peer_relays(self : Plane, peer : String, waiter : PeerRelayWaiter
     let xs = pr.waiters.get(peer).unwrap_or([])
     xs.push(waiter)
     pr.waiters.set(peer, xs)
-    self.flush_peer_relay_waiters(peer, "", false, secs)
+    self.flush_peer_relay_waiters(peer, "", false, 0L, secs)
     return
   }
   let xs = pr.waiters.get(peer).unwrap_or([])
@@ -282,6 +284,19 @@ fn Plane::sync_peer_relays(self : Plane, secs : Int64) -> Unit {
         _ => ()
       }
     }
+    for key in self.net.pool.conns.keys() {
+      let pc = match self.net.pool.conns.get(key) { Some(v) => v; None => continue }
+      if pc.conn < 0L || checked.contains(pc.conn) { continue }
+      checked.set(pc.conn, true)
+      match peer_disabled_for(roster, ways, pc.peer) {
+        Some(pd) if pd.relays.length() > 0 => {
+          let args = base_codec::json_obj([("id", base_codec::json_int64(pc.conn))])
+          let serial = self.issue(mesh_door::ShellEnvelope::{ op: "conn.paths", args: args, bytes: None })
+          pr.legacy_path_checks.set(serial, (pc.conn, pc.peer))
+        }
+        _ => ()
+      }
+    }
     return
   }
   for peer in pr.held.keys() {
@@ -294,7 +309,7 @@ fn Plane::sync_peer_relays(self : Plane, secs : Int64) -> Unit {
 }
 
 /// Handle completion of an `iroh.disabledRelays` or legacy `conn.paths` call, else false.
-fn Plane::peer_relays_completed(self : Plane, d : host_shim::ShellDone, secs : Int64) -> Bool {
+fn Plane::peer_relays_completed(self : Plane, d : host_shim::ShellDone, secs : Int64, now : Int64 = 0L) -> Bool {
   let pr = self.ways_sync.peer_relays
   match pr.legacy_path_checks.get(d.id) {
     Some((conn_id, peer)) => {
@@ -318,7 +333,10 @@ fn Plane::peer_relays_completed(self : Plane, d : host_shim::ShellDone, secs : I
         }
         for q in matched {
           self.remove_active(q)
-          self.end_unreached(q, "relay disabled", stopped=true)
+          self.end_unreached(q, "relay disabled", now, stopped=true, relay_disabled=true)
+        }
+        if self.net.pool.by_conn.contains(conn_id) {
+          self.pool_evict_conn(conn_id, "its relay turned off")
         }
       }
       return true
@@ -333,9 +351,9 @@ fn Plane::peer_relays_completed(self : Plane, d : host_shim::ShellDone, secs : I
     if peer_relays_unsupported_err(d.error) {
       pr.supported = false
       pr.held.clear()
-      self.flush_peer_relay_waiters(peer, "", true, secs)
+      self.flush_peer_relay_waiters(peer, "", true, now, secs)
     } else {
-      self.flush_peer_relay_waiters(peer, d.error, false, secs)
+      self.flush_peer_relay_waiters(peer, d.error, false, now, secs)
     }
     return true
   }
@@ -351,6 +369,6 @@ fn Plane::peer_relays_completed(self : Plane, d : host_shim::ShellDone, secs : I
     self.issue_peer_disabled(peer, latest)
     return true
   }
-  self.flush_peer_relay_waiters(peer, "", false, secs)
+  self.flush_peer_relay_waiters(peer, "", false, now, secs)
   true
 }

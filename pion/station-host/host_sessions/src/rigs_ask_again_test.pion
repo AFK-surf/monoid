@@ -6,15 +6,15 @@ fn raa_assert(ok : Bool, why : String) -> Unit {
 }
 
 fn raa_stopped(msg : String) -> host_mesh::PeerReply {
-  host_mesh::PeerReply::{ token: 0L, result: Err(msg), unreached: true, stopped: true }
+  host_mesh::PeerReply::{ token: 0L, result: Err(msg), unreached: true, stopped: true, stopping: false }
 }
 
 fn raa_unreached_not_stopped(msg : String) -> host_mesh::PeerReply {
-  host_mesh::PeerReply::{ token: 0L, result: Err(msg), unreached: true, stopped: false }
+  host_mesh::PeerReply::{ token: 0L, result: Err(msg), unreached: true, stopped: false, stopping: false }
 }
 
 fn raa_refusal(msg : String) -> host_mesh::PeerReply {
-  host_mesh::PeerReply::{ token: 0L, result: Err(msg), unreached: false, stopped: false }
+  host_mesh::PeerReply::{ token: 0L, result: Err(msg), unreached: false, stopped: false, stopping: false }
 }
 
 fn raa_run(method : String, failures : Array[host_mesh::PeerReply]) -> (Result[String, String], Int, Array[Int]) {
@@ -35,6 +35,7 @@ fn raa_run(method : String, failures : Array[host_mesh::PeerReply]) -> (Result[S
         result: Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("answered", base_codec::json_str(method))]), None)),
         unreached: false,
         stopped: false,
+        stopping: false,
       }
     },
     fn(ms : Int) -> Unit { waits.push(ms) },

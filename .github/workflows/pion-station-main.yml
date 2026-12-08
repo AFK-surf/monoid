@@ -559,9 +559,10 @@ jobs:
           # Non-blackbox E2E shards: 34 files (76 passes) balanced across 4 shards for Node's alphabetical
           # `--test-concurrency=3` scheduler (4-vCPU runner) so no shard sits near the 3m cap.
           - shard: faults-0
-            pass: 25
+            pass: 26
             files: >-
-              pion/station-host/tests/e2e/comma-relay.test.ts pion/station-host/tests/e2e/scheduling-policy-stations.test.ts
+              pion/station-host/tests/e2e/comma-relay.test.ts pion/station-host/tests/e2e/peer-pool-live.test.ts
+              pion/station-host/tests/e2e/scheduling-policy-stations.test.ts
               pion/station-host/tests/e2e/whole-move.test.ts pion/station-host/tests/e2e/xshare-workspaces.test.ts
           - shard: faults-1
             pass: 22

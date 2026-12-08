@@ -177,7 +177,7 @@ test "an OffKept answer met by an unreadable .off backs off instead of being don
     ("seq", base_codec::json_int(0)), ("hash", base_codec::json_str(gen.hash)), ("genesis", base_codec::json_str(gen.hash)),
     ("hashes", base_codec::json_arr([base_codec::json_str(gen.hash)])),
   ])
-  let _ = plane.lock_sync.replies.send(PeerReply::{ token: 7L, result: Ok(PeerAnswer::of(kept, None)), unreached: false, stopped: false })
+  let _ = plane.lock_sync.replies.send(PeerReply::{ token: 7L, result: Ok(PeerAnswer::of(kept, None)), unreached: false, stopped: false, stopping: false })
   plane.drain_lock_sync_replies(500L, 1700000210L)
   debug_assert(plane.lock_sync.level.get(key) is None, "OffKept read failure is not done")
   debug_assert(plane.lock_sync.retries.contains(key) && !plane.lock_sync.inflight.contains(key), "OffKept read failure backs off")

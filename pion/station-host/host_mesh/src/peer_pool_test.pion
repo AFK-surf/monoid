@@ -1,0 +1,586 @@
+import "base_codec"
+import "host_shim"
+import "station_cloud"
+import "station_common"
+
+let PP_PEER : String = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+let PP_SECS : Int64 = 1800000000L
+
+struct PpHarness {
+  plane : Plane
+  front : FrontLink
+}
+
+fn pp_make(tag : String) -> PpHarness {
+  let root = spool_scratch("pp-" + tag)
+  let p = stream_test_plane(root, PP_PEER, true)
+  p.net.endpoint = 1L
+  p.net.pool.set_mux_capable(PP_PEER, true)
+  let fl = match p.front { Some(f) => f; None => panic("missing front") }
+  PpHarness::{ plane: p, front: fl }
+}
+
+fn pp_req(method : String) -> base_codec::Json {
+  base_codec::json_obj([("method", base_codec::json_str(method))])
+}
+
+fn pp_active_call_for_token(p : Plane, tok : Int64) -> Int64 {
+  for id in p.net.active.keys() {
+    match p.net.active.get(id) {
+      Some(q) => match q.answer {
+        Some(r) if r.token == tok => return id
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  for k in p.net.pool.dialing.keys() {
+    match p.net.pool.dialing.get(k) {
+      Some(d) => {
+        for w in d.waiters {
+          match w.answer {
+            Some(r) if r.token == tok => return d.call_id
+            _ => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  0L
+}
+
+fn pp_count_op(f : FrontLink, op : String) -> Int {
+  let mut n = 0
+  let needle = "\"op\":\"" + op + "\""
+  for l in f.held { if l.contains(needle) { n += 1 } }
+  for l in f.queue { if l.contains(needle) { n += 1 } }
+  n
+}
+
+fn zz_done(id : Int64, error : String, json : String) -> host_shim::ShellDone { host_shim::ShellDone::{ id: id, error: error, json: json, bytes: None } }
+
+fn zz_ask(p : Plane, rq : ReplyQueue, tok : Int64, now : Int64) -> Unit {
+  match p.ask_start(Some("w1"), PP_PEER, pp_req("m" + tok.to_string()), None, None, Reply::{ queue: rq, token: tok, wake: 0L }, now, PP_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
+}
+
+fn zz_drain(p : Plane, now : Int64) -> Unit {
+  p.front_drain_with(fn(d, _n, secs) -> Unit { let _ = p.dispatch_endpoint_done(d, now, secs) })
+}
+
+fn zz_front_id(f : FrontLink, op : String) -> Int64 {
+  let mut n = -1L
+  for k in f.asks.keys() { match f.asks.get(k) { Some(a) if a.op == op && k > n => n = k; _ => () } }
+  n
+}
+
+fn zz_front_watch_id(f : FrontLink) -> Int64 {
+  let mut n = -1L
+  for k in f.closed_asks.keys() { n = k }
+  n
+}
+
+fn zz_to_read(p : Plane, tok : Int64, sid : Int64, now : Int64) -> Unit {
+  let _ = p.peer_completed(zz_done(pp_active_call_for_token(p, tok), "", "{\"id\":" + sid.to_string() + "}"), now, PP_SECS)
+  let _ = p.peer_completed(zz_done(pp_active_call_for_token(p, tok), "", "{}"), now, PP_SECS)
+  let _ = p.peer_completed(zz_done(pp_active_call_for_token(p, tok), "", "{}"), now, PP_SECS)
+}
+
+fn zz_sock(f : FrontLink, conn : Int64, sid : Int64) -> Unit {
+  f.socks.set(sid, Sock::{ handle: 5L, conn: conn, chunks: [], head: Bytes::new(0), left: 0, over: false, end_flushed: false, eof_delivered: false, failed: "", reading: true, waiting: 0L })
+}
+
+fn zz_inbound(h : PpHarness, conn : Int64) -> Unit {
+  h.front.remotes.set(conn, PP_PEER)
+  h.front.alpns.set(conn, hex_of("stillfail/station/2"))
+  h.plane.accepted(conn, 1000L, PP_SECS)
+}
+
+fn zz_replied(rq : ReplyQueue) -> String {
+  match rq.try_recv() { Ok(Some(r)) => match r.result { Err(e) => "err " + r.token.to_string() + " " + e; Ok(_) => "ok " + r.token.to_string() }; _ => "none" }
+}
+
+test "zz1 control: front ok:true to conn.answers must keep the live connection" {
+  let h = pp_make("zz1"); let p = h.plane; let rq = ReplyQueue::new(8)
+  zz_ask(p, rq, 1L, 1000L)
+  p.front_line("{\"id\":" + zz_front_id(h.front, "connect").to_string() + ",\"ok\":{\"conn\":501,\"remote\":\"" + PP_PEER + "\",\"alpn\":\"x\"}}")
+  zz_drain(p, 1000L)
+  debug_assert(p.net.pool.connected(PP_PEER), "setup")
+  zz_sock(h.front, 501L, 601L)
+  zz_to_read(p, 1L, 601L, 1000L)
+  p.pool_tick(6001L)
+  let a = zz_front_id(h.front, "conn.answers")
+  debug_assert(a >= 0L, "setup")
+  p.front_line("{\"id\":" + a.to_string() + ",\"ok\":true}")
+  zz_drain(p, 6100L)
+  match rq.try_recv() {
+    Ok(Some(r)) => panic("unexpected early reply for live slow request: token=" + r.token.to_string())
+    Ok(None) => panic("reply queue closed unexpectedly")
+    Err(_) => ()
+  }
+  debug_assert(pp_active_call_for_token(p, 1L) != 0L, "live slow request still active")
+  debug_assert(p.net.pool.connected(PP_PEER), "setup")
+}
+
+test "zz2: idle inbound connection whose accept expired is closed or still accepting" {
+  let h = pp_make("zz2"); let p = h.plane
+  h.front.remotes.set(900L, PP_PEER)
+  h.front.alpns.set(900L, hex_of("stillfail/station/2"))
+  p.accepted(900L, 1000L, PP_SECS)
+  debug_assert(h.front.takers.contains(900L), "setup")
+  let serial = h.front.takers.get(900L).unwrap_or([])[0]
+  debug_assert(p.net.active.contains(serial), "setup")
+  p.active_tick(1000L + ANSWER_MS + 1L)
+  let accepting = p.net.active.contains(serial)
+  let closed = pp_count_op(h.front, "conn.close") > 0
+  if !accepting && !closed { panic("black hole: accept dropped, connection left open, inbound=" + p.net.pool.inbound.contains(900L).to_string()) }
+}
+
+test "zz3: one stream's failure leaves the other requests of the connection" {
+  let h = pp_make("zz3"); let p = h.plane; let rq = ReplyQueue::new(8)
+  zz_ask(p, rq, 1L, 1000L)
+  zz_ask(p, rq, 2L, 1000L)
+  let _ = p.peer_completed(zz_done(pp_active_call_for_token(p, 1L), "", "{\"id\":501}"), 1000L, PP_SECS)
+  zz_to_read(p, 1L, 601L, 1000L)
+  zz_to_read(p, 2L, 602L, 1000L)
+  let _ = p.peer_completed(zz_done(pp_active_call_for_token(p, 1L), "stream reset by peer: code 2", ""), 1010L, PP_SECS)
+  match rq.try_recv() {
+    Ok(Some(r)) => debug_assert(r.token == 1L && r.result.is_err(), "token 1 must fail with stream reset error")
+    _ => panic("expected error reply for reset stream token 1")
+  }
+  match rq.try_recv() {
+    Ok(Some(r)) => panic("sibling killed token=" + r.token.to_string())
+    Ok(None) => panic("reply queue closed unexpectedly")
+    Err(_) => ()
+  }
+  debug_assert(pp_active_call_for_token(p, 2L) != 0L, "sibling token 2 must remain active")
+}
+
+test "zz4: late connect after its deadline closes its native handle" {
+  let h = pp_make("zz4"); let p = h.plane; let rq = ReplyQueue::new(8)
+  zz_ask(p, rq, 1L, 1000L)
+  let cid = pp_active_call_for_token(p, 1L)
+  p.active_tick(1000L + CONNECT_MS + 1L)
+  let _ = p.peer_completed(zz_done(cid, "", "{\"id\":777}"), 1000L + CONNECT_MS + 50L, PP_SECS)
+  if pp_count_op(h.front, "conn.close") == 0 { panic("late connection 777 leaked: never closed, not pooled") }
+}
+
+test "zz5: STOPPING through the front is told as stopping" {
+  let h = pp_make("zz5"); let p = h.plane; let rq = ReplyQueue::new(8)
+  zz_ask(p, rq, 1L, 1000L)
+  p.front_line("{\"id\":" + zz_front_id(h.front, "connect").to_string() + ",\"ok\":{\"conn\":501,\"remote\":\"" + PP_PEER + "\",\"alpn\":\"x\"}}")
+  zz_drain(p, 1000L)
+  zz_sock(h.front, 501L, 601L)
+  zz_to_read(p, 1L, 601L, 1000L)
+  let watch = zz_front_watch_id(h.front)
+  let pool_closed = { let mut n = -1L; for k in h.front.asks.keys() { match h.front.asks.get(k) { Some(a) if a.op == "conn.closed" && a.serial != 0L => n = k; _ => () } }; n }
+  debug_assert(watch >= 0L && pool_closed >= 0L, "setup")
+  let said = "\"ok\":{\"kind\":\"application\",\"reason\":\"station stopping\",\"text\":\"closed by peer: station stopping (code 0)\"}}"
+  p.front_line("{\"id\":" + watch.to_string() + "," + said)
+  p.front_line("{\"id\":" + pool_closed.to_string() + "," + said)
+  zz_drain(p, 1010L)
+  match rq.try_recv() {
+    Ok(Some(r)) => {
+      debug_assert(r.stopping, "STOPPING must set typed PeerReply.stopping=true")
+      debug_assert(!p.net.pool.can_mux(PP_PEER), "STOPPING must invalidate mux_capable cache for downgrade safety")
+      match r.result { Err(e) => if !e.contains("is stopping") { panic("STOPPING lost: " + e) }; Ok(_) => panic("ok?") }
+    }
+    _ => panic("no reply")
+  }
+}
+
+test "zz6: streamNotHanded with any OS error keeps the healthy connection" {
+  let h = pp_make("zz6"); let p = h.plane; let rq = ReplyQueue::new(8)
+  zz_ask(p, rq, 1L, 1000L)
+  p.front_line("{\"id\":" + zz_front_id(h.front, "connect").to_string() + ",\"ok\":{\"conn\":501,\"remote\":\"" + PP_PEER + "\",\"alpn\":\"x\"}}")
+  zz_drain(p, 1000L)
+  p.front_line("{\"id\":" + zz_front_id(h.front, "openBi").to_string() + ",\"ok\":{\"stream\":601}}")
+  p.front_line("{\"event\":\"streamNotHanded\",\"stream\":601,\"conn\":501,\"error\":\"Resource temporarily unavailable (os error 11)\"}")
+  zz_drain(p, 1010L)
+  if !p.net.pool.connected(PP_PEER) { panic("healthy connection dropped on a local handoff failure") }
+}
+
+test "zz7: a describe's short dial deadline does not fail the ordinary asks waiting on the dial" {
+  let h = pp_make("zz7"); let p = h.plane; let rq = ReplyQueue::new(8)
+  match p.ask_start(Some("w1"), PP_PEER, pp_req("describe"), None, Some("{}"), Reply::{ queue: rq, token: 1L, wake: 0L }, 1000L, PP_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
+  zz_ask(p, rq, 2L, 1000L)
+  let cid = pp_active_call_for_token(p, 1L)
+  p.active_tick(1000L + LIST_MS + 1L)
+  match rq.try_recv() {
+    Ok(Some(r)) => debug_assert(r.token == 1L && r.result.is_err(), "describe token 1 must time out at LIST_MS")
+    _ => panic("expected timeout reply for describe token 1")
+  }
+  let _ = p.peer_completed(zz_done(cid, "", "{\"id\":777}"), 1000L + LIST_MS + 100L, PP_SECS)
+  match rq.try_recv() {
+    Ok(Some(r)) => panic("waiter failed token=" + r.token.to_string() + " though the dial came up in its time")
+    Ok(None) => panic("reply queue closed unexpectedly")
+    Err(_) => ()
+  }
+  debug_assert(pp_active_call_for_token(p, 2L) != 0L, "ordinary waiter token 2 must advance to Open on conn 777")
+}
+
+test "zz8: legacy endpoint, relay turned off: the pooled connection through it is closed" {
+  let h = pp_make("zz8"); let p = h.plane; let rq = ReplyQueue::new(8)
+  zz_ask(p, rq, 1L, 1000L)
+  let _ = p.peer_completed(zz_done(pp_active_call_for_token(p, 1L), "", "{\"id\":501}"), 1000L, PP_SECS)
+  zz_to_read(p, 1L, 601L, 1000L)
+  let q = match p.net.active.get(pp_active_call_for_token(p, 1L)) { Some(q) => q; None => panic("q") }
+  p.remove_active(q)
+  p.end_unreached(q, "relay disabled", 1010L, stopped=true, relay_disabled=true)
+  if pp_count_op(h.front, "conn.close") == 0 && p.net.pool.connected(PP_PEER) { panic("connection through the relay turned off stays pooled and open") }
+}
+
+test "zz9: many asks waiting on one dial are bounded" {
+  let h = pp_make("zz9"); let p = h.plane; let rq = ReplyQueue::new(600)
+  let mut n = 0
+  for i in 1..<501 {
+    match p.ask_start(Some("w1"), PP_PEER, pp_req("m"), None, None, Reply::{ queue: rq, token: i.to_int64(), wake: 0L }, 1000L, PP_SECS) { Ok(_) => n += 1; Err(_) => () }
+  }
+  if n > MAX_EXCHANGES_PER_PEER { panic("admitted " + n.to_string() + " asks to one peer, cap " + MAX_EXCHANGES_PER_PEER.to_string()) }
+}
+
+test "zz10: inbound streams of one connection are bounded" {
+  let h = pp_make("zz10"); let p = h.plane
+  h.front.remotes.set(900L, PP_PEER)
+  h.front.alpns.set(900L, hex_of("stillfail/station/2"))
+  p.accepted(900L, 1000L, PP_SECS)
+  for i in 0..<60 {
+    let t = h.front.takers.get(900L).unwrap_or([])
+    if t.length() == 0 { break }
+    h.front.takers.set(900L, [])
+    let _ = p.peer_completed(zz_done(t[0], "", "{\"id\":" + (2000 + i).to_string() + "}"), 1000L, PP_SECS)
+  }
+  let n = p.net.load_for(PP_PEER, false).same_peer
+  if n > MAX_EXCHANGES_PER_PEER + 1 { panic("one peer holds " + n.to_string() + " inbound exchanges, cap " + MAX_EXCHANGES_PER_PEER.to_string()) }
+}
+
+test "zz11: a file still coming in is not cut as the connection's next accept expires" {
+  let h = pp_make("zz11"); let p = h.plane
+  zz_inbound(h, 900L)
+  let t = h.front.takers.get(900L).unwrap_or([])
+  h.front.takers.set(900L, [])
+  zz_sock(h.front, 900L, 2000L)
+  let _ = p.peer_completed(zz_done(t[0], "", "{\"id\":2000}"), 1000L, PP_SECS)
+  let mut up : Option[Exchange] = None
+  for k in p.net.active.keys() { match p.net.active.get(k) { Some(q) if q.stage is Read => up = Some(q); _ => () } }
+  match up { Some(q) => q.deadline = 1000L + IDLE_MS + 20000L; None => panic("no upload") }
+  p.active_tick(1000L + IDLE_MS + 1L)
+  p.pool_tick(1000L + INBOUND_IDLE_MS + 1L)
+  if pp_count_op(h.front, "conn.close") > 0 { panic("connection closed as idle with a request under way on it") }
+}
+
+test "zz12: STOPPING is told where the stream fails before the close is heard (the front's own order)" {
+  let h = pp_make("zz12"); let p = h.plane; let rq = ReplyQueue::new(8)
+  zz_ask(p, rq, 1L, 1000L)
+  p.front_line("{\"id\":" + zz_front_id(h.front, "connect").to_string() + ",\"ok\":{\"conn\":501,\"remote\":\"" + PP_PEER + "\",\"alpn\":\"x\"}}")
+  zz_drain(p, 1000L)
+  zz_sock(h.front, 501L, 601L)
+  zz_to_read(p, 1L, 601L, 1000L)
+  match h.front.socks.get(601L) { Some(s) => { s.reading = false; s.failed = "connection lost"; p.sock_give(601L, s) }; None => panic("sock") }
+  zz_drain(p, 1005L)
+  p.front_line("{\"id\":" + zz_front_watch_id(h.front).to_string() + ",\"ok\":{\"kind\":\"application\",\"reason\":\"station stopping\",\"text\":\"closed by peer: station stopping (code 0)\"}}")
+  zz_drain(p, 1010L)
+  match rq.try_recv() {
+    Ok(Some(r)) => {
+      debug_assert(r.stopping, "STOPPING must set typed PeerReply.stopping=true")
+      debug_assert(!p.net.pool.can_mux(PP_PEER), "STOPPING must invalidate mux_capable cache for downgrade safety")
+      match r.result { Err(e) => if !e.contains("is stopping") { panic("STOPPING lost: " + e) }; Ok(_) => panic("ok?") }
+    }
+    _ => panic("no reply")
+  }
+}
+
+test "zz13: an idle inbound connection of a peer no longer admitted is closed" {
+  let h = pp_make("zz13"); let p = h.plane
+  zz_inbound(h, 900L)
+  match p.client.store.state { Some(st) => { st.removed_at = Some(1L) }; None => panic("state") }
+  p.peer_exchanges_check(PP_SECS)
+  let mut left = false
+  for k in p.net.active.keys() { match p.net.active.get(k) { Some(q) if q.stage is AcceptStream => left = true; _ => () } }
+  if left { panic("setup: accept not revoked") }
+  if pp_count_op(h.front, "conn.close") == 0 { panic("accept dropped, connection left open, inbound=" + p.net.pool.inbound.contains(900L).to_string()) }
+}
+
+test "zz14: a dial given up that ends late leaves the next dial to the same station alone" {
+  let h = pp_make("zz14"); let p = h.plane; let rq = ReplyQueue::new(8)
+  zz_ask(p, rq, 1L, 1000L)
+  let old = pp_active_call_for_token(p, 1L)
+  let t1 = 1000L + CONNECT_MS + 1L
+  p.active_tick(t1)
+  debug_assert(zz_replied(rq).starts_with("err 1 "), "first told its dial timed out")
+  zz_ask(p, rq, 2L, t1 + 1L)
+  let next = pp_active_call_for_token(p, 2L)
+  debug_assert(next != 0L && next != old, "second dial of its own")
+  let _ = p.peer_completed(zz_done(old, "given up", ""), t1 + 5L, PP_SECS)
+  let _ = p.peer_completed(zz_done(next, "", "{\"id\":778}"), t1 + 50L, PP_SECS)
+  let going = pp_active_call_for_token(p, 2L) != 0L
+  let said = zz_replied(rq)
+  if !going { panic("second ask dropped, answered: " + said + ", connected=" + p.net.pool.connected(PP_PEER).to_string()) }
+}
+
+test "zz15: the same, the first dial's connection coming up late" {
+  let h = pp_make("zz15"); let p = h.plane; let rq = ReplyQueue::new(8)
+  zz_ask(p, rq, 1L, 1000L)
+  let old = pp_active_call_for_token(p, 1L)
+  let t1 = 1000L + CONNECT_MS + 1L
+  p.active_tick(t1)
+  let _ = zz_replied(rq)
+  zz_ask(p, rq, 2L, t1 + 1L)
+  let next = pp_active_call_for_token(p, 2L)
+  let _ = p.peer_completed(zz_done(old, "", "{\"id\":777}"), t1 + 5L, PP_SECS)
+  let _ = p.peer_completed(zz_done(next, "", "{\"id\":778}"), t1 + 50L, PP_SECS)
+  let going = pp_active_call_for_token(p, 2L) != 0L
+  let said = zz_replied(rq)
+  if !going { panic("second ask dropped, answered: " + said) }
+}
+
+test "zz16: STOPPING is told where the probe's no comes before the close" {
+  let h = pp_make("zz16"); let p = h.plane; let rq = ReplyQueue::new(8)
+  zz_ask(p, rq, 1L, 1000L)
+  p.front_line("{\"id\":" + zz_front_id(h.front, "connect").to_string() + ",\"ok\":{\"conn\":501,\"remote\":\"" + PP_PEER + "\",\"alpn\":\"x\"}}")
+  zz_drain(p, 1000L)
+  zz_sock(h.front, 501L, 601L)
+  zz_to_read(p, 1L, 601L, 1000L)
+  match h.front.socks.get(601L) { Some(s) => { s.reading = false; s.failed = "connection lost"; p.sock_give(601L, s) }; None => panic("sock") }
+  zz_drain(p, 1005L)
+  let watch = zz_front_watch_id(h.front)
+  p.front_line("{\"id\":" + zz_front_id(h.front, "conn.answers").to_string() + ",\"ok\":false}")
+  zz_drain(p, 1006L)
+  p.front_line("{\"id\":" + watch.to_string() + ",\"ok\":{\"kind\":\"application\",\"reason\":\"station stopping\",\"text\":\"closed by peer: station stopping (code 0)\"}}")
+  zz_drain(p, 1010L)
+  let said = zz_replied(rq)
+  if !said.contains("is stopping") { panic("STOPPING lost: " + said) }
+}
+
+test "zz17: a describe given up whose dial comes up late is closed, not asked with no deadline" {
+  let h = pp_make("zz17"); let p = h.plane; let rq = ReplyQueue::new(8)
+  match p.ask_start(Some("w1"), PP_PEER, pp_req("describe"), None, Some("{}"), Reply::{ queue: rq, token: 1L, wake: 0L }, 1000L, PP_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
+  let old = pp_active_call_for_token(p, 1L)
+  let t1 = 1000L + LIST_MS + 1L
+  p.active_tick(t1)
+  let _ = p.peer_completed(zz_done(old, "", "{\"id\":777}"), t1 + 5L, PP_SECS)
+  if pp_count_op(h.front, "conn.close") == 0 { panic("late describe goes on: openBi=" + pp_count_op(h.front, "openBi").to_string() + " active=" + p.net.active.length().to_string()) }
+}
+
+test "zz18: with no front, STOPPING heard after the probe's no still reaches the request" {
+  let h = pp_make("zz18"); let p = h.plane; let rq = ReplyQueue::new(8)
+  zz_ask(p, rq, 1L, 1000L)
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "", "{\"id\":501}"), 1000L, PP_SECS)
+  zz_to_read(p, 1L, 601L, 1000L)
+  let pp = match p.net.pool.conns.get(pool_key("w1", PP_PEER, false)) { Some(v) => v; None => panic("no entry") }
+  let closed = pp.closed_call_id
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "connection lost", ""), 1005L, PP_SECS)
+  let _ = p.dispatch_endpoint_done(zz_done(pp.check_call_id, "", "false"), 1006L, PP_SECS)
+  let _ = p.dispatch_endpoint_done(zz_done(closed, "", "{\"kind\":\"application\",\"reason\":\"station stopping\",\"text\":\"closed by peer: station stopping (code 0)\"}"), 1010L, PP_SECS)
+  let said = zz_replied(rq)
+  if !said.contains("is stopping") { panic("STOPPING lost: " + said) }
+}
+
+test "zz19: the plane's own dispatcher takes the probe's answer: a dead connection is dropped" {
+  let h = pp_make("zz19"); let p = h.plane; let rq = ReplyQueue::new(8)
+  zz_ask(p, rq, 1L, 1000L)
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "", "{\"id\":501}"), 1000L, PP_SECS)
+  zz_to_read(p, 1L, 601L, 1000L)
+  p.pool_tick(1000L + POOL_CHECK_MS)
+  let chk = match p.net.pool.conns.get(pool_key("w1", PP_PEER, false)) { Some(v) => v.check_call_id; None => panic("no entry") }
+  debug_assert(chk != 0L, "probed")
+  if !p.dispatch_endpoint_done(zz_done(chk, "", "false"), 5000L, PP_SECS) { panic("the probe's answer is taken by nobody") }
+  if p.net.pool.connected(PP_PEER) { panic("dead connection kept") }
+}
+
+test "zz20: a stream that comes as its accept's deadline has just passed is served (the tick not yet run)" {
+  let h = pp_make("zz20"); let p = h.plane
+  zz_inbound(h, 900L)
+  let t = h.front.takers.get(900L).unwrap_or([])
+  h.front.takers.set(900L, [])
+  zz_sock(h.front, 900L, 2000L)
+  let _ = p.dispatch_endpoint_done(zz_done(t[0], "", "{\"id\":2000}"), 1000L + IDLE_MS + 76L, PP_SECS)
+  let mut served = false
+  let mut accepting = false
+  for k in p.net.active.keys() { match p.net.active.get(k) { Some(q) => { if q.stage is Read { served = true }; if q.stage is AcceptStream { accepting = true } }; None => () } }
+  let closed = pp_count_op(h.front, "conn.close") > 0
+  if !closed && !(served && accepting) { panic("black hole: served=" + served.to_string() + " accepting=" + accepting.to_string() + " closed=false") }
+}
+
+test "peer pool parity: single connection reuse across sequential and concurrent RPCs plus 60s/120s idle hierarchy" {
+  let h = pp_make("reuse"); let p = h.plane; let rq = ReplyQueue::new(16)
+  zz_ask(p, rq, 1L, 1000L)
+  zz_ask(p, rq, 2L, 1000L)
+  debug_assert(pp_count_op(h.front, "connect") == 1, "concurrent asks coalesce onto 1 dial")
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "", "{\"id\":501}"), 1000L, PP_SECS)
+  debug_assert(p.net.pool.connected(PP_PEER), "connected immediately after dial")
+  zz_to_read(p, 1L, 601L, 1000L)
+  zz_to_read(p, 2L, 602L, 1000L)
+  // Finish req 2 while req 1 stays slow: req 2 returns ok without blocking on req 1.
+  let _ = p.dispatch_endpoint_done(host_shim::ShellDone::{ id: pp_active_call_for_token(p, 2L), error: "", json: "", bytes: Some("{\"result\":{\"ok\":2}}\n".to_bytes()) }, 1050L, PP_SECS)
+  debug_assert(zz_replied(rq) == "ok 2", "fast request answers without waiting on slow request")
+  // Sequential req 3 reuses conn 501 (no second connect).
+  zz_ask(p, rq, 3L, 1100L)
+  debug_assert(pp_count_op(h.front, "connect") == 1, "sequential ask reuses pooled connection")
+  zz_to_read(p, 3L, 603L, 1100L)
+  let _ = p.dispatch_endpoint_done(host_shim::ShellDone::{ id: pp_active_call_for_token(p, 3L), error: "", json: "", bytes: Some("{\"result\":{\"ok\":3}}\n".to_bytes()) }, 1150L, PP_SECS)
+  let _ = p.dispatch_endpoint_done(host_shim::ShellDone::{ id: pp_active_call_for_token(p, 1L), error: "", json: "", bytes: Some("{\"result\":{\"ok\":1}}\n".to_bytes()) }, 1200L, PP_SECS)
+  // Idle 59.9s: still connected; idle 60s: client closes cleanly.
+  p.pool_tick(1200L + POOL_IDLE_MS - 1L)
+  debug_assert(p.net.pool.connected(PP_PEER), "still pooled before 60s idle")
+  p.pool_tick(1200L + POOL_IDLE_MS)
+  debug_assert(!p.net.pool.connected(PP_PEER) && pp_count_op(h.front, "conn.close") == 1, "client closes idle outbound conn at 60s")
+  // Server inbound stays open at 60s and closes cleanly at 120s.
+  zz_inbound(h, 901L)
+  p.pool_tick(1000L + POOL_IDLE_MS)
+  debug_assert(p.net.pool.inbound.contains(901L), "server inbound stays open at 60s (> client idle)")
+  p.pool_tick(1000L + INBOUND_IDLE_MS)
+  debug_assert(!p.net.pool.inbound.contains(901L) && pp_count_op(h.front, "conn.close") == 2, "server inbound closes at 120s idle")
+}
+
+test "peer-gone parity: FB-34 stuck conn bounded by POOL_HEARD_MS, arrived probes kept conn, and WriteBody stall probes" {
+  let h = pp_make("fb34"); let p = h.plane; let rq = ReplyQueue::new(8)
+  zz_ask(p, rq, 1L, 1000L)
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "", "{\"id\":501}"), 1000L, PP_SECS)
+  // openBi fails with "stream failed" on a stuck connection that neither answers nor closes (FB-34).
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "stream failed", ""), 1005L, PP_SECS)
+  let pp = match p.net.pool.conns.get(pool_key("w1", PP_PEER, false)) { Some(v) => v; None => panic("pc") }
+  let _ = p.dispatch_endpoint_done(zz_done(pp.check_call_id, "", "false"), 1006L, PP_SECS)
+  debug_assert(!p.net.pool.connected(PP_PEER), "stuck conn evicted from pool immediately on probe false")
+  // Never receives conn.closed: POOL_HEARD_MS tick closes it and fails request without hanging.
+  p.pool_tick(1005L + POOL_HEARD_MS)
+  let said = zz_replied(rq)
+  debug_assert(said.starts_with("err 1 ") && !said.contains("is stopping"), "FB-34 bounded non-stopping failure: " + said)
+  debug_assert(pp_count_op(h.front, "conn.close") >= 1, "stuck conn closed after heardMs")
+
+  // Arrived inbound connection from same peer immediately probes existing outbound connection.
+  zz_ask(p, rq, 2L, 5000L)
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 2L), "", "{\"id\":502}"), 5000L, PP_SECS)
+  zz_to_read(p, 2L, 602L, 5000L)
+  zz_inbound(h, 902L)
+  let pc2 = match p.net.pool.conns.get(pool_key("w1", PP_PEER, false)) { Some(v) => v; None => panic("pc2") }
+  debug_assert(pc2.check_call_id != 0L, "arrived inbound conn immediately probes kept outbound conn")
+}
+
+test "peer-streams parity: Open starvation evicts connection pre-write and istream.stopped resets abandoned server stream" {
+  let h = pp_make("streams"); let p = h.plane; let rq = ReplyQueue::new(8)
+  zz_ask(p, rq, 1L, 1000L)
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "", "{\"id\":501}"), 1000L, PP_SECS)
+  // openBi hangs past ANSWER_MS -> connection evicted with "no stream" and pre-write stopped=false!
+  p.active_tick(1000L + ANSWER_MS + 1L)
+  debug_assert(!p.net.pool.connected(PP_PEER), "starved connection evicted")
+  debug_assert(pp_count_op(h.front, "conn.close") >= 1, "starved connection closed")
+  match rq.try_recv() {
+    Ok(Some(r)) => debug_assert(r.unreached && !r.stopped, "pre-write openBi timeout is unreached with stopped=false")
+    _ => panic("expected openBi timeout reply")
+  }
+  // Server-side istream.stopped completion with numeric code immediately resets stream to free MAX_STREAMS slot.
+  p.pool_watch_stream_stopped(777L)
+  let mut stop_cid = 0L
+  for k in p.net.pool.stop_watches.keys() { stop_cid = k }
+  debug_assert(stop_cid != 0L, "stop watch registered")
+  let before_reset = pp_count_op(h.front, "reset")
+  debug_assert(p.dispatch_endpoint_done(zz_done(stop_cid, "", "1"), 2000L, PP_SECS), "stop watch dispatched")
+  debug_assert(pp_count_op(h.front, "reset") == before_reset + 1, "server resets abandoned stream immediately")
+}
+
+test "P1-1: legacy single-stream server without peerPool uses separate connections and never HOL-blocks" {
+  let root = spool_scratch("pp-legacy-p1")
+  let p = stream_test_plane(root, PP_PEER, true)
+  p.net.endpoint = 1L
+  let fl = match p.front { Some(f) => f; None => panic("missing front") }
+  let rq = ReplyQueue::new(16)
+  // 1) Initial describe returns legacy server (no `peerPool` field): mux_capable stays false.
+  match p.ask_start(Some("w1"), PP_PEER, pp_req("describe"), None, None, Reply::{ queue: rq, token: 1L, wake: 0L }, 1000L, PP_SECS) {
+    Ok(_) => ()
+    Err((e, _)) => panic(e)
+  }
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "", "{\"id\":401}"), 1000L, PP_SECS)
+  zz_to_read(p, 1L, 411L, 1000L)
+  let _ = p.dispatch_endpoint_done(host_shim::ShellDone::{ id: pp_active_call_for_token(p, 1L), error: "", json: "", bytes: Some("{\"result\":{\"protocol\":1,\"version\":\"0.1.40\"}}\n".to_bytes()) }, 1010L, PP_SECS)
+  debug_assert(zz_replied(rq) == "ok 1", "legacy describe ok")
+  debug_assert(!p.net.pool.can_mux(PP_PEER), "legacy peer without peerPool must not enable pooling")
+  // 2) Two concurrent asks to legacy peer dial 2 separate connections (no HOL blocking).
+  let connects_before = pp_count_op(fl, "connect")
+  zz_ask(p, rq, 2L, 1100L)
+  zz_ask(p, rq, 3L, 1100L)
+  debug_assert(pp_count_op(fl, "connect") == connects_before + 2, "legacy peer dials one connection per concurrent request")
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 2L), "", "{\"id\":402}"), 1100L, PP_SECS)
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 3L), "", "{\"id\":403}"), 1100L, PP_SECS)
+  zz_to_read(p, 2L, 412L, 1100L)
+  zz_to_read(p, 3L, 413L, 1100L)
+  // Fast req 3 completes while slow req 2 stays open on conn 402.
+  let _ = p.dispatch_endpoint_done(host_shim::ShellDone::{ id: pp_active_call_for_token(p, 3L), error: "", json: "", bytes: Some("{\"result\":{\"fast\":true}}\n".to_bytes()) }, 1120L, PP_SECS)
+  debug_assert(zz_replied(rq) == "ok 3", "fast request on legacy peer finishes without HOL-blocking behind slow request")
+  debug_assert(pp_active_call_for_token(p, 2L) != 0L, "slow request still active on its own connection")
+  // 3) After peer upgrades and advertises `peerPool: true` in describe, concurrent asks coalesce onto 1 pooled connection.
+  match p.ask_start(Some("w1"), PP_PEER, pp_req("describe"), None, None, Reply::{ queue: rq, token: 4L, wake: 0L }, 1200L, PP_SECS) {
+    Ok(_) => ()
+    Err((e, _)) => panic(e)
+  }
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 4L), "", "{\"id\":404}"), 1200L, PP_SECS)
+  zz_to_read(p, 4L, 414L, 1200L)
+  let _ = p.dispatch_endpoint_done(host_shim::ShellDone::{ id: pp_active_call_for_token(p, 4L), error: "", json: "", bytes: Some("{\"result\":{\"protocol\":1,\"version\":\"0.1.41\",\"peerPool\":true}}\n".to_bytes()) }, 1210L, PP_SECS)
+  debug_assert(zz_replied(rq) == "ok 4", "upgraded describe ok")
+  debug_assert(p.net.pool.can_mux(PP_PEER), "describe peerPool=true enables pooling")
+  let connects_upgraded = pp_count_op(fl, "connect")
+  zz_ask(p, rq, 5L, 1300L)
+  zz_ask(p, rq, 6L, 1300L)
+  debug_assert(pp_count_op(fl, "connect") == connects_upgraded + 1, "upgraded peer coalesces concurrent asks onto 1 dial")
+}
+
+test "P1-2: inbound streams past MAX_EXCHANGES_PER_PEER keep acceptBi armed and immediately reply busy" {
+  let h = pp_make("p1-2-busy"); let p = h.plane
+  zz_inbound(h, 900L)
+  // Fill all MAX_EXCHANGES_PER_PEER (8) inbound slots.
+  for i in 0..<MAX_EXCHANGES_PER_PEER {
+    let t = h.front.takers.get(900L).unwrap_or([])
+    debug_assert(t.length() == 1, "acceptBi armed before cap")
+    h.front.takers.set(900L, [])
+    let _ = p.dispatch_endpoint_done(zz_done(t[0], "", "{\"id\":" + (3000 + i).to_string() + "}"), 1000L, PP_SECS)
+  }
+  // acceptBi MUST stay armed even at capacity!
+  let t_over = h.front.takers.get(900L).unwrap_or([])
+  debug_assert(t_over.length() == 1, "acceptBi must never pause at capacity")
+  h.front.takers.set(900L, [])
+  let busy_before = p.net.pool.busy_replies.length()
+  let _ = p.dispatch_endpoint_done(zz_done(t_over[0], "", "{\"id\":3999}"), 1005L, PP_SECS)
+  debug_assert(p.net.pool.busy_replies.length() == busy_before + 1, "excess stream immediately queued structured busy reply")
+  debug_assert(h.front.takers.get(900L).unwrap_or([]).length() == 1, "acceptBi stays armed after rejecting excess stream")
+  debug_assert(p.net.load_for(PP_PEER, false).same_peer == MAX_EXCHANGES_PER_PEER, "excess stream does not consume normal inbound slot")
+  // Completing the busy write issues finish tracked in busy_finishes so front_response_ended drains/closes the sock.
+  let mut busy_cid = 0L
+  for k in p.net.pool.busy_replies.keys() { busy_cid = k }
+  debug_assert(p.dispatch_endpoint_done(zz_done(busy_cid, "", "{}"), 1006L, PP_SECS), "busy write dispatched")
+  let mut fin_cid = 0L
+  for k in p.net.pool.busy_finishes.keys() { fin_cid = k }
+  debug_assert(fin_cid != 0L && p.front_response_ended(fin_cid, 3999L), "busy finish triggers front_response_ended drain/close")
+  debug_assert(p.dispatch_endpoint_done(zz_done(fin_cid, "", "{}"), 1007L, PP_SECS), "busy finish dispatched")
+  debug_assert(p.net.pool.busy_finishes.length() == 0, "busy_finishes cleaned")
+}
+
+test "P2-4: liveness probe runs at most once per request, skips when rx advances, and never probes WriteBody" {
+  let h = pp_make("p2-4-probe"); let p = h.plane; let rq = ReplyQueue::new(8)
+  zz_ask(p, rq, 1L, 1000L)
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "", "{\"id\":501}"), 1000L, PP_SECS)
+  zz_to_read(p, 1L, 601L, 1000L)
+  // 1) Simulate rx progress after sent_at (1000L -> 1500L): probe MUST be skipped at 1000 + POOL_CHECK_MS.
+  p.pool_note_heard(501L, 1500L)
+  p.pool_tick(1000L + POOL_CHECK_MS + 100L)
+  let pc = match p.net.pool.conns.get(pool_key("w1", PP_PEER, false)) { Some(v) => v; None => panic("pc") }
+  debug_assert(pc.check_call_id == 0L, "rx progress after sent_at skips liveness probe")
+  // 2) Second request with no rx progress probes once, and does NOT re-probe after answering true.
+  zz_ask(p, rq, 2L, 4000L)
+  zz_to_read(p, 2L, 602L, 4000L)
+  p.pool_tick(4000L + POOL_CHECK_MS)
+  debug_assert(pc.check_call_id != 0L, "silent request probes once at checkMs")
+  let cid1 = pc.check_call_id
+  let _ = p.dispatch_endpoint_done(zz_done(cid1, "", "true"), 4000L + POOL_CHECK_MS + 50L, PP_SECS)
+  debug_assert(pc.check_call_id == 0L, "probe cleared")
+  p.pool_tick(4000L + POOL_CHECK_MS * 3L)
+  debug_assert(pc.check_call_id == 0L, "same request is never re-probed repeatedly")
+  // 3) WriteBody upload request is never probed by pool_tick.
+  match p.ask_start(Some("w1"), PP_PEER, pp_req("upload"), Some("payload".to_bytes()), None, Reply::{ queue: rq, token: 3L, wake: 0L }, 12000L, PP_SECS) {
+    Ok(_) => ()
+    Err((e, _)) => panic(e)
+  }
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 3L), "", "{\"id\":603}"), 12000L, PP_SECS)
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 3L), "", "{}"), 12000L, PP_SECS)
+  p.pool_tick(12000L + POOL_CHECK_MS * 2L)
+  debug_assert(pc.check_call_id == 0L, "WriteBody streaming upload is never probed by pool_tick")
+}

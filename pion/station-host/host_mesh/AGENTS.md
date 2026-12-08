@@ -28,15 +28,12 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock and `stationFil
 - `PlaneInbox::stop` closes the endpoint and waits (bounded) for its close while `run_shell_side` still
   hands it the shell's answers: the main package stops the plane before the sessions actor, so peers and devices are told at
   once instead of waiting out QUIC's idle timeout.
-- `src/peer_rpc.pion` carries `stillfail/station/2` (station/src/mesh/peer.ts): `PlaneInbox::ask_to`/`ask` dial one
-  connection per request and answer through a `Reply` (a queue, a token and a system event that wakes the asker;
-  `PeerReply.unreached` sets a transport failure apart from a refusal by type, never by its words);
-  `PlaneInbox::serve` hands admitted requests of the named methods to a queue. A station no workspace here admits is
-  answered `peer not admitted` for each request it sends (a few such connections at once, `MAX_OUTSIDERS`), its bytes
-  never spooled, nothing else of it served, but what `src/outside.pion` lets in. A part that serves requests
-  registers there and says what it serves in `describe`; never open a second transport beside it. `rosters_to` gives
-  every workspace's stations at once; `watch_rosters` tells a part each time the control plane's word on them may have
-  changed, so it reads them again then instead of on a timer.
+- `src/peer_rpc.pion`/`peer_pool.pion` (`stillfail/station/2`, peer.ts): `PeerReply.unreached`/`stopped`/`stopping`
+  type transport/drop/`STOPPING` failures; outbound pooling gates on `describe.peerPool: true` (legacy peers keep 1
+  conn/req; 50 s client < 60 s Node / 120 s Pion server idle when `in_flight == 0`); inbound `acceptBi` never pauses
+  (excess streams past 8/peer or 24/global reply `busy` immediately). `PlaneInbox::serve` queues admitted requests;
+  unadmitted peers get `peer not admitted` (`MAX_OUTSIDERS`, unspooled, except `src/outside.pion`). Parts register
+  there and in `describe` (no second transport); `rosters_to`/`watch_rosters` report roster changes.
 - `src/outside.pion` hears stations of other workspaces a chat is shared with (peer.ts `answerPeerRequest`'s outside
   branch): a request of a station no workspace here admits, or of one asking in a workspace it is not of here, goes to
   the part registered with `PlaneInbox::serve_outside` (host_sessions `xshare*.pion`) as `PeerRequest::outside` only for
