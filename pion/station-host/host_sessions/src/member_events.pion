@@ -386,24 +386,32 @@ fn MemberEvents::followed(self : MemberEvents) -> Bool { self.clients.length() >
 // Each member stream told its viewer's overview where it changed for them (events.ts `overviewTold`, full overviews:
 // what a stream that asks `overviewPatch` would be told as a patch it is told whole): `of` makes a viewer's, once a
 // device, language and role however many streams it has.
-fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Viewer) -> Option[String]) -> Unit {
+fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Viewer) -> Option[String], now~ : Option[Int64] = None) -> Unit {
   let made : Map[String,Option[String]] = Map::new()
+  let key_needs_full : Map[String, Bool] = Map::new()
+  let key_has_non_profile_patch : Map[String, Bool] = Map::new()
   for token in self.clients.keys() {
     let c = self.clients[token]
     let key = overview_key(c.ask.viewer,c.lang)
     if !made.contains(key) { made.set(key,of(c.ask.viewer)) }
+    if !c.overview_patch { key_needs_full.set(key, true) }
+    if !c.overview_patch || !c.profile_patch { key_has_non_profile_patch.set(key, true) }
   }
+  let next_baseline : Map[String, String] = Map::new()
   for token in self.clients.keys() {
     let c = self.clients[token]
     let key = overview_key(c.ask.viewer,c.lang)
     match made[key] {
       Some(payload) => match self.told_overviews.get(key) {
-        Some(before) if overviews_comparable_equal(before, payload) => ()
+        Some(before) if overviews_comparable_equal(before, payload, now=now) => ()
         Some(before) if c.overview_patch => {
-          match compute_overview_patch(before, payload, profile_patch=c.profile_patch) {
+          let has_full = key_needs_full.get(key).unwrap_or(false)
+          let allow_profile_patch = c.profile_patch && !key_has_non_profile_patch.get(key).unwrap_or(false)
+          match compute_overview_patch(before, payload, profile_patch=allow_profile_patch, now=now, sync_raw_profiles=has_full) {
             Some(patch_json) => {
               let frame = project_sse_piece(c.compat, "event: overview-patch\ndata: " + patch_json + "\n\n")
               let _ = c.ask.more(frame, false)
+              next_baseline.set(key, apply_overview_patch_json(before, patch_json).unwrap_or(payload))
             }
             None => ()
           }
@@ -411,18 +419,30 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
         _ => {
           let frame = project_sse_piece(c.compat, "event: overview\ndata: " + payload + "\n\n")
           let _ = c.ask.more(frame, false)
+          next_baseline.set(key, payload)
         }
       }
       None => ()
     }
   }
-  // (only of the devices whose streams are open: one that comes again reads its overview as it links)
-  self.told_overviews.clear()
+  // Keep only active keys; record the exact baseline delivered to clients (keeping partial-patch baselines intact so
+  // unsent far-future jitter on untouched profiles is still delivered when those profiles cross `now`).
+  let next_told : Map[String, String] = Map::new()
   for key in made.keys() {
     match made[key] {
-      Some(payload) => self.told_overviews.set(key,payload)
+      Some(payload) => match next_baseline.get(key) {
+        Some(updated) => next_told.set(key, updated)
+        None => match self.told_overviews.get(key) {
+          Some(before) => next_told.set(key, before)
+          None => next_told.set(key, payload)
+        }
+      }
       None => ()
     }
+  }
+  self.told_overviews.clear()
+  for key in next_told.keys() {
+    self.told_overviews.set(key, next_told[key])
   }
 }
 
