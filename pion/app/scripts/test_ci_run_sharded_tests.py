@@ -423,7 +423,37 @@ def main() -> int:
             return 1
         print("PASS 12/12: --save-testbin / --reuse-testbin reuse and fail-closed metadata checks")
 
-    print("OK: all 12 ci_run_sharded_tests.py self-tests passed")
+        # 13) prepare_isolated_cas shares sibling git cache and priv_obj/rt/usig/hstat while isolating testbin/testmeta
+        pion_root = os.path.join(tmp, "pion_home")
+        sibling_git = os.path.join(pion_root, "git")
+        cas_root = os.path.join(pion_root, "cas")
+        os.makedirs(sibling_git)
+        os.makedirs(cas_root)
+        iso_tmp_a = os.path.join(tmp, "iso_a")
+        os.makedirs(iso_tmp_a)
+        iso_a, tb_a, tm_a = runner_mod.prepare_isolated_cas(cas_root, iso_tmp_a)
+        if os.path.realpath(os.path.join(iso_a, "git")) != os.path.realpath(sibling_git):
+            sys.stderr.write(f"CASE 13-sibling-git FAILED: {os.path.realpath(os.path.join(iso_a, 'git'))} != {os.path.realpath(sibling_git)}\n")
+            return 1
+        for sub in ("obj", "sig", "ccver", "ssa", "bin", "pins", "priv_obj", "rt", "usig", "hstat"):
+            if os.path.realpath(os.path.join(iso_a, sub)) != os.path.realpath(os.path.join(cas_root, sub)):
+                sys.stderr.write(f"CASE 13-sub FAILED for {sub}\n")
+                return 1
+        if os.path.islink(tb_a) or os.path.islink(tm_a):
+            sys.stderr.write("CASE 13-isolated FAILED: testbin/testmeta must not be symlinks\n")
+            return 1
+        # When cas_dir itself has a git/ subdir, prefer it over sibling
+        cas_with_git = os.path.join(pion_root, "custom_cas")
+        os.makedirs(os.path.join(cas_with_git, "git"))
+        iso_tmp_b = os.path.join(tmp, "iso_b")
+        os.makedirs(iso_tmp_b)
+        iso_b, _, _ = runner_mod.prepare_isolated_cas(cas_with_git, iso_tmp_b)
+        if os.path.realpath(os.path.join(iso_b, "git")) != os.path.realpath(os.path.join(cas_with_git, "git")):
+            sys.stderr.write("CASE 13-cas-git FAILED: did not prefer cas_dir/git when present\n")
+            return 1
+        print("PASS 13/13: prepare_isolated_cas symlinks git checkout cache and priv_obj/rt/usig/hstat while isolating testbin/testmeta")
+
+    print("OK: all 13 ci_run_sharded_tests.py self-tests passed")
     return 0
 
 
