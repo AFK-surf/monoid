@@ -191,6 +191,15 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertTrue(r_nat["host_upkeep"])
         self.assertTrue(r_nat["host_unit"])
 
+    def test_cli_runs_the_host_jobs_given_stillfail_cli(self) -> None:
+        res = planner.plan_paths(["pion/cli/packages/job_cli/src/job_cli.pion"])
+        self.assertTrue(res["host_unit"])
+        self.assertTrue(res["host_upkeep"])
+        self.assertFalse(res["host_e2e"])
+        only_test = planner.plan_paths(["pion/cli/packages/job_cli/src/job_cli_test.pion"])
+        self.assertFalse(only_test["host_unit"])
+        self.assertFalse(only_test["host_upkeep"])
+
     def test_launcher_only_runs_x64_real_e2e_token_engines(self) -> None:
         res = planner.plan_paths(["station/native/launcher/src/run.rs"])
         self.assertTrue(res["host_portable_x64"])

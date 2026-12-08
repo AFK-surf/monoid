@@ -275,6 +275,14 @@ def plan_paths(paths: list[str], force_all: bool = False, main_mode: bool = Fals
                 out[k] = True
             continue
 
+        if p.startswith("pion/cli/"):
+            # stillfail-cli: the jobs' stillfail-job in the host's own tests (STILLFAIL_CLI); pion/cli's tests are
+            # scripts/check.sh's.
+            if not is_test_source(p):
+                out["host_unit"] = True
+                out["host_upkeep"] = True
+            continue
+
         if p == "scripts/acquire-pipeline-natives.sh":
             out["host_unit"] = True
             out["host_upkeep"] = True
