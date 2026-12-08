@@ -299,12 +299,6 @@ export function registerHubTests({ Core, viewOf, WS, BUILD }) {
           } else {
             conn.driveWatchSid = sid;
             conn.driveWatchSocket = socket;
-            // Send `event: changed` once the initial `/drive/list` has been observed (or right away if already read).
-            if ((conn.driveListCount || 0) >= 1) {
-              conn.driveChangedSent = true;
-              const ev = `event: changed\ndata: ${JSON.stringify({ path: "" })}\n\n`;
-              sendWsBin(socket, encodeData(sid, 2, zstdCompressSync(Buffer.from(ev, "utf8"))));
-            }
           }
         } else {
           conn.httpStations.add(st);
@@ -318,15 +312,6 @@ export function registerHubTests({ Core, viewOf, WS, BUILD }) {
                   { name: "after.txt", kind: "file", size: 24, mtime: 2000 },
                 ];
             body = { root: "", path: "", entries };
-            if (conn.driveWatchSid && !conn.driveChangedSent) {
-              conn.driveChangedSent = true;
-              const ev = `event: changed\ndata: ${JSON.stringify({ path: "" })}\n\n`;
-              setTimeout(() => {
-                if (!conn.driveWatchSocket.destroyed) {
-                  sendWsBin(conn.driveWatchSocket, encodeData(conn.driveWatchSid, 2, zstdCompressSync(Buffer.from(ev, "utf8"))));
-                }
-              }, 20);
-            }
           } else {
             body = meta.path.includes("/peek")
               ? { kind: "text", name: "notes.md", path: "notes.md", text: `peek-from-conn-${conn.no}`, size: 16, total: 16, truncated: false }
@@ -369,6 +354,12 @@ export function registerHubTests({ Core, viewOf, WS, BUILD }) {
     core.send({ id: 14, subscribe: { topic: "chats", scope: WS } });
     core.send({ id: 15, subscribe: { topic: "stationResources", station: `${WS}/${stations[0]}` } });
     core.send({ id: 16, subscribe: { topic: "drive", station: `${WS}/${stations[0]}`, root: "", path: "" } });
+
+    await core.waitFor(() => conns[0]?.driveWatchSid &&
+      viewOf(core, 16)?.entries?.some((e) => e?.name === "before.txt"));
+    const watched = conns[0];
+    const changedEv = `event: changed\ndata: ${JSON.stringify({ path: "" })}\n\n`;
+    sendWsBin(watched.driveWatchSocket, encodeData(watched.driveWatchSid, 2, zstdCompressSync(Buffer.from(changedEv, "utf8"))));
 
     await core.waitFor(() => {
       const hub = viewOf(core, 10);

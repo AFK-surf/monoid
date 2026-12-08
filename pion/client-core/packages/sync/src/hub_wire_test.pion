@@ -2216,3 +2216,29 @@ test "jobLog: late HTTP 500 error cannot erase newer SSE streamed log" {
   let after = scd_sub(core, 52, "jobLog", params)
   hub_must(after.contains("fresh log") && !after.contains("http_500"), "newer SSE must survive late HTTP 500: " + after)
 }
+
+test "hub wire cancelled queued POST never emits OPEN when writer and caller wake together" {
+  let h = FakeHub::new()
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/warm", warm)
+  h.welcome()
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  let link = match h.pool.link("a") { Some(l) => l; None => panic("missing link") }
+  hub_must(link.outgoing.try_acquire(), "hold the previous frame's write permit")
+  let out : Array[effect::Exit[HttpReply]] = []
+  let caller = h.rt.fork_quiet_named("pending station POST", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (h.station.transport().request_k)("POST", "/drive/mkdir", [], "{\"root\":\"/data\",\"path\":\"demo\"}".to_bytes(), fn(ex) { out.push(ex); done(effect::Exit::Succeeded(())) })
+  })
+  h.drain()
+  hub_must(h.last_open_sid == 1L && out.length() == 0, "POST is parked before the OPEN")
+  let _ = h.rt.fork_quiet_named("write ack and caller cancellation", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    link.outgoing.release()
+    caller.interrupt()
+    done(effect::Exit::Succeeded(()))
+  })
+  h.drain()
+  hub_must(out.length() == 1 && out[0] is effect::Exit::Interrupted, "caller observed cancellation")
+  hub_must(h.last_open_sid == 1L && link.outgoing.available() == 1,
+    "cancelled queued POST must never emit OPEN and must release permit: last_open_sid=" + h.last_open_sid.to_string() + ", permits=" + link.outgoing.available().to_string())
+  h.stop()
+}
