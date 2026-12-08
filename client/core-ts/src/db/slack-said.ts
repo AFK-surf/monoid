@@ -3,7 +3,7 @@ import { readItem, type Said } from "../elsewhere.ts";
 import type { SqlRow, SqlValue } from "../host.ts";
 import { equal } from "../util.ts";
 import { type DbEnv, HEARD, type J, K, parse, slackId } from "./collection.ts";
-import { type SchemaSnapshot, ensureSlackSaid, ensureSlackWho } from "./schema.ts";
+import { SLACK_SAID_BOT_BACKFILL_KEY, type SchemaSnapshot, ensureSlackSaidOnOpen, ensureSlackWho } from "./schema.ts";
 
 export type SlackSaidRange = { own?: string | null; minAt?: number | null; maxAt?: number | null };
 
@@ -34,10 +34,10 @@ export class SlackSaidStore {
     this.#env = env;
   }
 
-  open(snapshot?: SchemaSnapshot): void {
+  open(snapshot?: SchemaSnapshot, pendingBotBackfill?: boolean): { deferAtIndex: boolean; backfillBot: boolean } {
     const sql = this.#env.sql;
     try {
-      const said = ensureSlackSaid(sql, snapshot);
+      const { fillNow, deferAtIndex, backfillBot } = ensureSlackSaidOnOpen(sql, snapshot, pendingBotBackfill);
       this.#slackSaidMade = true;
       this.#slackSaidHasBot = true;
       let who = false;
@@ -48,11 +48,79 @@ export class SlackSaidStore {
         // No room to make it: who was heard is read of slack_said, as before it was.
         this.#slackWhoMade = false;
       }
-      if (said) this.#fillSlackSaid();
-      if (this.#slackWhoMade && (said || who)) this.#fillSlackWho();
+      if (fillNow) this.#fillSlackSaid();
+      if (this.#slackWhoMade && (fillNow || who)) this.#fillSlackWho();
+      return { deferAtIndex, backfillBot };
     } catch {
       // No room to make it: what agents said in Slack is not shown in their chats this time.
+      return { deferAtIndex: false, backfillBot: false };
     }
+  }
+
+  /// Processes one `(station, session)` of the resumable background `slack_said` `bot` / `group` / `comma` upgrade
+  /// outside any active write transaction. Uses O(log N) PK seeks on `transcript` (never `SELECT DISTINCT`) and SQL
+  /// pre-filtering so unrelated tool outputs never cross SQLite into JS, persisting cursor progress in `meta`.
+  backfillBotStep(): { status: "done" | "more"; changed: [string, string] | null } {
+    if (!this.hasSlackSaid()) return { status: "done", changed: null };
+    const sql = this.#env.sql;
+    const rawCursor = sql.all("SELECT value FROM meta WHERE key = ? LIMIT 1", [SLACK_SAID_BOT_BACKFILL_KEY])[0]?.[0];
+    if (typeof rawCursor !== "string") return { status: "done", changed: null };
+    let nextRow: SqlRow | undefined;
+    if (rawCursor === "") {
+      nextRow = sql.all("SELECT station, session FROM transcript ORDER BY station, session LIMIT 1")[0];
+    } else {
+      let prev: unknown = null;
+      try {
+        prev = JSON.parse(rawCursor);
+      } catch {
+        prev = null;
+      }
+      if (Array.isArray(prev) && typeof prev[0] === "string" && typeof prev[1] === "string") {
+        nextRow =
+          sql.all("SELECT station, session FROM transcript WHERE station = ? AND session > ? ORDER BY station, session LIMIT 1", [prev[0], prev[1]])[0] ??
+          sql.all("SELECT station, session FROM transcript WHERE station > ? ORDER BY station, session LIMIT 1", [prev[0]])[0];
+      } else {
+        nextRow = sql.all("SELECT station, session FROM transcript ORDER BY station, session LIMIT 1")[0];
+      }
+    }
+    if (nextRow === undefined) {
+      sql.exec("BEGIN IMMEDIATE");
+      try {
+        sql.run("DELETE FROM meta WHERE key = ?", [SLACK_SAID_BOT_BACKFILL_KEY]);
+        sql.exec("COMMIT");
+      } catch (e) {
+        try {
+          sql.exec("ROLLBACK");
+        } catch {
+          // Rolled back already.
+        }
+        throw e;
+      }
+      return { status: "done", changed: null };
+    }
+    const station = String(nextRow[0]);
+    const session = String(nextRow[1]);
+    let changed = false;
+    sql.exec("BEGIN IMMEDIATE");
+    try {
+      const items = sql
+        .all(
+          "SELECT i, json FROM transcript WHERE station = ? AND session = ? AND instr(json, '<message ') > 0 AND json_valid(json) AND json_extract(json, '$.kind') = 'user' ORDER BY i",
+          [station, session],
+        )
+        .map((r) => [r[0] as number, parse(r[1])] as [number, J]);
+      if (items.length > 0) changed = this.readSlackSaid(station, session, items);
+      sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", [SLACK_SAID_BOT_BACKFILL_KEY, JSON.stringify([station, session])]);
+      sql.exec("COMMIT");
+    } catch (e) {
+      try {
+        sql.exec("ROLLBACK");
+      } catch {
+        // Rolled back already.
+      }
+      throw e;
+    }
+    return { status: "more", changed: changed ? [station, session] : null };
   }
 
   onRollback(): void {

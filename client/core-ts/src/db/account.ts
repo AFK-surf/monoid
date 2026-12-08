@@ -57,7 +57,7 @@ import { JobsStore } from "./jobs.ts";
 import { KEPT_ALL, KeptValues } from "./kept.ts";
 import { KeptCacheStore } from "./kept-cache.ts";
 import { LogsStore } from "./logs.ts";
-import { type ChatColumnsMade, ensureChatColumns, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, giveBackRoomStep, migrate, readSchemaSnapshot, versionOf } from "./schema.ts";
+import { type ChatColumnsMade, SLACK_SAID_BOT_BACKFILL_KEY, ensureChatColumns, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, giveBackRoomStep, migrate, readSchemaSnapshot, versionOf } from "./schema.ts";
 import { SessionsThreadsStore, counted, placeTurn, sameTurns } from "./sessions-threads.ts";
 import { SlackSaidStore, type SlackSaidRange } from "./slack-said.ts";
 export type { SlackSaidRange };
@@ -148,8 +148,10 @@ export class AccountDb {
   #full = false;
   /// What deriving the chat columns again took as this database was opened (schema.ts ensureChatColumns).
   chatColumnsMade: ChatColumnsMade | null = null;
-  /// `LOG_NUMBERS` indexes deferred on open because their tables already held rows (`Data.#ensureLogNumbers`).
+  /// Large-table indexes deferred on open because their tables already held rows (`Data.#ensureLogNumbers`).
   #pendingLogNumbers: string[] = [];
+  /// Whether a resumable background `slack_said` `bot`/`group`/`comma` backfill is pending (`meta`).
+  #pendingSlackBotBackfill = false;
 
   constructor(sub: string, name: string, sql: Sql, runner: Runner, derive: Derive) {
     this.sub = sub;
@@ -214,8 +216,14 @@ export class AccountDb {
       } catch {
         // Ignore on custom/mock Sql adapters that do not implement journal_size_limit.
       }
-      const was = this.sql.all("SELECT value FROM meta WHERE key = 'account'")[0]?.[0];
-      if (was === undefined) this.sql.run("INSERT INTO meta (key, value) VALUES ('account', ?)", [sub]);
+      const metaRows = this.sql.all("SELECT key, value FROM meta WHERE key IN ('account', ?)", [SLACK_SAID_BOT_BACKFILL_KEY]);
+      let hadAccount = false;
+      let pendingBotBackfill = false;
+      for (const r of metaRows) {
+        if (r[0] === "account") hadAccount = true;
+        else if (r[0] === SLACK_SAID_BOT_BACKFILL_KEY) pendingBotBackfill = true;
+      }
+      if (!hadAccount) this.sql.run("INSERT INTO meta (key, value) VALUES ('account', ?)", [sub]);
       ensureLetters(sql, snapshot);
       try {
         this.#pendingLogNumbers = ensureLogNumbersOnOpen(sql, snapshot);
@@ -224,7 +232,7 @@ export class AccountDb {
       }
       this.#chats.openMoved(snapshot);
       this.#chats.openSharedSidecar(snapshot);
-      this.#logs.openSaid(false, snapshot);
+      this.#pendingLogNumbers.push(...this.#logs.openSaid(false, snapshot));
       this.#docs.openParts(false, snapshot);
       this.#sessions.openDetail(false, snapshot);
       // (after the tables they are kept beside, station_part's: ensureOverviewParts)
@@ -235,7 +243,9 @@ export class AccountDb {
         // No room to derive them: the rows another core wrote are read by the columns they have, this time.
         console.error("still.fail core: a chat's columns could not be derived:", e instanceof Error ? e.message : String(e));
       }
-      this.#slack.open(snapshot);
+      const slackOpened = this.#slack.open(snapshot, pendingBotBackfill);
+      if (slackOpened.deferAtIndex) this.#pendingLogNumbers.push("slack_said_at");
+      this.#pendingSlackBotBackfill = slackOpened.backfillBot;
       this.#logs.openEvicted(snapshot);
       this.#keptCache.openLogBytes(snapshot);
       this.#keptCache.openMediaTables(snapshot);
@@ -608,22 +618,45 @@ export class AccountDb {
     }
   }
 
-  /// Whether any `LOG_NUMBERS` covering indexes remain to be built in the background after cold open.
+  /// Whether any deferred large-table indexes or `slack_said` backfills remain after cold open.
   hasPendingLogNumbers(): boolean {
-    return !this.readOnly && !this.#closed && this.#pendingLogNumbers.length > 0;
+    return !this.readOnly && !this.#closed && (this.#pendingLogNumbers.length > 0 || this.#pendingSlackBotBackfill);
   }
 
-  /// Creates one deferred `LOG_NUMBERS` index outside any active write transaction (`Data.#ensureLogNumbers`).
+  /// Runs one deferred large-table index build or one session of `slack_said` backfill outside any active write
+  /// transaction (`Data.#ensureLogNumbers`).
   ensureLogNumberStep(): "done" | "more" | "busy" {
-    if (this.readOnly || this.#closed || this.#pendingLogNumbers.length === 0) return "done";
+    if (this.readOnly || this.#closed) return "done";
+    if (this.#pendingLogNumbers.length === 0 && !this.#pendingSlackBotBackfill) return "done";
     if (this.#inTx) return "busy";
-    const next = this.#pendingLogNumbers.shift()!;
-    try {
-      ensureLogNumberIndex(this.sql, next);
-    } catch {
-      // No room to make it: the log's numbers stay read by its primary key this time.
+    if (this.#pendingLogNumbers.length > 0) {
+      const next = this.#pendingLogNumbers.shift()!;
+      try {
+        ensureLogNumberIndex(this.sql, next);
+        if (next === "entry_person") this.#logs.markEntryPersonReady();
+      } catch {
+        // No room to make it: queries stay on their fallback path this time.
+      }
+      return this.#pendingLogNumbers.length > 0 || this.#pendingSlackBotBackfill ? "more" : "done";
     }
-    return this.#pendingLogNumbers.length > 0 ? "more" : "done";
+    try {
+      const res = this.#slack.backfillBotStep();
+      if (res.changed !== null) {
+        const [station, session] = res.changed;
+        this.#logs.invalidateUsed();
+        this.#keptCache.invalidate();
+        const topic: Topic = { topic: "$slack", station, session };
+        const changes: Changes = { topics: new Map(), chats: new Map(), readChats: new Map(), logs: new Map(), firstChats: new Set(), freed: [], came: [] };
+        changes.topics.set(topicKey(topic), topic);
+        this.onCommit(changes);
+      }
+      if (res.status === "done") this.#pendingSlackBotBackfill = false;
+      return this.#pendingSlackBotBackfill ? "more" : "done";
+    } catch {
+      // No room or transient error: leave the durable `meta` cursor for the next open.
+      this.#pendingSlackBotBackfill = false;
+      return "done";
+    }
   }
 
   /// One step of giving unused pages back to the device (schema.ts `giveBackRoomStep`). Returns true while more steps

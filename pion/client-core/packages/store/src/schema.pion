@@ -263,17 +263,35 @@ fn drop_said_index(db : sql::Sql) -> Unit {
   }
 }
 
-/// Best-effort in-place upgrade of a legacy 3-column `entry_person` index to the covering definition.
-/// On failure (e.g. full disk), the transaction rolls back cleanly so the legacy index remains intact and opening succeeds.
+/// Best-effort in-place creation or upgrade of `entry_person` to the covering definition.
+/// On failure (e.g. full disk), the transaction rolls back cleanly so any legacy index remains intact and opening succeeds.
 pub fn upgrade_entry_person(db : sql::Sql) -> Unit {
+  let existing = match db.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'") {
+    sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some(sql::col_text(rows[0], 0)) } else { None }
+    sql::SqlResult::Err(_) => return
+  }
+  match existing {
+    Some(ddl) if sql_entry_person_current(ddl) => return
+    _ => ()
+  }
   let burst = sql::Burst::new(db)
   let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    match b.exec("DROP INDEX entry_person") {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
+    if existing.is_some() {
+      match b.exec("DROP INDEX entry_person") {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
     }
     b.exec(sql_entry_person_index())
   })
+}
+
+pub fn sql_said_station_at_index() -> String {
+  "CREATE INDEX IF NOT EXISTS said_station_at ON said(station, at DESC, seq DESC)"
+}
+
+pub fn sql_said_at_index() -> String {
+  "CREATE INDEX IF NOT EXISTS said_at ON said(at DESC, seq DESC)"
 }
 
 /// Ensure `said` table, indexes, and triggers exist; upgrade `entry_person` to covering index if stale; backfill once if newly created.
