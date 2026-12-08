@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -119,7 +119,7 @@ test("plan splits one missing by what its lists name, as each list asked alone d
   ]);
   assert.ok(!BRANCH.BRANCH_NATIVES!.some((a) => /:(android-arm64|win32-x64)$/.test(a)), "BRANCH_NATIVES excludes android-arm64 and win32-x64");
   assert.ok(!BRANCH.BRANCH_NATIVES!.includes("pdf-wasm:wasm32"), "BRANCH_NATIVES excludes release_smoke-only pdf-wasm:wasm32");
-  assert.deepEqual(BRANCH.BRANCH_MAC_READER, ["pion-reader:darwin-arm64"]);
+  assert.deepEqual(BRANCH.BRANCH_MAC_READER, ["pion-reader:darwin-arm64", "cli:darwin-arm64"]);
   assert.deepEqual(BRANCH.BRANCH_MAC_SHELL_STATION, ["shell-apple-station:darwin-arm64"]);
   assert.deepEqual(BRANCH.BRANCH_MAC_STATION_PION, ["station-pion:darwin-arm64"]);
   for (const list of Object.values(BRANCH)) for (const a of list) assert.equal(pair(a.split(":")).join(":"), a);
@@ -418,7 +418,11 @@ exit 1
   assert.equal(log.filter((l) => l.includes("/artifacts")).length, 1, log.join("\n"));
 });
 
-test("wait-shell.sh fails fast on main/PR when pipeline is queued or any watched target failed, and hands off cleanly when all remaining builders are in_progress", { skip: process.platform === "win32" }, (t) => {
+test("wait-shell.sh fails fast on main/PR when pipeline is queued or any watched target failed, and hands off cleanly when all remaining builders are in_progress", { skip: process.platform === "win32" }, async (t) => {
+  const realNode = process.execPath;
+  const realDate = execFileSync("which", ["date"], { encoding: "utf8" }).trim();
+  const realSleep = execFileSync("which", ["sleep"], { encoding: "utf8" }).trim();
+  const bashSq = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
   const runWait = (opts: {
     ref: string;
     specs: string[];
@@ -443,14 +447,14 @@ test("wait-shell.sh fails fast on main/PR when pipeline is queued or any watched
     writeFileSync(calls, "");
     writeFileSync(tickFile, "0");
     writeFileSync(stepFile, "0");
-    const realNode = process.execPath;
-    const realDate = execFileSync("which", ["date"], { encoding: "utf8" }).trim();
-    const realSleep = execFileSync("which", ["sleep"], { encoding: "utf8" }).trim();
     const epochs = opts.sleepEpochs ?? [1000, 1015];
+    const ticksBash = opts.missingTicks.map((arr) => bashSq(arr.join("\n"))).join(" ");
     writeFileSync(join(bin, "date"), `#!/usr/bin/env bash
 if [ "$1" = "+%s" ]; then
+  epochs=(${epochs.join(" ")})
   n=$(cat "${stepFile}")
-  "${realNode}" -e 'const arr = JSON.parse(process.argv[1]); const i = Math.min(Number(process.argv[2]), arr.length - 1); console.log(arr[i]);' '${JSON.stringify(epochs)}' "$n"
+  if [ "$n" -ge "\${#epochs[@]}" ]; then n=$((\${#epochs[@]} - 1)); fi
+  printf '%s\\n' "\${epochs[$n]}"
   exit 0
 fi
 exec "${realDate}" "$@"
@@ -465,9 +469,11 @@ exec "${realSleep}" "$@"
 `);
     writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
 if [ "$1" = "scripts/native.ts" ] && [ "$2" = "missing" ]; then
+  ticks=(${ticksBash})
   n=$(cat "${tickFile}")
   echo $((n + 1)) > "${tickFile}"
-  "${realNode}" -e 'const ticks = JSON.parse(process.argv[1]); const i = Math.min(Number(process.argv[2]), ticks.length - 1); for (const s of ticks[i]) console.log(s);' '${JSON.stringify(opts.missingTicks)}' "$n"
+  if [ "$n" -ge "\${#ticks[@]}" ]; then n=$((\${#ticks[@]} - 1)); fi
+  if [ -n "\${ticks[$n]}" ]; then printf '%s\\n' "\${ticks[$n]}"; fi
   exit 0
 fi
 exec "${realNode}" "$@"
@@ -494,309 +500,346 @@ exit 1
     chmodSync(join(bin, "sleep"), 0o755);
     chmodSync(join(bin, "node"), 0o755);
     chmodSync(join(bin, "gh"), 0o755);
-    const res = spawnSync("bash", [join(root, "scripts/wait-shell.sh"), ...opts.specs], {
-      cwd: root,
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        PATH: `${bin}:${process.env.PATH}`,
-        JOB_END: String(opts.jobEnd ?? 1025),
-        GITHUB_REPOSITORY: "AFK-surf/monoid",
-        GITHUB_REF: opts.ref,
-        GITHUB_SHA: "deadbeef",
-        GH_TOKEN: "test-token",
-        WAIT_SHELL_POLL_SLEEP: "3",
-        WAIT_SHELL_NO_RUN_GRACE: "0",
-        WAIT_SHELL_RESERVE: "16",
-      },
+    return new Promise<{ res: { status: number | null; stdout: string; stderr: string }; log: string[] }>((resolve) => {
+      execFile("bash", [join(root, "scripts/wait-shell.sh"), ...opts.specs], {
+        cwd: root,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          JOB_END: String(opts.jobEnd ?? 1025),
+          GITHUB_REPOSITORY: "AFK-surf/monoid",
+          GITHUB_REF: opts.ref,
+          GITHUB_SHA: "deadbeef",
+          GH_TOKEN: "test-token",
+          WAIT_SHELL_POLL_SLEEP: "3",
+          WAIT_SHELL_NO_RUN_GRACE: "0",
+          WAIT_SHELL_RESERVE: "16",
+        },
+      }, (err, stdout, stderr) => {
+        const status = err ? (typeof err.code === "number" ? err.code : null) : 0;
+        const log = readFileSync(calls, "utf8").split("\n").filter(Boolean);
+        resolve({ res: { status, stdout, stderr }, log });
+      });
     });
-    const log = readFileSync(calls, "utf8").split("\n").filter(Boolean);
-    return { res, log };
+  };
+  const runCases = async (cases: (() => Promise<void>)[]) => {
+    let next = 0;
+    const workers = Array.from({ length: Math.min(4, cases.length) }, async () => {
+      while (next < cases.length) {
+        const fn = cases[next++];
+        if (fn) await fn();
+      }
+    });
+    await Promise.all(workers);
   };
 
-  // 1. Main with pipeline queued (no jobs started) and no main-natives-linux active -> fail fast (exit 1).
-  const queuedMain = runWait({
-    ref: "refs/heads/main",
-    specs: ["shell-station:linux-x64", "shell-station:linux-arm64"],
-    missingTicks: [["shell-station:linux-x64", "shell-station:linux-arm64"]],
-    pipeRun: "100 queued ",
-    pipeJobs: '{"jobs":[]}',
-    mnRun: "",
-    sleepEpochs: [1000, 1015],
-  });
-  assert.equal(queuedMain.res.status, 1, queuedMain.res.stdout + queuedMain.res.stderr);
-  assert.match(queuedMain.res.stdout, /failing fast instead of fanning out doomed downstream jobs/);
-  assert.ok(queuedMain.log.some((l) => l.includes("pipeline.yml/runs")), queuedMain.log.join("\n"));
-
-  // 2. Main with pipeline queued, but main-natives-linux publish job in_progress -> clean handoff (exit 0).
-  const activeMn = runWait({
-    ref: "refs/heads/main",
-    specs: ["shell-station:linux-x64"],
-    missingTicks: [["shell-station:linux-x64"]],
-    pipeRun: "100 queued ",
-    pipeJobs: '{"jobs":[]}',
-    mnRun: "200 in_progress ",
-    mnJobs: '{"jobs":[{"name":"publish (linux-x64 · shell)","status":"in_progress","conclusion":null}]}',
-    sleepEpochs: [1000, 1015],
-  });
-  assert.equal(activeMn.res.status, 0, activeMn.res.stdout + activeMn.res.stderr);
-  assert.match(activeMn.res.stdout, /handing off cleanly to downstream jobs/);
-
-  // 3. Main with pipeline superseded/cancelled while main-natives-linux publishes on tick 2 -> exits 0.
-  const publishedByMn = runWait({
-    ref: "refs/heads/main",
-    specs: ["shell-station:linux-x64", "mesh:linux-x64"],
-    missingTicks: [["shell-station:linux-x64", "mesh:linux-x64"], []],
-    pipeRun: "100 completed cancelled",
-    pipeJobs: '{"jobs":[]}',
-    mnRun: "200 in_progress ",
-    mnJobs: '{"jobs":[{"name":"publish (linux-x64 · shell)","status":"in_progress","conclusion":null},{"name":"publish (linux-x64 · mesh)","status":"in_progress","conclusion":null}]}',
-    sleepEpochs: [1000, 1001, 1002],
-  });
-  assert.equal(publishedByMn.res.status, 0, publishedByMn.res.stdout + publishedByMn.res.stderr);
-  assert.match(publishedByMn.res.stdout, /published after/);
-
-  // 4. Main with pipeline cancelled, mesh:linux-x64 failed & still missing, and ONLY arm64 shell in_progress -> fail fast (exit 1).
-  const partialFailMain = runWait({
-    ref: "refs/heads/main",
-    specs: ["shell-station:linux-arm64", "mesh:linux-x64"],
-    missingTicks: [["shell-station:linux-arm64", "mesh:linux-x64"], ["mesh:linux-x64"]],
-    pipeRun: "100 completed cancelled",
-    pipeJobs: '{"jobs":[]}',
-    mnRun: "200 in_progress ",
-    mnJobs: '{"jobs":[{"name":"publish (linux-arm64 · shell)","status":"in_progress","conclusion":null},{"name":"publish (linux-x64 · mesh)","status":"completed","conclusion":"failure"}]}',
-    sleepEpochs: [1000, 1015],
-  });
-  assert.equal(partialFailMain.res.status, 1, partialFailMain.res.stdout + partialFailMain.res.stderr);
-  assert.match(partialFailMain.res.stdout, /mesh:linux-x64/);
-
-  // 5. Main with pipeline cancelled, mesh job failed BUT re-check confirms mesh is already published,
-  // while remaining arm64 shell is in_progress in main-natives-linux -> clean handoff (exit 0).
-  const deadAlreadyPublishedMain = runWait({
-    ref: "refs/heads/main",
-    specs: ["shell-station:linux-arm64", "mesh:linux-x64"],
-    missingTicks: [["shell-station:linux-arm64", "mesh:linux-x64"], []],
-    pipeRun: "100 completed cancelled",
-    pipeJobs: '{"jobs":[]}',
-    mnRun: "200 in_progress ",
-    mnJobs: '{"jobs":[{"name":"publish (linux-arm64 · shell)","status":"in_progress","conclusion":null},{"name":"publish (linux-x64 · mesh)","status":"completed","conclusion":"failure"}]}',
-    sleepEpochs: [1000, 1015],
-  });
-  assert.equal(deadAlreadyPublishedMain.res.status, 0, deadAlreadyPublishedMain.res.stdout + deadAlreadyPublishedMain.res.stderr);
-  assert.match(deadAlreadyPublishedMain.res.stdout, /handing off cleanly to downstream jobs/);
-
-  // 6. PR branch with queued natives-build skips /artifacts and fails fast at deadline.
-  const queuedPr = runWait({
-    ref: "refs/heads/feat/test",
-    specs: ["shell-station:linux-x64"],
-    missingTicks: [["shell-station:linux-x64"]],
-    pipeRun: "100 in_progress ",
-    pipeJobs: '{"jobs":[{"name":"natives-build (linux-x64 · shell)","status":"queued","conclusion":null}]}',
-    sleepEpochs: [1000, 1015],
-  });
-  assert.equal(queuedPr.res.status, 1, queuedPr.res.stdout + queuedPr.res.stderr);
-  assert.equal(queuedPr.log.filter((l) => l.includes("/artifacts")).length, 0, queuedPr.log.join("\n"));
-
-  // 7. PR branch where x64 failed and arm64 succeeded (mixed) -> fail fast consistently (exit 1).
-  const mixedFailedPr = runWait({
-    ref: "refs/heads/feat/test",
-    specs: ["shell-station:linux-x64", "shell-station:linux-arm64"],
-    missingTicks: [["shell-station:linux-x64", "shell-station:linux-arm64"]],
-    pipeRun: "100 in_progress ",
-    pipeJobs: '{"jobs":[{"name":"natives-build (linux-x64 · shell)","status":"completed","conclusion":"failure"},{"name":"natives-build (linux-arm64 · shell)","status":"completed","conclusion":"success"}]}',
-    sleepEpochs: [1000, 1001],
-  });
-  assert.equal(mixedFailedPr.res.status, 1, mixedFailedPr.res.stdout + mixedFailedPr.res.stderr);
-  assert.match(mixedFailedPr.res.stdout, /shell-station:linux-x64/);
-
-  // 8. PR branch where x64 failed and arm64 is still in_progress -> fail fast consistently (exit 1).
-  const mixedRunningPr = runWait({
-    ref: "refs/heads/feat/test",
-    specs: ["shell-station:linux-x64", "shell-station:linux-arm64"],
-    missingTicks: [["shell-station:linux-x64", "shell-station:linux-arm64"]],
-    pipeRun: "100 in_progress ",
-    pipeJobs: '{"jobs":[{"name":"natives-build (linux-x64 · shell)","status":"completed","conclusion":"failure"},{"name":"natives-build (linux-arm64 · shell)","status":"in_progress","conclusion":null}]}',
-    sleepEpochs: [1000, 1015],
-  });
-  assert.equal(mixedRunningPr.res.status, 1, mixedRunningPr.res.stdout + mixedRunningPr.res.stderr);
-  assert.match(mixedRunningPr.res.stdout, /shell-station:linux-x64/);
-
-  // 9. Main where dedicated mesh slot failed while generic natives-build (linux-x64) succeeded -> dedicated slot wins (exit 1).
-  const dedicatedSlotWins = runWait({
-    ref: "refs/heads/main",
-    specs: ["mesh:linux-x64"],
-    missingTicks: [["mesh:linux-x64"]],
-    pipeRun: "100 in_progress ",
-    pipeJobs: '{"jobs":[{"name":"natives-build (linux-x64 · mesh)","status":"completed","conclusion":"failure"},{"name":"natives-build (linux-x64)","status":"completed","conclusion":"success"}]}',
-    mnRun: "200 completed success",
-    mnJobs: '{"jobs":[]}',
-    sleepEpochs: [1000, 1015],
-  });
-  assert.equal(dedicatedSlotWins.res.status, 1, dedicatedSlotWins.res.stdout + dedicatedSlotWins.res.stderr);
-  assert.match(dedicatedSlotWins.res.stdout, /mesh:linux-x64/);
-
-  // 10. Main where mesh was queued and arm64 in_progress on tick 1, then final check at deadline confirms
-  // mesh published and only arm64 remains missing -> recomputes against remaining [arm64] and hands off (exit 0).
-  const latePartialPublish = runWait({
-    ref: "refs/heads/main",
-    specs: ["mesh:linux-x64", "shell-station:linux-arm64"],
-    missingTicks: [["mesh:linux-x64", "shell-station:linux-arm64"], ["shell-station:linux-arm64"]],
-    pipeRun: "100 in_progress ",
-    pipeJobs: '{"jobs":[{"name":"natives-build (linux-x64 · mesh)","status":"queued","conclusion":null},{"name":"natives-build (linux-arm64 · shell)","status":"in_progress","conclusion":null}]}',
-    mnRun: "200 completed success",
-    mnJobs: '{"jobs":[]}',
-    sleepEpochs: [1000, 1010],
-  });
-  assert.equal(latePartialPublish.res.status, 0, latePartialPublish.res.stdout + latePartialPublish.res.stderr);
-  assert.match(latePartialPublish.res.stdout, /handing off cleanly to downstream jobs/);
-
-  // 11. PR branch where main publishes the same content key while waiting, causing PR pipeline
-  // to skip natives (`completed skipped`) -> re-check confirms published and exits 0.
-  const prPublishedWhileWaiting = runWait({
-    ref: "refs/heads/feat/test",
-    specs: ["shell-station:linux-x64"],
-    missingTicks: [["shell-station:linux-x64"], []],
-    pipeRun: "100 in_progress ",
-    pipeJobs: '{"jobs":[{"name":"plan","status":"completed","conclusion":"success"},{"name":"natives","status":"completed","conclusion":"skipped"}]}',
-    sleepEpochs: [1000, 1001],
-  });
-  assert.equal(prPublishedWhileWaiting.res.status, 0, prPublishedWhileWaiting.res.stdout + prPublishedWhileWaiting.res.stderr);
-  assert.match(prPublishedWhileWaiting.res.stdout, /settled after/);
-
-  // 12. PR branch where pipeline skips natives AND the target is still missing -> fails fast (exit 1).
-  const prSkippedStillMissing = runWait({
-    ref: "refs/heads/feat/test",
-    specs: ["shell-station:linux-x64"],
-    missingTicks: [["shell-station:linux-x64"]],
-    pipeRun: "100 in_progress ",
-    pipeJobs: '{"jobs":[{"name":"plan","status":"completed","conclusion":"success"},{"name":"natives","status":"completed","conclusion":"skipped"}]}',
-    sleepEpochs: [1000, 1001],
-  });
-  assert.equal(prSkippedStillMissing.res.status, 1, prSkippedStillMissing.res.stdout + prSkippedStillMissing.res.stderr);
-  assert.match(prSkippedStillMissing.res.stdout, /shell-station:linux-x64/);
-
-  // 13. Main with pipeline cancelled, same-SHA main-natives-linux active for other (launcher+runner) & rescue -> publishes on tick 2 (exit 0).
-  const otherRescuePublished = runWait({
-    ref: "refs/heads/main",
-    specs: ["launcher:linux-x64", "runner:linux-x64", "rescue:linux-x64"],
-    missingTicks: [["launcher:linux-x64", "runner:linux-x64", "rescue:linux-x64"], []],
-    pipeRun: "100 completed cancelled",
-    pipeJobs: '{"jobs":[]}',
-    mnRun: "200 in_progress ",
-    mnJobs: '{"jobs":[{"name":"publish (linux-x64 · other)","status":"in_progress","conclusion":null},{"name":"publish (linux-x64 · rescue)","status":"in_progress","conclusion":null}]}',
-    sleepEpochs: [1000, 1001, 1002],
-  });
-  assert.equal(otherRescuePublished.res.status, 0, otherRescuePublished.res.stdout + otherRescuePublished.res.stderr);
-  assert.match(otherRescuePublished.res.stdout, /published after/);
-
-  // 14. Main with pipeline cancelled, same-SHA main-natives-linux other & rescue still in_progress at deadline -> deterministic clean handoff (exit 0).
-  const otherRescueHandoff = runWait({
-    ref: "refs/heads/main",
-    specs: ["launcher:linux-x64", "runner:linux-x64", "rescue:linux-x64"],
-    missingTicks: [["launcher:linux-x64", "runner:linux-x64", "rescue:linux-x64"]],
-    pipeRun: "100 completed cancelled",
-    pipeJobs: '{"jobs":[]}',
-    mnRun: "200 in_progress ",
-    mnJobs: '{"jobs":[{"name":"publish (linux-x64 · other)","status":"in_progress","conclusion":null},{"name":"publish (linux-x64 · rescue)","status":"in_progress","conclusion":null}]}',
-    sleepEpochs: [1000, 1015],
-  });
-  assert.equal(otherRescueHandoff.res.status, 0, otherRescueHandoff.res.stdout + otherRescueHandoff.res.stderr);
-  assert.match(otherRescueHandoff.res.stdout, /handing off cleanly to downstream jobs/);
-
-  // 15. Cross-SHA rapid-merge (Commit A touched launcher -> main-natives-linux 300 active; Commit B did not touch
-  // launcher so same-SHA mn_run is empty, and Commit C superseded B's pipeline -> completed cancelled): B keeps
-  // polling native.ts missing and exits 0 once its exact content key lands, but refuses blind handoff (exit 1)
-  // if the same-slot cross-SHA job (e.g. a different key K2 or runner-only) has not published K1 by deadline.
-  const crossShaPublished = runWait({
-    ref: "refs/heads/main",
-    specs: ["launcher:linux-x64"],
-    missingTicks: [["launcher:linux-x64"], []],
-    pipeRun: "100 completed cancelled",
-    pipeJobs: '{"jobs":[]}',
-    mnRun: "",
-    branchPipeRun: "",
-    branchMnRun: "300 in_progress ",
-    branchMnJobs: '{"jobs":[{"name":"plan","status":"completed","conclusion":"success"},{"name":"publish (linux-x64 · other)","status":"in_progress","conclusion":null}]}',
-    sleepEpochs: [1000, 1001, 1002],
-  });
-  assert.equal(crossShaPublished.res.status, 0, crossShaPublished.res.stdout + crossShaPublished.res.stderr);
-  assert.match(crossShaPublished.res.stdout, /published after/);
-
-  const crossShaSameSlotWrongKey = runWait({
-    ref: "refs/heads/main",
-    specs: ["launcher:linux-x64"],
-    missingTicks: [["launcher:linux-x64"]],
-    pipeRun: "100 completed cancelled",
-    pipeJobs: '{"jobs":[]}',
-    mnRun: "",
-    branchPipeRun: "",
-    branchMnRun: "300 in_progress ",
-    branchMnJobs: '{"jobs":[{"name":"plan","status":"completed","conclusion":"success"},{"name":"publish (linux-x64 · other)","status":"in_progress","conclusion":null}]}',
-    sleepEpochs: [1000, 1015],
-  });
-  assert.equal(crossShaSameSlotWrongKey.res.status, 1, crossShaSameSlotWrongKey.res.stdout + crossShaSameSlotWrongKey.res.stderr);
-  assert.match(crossShaSameSlotWrongKey.res.stdout, /failing fast instead of fanning out doomed downstream jobs/);
-
-  // 16. Cross-SHA fallback via active branch=main pipeline.yml: waits and exits 0 once B's exact content key lands,
-  // but fails fast at deadline if still missing (same-slot cross-SHA pipeline never authorizes blind handoff).
-  const crossShaPipelinePublished = runWait({
-    ref: "refs/heads/main",
-    specs: ["launcher:linux-x64"],
-    missingTicks: [["launcher:linux-x64"], []],
-    pipeRun: "100 completed cancelled",
-    pipeJobs: '{"jobs":[]}',
-    mnRun: "",
-    branchPipeRun: "301 in_progress ",
-    branchPipeJobs: '{"jobs":[{"name":"natives-build (linux-x64 · other)","status":"in_progress","conclusion":null}]}',
-    branchMnRun: "",
-    sleepEpochs: [1000, 1001, 1002],
-  });
-  assert.equal(crossShaPipelinePublished.res.status, 0, crossShaPipelinePublished.res.stdout + crossShaPipelinePublished.res.stderr);
-  assert.match(crossShaPipelinePublished.res.stdout, /published after/);
-
-  const crossShaPipelineWrongKey = runWait({
-    ref: "refs/heads/main",
-    specs: ["launcher:linux-x64"],
-    missingTicks: [["launcher:linux-x64"]],
-    pipeRun: "100 completed cancelled",
-    pipeJobs: '{"jobs":[]}',
-    mnRun: "",
-    branchPipeRun: "301 in_progress ",
-    branchPipeJobs: '{"jobs":[{"name":"natives-build (linux-x64 · other)","status":"in_progress","conclusion":null}]}',
-    branchMnRun: "",
-    sleepEpochs: [1000, 1015],
-  });
-  assert.equal(crossShaPipelineWrongKey.res.status, 1, crossShaPipelineWrongKey.res.stdout + crossShaPipelineWrongKey.res.stderr);
-  assert.match(crossShaPipelineWrongKey.res.stdout, /failing fast instead of fanning out doomed downstream jobs/);
-
-  // 17. Negative guard: cross-SHA main-natives-linux 300 finished plan and is ONLY building mesh (not other),
-  // while Commit B's pipeline was cancelled and launcher:linux-x64 is still missing -> fails fast (exit 1).
-  const crossShaUnrelatedSlot = runWait({
-    ref: "refs/heads/main",
-    specs: ["launcher:linux-x64"],
-    missingTicks: [["launcher:linux-x64"]],
-    pipeRun: "100 completed cancelled",
-    pipeJobs: '{"jobs":[]}',
-    mnRun: "",
-    branchPipeRun: "",
-    branchMnRun: "300 in_progress ",
-    branchMnJobs: '{"jobs":[{"name":"plan","status":"completed","conclusion":"success"},{"name":"publish (linux-x64 · mesh)","status":"in_progress","conclusion":null}]}',
-    sleepEpochs: [1000, 1015],
-  });
-  assert.equal(crossShaUnrelatedSlot.res.status, 1, crossShaUnrelatedSlot.res.stdout + crossShaUnrelatedSlot.res.stderr);
-  assert.match(crossShaUnrelatedSlot.res.stdout, /launcher:linux-x64/);
-
-  // 18. wait-shell.sh also recognizes decoupled natives-build-linux job names on PR branches and main.
-  const hostSplitPr = runWait({
-    ref: "refs/heads/feat/test",
-    specs: ["shell-station:linux-x64", "shell-station:linux-arm64"],
-    missingTicks: [["shell-station:linux-x64", "shell-station:linux-arm64"]],
-    pipeRun: "100 in_progress ",
-    pipeJobs: '{"jobs":[{"name":"natives-build-linux (linux-x64 · shell)","status":"in_progress","conclusion":null},{"name":"natives-build (linux-arm64 · shell)","status":"in_progress","conclusion":null}]}',
-    sleepEpochs: [1000, 1015],
-  });
-  assert.equal(hostSplitPr.res.status, 0, hostSplitPr.res.stdout + hostSplitPr.res.stderr);
-  assert.match(hostSplitPr.res.stdout, /handing off cleanly to downstream jobs/);
+  await runCases([
+    // 1. Main with pipeline queued (no jobs started) and no main-natives-linux active -> fail fast (exit 1).
+    async () => {
+      const queuedMain = await runWait({
+        ref: "refs/heads/main",
+        specs: ["shell-station:linux-x64", "shell-station:linux-arm64"],
+        missingTicks: [["shell-station:linux-x64", "shell-station:linux-arm64"]],
+        pipeRun: "100 queued ",
+        pipeJobs: '{"jobs":[]}',
+        mnRun: "",
+        sleepEpochs: [1000, 1015],
+      });
+      assert.equal(queuedMain.res.status, 1, queuedMain.res.stdout + queuedMain.res.stderr);
+      assert.match(queuedMain.res.stdout, /failing fast instead of fanning out doomed downstream jobs/);
+      assert.ok(queuedMain.log.some((l) => l.includes("pipeline.yml/runs")), queuedMain.log.join("\n"));
+    },
+    // 2. Main with pipeline queued, but main-natives-linux publish job in_progress -> clean handoff (exit 0).
+    async () => {
+      const activeMn = await runWait({
+        ref: "refs/heads/main",
+        specs: ["shell-station:linux-x64"],
+        missingTicks: [["shell-station:linux-x64"]],
+        pipeRun: "100 queued ",
+        pipeJobs: '{"jobs":[]}',
+        mnRun: "200 in_progress ",
+        mnJobs: '{"jobs":[{"name":"publish (linux-x64 · shell)","status":"in_progress","conclusion":null}]}',
+        sleepEpochs: [1000, 1015],
+      });
+      assert.equal(activeMn.res.status, 0, activeMn.res.stdout + activeMn.res.stderr);
+      assert.match(activeMn.res.stdout, /handing off cleanly to downstream jobs/);
+    },
+    // 3. Main with pipeline superseded/cancelled while main-natives-linux publishes on tick 2 -> exits 0.
+    async () => {
+      const publishedByMn = await runWait({
+        ref: "refs/heads/main",
+        specs: ["shell-station:linux-x64", "mesh:linux-x64"],
+        missingTicks: [["shell-station:linux-x64", "mesh:linux-x64"], []],
+        pipeRun: "100 completed cancelled",
+        pipeJobs: '{"jobs":[]}',
+        mnRun: "200 in_progress ",
+        mnJobs: '{"jobs":[{"name":"publish (linux-x64 · shell)","status":"in_progress","conclusion":null},{"name":"publish (linux-x64 · mesh)","status":"in_progress","conclusion":null}]}',
+        sleepEpochs: [1000, 1001, 1002],
+      });
+      assert.equal(publishedByMn.res.status, 0, publishedByMn.res.stdout + publishedByMn.res.stderr);
+      assert.match(publishedByMn.res.stdout, /published after/);
+    },
+    // 4. Main with pipeline cancelled, mesh:linux-x64 failed & still missing, and ONLY arm64 shell in_progress -> fail fast (exit 1).
+    async () => {
+      const partialFailMain = await runWait({
+        ref: "refs/heads/main",
+        specs: ["shell-station:linux-arm64", "mesh:linux-x64"],
+        missingTicks: [["shell-station:linux-arm64", "mesh:linux-x64"], ["mesh:linux-x64"]],
+        pipeRun: "100 completed cancelled",
+        pipeJobs: '{"jobs":[]}',
+        mnRun: "200 in_progress ",
+        mnJobs: '{"jobs":[{"name":"publish (linux-arm64 · shell)","status":"in_progress","conclusion":null},{"name":"publish (linux-x64 · mesh)","status":"completed","conclusion":"failure"}]}',
+        sleepEpochs: [1000, 1015],
+      });
+      assert.equal(partialFailMain.res.status, 1, partialFailMain.res.stdout + partialFailMain.res.stderr);
+      assert.match(partialFailMain.res.stdout, /mesh:linux-x64/);
+    },
+    // 5. Main with pipeline cancelled, mesh job failed BUT re-check confirms mesh is already published,
+    // while remaining arm64 shell is in_progress in main-natives-linux -> clean handoff (exit 0).
+    async () => {
+      const deadAlreadyPublishedMain = await runWait({
+        ref: "refs/heads/main",
+        specs: ["shell-station:linux-arm64", "mesh:linux-x64"],
+        missingTicks: [["shell-station:linux-arm64", "mesh:linux-x64"], []],
+        pipeRun: "100 completed cancelled",
+        pipeJobs: '{"jobs":[]}',
+        mnRun: "200 in_progress ",
+        mnJobs: '{"jobs":[{"name":"publish (linux-arm64 · shell)","status":"in_progress","conclusion":null},{"name":"publish (linux-x64 · mesh)","status":"completed","conclusion":"failure"}]}',
+        sleepEpochs: [1000, 1015],
+      });
+      assert.equal(deadAlreadyPublishedMain.res.status, 0, deadAlreadyPublishedMain.res.stdout + deadAlreadyPublishedMain.res.stderr);
+      assert.match(deadAlreadyPublishedMain.res.stdout, /handing off cleanly to downstream jobs/);
+    },
+    // 6. PR branch with queued natives-build skips /artifacts and fails fast at deadline.
+    async () => {
+      const queuedPr = await runWait({
+        ref: "refs/heads/feat/test",
+        specs: ["shell-station:linux-x64"],
+        missingTicks: [["shell-station:linux-x64"]],
+        pipeRun: "100 in_progress ",
+        pipeJobs: '{"jobs":[{"name":"natives-build (linux-x64 · shell)","status":"queued","conclusion":null}]}',
+        sleepEpochs: [1000, 1015],
+      });
+      assert.equal(queuedPr.res.status, 1, queuedPr.res.stdout + queuedPr.res.stderr);
+      assert.equal(queuedPr.log.filter((l) => l.includes("/artifacts")).length, 0, queuedPr.log.join("\n"));
+    },
+    // 7. PR branch where x64 failed and arm64 succeeded (mixed) -> fail fast consistently (exit 1).
+    async () => {
+      const mixedFailedPr = await runWait({
+        ref: "refs/heads/feat/test",
+        specs: ["shell-station:linux-x64", "shell-station:linux-arm64"],
+        missingTicks: [["shell-station:linux-x64", "shell-station:linux-arm64"]],
+        pipeRun: "100 in_progress ",
+        pipeJobs: '{"jobs":[{"name":"natives-build (linux-x64 · shell)","status":"completed","conclusion":"failure"},{"name":"natives-build (linux-arm64 · shell)","status":"completed","conclusion":"success"}]}',
+        sleepEpochs: [1000, 1001],
+      });
+      assert.equal(mixedFailedPr.res.status, 1, mixedFailedPr.res.stdout + mixedFailedPr.res.stderr);
+      assert.match(mixedFailedPr.res.stdout, /shell-station:linux-x64/);
+    },
+    // 8. PR branch where x64 failed and arm64 is still in_progress -> fail fast consistently (exit 1).
+    async () => {
+      const mixedRunningPr = await runWait({
+        ref: "refs/heads/feat/test",
+        specs: ["shell-station:linux-x64", "shell-station:linux-arm64"],
+        missingTicks: [["shell-station:linux-x64", "shell-station:linux-arm64"]],
+        pipeRun: "100 in_progress ",
+        pipeJobs: '{"jobs":[{"name":"natives-build (linux-x64 · shell)","status":"completed","conclusion":"failure"},{"name":"natives-build (linux-arm64 · shell)","status":"in_progress","conclusion":null}]}',
+        sleepEpochs: [1000, 1015],
+      });
+      assert.equal(mixedRunningPr.res.status, 1, mixedRunningPr.res.stdout + mixedRunningPr.res.stderr);
+      assert.match(mixedRunningPr.res.stdout, /shell-station:linux-x64/);
+    },
+    // 9. Main where dedicated mesh slot failed while generic natives-build (linux-x64) succeeded -> dedicated slot wins (exit 1).
+    async () => {
+      const dedicatedSlotWins = await runWait({
+        ref: "refs/heads/main",
+        specs: ["mesh:linux-x64"],
+        missingTicks: [["mesh:linux-x64"]],
+        pipeRun: "100 in_progress ",
+        pipeJobs: '{"jobs":[{"name":"natives-build (linux-x64 · mesh)","status":"completed","conclusion":"failure"},{"name":"natives-build (linux-x64)","status":"completed","conclusion":"success"}]}',
+        mnRun: "200 completed success",
+        mnJobs: '{"jobs":[]}',
+        sleepEpochs: [1000, 1015],
+      });
+      assert.equal(dedicatedSlotWins.res.status, 1, dedicatedSlotWins.res.stdout + dedicatedSlotWins.res.stderr);
+      assert.match(dedicatedSlotWins.res.stdout, /mesh:linux-x64/);
+    },
+    // 10. Main where mesh was queued and arm64 in_progress on tick 1, then final check at deadline confirms
+    // mesh published and only arm64 remains missing -> recomputes against remaining [arm64] and hands off (exit 0).
+    async () => {
+      const latePartialPublish = await runWait({
+        ref: "refs/heads/main",
+        specs: ["mesh:linux-x64", "shell-station:linux-arm64"],
+        missingTicks: [["mesh:linux-x64", "shell-station:linux-arm64"], ["shell-station:linux-arm64"]],
+        pipeRun: "100 in_progress ",
+        pipeJobs: '{"jobs":[{"name":"natives-build (linux-x64 · mesh)","status":"queued","conclusion":null},{"name":"natives-build (linux-arm64 · shell)","status":"in_progress","conclusion":null}]}',
+        mnRun: "200 completed success",
+        mnJobs: '{"jobs":[]}',
+        sleepEpochs: [1000, 1010],
+      });
+      assert.equal(latePartialPublish.res.status, 0, latePartialPublish.res.stdout + latePartialPublish.res.stderr);
+      assert.match(latePartialPublish.res.stdout, /handing off cleanly to downstream jobs/);
+    },
+    // 11. PR branch where main publishes the same content key while waiting, causing PR pipeline
+    // to skip natives (`completed skipped`) -> re-check confirms published and exits 0.
+    async () => {
+      const prPublishedWhileWaiting = await runWait({
+        ref: "refs/heads/feat/test",
+        specs: ["shell-station:linux-x64"],
+        missingTicks: [["shell-station:linux-x64"], []],
+        pipeRun: "100 in_progress ",
+        pipeJobs: '{"jobs":[{"name":"plan","status":"completed","conclusion":"success"},{"name":"natives","status":"completed","conclusion":"skipped"}]}',
+        sleepEpochs: [1000, 1001],
+      });
+      assert.equal(prPublishedWhileWaiting.res.status, 0, prPublishedWhileWaiting.res.stdout + prPublishedWhileWaiting.res.stderr);
+      assert.match(prPublishedWhileWaiting.res.stdout, /settled after/);
+    },
+    // 12. PR branch where pipeline skips natives AND the target is still missing -> fails fast (exit 1).
+    async () => {
+      const prSkippedStillMissing = await runWait({
+        ref: "refs/heads/feat/test",
+        specs: ["shell-station:linux-x64"],
+        missingTicks: [["shell-station:linux-x64"]],
+        pipeRun: "100 in_progress ",
+        pipeJobs: '{"jobs":[{"name":"plan","status":"completed","conclusion":"success"},{"name":"natives","status":"completed","conclusion":"skipped"}]}',
+        sleepEpochs: [1000, 1001],
+      });
+      assert.equal(prSkippedStillMissing.res.status, 1, prSkippedStillMissing.res.stdout + prSkippedStillMissing.res.stderr);
+      assert.match(prSkippedStillMissing.res.stdout, /shell-station:linux-x64/);
+    },
+    // 13. Main with pipeline cancelled, same-SHA main-natives-linux active for other (launcher+runner) & rescue -> publishes on tick 2 (exit 0).
+    async () => {
+      const otherRescuePublished = await runWait({
+        ref: "refs/heads/main",
+        specs: ["launcher:linux-x64", "runner:linux-x64", "rescue:linux-x64"],
+        missingTicks: [["launcher:linux-x64", "runner:linux-x64", "rescue:linux-x64"], []],
+        pipeRun: "100 completed cancelled",
+        pipeJobs: '{"jobs":[]}',
+        mnRun: "200 in_progress ",
+        mnJobs: '{"jobs":[{"name":"publish (linux-x64 · other)","status":"in_progress","conclusion":null},{"name":"publish (linux-x64 · rescue)","status":"in_progress","conclusion":null}]}',
+        sleepEpochs: [1000, 1001, 1002],
+      });
+      assert.equal(otherRescuePublished.res.status, 0, otherRescuePublished.res.stdout + otherRescuePublished.res.stderr);
+      assert.match(otherRescuePublished.res.stdout, /published after/);
+    },
+    // 14. Main with pipeline cancelled, same-SHA main-natives-linux other & rescue still in_progress at deadline -> deterministic clean handoff (exit 0).
+    async () => {
+      const otherRescueHandoff = await runWait({
+        ref: "refs/heads/main",
+        specs: ["launcher:linux-x64", "runner:linux-x64", "rescue:linux-x64"],
+        missingTicks: [["launcher:linux-x64", "runner:linux-x64", "rescue:linux-x64"]],
+        pipeRun: "100 completed cancelled",
+        pipeJobs: '{"jobs":[]}',
+        mnRun: "200 in_progress ",
+        mnJobs: '{"jobs":[{"name":"publish (linux-x64 · other)","status":"in_progress","conclusion":null},{"name":"publish (linux-x64 · rescue)","status":"in_progress","conclusion":null}]}',
+        sleepEpochs: [1000, 1015],
+      });
+      assert.equal(otherRescueHandoff.res.status, 0, otherRescueHandoff.res.stdout + otherRescueHandoff.res.stderr);
+      assert.match(otherRescueHandoff.res.stdout, /handing off cleanly to downstream jobs/);
+    },
+    // 15. Cross-SHA rapid-merge (Commit A touched launcher -> main-natives-linux 300 active; Commit B did not touch
+    // launcher so same-SHA mn_run is empty, and Commit C superseded B's pipeline -> completed cancelled): B keeps
+    // polling native.ts missing and exits 0 once its exact content key lands, but refuses blind handoff (exit 1)
+    // if the same-slot cross-SHA job (e.g. a different key K2 or runner-only) has not published K1 by deadline.
+    async () => {
+      const crossShaPublished = await runWait({
+        ref: "refs/heads/main",
+        specs: ["launcher:linux-x64"],
+        missingTicks: [["launcher:linux-x64"], []],
+        pipeRun: "100 completed cancelled",
+        pipeJobs: '{"jobs":[]}',
+        mnRun: "",
+        branchPipeRun: "",
+        branchMnRun: "300 in_progress ",
+        branchMnJobs: '{"jobs":[{"name":"plan","status":"completed","conclusion":"success"},{"name":"publish (linux-x64 · other)","status":"in_progress","conclusion":null}]}',
+        sleepEpochs: [1000, 1001, 1002],
+      });
+      assert.equal(crossShaPublished.res.status, 0, crossShaPublished.res.stdout + crossShaPublished.res.stderr);
+      assert.match(crossShaPublished.res.stdout, /published after/);
+    },
+    async () => {
+      const crossShaSameSlotWrongKey = await runWait({
+        ref: "refs/heads/main",
+        specs: ["launcher:linux-x64"],
+        missingTicks: [["launcher:linux-x64"]],
+        pipeRun: "100 completed cancelled",
+        pipeJobs: '{"jobs":[]}',
+        mnRun: "",
+        branchPipeRun: "",
+        branchMnRun: "300 in_progress ",
+        branchMnJobs: '{"jobs":[{"name":"plan","status":"completed","conclusion":"success"},{"name":"publish (linux-x64 · other)","status":"in_progress","conclusion":null}]}',
+        sleepEpochs: [1000, 1015],
+      });
+      assert.equal(crossShaSameSlotWrongKey.res.status, 1, crossShaSameSlotWrongKey.res.stdout + crossShaSameSlotWrongKey.res.stderr);
+      assert.match(crossShaSameSlotWrongKey.res.stdout, /failing fast instead of fanning out doomed downstream jobs/);
+    },
+    // 16. Cross-SHA fallback via active branch=main pipeline.yml: waits and exits 0 once B's exact content key lands,
+    // but fails fast at deadline if still missing (same-slot cross-SHA pipeline never authorizes blind handoff).
+    async () => {
+      const crossShaPipelinePublished = await runWait({
+        ref: "refs/heads/main",
+        specs: ["launcher:linux-x64"],
+        missingTicks: [["launcher:linux-x64"], []],
+        pipeRun: "100 completed cancelled",
+        pipeJobs: '{"jobs":[]}',
+        mnRun: "",
+        branchPipeRun: "301 in_progress ",
+        branchPipeJobs: '{"jobs":[{"name":"natives-build (linux-x64 · other)","status":"in_progress","conclusion":null}]}',
+        branchMnRun: "",
+        sleepEpochs: [1000, 1001, 1002],
+      });
+      assert.equal(crossShaPipelinePublished.res.status, 0, crossShaPipelinePublished.res.stdout + crossShaPipelinePublished.res.stderr);
+      assert.match(crossShaPipelinePublished.res.stdout, /published after/);
+    },
+    async () => {
+      const crossShaPipelineWrongKey = await runWait({
+        ref: "refs/heads/main",
+        specs: ["launcher:linux-x64"],
+        missingTicks: [["launcher:linux-x64"]],
+        pipeRun: "100 completed cancelled",
+        pipeJobs: '{"jobs":[]}',
+        mnRun: "",
+        branchPipeRun: "301 in_progress ",
+        branchPipeJobs: '{"jobs":[{"name":"natives-build (linux-x64 · other)","status":"in_progress","conclusion":null}]}',
+        branchMnRun: "",
+        sleepEpochs: [1000, 1015],
+      });
+      assert.equal(crossShaPipelineWrongKey.res.status, 1, crossShaPipelineWrongKey.res.stdout + crossShaPipelineWrongKey.res.stderr);
+      assert.match(crossShaPipelineWrongKey.res.stdout, /failing fast instead of fanning out doomed downstream jobs/);
+    },
+    // 17. Negative guard: cross-SHA main-natives-linux 300 finished plan and is ONLY building mesh (not other),
+    // while Commit B's pipeline was cancelled and launcher:linux-x64 is still missing -> fails fast (exit 1).
+    async () => {
+      const crossShaUnrelatedSlot = await runWait({
+        ref: "refs/heads/main",
+        specs: ["launcher:linux-x64"],
+        missingTicks: [["launcher:linux-x64"]],
+        pipeRun: "100 completed cancelled",
+        pipeJobs: '{"jobs":[]}',
+        mnRun: "",
+        branchPipeRun: "",
+        branchMnRun: "300 in_progress ",
+        branchMnJobs: '{"jobs":[{"name":"plan","status":"completed","conclusion":"success"},{"name":"publish (linux-x64 · mesh)","status":"in_progress","conclusion":null}]}',
+        sleepEpochs: [1000, 1015],
+      });
+      assert.equal(crossShaUnrelatedSlot.res.status, 1, crossShaUnrelatedSlot.res.stdout + crossShaUnrelatedSlot.res.stderr);
+      assert.match(crossShaUnrelatedSlot.res.stdout, /launcher:linux-x64/);
+    },
+    // 18. wait-shell.sh also recognizes decoupled natives-build-linux job names on PR branches and main.
+    async () => {
+      const hostSplitPr = await runWait({
+        ref: "refs/heads/feat/test",
+        specs: ["shell-station:linux-x64", "shell-station:linux-arm64"],
+        missingTicks: [["shell-station:linux-x64", "shell-station:linux-arm64"]],
+        pipeRun: "100 in_progress ",
+        pipeJobs: '{"jobs":[{"name":"natives-build-linux (linux-x64 · shell)","status":"in_progress","conclusion":null},{"name":"natives-build (linux-arm64 · shell)","status":"in_progress","conclusion":null}]}',
+        sleepEpochs: [1000, 1015],
+      });
+      assert.equal(hostSplitPr.res.status, 0, hostSplitPr.res.stdout + hostSplitPr.res.stderr);
+      assert.match(hostSplitPr.res.stdout, /handing off cleanly to downstream jobs/);
+    },
+  ]);
 });
 
 test("wait-shell.sh under with-timeout.sh hands off (exit 0, not 124) even when an ordinary missing probe hangs past deadline", { skip: process.platform === "win32" }, (t) => {
@@ -810,9 +853,9 @@ test("wait-shell.sh under with-timeout.sh hands off (exit 0, not 124) even when 
 if [ "$1" = "scripts/native.ts" ] && [ "$2" = "missing" ]; then
   n=$(cat "${tickFile}")
   echo $((n + 1)) > "${tickFile}"
-  # Tick 0 (initial check) returns immediately; tick 1 (ordinary loop poll) hangs 18 s
-  # (longer than outer JOB_END - 5) to prove run_bounded cuts it at JOB_END - 11 and hands off 0.
-  if [ "$n" -gt 0 ]; then sleep 18; fi
+  # Tick 0 (initial check) returns immediately; tick 1 (ordinary loop poll) hangs 15 s
+  # (longer than outer JOB_END - 5 = +13 s) to prove run_bounded cuts it at JOB_END - 11 (+7 s; >=6 s tick-0 margin) and hands off 0.
+  if [ "$n" -gt 0 ]; then sleep 15; fi
   echo "shell-station:linux-arm64"
   exit 0
 fi
@@ -832,7 +875,7 @@ exit 1
 `);
   chmodSync(join(bin, "node"), 0o755);
   chmodSync(join(bin, "gh"), 0o755);
-  const jobEnd = Math.floor(Date.now() / 1000) + 21;
+  const jobEnd = Math.floor(Date.now() / 1000) + 18;
   const res = spawnSync("bash", [
     join(root, "scripts/with-timeout.sh"),
     `@${jobEnd - 5}`,
@@ -852,6 +895,7 @@ exit 1
       GH_TOKEN: "test-token",
       WAIT_SHELL_POLL_SLEEP: "1",
       WAIT_SHELL_NO_RUN_GRACE: "0",
+      WAIT_SHELL_RESERVE: "12",
     },
   });
   assert.equal(res.status, 0, `expected handoff 0, got ${res.status}:\n${res.stdout}\n${res.stderr}`);
@@ -1072,6 +1116,50 @@ exit 99
   const list = spawnSync("tar", ["-tzf", archive], { encoding: "utf8" });
   assert.equal(list.status, 0, list.stderr);
   assert.deepEqual(list.stdout.trim().split("\n"), ["stillfail-station"]);
+});
+
+test("acquire-pipeline-natives.sh builds missing linux-x64 stillfail-cli locally on branches and main without waiting", { skip: process.platform === "win32" }, (t) => {
+  for (const ref of ["refs/pull/11047/merge", "refs/heads/main"]) {
+    const dir = mkdtempSync(join(tmpdir(), "acquire-cli-test-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const bin = join(dir, "bin"), out = join(dir, "out"), logFile = join(dir, "calls.log");
+    // (a checkout of the script alone, its pion/cli's build a stand-in's)
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "pion/cli/scripts"), { recursive: true });
+    writeFileSync(join(dir, "scripts/acquire-pipeline-natives.sh"), readFileSync(join(root, "scripts/acquire-pipeline-natives.sh")));
+    writeFileSync(join(dir, "pion/cli/scripts/build.sh"), `echo "build:$1 pinned=$PION_REQUIRE_PINNED cc=$CLI_HOST_CC" >> "${logFile}"\nprintf cli > "$2"\n`);
+    writeFileSync(join(bin, "node"), `#!/usr/bin/env bash
+case "$2" in key) echo "$3-0123456789abcdef" ;; missing) echo "cli:linux-x64" ;; *) exit 98 ;; esac
+`);
+    writeFileSync(join(bin, "uname"), `#!/usr/bin/env bash
+if [ "$1" = "-m" ]; then echo x86_64; else echo Linux; fi
+`);
+    writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash
+echo "gh:$*" >> "${logFile}"
+exit 99
+`);
+    for (const name of ["node", "uname", "gh"]) chmodSync(join(bin, name), 0o755);
+    const run = spawnSync("bash", ["scripts/acquire-pipeline-natives.sh", "linux-x64", "70", out, "runner", "cli"], {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        JOB_END: String(Math.floor(Date.now() / 1000) + 180),
+        GITHUB_REF: ref,
+        GITHUB_SHA: "deadbeef",
+        GITHUB_REPOSITORY: "AFK-surf/monoid",
+        ACQUIRE_POLL_SLEEP: "60",
+        CLI_HOST_CC: "1",
+      },
+    });
+    assert.equal(run.status, 0, run.stderr + run.stdout);
+    assert.equal(readFileSync(logFile, "utf8"), "build:linux-x64 pinned=1 cc=\n", ref);
+    const archive = join(out, "cli-linux-x64-cli-0123456789abcdef.tar.gz");
+    const list = spawnSync("tar", ["-tzf", archive], { encoding: "utf8" });
+    assert.deepEqual(list.stdout.trim().split("\n"), ["stillfail-cli"], list.stderr);
+  }
 });
 
 test("acquire-pipeline-natives.sh on main builds missing linux-x64 launcher immediately without polling and preserves runner fallback", { skip: process.platform === "win32" }, (t) => {

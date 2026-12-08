@@ -71,7 +71,7 @@ Narrower rules:
 
 ## Tests
 
-- Typecheck `pnpm exec tsgo --noEmit`; one file: `node ../scripts/native.ts run mesh runner archive-rs launcher pion-reader -- node --import ./test/setup-env.mjs --test test/<file>.test.ts` (all: `pnpm test`). Fake agents on `TestClock`; real processes, signals, sockets in `station/side/`.
+- Typecheck `pnpm exec tsgo --noEmit`; one file: `node ../scripts/native.ts run mesh runner archive-rs launcher pion-reader cli -- node --import ./test/setup-env.mjs --test test/<file>.test.ts` (`cli`: each job's `stillfail-job`, `STILLFAIL_CLI`) (all: `pnpm test`). Fake agents on `TestClock`; real processes, signals, sockets in `station/side/`.
 - CI runs `station/test/` on Linux, sliced (`scripts/check.sh`, `station-tests`). Tests pass on Linux and macOS or skip naming what is missing. File-backed vault tests use `station/test/vault-no-reader.ts` unless testing the reader process.
 - The lock's and vault's rules come through `shared/rules-runtime.ts`: `pion` (`pion/rules`) by default in Node when `pion-rules/` or `pion/rules/js/` is present (`rules/js/rules.js` in Workers or without the Pion build); `STILLFAIL_RULES_MODE=moonbit` rolls back immediately, and `STILLFAIL_RULES_MODE=shadow` (with `STILLFAIL_RULES_SHADOW_STRICT=1` to throw on a difference) diffs both ports. Tests that call the rules import that module, not `rules/js/rules.js`, except `rules-fork-check.ts` when `pion/rules/test/parity.test.mjs` intercepts it via `__PION_RULES_DUAL__`.
 - Wait on off-main-thread work with `settle()` (`station/test/hub-fakes.ts`), not turn counts. Guard events that may never come with `given()` to fail at once.

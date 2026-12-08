@@ -8,8 +8,8 @@
 // first, so an agent can fix a manifest in one pass.
 //
 // The one exception is an extension point this build does not know (a newer host's): a key of
-// `contributes` (its value an object or a list), a view's `slot` or a hook's event (dotted words), each spelled as a
-// name. It is kept by its name
+// `contributes` (its value an object or a list), a view's `slot`, a hook's event (dotted words) or a provider's `kind`,
+// each spelled as a name. It is kept by its name
 // in `unknown_points` and nothing else of it is read: it asks for no permission, is granted nothing
 // and runs nowhere here, while the surfaces beside it parse and run as they would without it
 // (`surface_api.pion` says each as `UnsupportedPoint`). Anything else unknown is still an error.
@@ -181,7 +181,8 @@ pub struct Manifest {
   /// it names none for is `api_default_of`, and `sched` is `contributes.sched.protocol` (`v<n>.0`) where only that says it.
   pub api_versions : Map[String, String]
   /// The extension points this build does not know that the manifest contributes, by name: a `contributes` key
-  /// (`future_panel`), a view's slot (`views.<slot>`) or a hook's event (`hooks.<event>`). None of them asks for a
+  /// (`future_panel`), a view's slot (`views.<slot>`), a hook's event (`hooks.<event>`) or a provider's kind
+  /// (`provider.<kind>`). None of them asks for a
   /// permission or runs here; every host says each (`plugin_api_issues`).
   pub unknown_points : Array[String]
 }
@@ -824,13 +825,19 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
   }
   let mut provider : Option[String] = None
   match jget(j, "provider") {
+    // (a kind this build does not know, spelled as a name, is a newer host's point: kept by name, nothing else of it read)
     Some(pj) =>
-    if check_keys(v, pj, "contributes.provider", ["kind"]) {
-      let k = req_str(v, pj, "kind", "contributes.provider")
-      if k.length() > 0 && !contains_str(PROVIDER_KINDS, k) {
-        v.add("contributes.provider.kind", "invalid", "unknown provider kind `" + k + "`")
+    match jget(pj, "kind") {
+      Some(Json::Str(k)) if k.length() > 0 && !contains_str(PROVIDER_KINDS, k) && is_point_word(k) =>
+      note_unknown(v, unknown, "provider." + k, "contributes.provider.kind")
+      _ =>
+      if check_keys(v, pj, "contributes.provider", ["kind"]) {
+        let k = req_str(v, pj, "kind", "contributes.provider")
+        if k.length() > 0 && !contains_str(PROVIDER_KINDS, k) {
+          v.add("contributes.provider.kind", "invalid", "unknown provider kind `" + k + "`")
+        }
+        provider = Some(k)
       }
-      provider = Some(k)
     }
     None => ()
   }

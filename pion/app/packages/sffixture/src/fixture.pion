@@ -807,6 +807,21 @@ fn fixture_days_head(f : Fixture) -> Array[codec::Json] {
   } else {
     today
   }
+  // (home-muted, chat-muted: its first two chats silenced by the viewer, the second of them unread)
+  let today = if f.mode == "home-muted" || f.mode == "chat-muted" {
+    collections::arr_map(today, fn(r) {
+      match r {
+        codec::Json::Object(m) if settings::text(Some(r), "id") == "c1" || settings::text(Some(r), "id") == "c2" => {
+          let v = m.copy()
+          v.set("muted", codec::Json::True)
+          codec::Json::Object(v)
+        }
+        _ => r
+      }
+    })
+  } else {
+    today
+  }
   // A station that supports personal hiding (used to exercise its menu and list).
   let today = if f.mode == "home-hide" {
     collections::arr_map(today, fn(r) {
@@ -1042,6 +1057,10 @@ pub fn listed_row(row : codec::Json) -> codec::Json {
   for k in whole_only {
     out.remove(k)
   }
+  // (silenced by the viewer: said on its list's row where it is, and only there: views.ts #listRow)
+  if o.get("muted") is Some(codec::Json::True) {
+    out.set("muted", codec::Json::True)
+  }
   codec::Json::Object(out)
 }
 
@@ -1061,6 +1080,8 @@ pub fn fixture_chats(f : Fixture, params : collections::OrderedMap[String, codec
   } else {
     codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1"))])), codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st2"))]))])
   }
+  // (home-first: a workspace with no station yet, so no chat either: what its list says to do first)
+  let stations : codec::Json = if f.mode == "home-first" { codec::Json::Array([]) } else { stations }
   let rich = f.mode.starts_with("share-card")
   let running = if rich { 9 } else { 1 }
   if f.mode == "loading" {
@@ -1068,7 +1089,7 @@ pub fn fixture_chats(f : Fixture, params : collections::OrderedMap[String, codec
   }
   let mine = params.get("mine") is Some(codec::Json::True)
   let watching = params.get("watching") is Some(codec::Json::True)
-  let days = if scope_ == "ws1" && f.mode != "empty" && !watching {
+  let days = if scope_ == "ws1" && f.mode != "empty" && f.mode != "home-first" && !watching {
     let all = if f.mode == "long-paged" { long_paged_days(f) } else { fixture_days(f) }
     if mine {
       // the viewer's: those they are in
@@ -1145,6 +1166,14 @@ pub fn fixture_chats(f : Fixture, params : collections::OrderedMap[String, codec
   match chats {
     codec::Json::Object(m) if more > 0 => m.set("more", codec::Json::Number(more.to_double(), Option::None))
     _ => ()
+  }
+  // (newchat-team: a workspace of several members, as its list says how many: its new chat's page says who reads
+  // what is written there)
+  if f.mode == "newchat-team" {
+    match chats {
+      codec::Json::Object(m) => m.set("members", codec::Json::Number(3.0, Option::None))
+      _ => ()
+    }
   }
   if f.mode == "long-paged" {
     // (as the core's message comes to the app, more of a list asked from what it has: the rows it had kept as they

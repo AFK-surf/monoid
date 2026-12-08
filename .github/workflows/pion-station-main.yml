@@ -6,6 +6,7 @@ on:
     paths:
       - "pion/station-main/**"
       - "pion/station-host/**"
+      - "pion/cli/**"
       - "pion/station/packages/**"
       - "pion/station-test-harness/**"
       - "pion/tools/codecgen/**"
@@ -107,7 +108,7 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
-          bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
+          bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner mesh cli > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
           wait "$p_shell" || { cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
           wait "$p_other" || { cat "$RUNNER_TEMP/acq-other.log"; exit 1; }
           export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
@@ -115,11 +116,13 @@ jobs:
           for f in "$RUNNER_TEMP/natives-other"/*.tar.gz; do
             [ -e "$f" ] && cp -n "$f" "$STILLFAIL_NATIVE_INBOX/" || true
           done
-          node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
+          node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 cli:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           SHELL_DIR="$(node scripts/native.ts path shell-station linux-x64)"
           RUNNER_DIR="$(node scripts/native.ts path runner linux-x64)"
           echo "LIBRARY_PATH=$SHELL_DIR" >> "$GITHUB_ENV"
           echo "STILLFAIL_RUNNER=$RUNNER_DIR/stillfail-runner" >> "$GITHUB_ENV"
+          # (each job's stillfail-job: pion/cli, for the live suites' jobs)
+          echo "STILLFAIL_CLI=$(node scripts/native.ts file cli linux-x64)" >> "$GITHUB_ENV"
       - name: Check, test and build the Linux host
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
@@ -300,7 +303,7 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
-          bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
+          bash scripts/acquire-pipeline-natives.sh linux-x64 70 "$RUNNER_TEMP/natives-other" runner cli > "$RUNNER_TEMP/acq-other.log" 2>&1 & p_other=$!
           wait "$p_shell" || { cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
           wait "$p_other" || { cat "$RUNNER_TEMP/acq-other.log"; exit 1; }
           export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
@@ -308,11 +311,12 @@ jobs:
           for f in "$RUNNER_TEMP/natives-other"/*.tar.gz; do
             [ -e "$f" ] && cp -n "$f" "$STILLFAIL_NATIVE_INBOX/" || true
           done
-          node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
+          node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 cli:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           SHELL_DIR="$(node scripts/native.ts path shell-station linux-x64)"
           RUNNER_DIR="$(node scripts/native.ts path runner linux-x64)"
           echo "LIBRARY_PATH=$SHELL_DIR" >> "$GITHUB_ENV"
           echo "STILLFAIL_RUNNER=$RUNNER_DIR/stillfail-runner" >> "$GITHUB_ENV"
+          echo "STILLFAIL_CLI=$(node scripts/native.ts file cli linux-x64)" >> "$GITHUB_ENV"
       - name: Run hub_rig and host_sessions checks
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
@@ -578,9 +582,9 @@ jobs:
               pion/station-host/tests/e2e/hub-streams.test.ts station/test/mb-fault-lock-and-mesh.test.ts
               station/test/mb-fault-net-and-backpressure.test.ts
           - shard: moves-1
-            pass: 14
+            pass: 17
             files: >-
-              pion/station-host/tests/e2e/cmft-dispatch.test.ts pion/station-host/tests/e2e/cmft-v2-lifecycle.test.ts pion/station-host/tests/e2e/comma-control-plane.test.ts pion/station-host/tests/e2e/comma-worker.test.ts
+              pion/station-host/tests/e2e/chat-handover-live.test.ts pion/station-host/tests/e2e/cmft-dispatch.test.ts pion/station-host/tests/e2e/cmft-v2-lifecycle.test.ts pion/station-host/tests/e2e/comma-control-plane.test.ts pion/station-host/tests/e2e/comma-worker.test.ts
               pion/station-host/tests/e2e/connect-peer-platform.test.ts pion/station-host/tests/e2e/copies-handoff.test.ts
               pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts pion/station-host/tests/e2e/member-parity-final.test.ts
               pion/station-host/tests/e2e/plugins-install-sched.test.ts pion/station-host/tests/e2e/ways-told.test.ts

@@ -275,6 +275,42 @@ fn may_have_taken_connect_error(err : String) -> Bool {
   true
 }
 
+fn is_peer_stopping_error(err : String) -> Bool {
+  station_common::ascii_lower(err).contains("the other station is stopping")
+}
+
+fn connect_event_forbids_stopping_retry(request : base_codec::Json) -> Bool {
+  let ev_type = field(prop(request, "event"), "type")
+  ev_type == "loginCode" || ev_type == "slack-login-code"
+}
+
+fn ask_connect_event_with_stopping_retry_with(
+  stop : host_runtime::CancelToken,
+  request : base_codec::Json,
+  ask_fn : () -> Result[host_mesh::PeerAnswer, String],
+) -> Result[host_mesh::PeerAnswer, String] {
+  match ask_fn() {
+    Ok(ans) => Ok(ans)
+    Err(e) if is_peer_stopping_error(e) && !connect_event_forbids_stopping_retry(request) && !host_runtime::cancelled(stop) =>
+    ask_fn()
+    Err(e) => Err(e)
+  }
+}
+
+/// Forward `connect.event` once, retrying once if the peer connection closed with `STOPPING` (handover)
+/// for non-`loginCode` events, matching `station/src/connects/workspace.ts:985-1000` and `workspace-connects.test.ts:1753`.
+fn ask_connect_event_with_stopping_retry(
+  plane : host_mesh::PlaneInbox,
+  stop : host_runtime::CancelToken,
+  ws : String,
+  dest : String,
+  request : base_codec::Json,
+) -> Result[host_mesh::PeerAnswer, String] {
+  ask_connect_event_with_stopping_retry_with(stop, request, fn() -> Result[host_mesh::PeerAnswer, String] {
+    plane.ask_cancel(stop, Some(ws), dest, request, None)
+  })
+}
+
 fn connect_allowlist_of(entry : host_connects::LiveConnectConfig) -> Array[String] {
   match entry.starts_on_stations {
     Some(xs) if xs.length() > 0 => xs
@@ -591,7 +627,7 @@ fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World, cache : host_
         let ok = if dest == station_mesh::HUB_PEER {
           self.plane.connector_ask(self.stop, self.ws, "connect.call", self.request).is_ok()
         } else {
-          match self.plane.ask_cancel(self.stop, Some(self.ws), dest, self.request, None) {
+          match ask_connect_event_with_stopping_retry(self.plane, self.stop, self.ws, dest, self.request) {
             Ok(ans) => match prop(ans.json(), "delivered") { Bool(false) => false; _ => true }
             Err(e) => {
               io_eprintln(w, "connect.event forward to " + dest + " failed: " + e)
@@ -662,7 +698,7 @@ fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World, cache : host_
       return
     }
     let want = pool[0]
-    match self.plane.ask_cancel(self.stop, Some(self.ws), want, self.request, None) {
+    match ask_connect_event_with_stopping_retry(self.plane, self.stop, self.ws, want, self.request) {
       Ok(_) => {
         match self.on_done { Some(cb) => cb(w, true); None => () }
         self.settle(Some((self.connect_id, self.ev.channel, self.ev.thread_ts, want)), None, None)
@@ -696,7 +732,7 @@ fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World, cache : host_
       self.settle(None, drop_old, Some(self.local_item))
       return
     }
-    match self.plane.ask_cancel(self.stop, Some(self.ws), cand.station, self.request, None) {
+    match ask_connect_event_with_stopping_retry(self.plane, self.stop, self.ws, cand.station, self.request) {
       Ok(_) => {
         rr_cursor_set(self.connect_id, (cand.idx + 1) % pool.length())
         inflight_add(self.connect_id, cand.station, -1)

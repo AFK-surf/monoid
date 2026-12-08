@@ -1202,7 +1202,7 @@ test("cold topics reuse every kept declaration and an older writer invalidates o
       assert.ok(!cells.has(source), d.name + " returned its original record from SQLite");
     }
     const currentKey = db.all("SELECT key FROM chat_row")[0][0];
-    const oldKey = currentKey.replace(/^pion\/2\//, "pion/1/");
+    const oldKey = currentKey.replace(/^pion\/\d+\//, "pion/1/");
     assert.notEqual(oldKey, currentKey);
     db.run("UPDATE chat_row SET key=?, sent='{}'", [oldKey]);
     await pion.open(db);

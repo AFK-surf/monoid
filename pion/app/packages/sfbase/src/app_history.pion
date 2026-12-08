@@ -94,6 +94,8 @@ fn history_reset() -> Unit {
   history_now.v = Option::None
   history_from.v = Option::None
   history_acting.v = false
+  history_dropped.v = 0
+  web_place_forgotten()
   history_changed()
 }
 
@@ -139,6 +141,11 @@ fn spot_here() -> Spot {
 /// that leaves the app where it was (a page opened again) adds none.
 pub fn history_push() -> Unit {
   if history_acting.v || history_now.v is Option::None {
+    // (an act before the app was first anywhere leaves from nowhere, so it is noted as no act: one the page's own
+    // entry led is where the app starts, said in place as any start is, web_history.pion)
+    if history_now.v is Option::None {
+      web_place_led_over()
+    }
     return
   }
   history_acting.v = true
@@ -196,24 +203,32 @@ pub fn history_note(ws : String, passing : Bool) -> Unit {
     return
   }
   let here : Spot = Spot::{ ws: ws, pages: app.nav.pages() }
+  let mut pushed = false
   match history_from.v {
-    // (once the act is done: the first of its steps no entry of their own)
     // (once the act is done: the first of its steps no entry of their own)
     Some(from) if !history_acting.v => {
       history_from.v = Option::None
-      if !same_spot(from, here) {
+      // (an act the browser's own entry led to, web_history.pion: where it went takes the entry's place, none added)
+      if web_place_led_taken() {
+        ()
+      } else if !same_spot(from, here) {
         history_back.push(from)
         if history_back.length() > history_most {
           collections::arr_remove(history_back, 0) |> ignore
-
+          history_dropped.v += 1
         }
         history_forward.clear()
         history_changed()
+        pushed = true
       }
     }
     _ => ()
   }
   history_now.v = Some(here)
+  // (said to a browser's tab once an act under way is done: its steps on the way are no place of the entry it leaves)
+  if history_from.v is Option::None {
+    web_place_note(pushed)
+  }
 }
 
 ///|
@@ -228,24 +243,75 @@ pub fn history_back_step(src : Source) -> Option[() -> Unit] {
       at = at - 1
     }
     guard at >= 0 else { return }
-    // (an entry still in the history, of a workspace another window shows live: brought there as it was, that window
-    // to the front, this window's history kept as it is: window_workspace.pion)
-    if history_elsewhere(spot) {
-      return
-    }
-    match history_now.v {
-      Some(now) => history_forward.push(now)
-      Option::None => ()
-    }
-    for let mut k = history_back.length() - 1; k > at; k = k - 1 {
-      history_forward.push(history_back[k])
-    }
-    while history_back.length() > at {
-      history_back.pop() |> ignore
-    }
-    history_changed()
-    history_go(src, spot)
+    history_back_to(src, at)
   })
+}
+
+///|
+/// Back to the entry at `at` of those before the one now: those after it, and the one now, forward's.
+fn history_back_to(src : Source, at : Int) -> Unit {
+  let spot = history_back[at]
+  // (an entry still in the history, of a workspace another window shows live: brought there as it was, that window
+  // to the front, this window's history kept as it is: window_workspace.pion)
+  if history_elsewhere(spot) {
+    return
+  }
+  match history_now.v {
+    Some(now) => history_forward.push(now)
+    Option::None => ()
+  }
+  for let mut k = history_back.length() - 1; k > at; k = k - 1 {
+    history_forward.push(history_back[k])
+  }
+  while history_back.length() > at {
+    history_back.pop() |> ignore
+  }
+  history_changed()
+  history_go(src, spot)
+}
+
+///|
+/// Forward to the entry at `at` of those back came from: those after it, and the one now, back's.
+fn history_forward_to(src : Source, at : Int) -> Unit {
+  let spot = history_forward[at]
+  if history_elsewhere(spot) {
+    return
+  }
+  match history_now.v {
+    Some(now) => history_back.push(now)
+    Option::None => ()
+  }
+  for let mut k = history_forward.length() - 1; k > at; k = k - 1 {
+    history_back.push(history_forward[k])
+  }
+  while history_forward.length() > at {
+    history_forward.pop() |> ignore
+  }
+  while history_back.length() > history_most {
+    collections::arr_remove(history_back, 0) |> ignore
+    history_dropped.v += 1
+  }
+  history_changed()
+  history_go(src, spot)
+}
+
+///|
+/// `by` entries along the history at once (a browser's own back and forward, which may go several: web_history.pion),
+/// back for less than none. Whether the history has that entry (none: nothing moved).
+fn history_step_by(src : Source, by : Int) -> Bool {
+  if by < 0 {
+    let at = history_back.length() + by
+    guard at >= 0 else { return false }
+    history_back_to(src, at)
+    true
+  } else if by > 0 {
+    let at = history_forward.length() - by
+    guard at >= 0 else { return false }
+    history_forward_to(src, at)
+    true
+  } else {
+    true
+  }
 }
 
 ///|
@@ -275,27 +341,7 @@ pub fn history_forward_step(src : Source) -> Option[() -> Unit] {
       at = at - 1
     }
     guard at >= 0 else { return }
-    // (an entry still in the history, of a workspace another window shows live: brought there as it was, that window
-    // to the front, this window's history kept as it is: window_workspace.pion)
-    if history_elsewhere(spot) {
-      return
-    }
-    match history_now.v {
-      Some(now) => history_back.push(now)
-      Option::None => ()
-    }
-    for let mut k = history_forward.length() - 1; k > at; k = k - 1 {
-      history_back.push(history_forward[k])
-    }
-    while history_forward.length() > at {
-      history_forward.pop() |> ignore
-    }
-    while history_back.length() > history_most {
-      collections::arr_remove(history_back, 0) |> ignore
-
-    }
-    history_changed()
-    history_go(src, spot)
+    history_forward_to(src, at)
   })
 }
 

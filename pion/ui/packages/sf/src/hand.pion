@@ -34,11 +34,20 @@ pub fn soft_keyboard() -> Bool {
 ///|
 /// Whether Enter in a box of lines sends what is in it (⇧Enter a new line), as where the keyboard is at hand (the web's
 /// `hover: hover`), or is a new line, as on the screen's keyboard (its send is the page's button): the native input's.
-/// `command`: the person chose ⌘Enter (Ctrl+Enter elsewhere) to send, Enter a new line (command_sends).
+/// `command`: the person chose ⌘Enter (Ctrl+Enter elsewhere) to send, Enter a new line (command_sends). A keyboard at
+/// hand on a device that points with a finger (a tablet's or a phone's own keyboard, no mouse: the native input is
+/// still the finger's) sends as a computer's does.
 pub fn enter_sends(command? : Bool) -> Bool {
   let command = match command { Some(v) => v, None => false }
 
-  !soft_keyboard() && !command
+  keys_at_hand() && !command
+}
+
+///|
+/// Whether the person types on keys at hand: a computer's (not the screen's keyboard), or a keyboard connected to a
+/// device of the finger's (@ui.keyboard, as its host tells one).
+pub fn keys_at_hand() -> Bool {
+  !soft_keyboard() || ui::keyboard()
 }
 
 ///|
@@ -46,7 +55,7 @@ pub fn enter_sends(command? : Bool) -> Bool {
 /// `send`), where the keyboard is at hand; the screen's keyboard has no ⌘ and its send is the page's button, so not
 /// there.
 pub fn command_sends(command : Bool) -> Bool {
-  !soft_keyboard() && command
+  keys_at_hand() && command
 }
 
 ///|

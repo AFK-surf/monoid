@@ -312,6 +312,10 @@ def plugins():
     log_call = i32c(0) + i32c(DATA_AT) + i32c(4) + b"\x10\x00"
     log_imp = [("monoid", "log", [I32, I32, I32], [])]
     p["log"] = (["score"], {}, build({OP_SCORE: score(3, "logged")}, pre=log_call, imports=log_imp))
+    # logs the request it is handed (its first 1024 bytes, the most a line may be): what a plugin reads of a batch and of
+    # the handshake beside it (`hostApi`, `capabilities`)
+    echo_req = i32c(0) + lget(1) + lget(2) + i32c(1024) + lget(2) + i32c(1024) + b"\x49" + b"\x1b" + b"\x10\x00"
+    p["echo"] = (["filter"], {}, build({OP_FILTER: KEEP}, pre=echo_req, imports=log_imp))
     # logs 40 lines a call: the host keeps 32 a decision and copies none past them
     log_many = b"".join([log_call] * 40)
     p["log_flood"] = (["score"], {}, build({OP_SCORE: score(3, "logged")}, pre=log_many, imports=log_imp))

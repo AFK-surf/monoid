@@ -243,15 +243,14 @@ fn jobs_tell(db : sql_db::Db, notices : InboxNotices, said : (String) -> Unit) -
 // needs to restart a dead job or asynchronously off the startup path otherwise.
 fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : JobSchedule, notices : InboxNotices, fence : Option[station_jobs::JobFence] = None, resolve_fence : Option[() -> Option[station_jobs::JobFence]] = None) -> station_jobs::JobManager {
   let jobs = station_jobs::JobManager::new(data,station_jobs::sys_fs(),station_jobs::real_proc_backend(),"http://127.0.0.1:"+port.to_string()+"/jobs/notify",jobs_tell(db,notices,fn(e : String) -> Unit { io_eprintln(w,e) }),fn(_ : station_jobs::JobRecord) -> Unit {})
-  if station_sys::os_name() == "win32" {
-    match host_upkeep::win_runner(w) {
-      Some(runner) => {
-        if !jobs.install_win_command(runner) {
-          io_eprintln(w, "jobs: could not install native stillfail-job.exe from " + runner)
-        }
+  // `stillfail-job` in each job's PATH: the station's `stillfail-cli` (jobs.ts' constructor, processes.ts `installJobCli`).
+  match host_upkeep::job_cli(w) {
+    Some(cli) => {
+      if !jobs.install_command(cli, station_sys::os_name() == "win32") {
+        io_eprintln(w, "jobs: could not install stillfail-job from " + cli)
       }
-      None => ()
     }
+    None => io_eprintln(w, "jobs: no stillfail-cli: jobs have no stillfail-job")
   }
   jobs.on_unfollowed = fn(id : String) -> Unit { let _ = schedule.adopted.remove(id) }
   jobs.env_for = fn(session : String, env : Array[String]) -> Array[String] { job_git_env(data,db,home_workspace(w,data),session,env) }

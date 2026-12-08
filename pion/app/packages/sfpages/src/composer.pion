@@ -111,6 +111,31 @@ pub fn outbox_edit(src : sfbase::Source, key : String, now : sfbase::Outgoing, d
       sfbase::writing_quote(src, w, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String(q.author)), ("text", codec::Json::String(q.text)), ("comment", codec::Json::String(q.comment)), ("ts", codec::Json::String(q.ts)), ("role", codec::Json::String(q.role))])))
     }
   }
+  // (its files: those the station has already are in what is written again, as it keeps them (`composer.attach`:
+  // nothing goes up); one that never got there is not, and is said so, never left out in silence)
+  let up : Array[codec::Json] = []
+  let mut lost = now.uploads.length()
+  for a in now.attachments {
+    if a.upload != "" || a.path == "" || a.path.starts_with("upload:") {
+      lost += 1
+    } else {
+      let f : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("name", codec::Json::String(a.name)), ("path", codec::Json::String(a.path)), ("size", codec::Json::Number(a.size, Option::None))])
+      if a.width > 0.0 && a.height > 0.0 {
+        f.set("width", codec::Json::Number(a.width, Option::None))
+        f.set("height", codec::Json::Number(a.height, Option::None))
+      }
+      if a.thumbhash != "" { f.set("thumbhash", codec::Json::String(a.thumbhash)) }
+      if a.owner != "" { f.set("owner", codec::Json::String(a.owner)) }
+      if a.duration > 0.0 { f.set("duration", codec::Json::Number(a.duration, Option::None)) }
+      up.push(codec::Json::Object(f))
+    }
+  }
+  if up.length() > 0 {
+    (src.call)("composer.attach", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(key)), ("files", codec::Json::Array(up))])), fn(_) { })
+  }
+  if lost > 0 {
+    sfbase::toast_later(sf::t("web-main.chat.editFilesLost", args=[("n", lost.to_string())]))
+  }
   w.field.focus()
   composer_take_focus()
   discard()

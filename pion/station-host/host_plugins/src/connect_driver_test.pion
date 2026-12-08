@@ -5,6 +5,7 @@
 import "crypto"
 import "host_runtime"
 import "plugin_proto" as proto
+import "plugin_registry" as reg
 import "station_sys"
 import "websocket"
 
@@ -235,7 +236,7 @@ test "connect: a plugin trapping three times in a row is stopped here and never 
   let env = CallEnv::{ secret: fn(_p, k, h) { token_of(k, h) }, net: FakeNet::new().net(), stop: host_runtime::CancelToken::new(), now_ms: 1L, clock: fn() { c.now } }
   // (a module that is no module traps as it loads)
   let d = ConnectDriver::new(PluginTools::new(data, SyncBox::new()), WS, "monoid.example.connect-echo", echo_manifest(), "00", Bytes::new(8), f.wire(), env, fn(_m) { () })
-  for _ in 0..<QUARANTINE_THRESHOLD {
+  for _ in 0..<reg::QUARANTINE_TRAPS {
     let _ = d.start()
     c.now = d.next_due()
   }

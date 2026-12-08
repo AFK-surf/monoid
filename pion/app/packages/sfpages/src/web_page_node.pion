@@ -866,3 +866,51 @@ fn web_page_none_node(parent : view::View, at : sfbase::WebPageAt, way : WebPage
   |> ignore
   tips_at.v = Some(parent.box(fn(l) { l.over(.Is(true)).stacked(.Is(1)) |> ignore }))
 }
+
+///|
+/// A window of its own's new tab (sfdesk's web_window_tabs_node: ⌘T, its ＋) in `v`, drawn as `way` has it: no page
+/// yet, so nothing loaded and no browser's view made (its account's store not touched); its bar the place's (`keys`'s
+/// row, as a page's bar stands there) with ← → off and its address, empty to be typed into (`field`: what was typed kept as
+/// it was, its tab put behind and brought back), Enter going as a page's address goes (web_address_or_search: a site
+/// over https, words that are no address searched for; one of the clouds' own sites the system's browser's) by `go`,
+/// which makes its page in its place; its stage the app's page's ground, the web's mark and 新标签页 at its middle.
+pub fn web_blank_node(v : view::View, field : ui::Field, way : WebPageIn, keys : WebKeys, go : (String) -> Unit) -> Unit {
+  v
+  .grow(.Is(1.0))
+  .min_height(.Is(Some(0.0)))
+  .ground(.By(fn() { sf::theme().p.bg }))
+  |> ignore
+  let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let tips = sf::TipLayer::new(fn() { tips_at.v })
+  v.owns(fn() { tips_at.v = Option::None }) |> ignore
+  let least = if way == WebPageIn::Narrow { 0.0 } else { window_bar_field_least }
+  sf::page_bar_node(web_bar_row(v, way, keys), fn(row) {
+    row.grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))).fits(.Is(true)) |> ignore
+    // (← → where a page's are, off: its address where theirs is, as its tabs change)
+    for k in [("arrow-left", "web-main.keymap.nav.back"), ("arrow-right", "web-main.keymap.nav.forward")] {
+      sf::bar_key_node(row, fn() { k.0 }, fn() { sf::t(k.1) }, fn() { }, enabled=fn() { false }, tips=tips) |> ignore
+    }
+    row.box(fn(slot) {
+      slot.grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(least))).row(.Is(true)).lines_up(.Is(Some(.Middle))) |> ignore
+      // (what is typed is its address till it goes: never put back over by one it has not)
+      sf::address_field_node(slot, field, fn() { signals::untracked(fn() { field.text() }) }, fn(typed) {
+        match sfbase::web_address_or_search(typed) {
+          Some(url) if sfbase::web_link(url) == sfbase::WebLink::Outside => web_open_url(url)
+          Some(url) => go(url)
+          Option::None => sfbase::toast_later(sf::t("web-pages.webPage.badAddress"))
+        }
+      }, fn() { sf::t("web-pages.webPage.address") }, placeholder=fn() { sf::t("web-pages.webPage.addressHint") }, lead=fn(b) {
+        sf::icon_node(b, "web", sf::theme().bars.icon, .By(fn() { sf::theme().p.muted })) |> ignore
+      }, least=least, anywhere=true)
+      |> ignore
+    })
+    |> ignore
+  })
+  |> ignore
+  v.box(fn(st) {
+    st.grow(.Is(1.0)).min_height(.Is(Some(0.0))).lies_along(.Is(.Middle)) |> ignore
+    sf::empty_state_node(st, "web", fn() { sf::t("web-pages.screen.newTab") }, note=fn() { sf::t("web-pages.webPage.addressHint") }) |> ignore
+  })
+  |> ignore
+  tips_at.v = Some(v.box(fn(l) { l.over(.Is(true)).stacked(.Is(1)) |> ignore }))
+}

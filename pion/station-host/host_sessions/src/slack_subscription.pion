@@ -180,7 +180,9 @@ fn slack_sub_read_config(w : World, data : String) -> base_codec::Json {
 }
 
 /// Production Slack app manifest upgrade entrypoint wired into `host_connects::register_slack_status_upgrade_hook`.
-fn upgrade_slack_connect_manifest(w : World, data : String, connect_id : String) -> Bool {
+/// Returns `Ok(true)` if upgraded, `Ok(false)` if already up-to-date/skipped, `Err(why)` on transient failure.
+fn upgrade_slack_connect_manifest(w : World, data : String, connect_id : String, stop : host_runtime::CancelToken) -> Result[Bool, String] {
+  if host_runtime::cancelled(stop) { return Err("cancelled") }
   let load_owner_and_app = fn(cid : String) -> Option[(String, String)] {
     slack_connect_owner_and_app(slack_sub_read_config(w, data), cid)
   }
@@ -192,6 +194,7 @@ fn upgrade_slack_connect_manifest(w : World, data : String, connect_id : String)
     found
   }
   let resolve_app_id = fn() -> Option[String] {
+    if host_runtime::cancelled(stop) { return None }
     let cfg = slack_sub_read_config(w, data)
     let mut bot_tok = ""
     match prop(cfg, "connects") {
@@ -209,10 +212,11 @@ fn upgrade_slack_connect_manifest(w : World, data : String, connect_id : String)
     }
   }
   let run_edit = fn(by : String, app_id : String, edit : (base_codec::Json) -> Option[base_codec::Json]) -> Result[Bool, SlackFail] {
+    if host_runtime::cancelled(stop) { return Err(Unreached("cancelled")) }
     edit_manifest(w, data, by, app_id, edit)
   }
   match upgrade_slack_connect_core(connect_id, load_owner_and_app, has_owner_token, resolve_app_id, run_edit) {
-    Ok(changed) => changed
-    Err(_) => false
+    Ok(changed) => Ok(changed)
+    Err(_) => Err("slack manifest upgrade failed")
   }
 }

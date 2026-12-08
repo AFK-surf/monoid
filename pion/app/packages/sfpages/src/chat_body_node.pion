@@ -367,7 +367,7 @@ fn chat_body_rows_tail(kept : ChatBodyKept, w : ChatBodyMade, v : sfbase::ChatVi
 /// from here or an agent's line the same one, read again only as it changed; the rest by what they say).
 fn chat_entry_same(a : sfbase::Entry, b : sfbase::Entry) -> Bool {
   match (a, b) {
-    (.Top, .Top) | (sfbase::Entry::Empty, sfbase::Entry::Empty) | (sfbase::Entry::Line, sfbase::Entry::Line) | (.Newer, .Newer) | (.Archived, .Archived) | (.Feedback, .Feedback) | (.Foot, .Foot) => true
+    (.Top, .Top) | (sfbase::Entry::Empty, sfbase::Entry::Empty) | (sfbase::Entry::Line, sfbase::Entry::Line) | (.Newer, .Newer) | (.Archived, .Archived) | (.Away, .Away) | (.Feedback, .Feedback) | (.Foot, .Foot) => true
     (.Older(x), .Older(y)) => x == y
     (.Said(x), .Said(y)) => physical_equal(x, y)
     (.Sent(x), .Sent(y)) => physical_equal(x, y)
@@ -389,7 +389,7 @@ fn chat_entry_in_place(a : sfbase::Entry, b : sfbase::Entry) -> Bool {
     (.Said(x), .Said(y)) => x.ts == y.ts && x.seq == y.seq && x.outgoing == y.outgoing && x.joined == y.joined
     (.Sent(x), .Sent(y)) => x.key == y.key
     (.Working(x), .Working(y)) => x.key == y.key
-    (.State(_, _, _), .State(_, _, _)) | (.CacheCold(_, _, _, _), .CacheCold(_, _, _, _)) | (.MoveFailed(_, _, _, _), .MoveFailed(_, _, _, _)) | (.Archived, .Archived) | (.Feedback, .Feedback) | (.Older(_), .Older(_)) => true
+    (.State(_, _, _), .State(_, _, _)) | (.CacheCold(_, _, _, _), .CacheCold(_, _, _, _)) | (.MoveFailed(_, _, _, _), .MoveFailed(_, _, _, _)) | (.Archived, .Archived) | (.Away, .Away) | (.Feedback, .Feedback) | (.Older(_), .Older(_)) => true
     _ => false
   }
 }
@@ -556,6 +556,7 @@ enum ChatBodyKind {
   KCacheCold
   KMoveFailed
   KArchived
+  KAway
   KFeedback
 }
 
@@ -588,6 +589,7 @@ fn chat_body_kind(e : sfbase::Entry) -> ChatBodyKind {
     .CacheCold(_, _, _, _) => .KCacheCold
     .MoveFailed(_, _, _, _) => .KMoveFailed
     sfbase::Entry::Archived => .KArchived
+    sfbase::Entry::Away => .KAway
     .Feedback => .KFeedback
   }
 }
@@ -2186,6 +2188,7 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
         frame(fn(b) { chat_move_failed_node(b, src, here, failed) })
       }
       KArchived => frame(fn(b) { chat_archived_node(b, src, here) })
+      KAway => frame(fn(b) { chat_away_node(b, src, here) })
       KFeedback => frame(fn(b) { chat_feedback_node(b, src, here, to, feedback_report) })
     }
     if with_notes {

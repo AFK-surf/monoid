@@ -100,15 +100,26 @@ pub fn browser_link_origin() -> String {
 /// A chat's still.fail link: <cloud>/o/<workspace>/<station>/<session>; "" for a station of no
 /// workspace or a chat with no session yet.
 pub fn chat_link(station : String, session : String) -> String {
-  match utf16::find(station, "/") {
-    Some(at) if at > 0 && at < utf16::len(station) - 1 && session != "" => {
+  match chat_path(station, session) {
+    "" => ""
+    path => {
       let cloud = link_origin()
       let base = if cloud.ends_with("/") {
         utf16::exact_view(cloud, end=utf16::len(cloud) - 1)
       } else {
         cloud
       }
-      base +
+      base + path
+    }
+  }
+}
+
+///|
+/// A chat's link's path on the cloud (/o/<workspace>/<station>/<session>: chat_link without its origin, a browser's
+/// address for the chat); "" where it has no link.
+pub fn chat_path(station : String, session : String) -> String {
+  match utf16::find(station, "/") {
+    Some(at) if at > 0 && at < utf16::len(station) - 1 && session != "" => {
       "/o/" +
       utf16::exact_view(station, end=at) +
       "/" +

@@ -136,7 +136,7 @@ export function attachMbcoreBridge(rt) {
     },
     mb_core_web_auth_return_to() {
       const l = here();
-      return rt.mkCStr(l ? l.pathname + l.search : "/");
+      return rt.mkCStr(l ? l.pathname + l.search + (l.hash ?? "") : "/");
     },
     mb_stillfail_web_core_linked() {
       return core() ? 1 : 0;

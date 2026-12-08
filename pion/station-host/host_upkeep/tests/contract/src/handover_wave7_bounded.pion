@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_mesh"
 import "host_upkeep"
 import "sql_db"
 import "station_sys"
@@ -14,8 +15,12 @@ import "station_sys"
 struct W7bBoundedStats {
   outs : Int
   ins : Int
+  start_in_reads : Int
+  start_dir_scans : Int
   there_rpcs : Int
   back_rpcs : Int
+  trip_in_reads : Int
+  trip_dir_scans : Int
   job_trip_bytes : Int
   idle_trip_bytes : Int
   lone_job_bytes : Int
@@ -76,7 +81,14 @@ fn w7b_seed_n_kept(w : World, a : String, n : Int) -> Result[Unit, String] {
   }
 }
 
-fn w7b_run_counted_handover(
+fn w7b_apply_gate_updates(gate : host_mesh::SpoolGate, ins : host_upkeep::HandIns) -> Unit {
+  for u in ins.drain_gate_updates() {
+    let (o, ws, uid, t) = u
+    gate.set(o, ws, uid, t)
+  }
+}
+
+fn w7b_run_counted_handover_with(
   w : World,
   from_dir : String,
   from_id : String,
@@ -85,8 +97,9 @@ fn w7b_run_counted_handover(
   to_name : String,
   hid : String,
   key : String,
+  ins : host_upkeep::HandIns,
+  gate : host_mesh::SpoolGate,
 ) -> Result[Int, String] {
-  let ins = w7b_mk_ins(w, to_dir, to_id)
   let o = host_upkeep::HandOut::{
     data: from_dir,
     here: from_id,
@@ -101,21 +114,34 @@ fn w7b_run_counted_handover(
     no_history: true,
   }
   let mut rpcs = 0
+  let mut admitted_during = false
   let r = host_upkeep::hand_over(
     w,
     o,
     w7b_mk_hooks(),
     fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
       rpcs = rpcs + 1
-      ins.answer_from(w, from_id, "w1", base_codec::json_stringify(req), bytes)
+      let ans = ins.answer_from(w, from_id, "w1", base_codec::json_stringify(req), bytes)
+      w7b_apply_gate_updates(gate, ins)
+      if gate.admits(from_id, "w1", hid) { admitted_during = true }
+      ans
     },
     fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
       rpcs = rpcs + 1
-      ins.answer_from(w, from_id, "w1", base_codec::json_stringify(req), None, spool=spooled(to_dir, f))
+      let ans = ins.answer_from(w, from_id, "w1", base_codec::json_stringify(req), None, spool=spooled(to_dir, f))
+      w7b_apply_gate_updates(gate, ins)
+      ans
     },
   )
   ins.release_all_update_holds()
-  match r { Ok(_) => Ok(rpcs); Err(e) => Err(e) }
+  match r {
+    Ok(_) => {
+      debug_assert(admitted_during, "incremental SpoolGate admitted handover " + hid + " during transfer")
+      debug_assert(!gate.admits(from_id, "w1", hid), "incremental SpoolGate revoked handover " + hid + " once done")
+      Ok(rpcs)
+    }
+    Err(e) => Err(e)
+  }
 }
 
 fn w7b_file_len(path : String) -> Int {
@@ -138,28 +164,44 @@ fn w7b_looked_with(w : World, root : String, n : Int) -> Result[W7bBoundedStats,
   let outs = w7b_count_json_files(a + "/replica/handover/out")
   let ins = w7b_count_json_files(a + "/replica/handover/in")
 
+  // Long-lived HandIns + SpoolGate instances as running stations A and B keep them (move.pion:241-242).
+  let ins_a = w7b_mk_ins(w, a, "A")
+  let ins_b = w7b_mk_ins(w, b, "B")
+  let gate_a = host_mesh::SpoolGate::new()
+  let gate_b = host_mesh::SpoolGate::new()
+  ins_a.settle(w)
+  gate_a.reset(ins_a.taking_snapshot())
+  ins_b.settle(w)
+  gate_b.reset(ins_b.taking_snapshot())
+  let start_in_reads = ins_a.disk_reads_count()
+  let start_dir_scans = ins_a.dir_scans_count()
+
   // First round-trip of fresh chat so second trip has prior records to handle.
-  let _ = w7b_run_counted_handover(w, a, "A", b, "B", "beta", "h-" + tag + "-fr-1", "chat:fresh")?
-  let _ = w7b_run_counted_handover(w, b, "B", a, "A", "alpha", "h-" + tag + "-fr-2", "chat:fresh")?
+  let _ = w7b_run_counted_handover_with(w, a, "A", b, "B", "beta", "h-" + tag + "-fr-1", "chat:fresh", ins_b, gate_b)?
+  let _ = w7b_run_counted_handover_with(w, b, "B", a, "A", "alpha", "h-" + tag + "-fr-2", "chat:fresh", ins_a, gate_a)?
 
   // Measured second round-trip of fresh chat with its job.
   let log_path = a + "/move/jobs.log"
   let fresh_job = base_codec::json_obj([("session", base_codec::json_str("chat:fresh")), ("name", base_codec::json_str("dev")), ("command", base_codec::json_str("npm run dev"))])
   let s0 = w7b_file_len(log_path)
+  let reads0 = ins_a.disk_reads_count()
+  let scans0 = ins_a.dir_scans_count()
   host_upkeep::move_jobs_set_moved(a, "chat:fresh#dev", fresh_job, "B")?
-  let there_rpcs = w7b_run_counted_handover(w, a, "A", b, "B", "beta", "h-" + tag + "-fr-3", "chat:fresh")?
-  let back_rpcs = w7b_run_counted_handover(w, b, "B", a, "A", "alpha", "h-" + tag + "-fr-4", "chat:fresh")?
+  let there_rpcs = w7b_run_counted_handover_with(w, a, "A", b, "B", "beta", "h-" + tag + "-fr-3", "chat:fresh", ins_b, gate_b)?
+  let back_rpcs = w7b_run_counted_handover_with(w, b, "B", a, "A", "alpha", "h-" + tag + "-fr-4", "chat:fresh", ins_a, gate_a)?
+  let trip_in_reads = ins_a.disk_reads_count() - reads0
+  let trip_dir_scans = ins_a.dir_scans_count() - scans0
   host_upkeep::move_jobs_delete(a, "chat:fresh#dev")?
   let job_trip_bytes = w7b_file_len(log_path) - s0
 
   // Idle chat with no job: 0 bytes written to move/jobs.log.
   let s1 = w7b_file_len(log_path)
-  let _ = w7b_run_counted_handover(w, a, "A", b, "B", "beta", "h-" + tag + "-id-1", "chat:idle")?
-  let _ = w7b_run_counted_handover(w, b, "B", a, "A", "alpha", "h-" + tag + "-id-2", "chat:idle")?
+  let _ = w7b_run_counted_handover_with(w, a, "A", b, "B", "beta", "h-" + tag + "-id-1", "chat:idle", ins_b, gate_b)?
+  let _ = w7b_run_counted_handover_with(w, b, "B", a, "A", "alpha", "h-" + tag + "-id-2", "chat:idle", ins_a, gate_a)?
   let idle_trip_bytes = w7b_file_len(log_path) - s1
 
   // Lone job moved after its chat is already on B.
-  let _ = w7b_run_counted_handover(w, a, "A", b, "B", "beta", "h-" + tag + "-ln-1", "chat:lone")?
+  let _ = w7b_run_counted_handover_with(w, a, "A", b, "B", "beta", "h-" + tag + "-ln-1", "chat:lone", ins_b, gate_b)?
   let lone_job = base_codec::json_obj([("session", base_codec::json_str("chat:lone")), ("name", base_codec::json_str("dev")), ("command", base_codec::json_str("npm run dev"))])
   let s2 = w7b_file_len(log_path)
   host_upkeep::move_jobs_set_moved(a, "chat:lone#dev", lone_job, "B")?
@@ -175,8 +217,12 @@ fn w7b_looked_with(w : World, root : String, n : Int) -> Result[W7bBoundedStats,
   Ok(W7bBoundedStats::{
     outs: outs,
     ins: ins,
+    start_in_reads: start_in_reads,
+    start_dir_scans: start_dir_scans,
     there_rpcs: there_rpcs,
     back_rpcs: back_rpcs,
+    trip_in_reads: trip_in_reads,
+    trip_dir_scans: trip_dir_scans,
     job_trip_bytes: job_trip_bytes,
     idle_trip_bytes: idle_trip_bytes,
     lone_job_bytes: lone_job_bytes,
@@ -188,6 +234,10 @@ fn w7_handover_bounded_case(w : World, root : String) -> Result[Unit, String] {
   let few = w7b_looked_with(w, root, 30)?
   let many = w7b_looked_with(w, root, 300)?
   debug_assert(many.outs >= 300 && many.ins >= 300, "300+ kept records seeded: " + many.outs.to_string() + "/" + many.ins.to_string())
+  debug_assert(few.start_dir_scans == 1 && many.start_dir_scans == 1, "startup settle+gate.reset scans /in exactly once: " + few.start_dir_scans.to_string() + "/" + many.start_dir_scans.to_string())
+  debug_assert(few.start_in_reads == few.ins && many.start_in_reads == many.ins, "startup settle reads each /in record once: " + few.start_in_reads.to_string() + "/" + many.start_in_reads.to_string())
+  debug_assert(few.trip_dir_scans == 0 && many.trip_dir_scans == 0, "0 /in dir scans during chat round-trip: " + few.trip_dir_scans.to_string() + "/" + many.trip_dir_scans.to_string())
+  debug_assert(few.trip_in_reads == many.trip_in_reads && few.trip_in_reads <= 1, "O(1) /in record reads on chat return across 30 vs 300: " + few.trip_in_reads.to_string() + " vs " + many.trip_in_reads.to_string())
   debug_assert(few.there_rpcs > 0 && few.back_rpcs > 0, "round-trip RPCs counted")
   debug_assert(many.there_rpcs == few.there_rpcs, "O(1) outbound handover RPCs across 30 vs 300: " + few.there_rpcs.to_string() + " vs " + many.there_rpcs.to_string())
   debug_assert(many.back_rpcs == few.back_rpcs, "O(1) return handover RPCs across 30 vs 300: " + few.back_rpcs.to_string() + " vs " + many.back_rpcs.to_string())

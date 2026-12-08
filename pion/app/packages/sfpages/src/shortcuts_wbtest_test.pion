@@ -272,3 +272,66 @@ test "快捷键, at each width and with either hand: the field come to while the
     if !(settings::keys_recording.get() == "") { panic("assert_eq failed at shortcuts_wbtest.mbt:261: \{at}: cleared stops it") }
   }
 }
+
+///|
+/// `v` (an object) with `key` said as `to`.
+fn json_with(v : codec::Json, key : String, to : codec::Json) -> codec::Json {
+  match v {
+    .Object(m) => {
+      let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      let it = collections::ordered_map_iter_lazy(m)
+      while true {
+        match (it.next)() {
+          Some((k, x)) => out.set(k, x)
+          None => break
+        }
+      }
+      out.set(key, to)
+      codec::Json::Object(out)
+    }
+    _ => v
+  }
+}
+
+///|
+test "快捷键 where the core says the keys are not changed (a browser, a tablet's keyboard): how a message is sent is chosen, the keys only said, none recorded, no way to change them offered" {
+  for case in [(390.0, 4), (1280.0, 4), (1100.0, 1)] {
+    let (w, platform) = case
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let calls : Array[(String, codec::Json)] = []
+    let t = setting_tester(.Shortcuts, w, platform=platform, h=2400.0, over=fn(s) {
+      sfbase::Source::{ ..s, topic_read: fn(name, params) {
+        let said = s.topic(name, params).get().snapshot()
+        match (name, said.value) {
+          ("prefs", Some(prefs)) =>
+          match settings::field(Some(prefs), "keymap") {
+            Some(keymap) => sfbase::Topic::{ ..said, value: Some(json_with(prefs, "keymap", json_with(keymap, "changeable", codec::Json::False))) }
+            Option::None => said
+          }
+          _ => said
+        }
+      }, call: fn(name, params, done) { calls.push((name, params)) ; (s.call)(name, params, done) } }
+    })
+    let switch_ = sf::t("web-main.keymap.chat.switch")
+    // the keys are said, back and forward among them, but none is a button and nothing says to press them
+    if !(t.find(switch_) is Some(_) && t.find(sf::t("web-main.keymap.nav.back")) is Some(_)) { panic("keys not said: " + at) }
+    if !(t.query(.Button, label=switch_) is Option::None) { panic("an action's keys a button where they are not changed: " + at) }
+    if !(t.find("点击快捷键，再按下新的组合") is Option::None && t.find("全部恢复默认") is Option::None) { panic("offered to change keys: " + at) }
+    // pressed where its keys are drawn: it records none
+    let (x, y) = collections::opt_unwrap(t.find(switch_))
+    t.tap(w - 60.0, y + 4.0)
+    t.tap(x + 4.0, y + 4.0)
+    t.draw()
+    if !(settings::keys_recording.get() == "") { panic("records where keys are not changed: " + at) }
+    t.key(ui::key_of_char('j'), mods=ui::mod_ctrl)
+    if !(collections::arr_filter(calls, fn(c) { c.0 == "keys.set" }).is_empty()) { panic("keys.set asked: " + at) }
+    // how a message is sent is this device's to choose all the same
+    let by_mod = if ui::keys_system() == 0 { "⌘ Enter 发送" } else { "Ctrl+Enter 发送" }
+    if !(t.find("发送消息") is Some(_)) { panic("no 发送消息: " + at) }
+    t.click(.Radio, label=by_mod)
+    t.draw()
+    let sets = collections::arr_filter(calls, fn(c) { c.0 == "prefs.set" })
+    if !(sets.length() == 1 && settings::field(Some(sets[0].1), "sendKey") == Some(codec::Json::String("mod"))) { panic("sendKey not set: " + at) }
+    if !(t.squeeze_faults() == []) { panic("squeezed: " + at) }
+  }
+}

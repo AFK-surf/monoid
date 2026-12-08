@@ -499,8 +499,9 @@ test "the request a plugin reads carries its count, the request and each target 
     [parse("{\"id\":\"acct-a\"}")],
     [(0, 0), (1, 0), (1, -1)],
   )
-  let text = plugin_request(b)
+  let text = plugin_request(b, vn_plugin())
   plugin_must(text.starts_with("{\"count\":3,"), "the count first: " + text)
+  plugin_must(text.ends_with(",\"hostApi\":\"v2.0\",\"capabilities\":[]}"), "the handshake last: " + text)
   let j = match proto::parse_json(text) {
     Ok(j) => j
     Err(e) => panic(e)
@@ -682,6 +683,45 @@ test "a decision with a faulty plugin is the decision without it" {
       key + " changes the decision",
     )
     plugin_must(sched_core::jarr(both, "pluginFaults").length() > 0, key + " is reported")
+  }
+}
+
+test "a schedule plugin reads the schedule API this host speaks and no capability beside each batch" {
+  let rt = runtime([test_plugin("echo")])
+  rt.begin()
+  plugin_must(kept(rt.filter(ctx("vn", false, VN_REQ))), "it keeps")
+  plugin_must(rt.faults().length() == 0, "no faults: " + form::json_stringify(rt.faults_json()))
+  let line = match rt.instance("test.sched.echo") {
+    Some(inst) => {
+      plugin_must(inst.logs().length() == 1 && inst.logs()[0].length() < MAX_LOG_BYTES, "the whole request in one line")
+      inst.logs()[0]
+    }
+    None => panic("no instance")
+  }
+  let req = match proto::parse_json(line) {
+    Ok(j) => j
+    Err(e) => panic(e + ": " + line)
+  }
+  let keys : Array[String] = []
+  match req {
+    proto::Json::Obj(fs) => {
+      for f in fs {
+        keys.push(f.0)
+      }
+    }
+    _ => panic("not an object: " + line)
+  }
+  keys.sort()
+  let want = match proto::op_wire(proto::OP_SCHED_FILTER) {
+    Some(w) => w.request.copy()
+    None => panic("no wire")
+  }
+  want.sort()
+  plugin_must(keys == want, "the table's keys, none more: " + line)
+  plugin_must(proto::jstr(req, "hostApi") == Some("v2.0"), "hostApi v2.0: " + line)
+  match proto::jget(req, "capabilities") {
+    Some(proto::Json::Arr(xs)) => plugin_must(xs.length() == 0, "no capability: " + line)
+    _ => panic("capabilities is a list: " + line)
   }
 }
 

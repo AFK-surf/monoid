@@ -287,6 +287,30 @@ test "manifest: a point this build does not know is kept by name alone, granting
   ck(codes(beside).length() == 0, "not held to a schedule-only plugin's limits")
 }
 
+test "manifest: a provider of a kind this build does not know is kept by name alone, the tools beside it read" {
+  let m = mf_parsed(mixed_manifest(",\"provider\":{\"kind\":\"calendar\"}"))
+  ck(m.unknown_points == ["provider.calendar"], "kept by name: " + m.unknown_points.length().to_string())
+  ck(m.contributes.provider.is_none() && m.contributes.tools.length() == 1, "no provider here, the tool read as before")
+  let perms = permissions(m)
+  ck(perms.length() == 1 && perms[0].key == "tool", "nothing asked of the unknown kind: " + perms.length().to_string())
+  ck(tier_rank(classify_tier(m)) == tier_rank(Tier::Tier2Networked), "the tier is the tool's")
+  // (nothing else of it is read, as a view of an unknown slot: a newer host's fields of it are its own)
+  let more = mf_parsed(mixed_manifest(",\"provider\":{\"kind\":\"calendar\",\"calendars\":[\"work\"]}"))
+  ck(more.unknown_points == ["provider.calendar"] && more.contributes.provider.is_none(), "its fields unread")
+  // (alone it still makes a manifest that runs nothing)
+  let only = mf_parsed(sched_manifest("").replace("{\"sched\":{\"hooks\":[\"score\"],\"protocol\":2}}", "{\"provider\":{\"kind\":\"calendar\"}}"))
+  ck(only.unknown_points == ["provider.calendar"] && !has_any_surface(only.contributes) && permissions(only).length() == 0, "runs nothing, asks nothing")
+  // (a kind not spelled as a point, or not a kind at all, is refused as before; a known one is read as before)
+  refused(mixed_manifest(",\"provider\":{\"kind\":\"Cal Endar\"}"), "contributes.provider.kind#invalid")
+  refused(mixed_manifest(",\"provider\":{\"kind\":\"cal.endar\"}"), "contributes.provider.kind#invalid")
+  refused(mixed_manifest(",\"provider\":{\"kind\":7}"), "contributes.provider.kind#type")
+  refused(mixed_manifest(",\"provider\":{\"kind\":\"\"}"), "contributes.provider.kind#missing")
+  refused(mixed_manifest(",\"provider\":{\"kind\":\"signal\",\"x\":1}"), "contributes.provider.x#unknown_key")
+  refused(mixed_manifest(",\"provider\":\"calendar\""), "contributes.provider#type")
+  let known = mf_parsed(mixed_manifest(",\"provider\":{\"kind\":\"credentials\"}"))
+  ck(known.unknown_points.length() == 0 && known.contributes.provider == Some("credentials"), "a known kind")
+}
+
 test "manifest: what is not spelled as a point is still refused, and the points are bounded" {
   refused(mixed_manifest(",\"Future-Panel\":{}"), "contributes.Future-Panel#unknown_key")
   refused(mixed_manifest(",\"future.panel\":{}"), "contributes.future.panel#unknown_key")

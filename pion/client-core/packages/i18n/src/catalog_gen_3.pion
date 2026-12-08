@@ -3,6 +3,7 @@
 
 pub fn catalog_entries_3(key : String) -> Option[LangEntries] {
   match key {
+    "station.relay.relayed" => Some(LangEntries::{ zh: CatalogEntry::Plain("{who} 把对话接力到了 {place}"), zh_tw: CatalogEntry::Plain("{who} 把對話接力到了 {place}"), en: CatalogEntry::Plain("{who} relayed this chat to {place}"), ja: CatalogEntry::Plain("{who} がこのチャットを {place} にリレーしました"), ko: CatalogEntry::Plain("{who} 님이 이 대화를 {place}(으)로 릴레이했습니다") })
     "station.relay.threadIn" => Some(LangEntries::{ zh: CatalogEntry::Plain("{place} 的一个 thread"), zh_tw: CatalogEntry::Plain("{place} 的一個 thread"), en: CatalogEntry::Plain("a thread in {place}"), ja: CatalogEntry::Plain("{place} のスレッド"), ko: CatalogEntry::Plain("{place}의 스레드") })
     "station.restart.cannot" => Some(LangEntries::{ zh: CatalogEntry::Plain("这台 station 不是由启动器运行的，无法从这里重启"), zh_tw: CatalogEntry::Plain("這台 station 不是由啟動器執行的，無法從這裡重新啟動"), en: CatalogEntry::Plain("This station isn't run by its launcher, so it can't be restarted from here"), ja: CatalogEntry::Plain("この station はランチャーから起動されていないため、ここからは再起動できません"), ko: CatalogEntry::Plain("이 station은 런처로 실행된 것이 아니어서 여기서 재시작할 수 없습니다") })
     "station.restart.managersOnly" => Some(LangEntries::{ zh: CatalogEntry::Plain("只有管理员可以重启 station"), zh_tw: CatalogEntry::Plain("只有管理員可以重新啟動 station"), en: CatalogEntry::Plain("Only owners and admins can restart the station"), ja: CatalogEntry::Plain("station を再起動できるのはオーナーと管理者のみです"), ko: CatalogEntry::Plain("소유자와 관리자만 station을 재시작할 수 있습니다") })
