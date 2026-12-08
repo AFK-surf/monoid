@@ -628,3 +628,19 @@ test "web page: its data cleared while its store's new name is being written: th
   wpt_check(now.starts_with("web:acct-a:") && now != old && t.browser_persistent(wpt_view_id()), "the new one, kept: " + now)
   wpt_check(sfbase::web_partition("acct-a") == now, "settled")
 }
+
+///|
+test "web page: links set to open in the system's browser: a link tapped opens there at once, no store of the app's browser named nor written (60 fps)" {
+  let held = signals::signal(false)
+  let writes : signals::Ref[Int] = signals::ref_new(0)
+  wpb_answers_held.v = true
+  wpb_answers_waiting.v = []
+  let (t, base) = wpb_prefs_desk(held, writes, false)
+  (base.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("openLinks", codec::Json::String("system"))])), sfbase::answer_unread)
+  wpt_settle(t)
+  sfbase::open_link(wpt_url)
+  wpt_settle(t)
+  wpt_check(t.opened() == [wpt_url], "the system's at once: " + t.opened().join(","))
+  wpt_check(writes.v == 0 && wpt_opened(t) == 0, "nothing of the app's browser: \{writes.v} \{wpt_opened(t)}")
+  wpb_answers_let_go()
+}

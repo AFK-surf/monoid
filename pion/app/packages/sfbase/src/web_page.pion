@@ -1207,12 +1207,15 @@ pub fn open_web_link(href : String, tap : Option[WebTap], in_app? : Bool) -> Uni
     Some(t) => if !web_owner_holds(t.owner, t.epoch) { return }
     Option::None => ()
   }
-  // (the device's prefs not come yet: where it opens and its account's store are theirs to say, opened as they come,
-  // web_prefs_came)
+  // (the device's prefs not come yet: where it opens is theirs to say, opened as they come, web_prefs_came; going into
+  // the app's browser, its account's store's name settled first, web_names_settled: one for the system's never asks it)
   match tap {
-    Some(t) if link_src.v is Some(_) && web_link(href) is WebLink::Inside(_) && !web_partition_known(t.owner) => {
-      web_links_waiting.push((href, tap, in_app))
-      return
+    Some(t) if link_src.v is Some(_) && web_link(href) is WebLink::Inside(_) => {
+      let system = web_prefs_now() is Some(_) && ((!in_app && web_open_in_system_default()) || !web_browser_here())
+      if web_prefs_now() is Option::None || (!system && !web_partition_known(t.owner)) {
+        web_links_waiting.push((href, tap, in_app))
+        return
+      }
     }
     _ => ()
   }
