@@ -48,7 +48,7 @@ test "B6e-2a R2 copies: cold start keeps ordinary settings and scrubs credential
   let sim = SimAccountDb::new(rt)
   let st = HeldStation::new()
   let core = ops_core(rt, sim, st)
-  let plain = "{\"mode\":\"manual\",\"uploadMbps\":25}"
+  let plain = "{\"mode\":\"manual\",\"uploadMbps\":25,\"evictArchivedAfterDays\":30}"
   let secret = "{\"s3\":[{\"id\":\"target\",\"secretAccessKey\":\"example-secret\"}]}"
   for row in [(91, "copies.setSettings", plain), (92, "copies.setSettings", secret), (93, "", secret)] {
     let (id, op, body) = row

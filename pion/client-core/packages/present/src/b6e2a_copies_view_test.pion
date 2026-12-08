@@ -78,9 +78,23 @@ test "B6e-2a copies: S3-only, mixed, failed, unconfigured and restore offers" {
   let backup = cj_at(s3, "backup")
   b6e2a_copies_field(backup, "settingsSummary", "未开启互备 · Cloudflare R2 · 接收互备")
   b6e2a_copies_field(cj_arr(backup, "s3")[0], "statusLine", "已同步 · 2 分钟前")
-  let mixed = b6e2a_copies("{\"to\":7,\"keepers\":[{\"station\":\"a\",\"name\":\"Cedar\",\"to\":7,\"at\":540000}],\"backup\":{\"mode\":\"manual\",\"stations\":[\"a\"],\"peers\":[{\"station\":\"a\",\"name\":\"Cedar\",\"acceptOthers\":false}],\"acceptOthers\":false,\"uploadMbps\":20,\"s3\":[" + target + "}]}}")
+  let mixed = b6e2a_copies("{\"to\":7,\"keepers\":[{\"station\":\"a\",\"name\":\"Cedar\",\"to\":7,\"at\":540000}],\"backup\":{\"mode\":\"manual\",\"stations\":[\"a\"],\"peers\":[{\"station\":\"a\",\"name\":\"Cedar\",\"acceptOthers\":false}],\"acceptOthers\":false,\"uploadMbps\":20,\"evictArchivedAfterDays\":45,\"s3\":[" + target + "}]}}")
   b6e2a_copies_field(mixed, "line", "已备份到 Cedar 和 Cloudflare R2 · 1 分钟前")
   b6e2a_copies_field(cj_at(mixed, "backup"), "settingsSummary", "手动互备：Cedar · Cloudflare R2 · 不接收他人备份")
+  // The days an archived chat stays once its cloud archive holds it, as `copies.ts` keeps them: whole and not below 0, else absent.
+  if cj_num(cj_at(mixed, "backup"), "evictArchivedAfterDays") != Some(45.0) {
+    panic("evictArchivedAfterDays 45: " + base_codec::json_stringify(mixed))
+  }
+  if cj_num(backup, "evictArchivedAfterDays") is Some(_) {
+    panic("no evictArchivedAfterDays from a station before it: " + base_codec::json_stringify(backup))
+  }
+  for row in [("0", Some(0.0)), ("15", Some(15.0)), ("-1", None), ("1.5", None), ("\"15\"", None), ("null", None), ("true", None)] {
+    let (raw, want) = row
+    let got = cj_num(cj_at(b6e2a_copies("{\"to\":7,\"backup\":{\"mode\":\"auto\",\"evictArchivedAfterDays\":" + raw + "}}"), "backup"), "evictArchivedAfterDays")
+    if got != want {
+      panic("evictArchivedAfterDays of " + raw)
+    }
+  }
   let failed = b6e2a_copies(settings + target + ",\"error\":\"AccessDenied\",\"reason\":\"error\"}]}}")
   b6e2a_copies_field(cj_arr(cj_at(failed, "backup"), "s3")[0], "statusLine", "同步失败")
   let none = b6e2a_copies(settings + "]}}")
