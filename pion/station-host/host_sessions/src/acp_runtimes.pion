@@ -258,7 +258,7 @@ fn AcpRun::opened(self : AcpRun, sid : String, res : base_codec::Json) -> Result
       // (its backend not reached as it started: no model it would take, agy.ts `ready` AgyNoCatalog)
       if agy_offered(prop(res,"models")).length() == 0 { return Err(AGY_NO_CATALOG_ERR) }
       // (consumer subscription: startup ListExperiments failed while models recovered; retry through
-      // AGY_CATALOG_RETRY_MS while retries remain, else open anyway and rely on `toolsLost`, agy.ts `AgyNoExperiments`)
+      // AGY_CATALOG_RETRY_MS while retries remain, else open anyway and rely on `toolsUnheard` at turn end, agy.ts `AgyNoExperiments`)
       if self.agy_consumer && self.agy_retry_experiments {
         match self.agy_log {
           Some(path) => match station_sys::read_file_strict_capped(path,2097152L) {
