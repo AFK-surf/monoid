@@ -98,8 +98,8 @@ fn SimAccountDb::said_answer(self : SimAccountDb, op : String, stmt : String, p 
         }
       }
     }
-  } else if stmt.starts_with("SELECT s.seq, s.text FROM said s WHERE s.station = ? AND s.thread = ? AND s.text LIKE ? ESCAPE") {
-    // (`find_in_thread`: the messages held whose text has every word, as SQLite's `LIKE` reads them, ASCII case aside)
+  } else if stmt.starts_with("SELECT s.seq, s.text FROM said s WHERE s.station = ? AND s.thread = ?") {
+    // (`find_in_thread`: the messages held whose text has every ASCII word, as SQLite's `LIKE` reads them, ASCII case aside)
     let words : Array[String] = []
     for i in 2..<p.length() {
       words.push(sim_like_word(p_str(p, i)))
@@ -117,6 +117,36 @@ fn SimAccountDb::said_answer(self : SimAccountDb, op : String, stmt : String, p 
           }
           if all {
             rows.push(base_codec::json_arr([base_codec::json_int(x.0), base_codec::json_str(text)]))
+          }
+        }
+        _ => ()
+      }
+    }
+  } else if stmt.starts_with("SELECT s.seq, s.at, s.text FROM said s WHERE s.station = ? AND s.thread = ?") {
+    let words : Array[String] = []
+    for i in 2..<p.length() {
+      words.push(sim_like_word(p_str(p, i)))
+    }
+    let xs = held()
+    let mut idx = xs.length() - 1
+    while idx >= 0 {
+      let x = xs[idx]
+      idx -= 1
+      match base_codec::json_parse(x.1) {
+        base_codec::JsonParseResult::Ok(j) => if present::cj_text(j, "kind") == Some("message") {
+          let text = present::cj_text(j, "text").unwrap_or("")
+          let low = present::mn_lower(text)
+          let mut all = true
+          for w in words {
+            if !low.contains(present::mn_lower(w)) {
+              all = false
+            }
+          }
+          if all {
+            rows.push(base_codec::json_arr([base_codec::json_int(x.0), base_codec::json_null(), base_codec::json_str(text)]))
+            if stmt.ends_with("LIMIT 1") {
+              break
+            }
           }
         }
         _ => ()

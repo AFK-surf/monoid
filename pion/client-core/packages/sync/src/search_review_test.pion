@@ -326,3 +326,23 @@ test "core-flows: composer references mark results from a sibling station with o
   }
   core.stop()
 }
+
+test "search review: local message search folds non-ASCII Unicode case (CAFÉ / café)" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let core = ops_core(rt, db, HeldStation::new())
+  let station = OPS_WS + "/st1"
+  let _ = store::upsert_workspace(core.db, OPS_WS, "{\"id\":\"" + OPS_WS + "\",\"stations\":[{\"id\":\"st1\"}]}")
+  review_search_row(core, station, "local", 10, 0, "{\"title\":\"Coffee notes\"}")
+  db.said.push((station, 10, 1, 1, 1000L, "Visit CAFÉ and ÜBER menu"))
+  db.said.push((station, 10, 2, 2, 2000L, "plain ascii cafe without accent"))
+  match store::search_listed_messages(core.db, [station], ["café"], "", 10, post_filter=unicode_terms_filter(["café"])) {
+    sql::SqlResult::Ok(hits) => ss_must(hits.length() == 1 && hits[0].seq == 1, "search_listed_messages folds CAFÉ/café")
+    sql::SqlResult::Err(e) => panic("search_listed_messages failed: " + e.to_string())
+  }
+  match store::search_listed_messages(core.db, [station], ["über", "menu"], "", 10, post_filter=unicode_terms_filter(["über", "menu"])) {
+    sql::SqlResult::Ok(hits) => ss_must(hits.length() == 1 && hits[0].seq == 1, "search_listed_messages folds mixed Unicode+ASCII")
+    sql::SqlResult::Err(e) => panic("search_listed_messages failed: " + e.to_string())
+  }
+  core.stop()
+}

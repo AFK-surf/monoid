@@ -274,3 +274,38 @@ test("chatSubchats_findSaidInThreads_constant_work_at_3x_unrelated_chats", async
   const r3 = measure(60);
   assert.equal(r3, r1, `expected constant read bytes across 3x unrelated chats, got ${r1} vs ${r3}`);
 });
+
+test("findInThread and findSaidInThreads fold non-ASCII Unicode case", async () => {
+  const t = setup({ all: true });
+  try {
+    const parent = makeRow("parent", 10, "Parent", {
+      opened: [{ session: "sub-1", title: "Sub 1", led: true }],
+    });
+    const sub1 = makeRow("sub-1", 11, "Sub 1");
+    seedWorkspace(t, [parent, sub1]);
+    t.data.putItems("entry", ST, "11", [
+      [1, { seq: 1, kind: "message", authorKind: "agent", author: "sub-1", text: "Visit CAFÉ and ÜBER menu", createdAt: 1000 }],
+      [2, { seq: 2, kind: "message", authorKind: "agent", author: "sub-1", text: "just ascii cafe without accent", createdAt: 2000 }],
+    ]);
+    const inThread = t.data.findInThread(ST, 11, ["café"]);
+    assert.equal(inThread.length, 1);
+    assert.equal(inThread[0]!.seq, 1);
+    const inThreadUpper = t.data.findInThread(ST, 11, ["Über"]);
+    assert.equal(inThreadUpper.length, 1);
+    assert.equal(inThreadUpper[0]!.seq, 1);
+    const across = t.data.findSaidInThreads([{ station: ST, thread: 11 }], ["café"]);
+    assert.equal(across.size, 1);
+    assert.equal(across.get(`${ST}\u000111`)?.seq, 1);
+    const acrossUpper = t.data.findSaidInThreads([{ station: ST, thread: 11 }], ["über"]);
+    assert.equal(acrossUpper.size, 1);
+    assert.equal(acrossUpper.get(`${ST}\u000111`)?.seq, 1);
+    const globalHit = t.data.findSaid([ST], ["café"], 10);
+    assert.equal(globalHit.length, 1);
+    assert.equal(globalHit[0]!.seq, 1);
+    const globalMixed = t.data.findSaid([ST], ["über", "menu"], 10);
+    assert.equal(globalMixed.length, 1);
+    assert.equal(globalMixed[0]!.seq, 1);
+  } finally {
+    t.store.runner.shutdown();
+  }
+});

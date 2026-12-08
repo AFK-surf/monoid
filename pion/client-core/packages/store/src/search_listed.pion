@@ -141,28 +141,54 @@ pub struct ListedMessage {
 pub fn search_listed_messages(
   db : sql::Sql, stations : Array[String], words : Array[String], exclude : String, limit : Int,
   exclude_led : Bool = false,
+  post_filter : Option[(String) -> Bool] = None,
 ) -> sql::SqlResult[Array[ListedMessage]] {
   if stations.length() == 0 || words.length() == 0 || limit <= 0 {
     return sql::SqlResult::Ok([])
   }
+  let sql_words : Array[String] = []
+  let mut has_non_ascii = false
+  for w in words {
+    if post_filter.is_some() && !held_is_ascii(w) {
+      has_non_ascii = true
+    } else {
+      sql_words.push(w)
+    }
+  }
   let sql_stmt = if exclude_led { sql_search_picker_messages() } else { sql_search_listed_messages() }
+  let sql_limit = if has_non_ascii { 1_000_000_000 } else { limit }
   match db.all(sql_stmt, params=[
-    search_words_json(stations), search_words_json(words), base_codec::json_str(exclude), base_codec::json_int(limit),
+    search_words_json(stations), search_words_json(sql_words), base_codec::json_str(exclude), base_codec::json_int(sql_limit),
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       let hits : Array[ListedMessage] = []
       for r in rows {
+        let text = sql::col_text(r, 4)
+        let ok = if has_non_ascii {
+          match post_filter {
+            Some(f) => f(text)
+            None => true
+          }
+        } else {
+          true
+        }
+        if !ok {
+          continue
+        }
         let unread = match sql::col_opt_int64(r, 10) {
           Some(n) => Some(n.to_int())
           None => None
         }
         hits.push(ListedMessage::{
           station: sql::col_text(r, 0), thread: sql::col_int(r, 1), seq: sql::col_int(r, 2),
-          at: sql::col_opt_int64(r, 3), text: sql::col_text(r, 4), chat_id: sql::col_text(r, 5),
+          at: sql::col_opt_int64(r, 3), text, chat_id: sql::col_text(r, 5),
           last_active: sql::col_int64(r, 6), chat_json: sql::col_text(r, 7), entry_json: sql::col_text(r, 8),
           pinned_at: sql::col_opt_int64(r, 9), unread,
         })
+        if hits.length() >= limit {
+          break
+        }
       }
       sql::SqlResult::Ok(hits)
     }

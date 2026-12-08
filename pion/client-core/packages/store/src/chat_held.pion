@@ -301,9 +301,26 @@ fn held_like(w : String) -> String {
   sb.to_string()
 }
 
+fn held_is_ascii(w : String) -> Bool {
+  let b = w.to_bytes()
+  for i in 0..<b.length() {
+    if b[i].to_int() >= 128 {
+      return false
+    }
+  }
+  true
+}
+
 /// The messages of one thread whose latest text has every one of `terms` (case aside), oldest first
-/// (`findInThread`): each one's seq and text. None for no terms.
-pub fn find_in_thread(db : sql::Sql, station : String, thread : Int, terms : Array[String]) -> sql::SqlResult[Array[(Int, String)]] {
+/// (`findInThread`): each one's seq and text. None for no terms. Non-ASCII terms are matched via `post_filter`
+/// because SQLite's `LIKE` only folds ASCII case.
+pub fn find_in_thread(
+  db : sql::Sql,
+  station : String,
+  thread : Int,
+  terms : Array[String],
+  post_filter : Option[(String) -> Bool] = None,
+) -> sql::SqlResult[Array[(Int, String)]] {
   if terms.length() == 0 {
     return sql::SqlResult::Ok([])
   }
@@ -311,8 +328,10 @@ pub fn find_in_thread(db : sql::Sql, station : String, thread : Int, terms : Arr
   sb.write_string("SELECT s.seq, s.text FROM said s WHERE s.station = ? AND s.thread = ?")
   let params : Array[base_codec::Json] = [base_codec::json_str(station), base_codec::json_int(thread)]
   for w in terms {
-    sb.write_string(" AND s.text LIKE ? ESCAPE '\\'")
-    params.push(base_codec::json_str(held_like(w)))
+    if post_filter.is_none() || held_is_ascii(w) {
+      sb.write_string(" AND s.text LIKE ? ESCAPE '\\'")
+      params.push(base_codec::json_str(held_like(w)))
+    }
   }
   sb.write_string(" ORDER BY s.seq")
   match db.all(sb.to_string(), params=params) {
@@ -320,7 +339,14 @@ pub fn find_in_thread(db : sql::Sql, station : String, thread : Int, terms : Arr
     sql::SqlResult::Ok(rows) => {
       let out : Array[(Int, String)] = []
       for r in rows {
-        out.push((sql::col_int(r, 0), sql::col_text(r, 1)))
+        let text = sql::col_text(r, 1)
+        let ok = match post_filter {
+          Some(f) => f(text)
+          None => true
+        }
+        if ok {
+          out.push((sql::col_int(r, 0), text))
+        }
       }
       sql::SqlResult::Ok(out)
     }
@@ -328,18 +354,37 @@ pub fn find_in_thread(db : sql::Sql, station : String, thread : Int, terms : Arr
 }
 
 /// The latest message in each of `targets` whose latest text has every one of `terms` (`findSaidInThreads`), by
-/// `station \u{1} thread`: its seq, time and text.
-pub fn find_said_in_threads(db : sql::Sql, targets : Array[(String, Int)], terms : Array[String]) -> Map[String, (Int, Option[Int64], String)] {
+/// `station \u{1} thread`: its seq, time and text. Non-ASCII terms are matched via `post_filter` because SQLite's
+/// `LIKE` only folds ASCII case.
+pub fn find_said_in_threads(
+  db : sql::Sql,
+  targets : Array[(String, Int)],
+  terms : Array[String],
+  post_filter : Option[(String) -> Bool] = None,
+) -> Map[String, (Int, Option[Int64], String)] {
   let out : Map[String, (Int, Option[Int64], String)] = Map::new()
   if targets.length() == 0 || terms.length() == 0 {
     return out
   }
+  let sql_terms : Array[String] = []
+  let mut has_non_ascii = false
+  for w in terms {
+    if post_filter.is_some() && !held_is_ascii(w) {
+      has_non_ascii = true
+    } else {
+      sql_terms.push(w)
+    }
+  }
   let sb = StringBuilder::new()
   sb.write_string("SELECT s.seq, s.at, s.text FROM said s WHERE s.station = ? AND s.thread = ?")
-  for _t in terms {
+  for _t in sql_terms {
     sb.write_string(" AND s.text LIKE ? ESCAPE '\\'")
   }
-  sb.write_string(" ORDER BY s.seq DESC LIMIT 1")
+  if has_non_ascii {
+    sb.write_string(" ORDER BY s.seq DESC")
+  } else {
+    sb.write_string(" ORDER BY s.seq DESC LIMIT 1")
+  }
   let q = sb.to_string()
   for t in targets {
     let (station, thread) = t
@@ -348,12 +393,26 @@ pub fn find_said_in_threads(db : sql::Sql, targets : Array[(String, Int)], terms
       continue
     }
     let params : Array[base_codec::Json] = [base_codec::json_str(station), base_codec::json_int(thread)]
-    for w in terms {
+    for w in sql_terms {
       params.push(base_codec::json_str(held_like(w)))
     }
     match db.all(q, params=params) {
-      sql::SqlResult::Ok(rows) => if rows.length() > 0 {
-        out.set(key, (sql::col_int(rows[0], 0), sql::col_opt_int64(rows[0], 1), sql::col_text(rows[0], 2)))
+      sql::SqlResult::Ok(rows) => {
+        for r in rows {
+          let text = sql::col_text(r, 2)
+          let ok = if has_non_ascii {
+            match post_filter {
+              Some(f) => f(text)
+              None => true
+            }
+          } else {
+            true
+          }
+          if ok {
+            out.set(key, (sql::col_int(r, 0), sql::col_opt_int64(r, 1), text))
+            break
+          }
+        }
       }
       sql::SqlResult::Err(_) => ()
     }

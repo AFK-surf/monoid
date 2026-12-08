@@ -80,12 +80,42 @@ fn ClientCore::call_chat_find(self : ClientCore, id : Int64, params : base_codec
   }
 }
 
+/// Unicode case-folding filter for non-ASCII search terms (SQLite's `LIKE` only folds ASCII).
+fn unicode_terms_filter(words : Array[String]) -> Option[(String) -> Bool] {
+  let non_ascii : Array[String] = []
+  for w in words {
+    let b = w.to_bytes()
+    let mut ascii = true
+    for i in 0..<b.length() {
+      if b[i].to_int() >= 128 {
+        ascii = false
+        break
+      }
+    }
+    if !ascii {
+      non_ascii.push(vault_core::js_lower(w))
+    }
+  }
+  if non_ascii.length() == 0 {
+    return None
+  }
+  Some(fn(text : String) -> Bool {
+    let lower = vault_core::js_lower(text)
+    for w in non_ascii {
+      if !lower.contains(w) {
+        return false
+      }
+    }
+    true
+  })
+}
+
 /// What a search in a chat answers of what is held now (`found`): `find`'s `{words, held, of, whole, hits}`, or the
 /// outline's (`outlineFound`).
 fn ClientCore::found_event(self : ClientCore, id : Int64, st : String, th : Int, query : String, outline : Bool) -> protocol::CoreEvent {
   let (held, of, whole) = self.chat_held(st, th)
   let words = find_terms(query)
-  let found = match store::find_in_thread(self.db, st, th, words) {
+  let found = match store::find_in_thread(self.db, st, th, words, post_filter=unicode_terms_filter(words)) {
     sql::SqlResult::Ok(rows) => rows
     sql::SqlResult::Err(e) => return protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })
   }
