@@ -235,6 +235,8 @@ export class Link {
   ratesSupported: boolean | null = null;
   /// Threads whose summaries are read again once a burst of events is over.
   readonly dirty = new Set<number>();
+  /// Unlisted sessions whose detail has been read on this link so stale cached turns reconcile once per connection.
+  readonly unlistedRead = new Set<string>();
   flushing = false;
   /// How far each thread's summary goes as it was made here from what was said in it (thread-after.ts): so far, it is
   /// not read again.
