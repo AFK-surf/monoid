@@ -637,11 +637,19 @@ fn SharedHubLink::exchange_k(
           }
           Some(data) => {
             self.tx_bytes += data.length().to_int64()
-            let _ = self.sh.rt.fork_quiet_named("hub-open-send", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-              effect::uninterruptible_k(fn(taken : (effect::Exit[Unit]) -> Unit) -> Unit {
-                self.sh.ws_send_bytes_k(self.handle, data, taken)
-              }, fn(send_ex : effect::Exit[Unit]) -> Unit {
+            // Hand OPEN to the shell synchronously in the same indivisible turn as the cancellation
+            // and handle checks above, while awaiting the ack and releasing `outgoing` independently.
+            let send_ack = self.sh.start_ws_send_bytes(self.handle, data)
+            let _ = self.sh.rt.fork_quiet_named("hub-open-ack", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+              effect::uninterruptible_k(fn(taken : (effect::Exit[shell::Answer]) -> Unit) -> Unit {
+                send_ack.wait_k(taken)
+              }, fn(ack_ex : effect::Exit[shell::Answer]) -> Unit {
                 release_permit()
+                let send_ex : effect::Exit[Unit] = match ack_ex {
+                  effect::Exit::Succeeded(_) => effect::Exit::Succeeded(())
+                  effect::Exit::Failed(e) => effect::Exit::Failed(e)
+                  effect::Exit::Interrupted => effect::Exit::Interrupted
+                }
                 let _ = write_done.succeed(send_ex)
                 done(effect::Exit::Succeeded(()))
               })
