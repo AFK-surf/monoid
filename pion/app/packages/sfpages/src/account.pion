@@ -31,6 +31,9 @@ pub fn me_node(v : view::View, core : settings::Core, here : () -> settings::Her
       sf::t("web-pages.settings.account.email")
     } else if sub.starts_with("apple_") {
       sf::t("web-pages.settings.account.apple")
+    } else if sub.starts_with("oi-") {
+      // (a self-hosted cloud's own sign-in, OIDC: cloud auth.ts names its accounts `oi-…`, never Google's)
+      sf::t("web-pages.settings.account.sso")
     } else {
       sf::t("web-pages.settings.account.google")
     }

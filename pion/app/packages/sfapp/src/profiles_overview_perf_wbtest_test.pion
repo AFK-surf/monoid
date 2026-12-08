@@ -217,7 +217,7 @@ test "profiles place perf: wide LRU keeps at most 4 recent accounts while keepin
   if !(t.find("额度与恢复") is Some(_)) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:207: expected true") }
 
   // Open 4 distinct accounts: all 4 fit in the LRU alongside 概览
-  for name in ["Claude 主账号", "afkdev1@proton.me", "afkdev2@proton.me", "cuesurf4@proton.me"] {
+  for name in ["Claude 主账号", "ana.dev@example.com", "ben.dev@example.com", "chen.w@example.com"] {
     t.tap_text(name)
     t.run_for(ui::move_most_ms)
     if !(t.find("额度与恢复") is Option::None) { panic("assertion failed at profiles_overview_perf_wbtest.mbt:213: opened \{name}") }
@@ -225,7 +225,7 @@ test "profiles place perf: wide LRU keeps at most 4 recent accounts while keepin
 
   // Opening a 5th account evicts the oldest ("Claude 主账号")
   t.tree_frames_from_now()
-  t.tap_text("cuesurf2@proton.me")
+  t.tap_text("dana@example.com")
   t.run_for(ui::move_most_ms)
   let mut fifth_let_go = 0
   for f in t.tree_frames() {
@@ -248,9 +248,9 @@ test "profiles place perf: wide LRU keeps at most 4 recent accounts while keepin
   if !(ov_made == 0) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:238: 概览 must remain parked after LRU eviction") }
   if !(ov_let_go == 0) { panic("assert_eq failed at profiles_overview_perf_wbtest.mbt:239: 概览 must not evict on wake") }
 
-  // 2nd account ("afkdev1@proton.me") is still in the 4-account LRU (made == 0, let_go == 0)
+  // 2nd account ("ana.dev@example.com") is still in the 4-account LRU (made == 0, let_go == 0)
   t.tree_frames_from_now()
-  t.tap_text("afkdev1@proton.me")
+  t.tap_text("ana.dev@example.com")
   t.run_for(ui::move_most_ms)
   let mut recent_made = 0
   let mut recent_let_go = 0

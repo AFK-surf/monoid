@@ -44,10 +44,11 @@ test "profiles lists accounts in workspaceProfiles' order, where each is usable,
   let where_elm = i18n::tr("zh", "core-views.profiles.usableOn", args=[("stations", "Elm")])
   ch_must(ch_s(items[1], "where") == where_elm && ch_s(items[1], "key") == "sub:claude:amy@example.com", "where it is usable: " + base_codec::json_stringify(items[1]))
   ch_must(ch_s(items[3], "key") == "key:anthropic-api::sk-z…0002", "a key is told by its key: " + ch_s(items[3], "key"))
-  // (a window's refill in words, its moment and minutes not sent)
+  // (a window's refill in words and its moment (RowQuotaWindow: the overview counts the hours to it by it, whatever
+  // language its words are in), never its minutes)
   let window = present::cj_arr(present::cj_at(present::cj_at(items[2], "profile"), "quota"), "windows")[0]
   ch_must(ch_s(window, "left") == "80" && ch_s(window, "level") == "ok" && ch_s(window, "refills") != "absent" &&
-    ch_s(window, "resetsAt") == "absent" && ch_s(window, "minutes") == "absent", "the window as a row draws it: " + base_codec::json_stringify(window))
+    ch_s(window, "resetsAt") != "absent" && ch_s(window, "minutes") == "absent", "the window as a row draws it: " + base_codec::json_stringify(window))
   let wait_oak = i18n::tr("zh", "core-logic.looks.wait.from", args=[("name", "Oak")])
   ch_must(ch_text(v, ["wait", "text"]) == wait_oak && ch_text(v, ["wait", "reading"]) == "true", "Oak not read yet: " + base_codec::json_stringify(present::cj_at(v, "wait")))
 }

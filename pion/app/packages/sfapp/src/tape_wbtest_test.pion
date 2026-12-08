@@ -1494,7 +1494,7 @@ test "on the tape a settings page chosen in their list shows beside it, pressed 
   let t = tape_settings(600.0, fn() { sfbase::open_page(.Settings) })
   if !(sfdesk::wide.tape_at.get() == sfdesk::TapePane::Side) { panic("assert_eq failed at tape_wbtest.mbt:1426") }
   // a row of their list: 记忆, beside it; what shows of it pressed, over
-  t.click(.Link, label="记忆")
+  t.click(.Link, label="记忆与技能")
   t.run_for(ui::move_most_ms)
   if !(sfdesk::wide.tape_at.get() == sfdesk::TapePane::Side) { panic("assert_eq failed at tape_wbtest.mbt:1430") }
   page_over(t, 600.0)

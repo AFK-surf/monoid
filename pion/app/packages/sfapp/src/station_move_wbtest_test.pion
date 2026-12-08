@@ -206,8 +206,8 @@ test "the modules one card, a row each in their order: its name, done of total a
   }
   // (连接 is the settings' sidebar's row too beside it: two of it, the module's between 账号 and 仓库缓存, on the card)
   if !(collections::arr_iter(t.words()).any(fn(x) { x.0 == "连接" && x.1 > move_at(t, "账号").0 - 2.0 && x.2 > move_at(t, "账号").1 && x.2 < move_at(t, "仓库缓存").1 })) { panic("assertion failed at station_move_wbtest.mbt:189: 1280: " + move_all_words(t)) }
-  // (后台任务 has nothing: not shown)
-  if !(!move_said(t, "后台任务") && !move_said(t, "空")) { panic("assertion failed at station_move_wbtest.mbt:194: 1280: " + move_all_words(t)) }
+  // (后台任务 has nothing: not shown; the settings' sidebar has a row of that name beside it, its one)
+  if !(collections::arr_filter(t.words(), fn(x) { x.0 == "后台任务" }).length() <= 1 && !move_said(t, "空")) { panic("assertion failed at station_move_wbtest.mbt:194: 1280: " + move_all_words(t)) }
   if !(move_said(t, "0 / 2")) { panic("assertion failed at station_move_wbtest.mbt:195: " + move_all_words(t)) }
   // (one card: its rows closer than cards of their own would stand)
   let a = move_at(t, "账号")

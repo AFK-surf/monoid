@@ -291,7 +291,7 @@ fn tape_station_memory(platform? : Int, said? : Bool, font? : Double, w? : Doubl
   t.draw()
   sfbase::open_page(.Settings)
   t.run_for(ui::move_most_ms)
-  t.click(.Link, label="记忆")
+  t.click(.Link, label="记忆与技能")
   t.run_for(ui::move_most_ms)
   page_over(t, w)
   // (a station's memory pushed over 记忆)
@@ -309,7 +309,7 @@ fn tape_bar_back(t : ui::Tester) -> (Double, Double, Double, Double) {
   match tape_page_panel(t) {
     Some(p) => {
 
-      let backs = collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Button && s.label == "记忆" && !s.hidden })
+      let backs = collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Button && s.label == "记忆与技能" && !s.hidden })
       match ({ let xs = backs; if xs.length() == 1 { let b = xs[0]; Option::Some({
 
         let (x, y, w, h) = b.rect
@@ -542,7 +542,7 @@ test "on the tape a station's own archiving made once under the tape's bar: its 
   let zh = bar_words_drawn(t, "自动归档 · Willow")
   if !(zh.length() == 1) { panic("assert_eq failed at tape_bar_wbtest.mbt:510: the bar's title") }
   if !(bar_words_old(t, "自动归档 · Willow").length() == 0) { panic("assert_eq failed at tape_bar_wbtest.mbt:511") }
-  let backs = collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Button && s.label == "归档" && !s.hidden })
+  let backs = collections::arr_filter(t.semantics(), fn(s) { s.role == view::Role::Button && s.label == "归档与自动决策" && !s.hidden })
   if !(backs.length() == 1) { panic("assert_eq failed at tape_bar_wbtest.mbt:513: back to 归档") }
   lang.set("en")
   // The made-up prefs notify readers as the core would when the language changes.
@@ -575,7 +575,7 @@ test "on the tape a station's own archiving made once, its station renamed as th
 test "on the tape a station's own archiving made once: back in its bar pressed, or a swipe from its edge over the bar (an iPad's), 归档 again" {
   let t = tape_station_archiving(signals::signal(""))
   let depth = sfbase::app.nav.depth()
-  match said_at(t, "归档") {
+  match said_at(t, "归档与自动决策") {
     Some((x, y, w, h)) => t.tap(x + w / 2.0, y + h / 2.0)
     Option::None => { panic("abort: fail at tape_bar_wbtest.mbt:547: no back") }
   }
@@ -617,7 +617,7 @@ test "on the tape a station's own archiving become another station's in its plac
 
 ///|
 test "on the tape 记忆, 归档 and 自动决策 made once under the tape's bar where their page is narrow: their title the bar's alone, what they hold the tree's" {
-  for page in [("settings-memories", "记忆"), ("settings-archiving", "归档"), ("settings-decisions", "自动决策")] {
+  for page in [("settings-memories", "记忆与技能"), ("settings-archiving", "归档与自动决策"), ("settings-decisions", "自动决策")] {
     let t = tape_bar_in(page.0, signals::signal(""), w=600.0, h=900.0)
     if !(sfdesk::wide.tape_at.get() == sfdesk::TapePane::Page) { panic("assert_eq failed at tape_bar_wbtest.mbt:579: \{page.0}") }
     if !(bar_words_drawn(t, page.1).length() == 1) { panic("assert_eq failed at tape_bar_wbtest.mbt:580: \{page.0}: the bar's title") }

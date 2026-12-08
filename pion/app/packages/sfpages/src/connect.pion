@@ -174,6 +174,11 @@ fn cd_keys(cv : Option[codec::Json]) -> Array[String] {
     out.push("app")
   }
   out.push("sessions")
+  // (what to look at first when it does not answer, under its sessions: whether it waits for an @, what it runs, its
+  // link and why it last fell, each as the core says it; a Comma connect is answered by Comma's Tasks, no @ to wait for)
+  if !comma {
+    out.push("check")
+  }
   out
 }
 
@@ -200,12 +205,45 @@ fn cd_block(b : view::View, src : sfbase::Source, core : settings::Core, here : 
     }, loc="src/sfpages/connect.pion@stillfail")
     |> ignore
     "run" => cd_run_node(b, src, core, here, station, item)
+    "check" => cd_check_node(b, cv)
     "feishu" => cd_feishu_node(b, core, station, cv)
     "group" => cd_group_node(b, core, station, cv)
     "weixin" => cd_weixin_node(b, src, core, here, station, cv)
     "app" => slack_app_node(b, core, station, id, page_w, tips)
     _ => cd_sessions_node(b, core, station, item, tips)
   }
+}
+
+///|
+/// 它为什么不回我？: what wakes it (the core's sentence of its way: whether it waits for an @), the model it runs, its
+/// link as the core says it and the last problem its link had, each a row that goes nowhere.
+fn cd_check_node(b : view::View, cv : () -> Option[codec::Json]) -> Unit {
+  let conn = fn() { settings::field(cv(), "connection") }
+  // (why its link fell, while it is down or coming back: a connected link's last error is over)
+  let last = fn() {
+    match settings::text(conn(), "state") {
+      "connected" | "starting" | "disabled" => ""
+      _ =>
+      match settings::text(conn(), "error") {
+        "" => settings::text(conn(), "lastError")
+        e => e
+      }
+    }
+  }
+  sf::section_node(b, fn() { sf::t("web-pages.connect.check.title") }, fn(sec) {
+    sf::group_node(sec, fn(g) {
+      sf::link_row_node(g, fn() { sf::t("web-pages.connect.check.wake") }, fn() { () }, note=fn() { settings::text(cv(), "modeSentence") }, goes=false, chevron=false, loc="src/sfpages/connect.pion@stillfail")
+      sf::link_row_node(g, fn() { sf::t("web-pages.connect.check.model") }, fn() { () }, value=fn() {
+        match settings::text(cv(), "modelName") {
+          "" => settings::text(cv(), "runText")
+          m => m
+        }
+      }, goes=false, chevron=false, loc="src/sfpages/connect.pion@stillfail")
+      sf::link_row_node(g, fn() { sf::t("web-pages.connect.check.link") }, fn() { () }, value=fn() { settings::text(cv(), "statusText") }, value_bad=fn() { settings::text(cv(), "presence") == "error" }, note=fn() {
+        if last() == "" { "" } else { sf::t("web-pages.connect.check.lastError", args=[("error", last())]) }
+      }, goes=false, chevron=false, loc="src/sfpages/connect.pion@stillfail")
+    }, loc="src/sfpages/connect.pion@stillfail")
+  }, loc="src/sfpages/connect.pion@stillfail")
 }
 
 ///|

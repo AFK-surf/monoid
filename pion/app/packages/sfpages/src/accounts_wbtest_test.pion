@@ -2480,9 +2480,9 @@ test "批量管理 narrow rows keep policy button pinned on line 1 across long/s
             let its = collections::arr_map(settings::items(v.value, "items"), fn(r) {
               let id = settings::text(settings::field(Some(r), "profile"), "id")
               let renamed = if id == "cc" {
-                Some("Claude76254@proton.me")
+                Some("Claude@example.com")
               } else if id == "cx" {
-                Some("afkdev1@proton.me")
+                Some("ana.dev@example.com")
               } else {
                 None
               }
@@ -2520,10 +2520,10 @@ test "批量管理 narrow rows keep policy button pinned on line 1 across long/s
     t.set_font_scale(scale)
     t.run_for(ui::move_most_ms)
     let hdr_share = t.get(.Button, label="按 共享 排序").rect
-    let cb_long = t.get(.Checkbox, label="Claude76254@proton.me").rect
-    let btn_long = t.get(.Button, label="Claude76254@proton.me · 所有 station").rect
-    let cb_short = t.get(.Checkbox, label="afkdev1@proton.me").rect
-    let btn_short = t.get(.Button, label="afkdev1@proton.me · 未分享").rect
+    let cb_long = t.get(.Checkbox, label="Claude@example.com").rect
+    let btn_long = t.get(.Button, label="Claude@example.com · 所有 station").rect
+    let cb_short = t.get(.Checkbox, label="ana.dev@example.com").rect
+    let btn_short = t.get(.Button, label="ana.dev@example.com · 未分享").rect
     let cy_cb_long = cb_long.1 + cb_long.3 / 2.0
     let cy_btn_long = btn_long.1 + btn_long.3 / 2.0
     let cy_cb_short = cb_short.1 + cb_short.3 / 2.0

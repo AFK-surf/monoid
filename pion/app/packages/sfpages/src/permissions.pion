@@ -37,7 +37,10 @@ pub fn permissions_node(v : view::View, core : settings::Core, on_back~ : () -> 
 fn notice_where() -> String {
   sf::t(match ui::platform() {
     0 => "web-pages.permissions.where.mac"
+    1 => "web-pages.permissions.where.ios"
+    2 => "web-pages.permissions.where.android"
     4 => "web-pages.permissions.where.browser"
+    5 => "web-pages.permissions.where.linux"
     _ => "web-pages.permissions.where.windows"
   }, args=[("name", sf::product())])
 }
@@ -129,16 +132,34 @@ pub fn archiving_node(v : view::View, core : settings::Core, here : () -> settin
   }
   let read = fn() { settings::stations_of(core, here()).value }
   let said = fn() { (core.topic)("settings", ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(here().workspace))]; collections::ordered_map_from_array(pairs) })).get().value }
-  sf::page_node(v, fn() { sf::t("web-pages.archiving.title") }, on_back=on_back, frame=frame, said?=told, width?=width, fn() { ["hint", "auto"] }, fn(b, key) {
+  sf::page_node(v, fn() { sf::t("web-pages.archiving.titleWithDecisions") }, on_back=on_back, frame=frame, said?=told, width?=width, fn() { ["hint", "decisions", "auto"] }, fn(b, key) {
     match key {
+      // (自动决策's one decision, whether a chat is done, here where what it decides is used: its page a press away)
+      "decisions" =>
+      sf::section_node(b, fn() { sf::t("web-pages.automaticDecisions.title") }, about=fn() { sf::t("web-pages.automaticDecisions.choosePoint") }, fn(sec) {
+        sf::group_node(sec, fn(g) {
+          sf::link_row_node(g, fn() { sf::t("web-pages.automaticDecisions.completion") }, fn() { (core.push)(.AutoCompletion) }, note=fn() { sf::t("web-pages.automaticDecisions.completionShort") }, wide_note=fn() { sf::t("web-pages.automaticDecisions.completionNote") }, value=fn() { settings::text(said(), "decisionsText") }, loc="src/sfpages/permissions.pion@stillfail")
+        }, loc="src/sfpages/permissions.pion@stillfail")
+      }, loc="src/sfpages/permissions.pion@stillfail")
       "hint" =>
       sf::section_node(b, fn() { sf::t("web-pages.appearance.archive.title") }, about=fn() { sf::t("web-pages.appearance.archive.description") }, fn(sec) {
-        sf::page_choice_node(sec, fn() { collections::arr_map(hints, fn(h) { sf::t("web-pages.appearance.archive." + h) }) }, fn() { collections::arr_search(hints, hint_now()).unwrap_or(1) }, fn(i) {
-          // (the one set chosen again: nothing said; 按模型判断 not to be picked while no station reviews, unless it
-          // is what is set)
+        // (按模型判断 cannot be picked while no station reviews, unless it is what is set: said so on it, and why as it
+        // is pressed, never a press that does nothing)
+        let hint_off = fn(h : String) { h == "reviewed" && settings::flag(said(), "hintNoReview") && hint_now() != "reviewed" }
+        sf::page_choice_node(sec, fn() {
+          collections::arr_map(hints, fn(h) {
+            let label = sf::t("web-pages.appearance.archive." + h)
+            if hint_off(h) { sf::t("web-pages.archiving.unavailable", args=[("label", label)]) } else { label }
+          })
+        }, fn() { collections::arr_search(hints, hint_now()).unwrap_or(1) }, fn(i) {
+          // (the one set chosen again: nothing said)
           let at = collections::arr_search(hints, signals::untracked(hint_now)).unwrap_or(1)
-          if i != at && i >= 0 && i < hints.length() && !(hints[i] == "reviewed" && settings::flag(said(), "hintNoReview")) {
-            settings::set_pref(core, "archiveHint", if hints[i] == "done" { "" } else { hints[i] })
+          if i != at && i >= 0 && i < hints.length() {
+            if signals::untracked(fn() { hint_off(hints[i]) }) {
+              (core.say)(sf::t("web-pages.archiving.hintNoReview"))
+            } else {
+              settings::set_pref(core, "archiveHint", if hints[i] == "done" { "" } else { hints[i] })
+            }
           }
         }, loc="src/sfpages/permissions.pion@stillfail")
         sf::page_note_node(sec, fn() { sf::t("web-pages.appearance.archive." + hint_now() + "Hint") }, loc="src/sfpages/permissions.pion@stillfail")
@@ -378,7 +399,13 @@ pub fn station_archiving_node(v : view::View, core : settings::Core, here : () -
           let eff = effective_state()
           collections::arr_search_by(modes(), fn(m) { settings::text(Some(m), "mode") == eff.0 }).unwrap_or(at())
         }
-        sf::page_choice_node(sec, fn() { collections::arr_map(modes(), fn(m) { settings::text(Some(m), "label") }) }, chosen, fn(i) {
+        // (a way it may not be set to now, 按模型判断 with its review off: said so on it, and why as it is pressed)
+        sf::page_choice_node(sec, fn() {
+          collections::arr_map(modes(), fn(m) {
+            let label = settings::text(Some(m), "label")
+            if settings::flag(Some(m), "allowed") { label } else { sf::t("web-pages.archiving.unavailable", args=[("label", label)]) }
+          })
+        }, chosen, fn(i) {
           let now = signals::untracked(chosen)
           if i != now && !locked() {
             match collections::arr_get(signals::untracked(modes), i) {
@@ -388,7 +415,8 @@ pub fn station_archiving_node(v : view::View, core : settings::Core, here : () -
                 let next_days = if next_mode == "off" { 0.0 } else if eff.1 > 0.0 { eff.1 } else { 1.0 }
                 submit(next_mode, next_days, eff.2, settings::flag(Some(m), "reviewed"))
               }
-              _ => ()
+              Some(_) => (core.say)(sf::t("web-pages.archiving.stationNeedsReview"))
+              None => ()
             }
           }
         }, loc="src/sfpages/permissions.pion@stillfail")

@@ -18,7 +18,7 @@ fn tape_memories_made() -> (ui::Tester, ui::Laid, Int) {
   t.draw()
   sfbase::open_page(.Settings)
   t.run_for(ui::move_most_ms)
-  t.click(.Link, label="记忆")
+  t.click(.Link, label="记忆与技能")
   t.run_for(ui::move_most_ms)
   page_over(t, 600.0)
   match tape_page_panel(t) {

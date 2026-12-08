@@ -932,7 +932,12 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
   }
   let now_ms = self.rt.now()
   let now_d = now_ms.to_double()
-  match present::long_next(open_list, screens_list, now_d, terminals=terminals_list) {
+  // (`every`: the 后台任务 page's, each running job and watch whatever its age: `views.ts` `longJobs`)
+  let every = match topic.param("every") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
+  match present::long_next(open_list, screens_list, now_d, terminals=terminals_list, every=every) {
     Some(wait_d) => {
       let delay_ms = if wait_d <= 0.0 { 1L } else if wait_d > 2147483647.0 { 2147483647L } else { wait_d.ceil().to_int64() }
       self.station_usage.long_jobs_deadlines.set(ws_scope, now_ms + delay_ms)
@@ -996,6 +1001,7 @@ fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : p
       seen_ids=seen_ids,
       screens=screens_list,
       terminals=terminals_list,
+      every=every,
     )
   }, ticks=false, said=self.long_jobs_said(members, briefs), again=self.station_usage.long_jobs_again)
   // (output.ts conforms it to `LongJobsView`: what a job's shape does not declare, `startedAt`, `exitCode`, is dropped)

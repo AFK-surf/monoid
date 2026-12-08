@@ -225,6 +225,14 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     made("mcp", fn(a, core, here, _stint, frame, width) {
       sfpages::mcp_servers_page_node(a, core, here, on_back=core.pop, frame=frame, width=width)
     })
+    .Setting(.Presets) =>
+    made("presets", fn(a, core, here, _stint, frame, width) {
+      sfpages::presets_page_node(a, src, core, here, on_back=core.pop, frame=frame, width=width)
+    })
+    .Setting(.Jobs) =>
+    made("jobs", fn(a, core, here, _stint, frame, width) {
+      sfpages::jobs_page_node(a, core, here, on_back=core.pop, frame=frame, width=width)
+    })
     .Setting(.Changelog) =>
     made("changelog", fn(a, core, _here, _stint, frame, width) {
       sfpages::changelog_node(a, core, on_back=core.pop, frame=frame, width=width)

@@ -64,11 +64,16 @@ pub fn new_profile_node(v : view::View, core : settings::Core, src : sfbase::Sou
       sf::page_node(p, fn() { sf::t("android-settings.profile.add") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, fn() { ["wait"] }, fn(b, _) {
         sf::waiting_node(b, providers_sample_node, note=fn() { sf::WaitNote::{ reading: true, text: sf::t("common.readingStations"), failing: [] } }, loc="src/sfpages/new_profile.pion@stillfail")
       })
-      "~" => {
-        // none online to add it on: back to the list
-        p.at_moment(p.logic_at(), fn() { (core.pop)() }, loc="src/sfpages/new_profile.pion@stillfail") |> ignore
-        sf::page_node(p, fn() { sf::t("android-settings.profile.add") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, fn() { [] }, fn(_, _) { })
-      }
+      "~" =>
+      // none online to add it on: said so, and where to start or add one (never closed under the person unsaid)
+      sf::page_node(p, fn() { sf::t("android-settings.profile.add") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, fn() { ["offline"] }, fn(b, _) {
+        sf::page_empty_room_node(b, fn(n) {
+          sf::empty_state_node(n, "server", fn() { sf::t("web-pages.addProfile.noOnline.title") }, note=fn() { sf::t("web-pages.addProfile.noOnline.note") }, action=fn(a) {
+            sf::button_node(a, fn() { sf::t("web-pages.addProfile.noOnline.action") }, fn() { (core.in_place)(settings::Route::Stations) }, loc="src/sfpages/new_profile.pion@stillfail") |> ignore
+          }, loc="src/sfpages/new_profile.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/new_profile.pion@stillfail")
+      })
       st => new_profile_flow_node(p, core, src, here, st, online, on_back, frame, said, width, tips)
     }
   }, loc="src/sfpages/new_profile.pion@stillfail")
@@ -517,25 +522,35 @@ fn new_profile_form_node(b : view::View, core : settings::Core, station : String
   let protocol_opt = OptimisticChoice::new(b, core, flow_scope, flow_topic_name, flow_params_of, fn(v) { settings::text(v, "protocol") }, flow_rev)
   let pending = fn() { settings::flag(d(), "pending") }
   let submitting = fn() { settings::is_doing(core, ["profile.flow.submit"], [("station", station), ("form", form)]) }
+  // (why the last submit was refused, as the call said it: let go as it is submitted again or anything is typed)
+  let refused : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
   let submit = fn() {
     if settings::flag(signals::untracked(d), "canSubmit") && !signals::untracked(submitting) {
+      refused.set("")
       (core.call)("profile.flow.submit", settings::obj([("station", settings::str(station)), ("form", settings::str(form))]), fn(r) {
         match r {
           Ok(v) => {
             (core.say)(sf::t("web-pages.profiles.verifiedAdded"))
             (core.in_place)(.Profile(station, settings::text(Some(v), "id")))
           }
-          // (what is wrong is the draft's own `error`, under the key)
-          // (what is wrong is the draft's own `error`, under the key)
-          Err(_) => ()
+          Err(e) => refused.set(settings::error_text(e))
         }
       })
+    }
+  }
+  // (what is wrong, over the button: the call's refusal, else, where there is no key's field to say it under, the
+  // draft's own `error`; a key's form says its draft's under the key)
+  let wrong = fn() {
+    match refused.get() {
+      "" => if settings::flag(d(), "showKey") { "" } else { settings::text(d(), "error") }
+      r => if settings::flag(d(), "showKey") && r == settings::text(d(), "error") { "" } else { r }
     }
   }
   // (what is typed told to the core as it is typed, where it is not what the draft says already)
   let typed = fn(f : ui::Field, key : String) {
     b.reacts(fn() { f.text() }, fn(now) {
       if now != settings::text(signals::untracked(d), key) {
+        refused.set("")
         edit([(key, settings::str(now))])
       }
     })
@@ -609,6 +624,7 @@ fn new_profile_form_node(b : view::View, core : settings::Core, station : String
         |> ignore
       }, loc="src/sfpages/new_profile.pion@stillfail")
     }, loc="src/sfpages/new_profile.pion@stillfail")
+    f.show(fn() { wrong() != "" }, fn(x) { sf::words_node(x, wrong, fn() { ap_submit_wrong }, loc="src/sfpages/new_profile.pion@stillfail") |> ignore }, loc="src/sfpages/new_profile.pion@stillfail")
     f.box(fn(r) {
       sf::style_node(r, fn() { ap_submit() }, loc="src/sfpages/new_profile.pion@stillfail")
       r.pick(fn() { settings::flag(d(), "showKey") }, fn(y, keyed) {

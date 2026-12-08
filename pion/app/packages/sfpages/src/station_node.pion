@@ -1944,12 +1944,13 @@ fn station_context_node(b : view::View, core : settings::Core, address : String,
           sf::group_rows_node(p, fn(gr) {
             sf::link_row_node(gr, fn() { sf::t("web-pages.stations.context.afresh") }, fn() { afresh_open.set(!afresh_open.untracked()) }, value=fn() {
               let shown : Array[String] = []
-              if on() { shown.push(settings::runtime_label("claude")) }
+              if on() { shown.push(sf::t("web-pages.stations.context.afreshOthers", args=[("runtime", settings::runtime_label("claude"))])) }
               if agy() { shown.push(settings::runtime_label("agy")) }
               if shown.length() == 0 { sf::t("web-pages.stations.context.off") } else { settings::join(shown, match sf::language() { "zh" | "zh-TW" | "ja" => "、"; _ => ", " }) }
             }, note=note, folds=fn() { afresh_open.get() }, loc="src/sfpages/station_node.pion:afresh-runtimes@stillfail")
             gr.show(fn() { afresh_open.get() }, fn(ed) {
-              sf::switch_row_node(ed, fn() { settings::runtime_label("claude") }, on, fn(now) { set("afreshWhenCold", now) }, disabled=fn() { !manager }, busy=busy, loc="src/sfpages/station_node.pion:afresh-claude@stillfail")
+              // (Claude Code's switch is every runtime's but Antigravity CLI's, which has its own)
+              sf::switch_row_node(ed, fn() { sf::t("web-pages.stations.context.afreshOthers", args=[("runtime", settings::runtime_label("claude"))]) }, on, fn(now) { set("afreshWhenCold", now) }, disabled=fn() { !manager }, busy=busy, loc="src/sfpages/station_node.pion:afresh-claude@stillfail")
               sf::switch_row_node(ed, fn() { settings::runtime_label("agy") }, agy, fn(now) { set("agyColdAfterHour", now) }, note=fn() { sf::t("web-pages.stations.context.agyLine") }, disabled=fn() { !manager }, busy=busy, loc="src/sfpages/station_node.pion:afresh-agy@stillfail")
             }, loc="src/sfpages/station_node.pion:afresh-runtimes-open@stillfail")
           }, loc="src/sfpages/station_node.pion:afresh-runtimes-rows@stillfail")
@@ -2009,7 +2010,7 @@ fn station_workspaces_node(b : view::View, core : settings::Core, address : Stri
   b.show(fn() { settings::flag(m(), "manages") && (unavail() != "" || ws().length() >= 1) }, fn(p) {
     p.pick(fn() { unavail() != "" }, fn(q, is_unavail) {
       if is_unavail {
-        st_section_node(q, fn() { "Workspace" }, fn(sec) {
+        st_section_node(q, fn() { sf::t("android-settings.workspace.title") }, fn(sec) {
           sf::group_node(sec, fn(g) {
             said_row_node(g, unavail)
           }, loc="src/sfpages/station_node.pion@stillfail")
@@ -2017,7 +2018,7 @@ fn station_workspaces_node(b : view::View, core : settings::Core, address : Stri
         return
       }
       let has_tasks = fn() { collections::arr_iter(ws()).any(fn(w) { settings::text(Some(w), "mode") == "tasks" }) }
-      st_section_node(q, fn() { "Workspace" }, count=fn() { ws().length() }, note=fn() {
+      st_section_node(q, fn() { sf::t("android-settings.workspace.title") }, count=fn() { ws().length() }, note=fn() {
         if ws().length() <= 1 {
           sf::t("web-pages.stations.workspacesLeadSingle")
         } else if has_tasks() {

@@ -217,6 +217,8 @@ pub fn route_reads(src : Source, ws : String, r : settings::Route) -> OpenReads 
     // workspace's role and the station's being online: sfpages memory_writable)
     .Memories => reads_of([stations, ("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) }))])
     .McpServers => reads_of([stations])
+    .Presets => reads_of([("newChat", ({ let pairs : Array[(String, codec::Json)] = [("scope", of)]; collections::ordered_map_from_array(pairs) }))])
+    .Jobs => reads_of([("longJobs", ({ let pairs : Array[(String, codec::Json)] = [("scope", of), ("every", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))])
     .Memory(address) => reads_of([stations, ("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) })), ("memory", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) }))])
     .MemoryDoc(address, _, _) =>
     reads_of([stations, ("workspace", ({ let pairs : Array[(String, codec::Json)] = [("workspace", of)]; collections::ordered_map_from_array(pairs) })), ("memory", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) }))])

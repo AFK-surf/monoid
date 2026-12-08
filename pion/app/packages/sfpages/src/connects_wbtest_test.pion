@@ -133,7 +133,7 @@ test "a connect's Slack app's permissions opened: each section's 全选 at its l
 ///|
 /// A connect's Slack app open `w` wide, pointed at as `platform` says, its picture's room's own drawn.
 fn slack_app_tester(w : Double, platform : Int) -> ui::Tester {
-  let t = setting_tester(.Connect("ws1/st1", "k1"), w, platform=platform)
+  let t = setting_tester(.Connect("ws1/st1", "k1"), w, platform=platform, h=2400.0)
   t.add_pixels("https://app.still.fail/avatars/backend.webp", 2, 2, FixedArray::make(16, 255.to_byte()))
   t.draw()
   let (x, y, bw, bh) = collections::opt_unwrap(t.query(view::Role::Link, label="Slack app")).rect

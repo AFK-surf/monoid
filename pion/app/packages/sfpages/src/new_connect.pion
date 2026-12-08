@@ -499,7 +499,11 @@ fn nc_models_node(k : view::View, src : sfbase::Source, core : settings::Core, f
   sf::field_node(k, fn() { sf::t("web-pages.profiles.models") }, hint=fn() { if settings::strings(settings::field(pick(), "valueOption"), "runtimes").length() > 1 { sf::t("web-pages.connect.bothRuntimes") } else { "" } }, fn(m) {
     m.pick(fn() { settings::items(pick(), "options").length() == 0 }, fn(p, none) {
       if none {
-        sf::link_node(p, fn() { sf::t("web-pages.connect.noModels") }, fn() { (core.push)(.Profiles(f.station)) }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+        // (the dialog closed first, its draft kept: the profiles' page never opens under it)
+        sf::link_node(p, fn() { sf::t("web-pages.connect.noModels") }, fn() {
+          sf::close_presented()
+          (core.push)(.Profiles(f.station))
+        }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
       } else {
         model_triple_node(p, src, f.station, "connect-new:" + f.form)
       }
@@ -581,7 +585,7 @@ fn nc_token_owner_node(m : view::View, core : settings::Core, f : NcFlow, owner 
     sf::words_node(l, fn() {
       let o = owner()
       let email = settings::text(o, "email")
-      settings::text(o, "user") + (if email != "" { "（" + email + "）" } else { "" })
+      if email != "" { sf::t("web-pages.connects.userEmail", args=[("user", settings::text(o, "user")), ("email", email)]) } else { settings::text(o, "user") }
     }, fn() { nc_meta_ink }, loc="src/sfpages/new_connect.pion@stillfail")
     |> ignore
     l.show(fn() { settings::opt_text(owner(), "teamDomain").unwrap_or("") != "" }, fn(d) {

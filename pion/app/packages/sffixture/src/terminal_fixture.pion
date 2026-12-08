@@ -80,12 +80,14 @@ fn fixture_terminal_view(params : codec::Json, on_value : (codec::Json, Option[B
   }
   let fresh = mode.starts_with("place-remote") && settings::fixture_remote_made(settings::text(p, "station")).contains(id)
   let others = id == "term-1"
-  let ended = id == "term-ended"
+  // (term-failed: its link failed, the station's why on several lines)
+  let failed = id == "term-failed"
+  let ended = id == "term-ended" || failed
   let types = !others && !ended && params is codec::Json::Object(o) && collections::ordered_map_get_mapkey(o, "control") is Some(codec::Json::True)
   let cols_req = settings::number(p, "cols")
   let rows_req = settings::number(p, "rows")
   let state : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
-    ("phase", codec::Json::String(if ended { "ended" } else { "live" })),
+    ("phase", codec::Json::String(if failed { "failed" } else if ended { "ended" } else { "live" })),
     ("id", codec::Json::String(id)),
     ("types", (if types { codec::Json::True } else { codec::Json::False })),
     ("looking", codec::Json::Array(if others { [codec::Json::String("彭晓")] } else { [] })),
@@ -93,6 +95,9 @@ fn fixture_terminal_view(params : codec::Json, on_value : (codec::Json, Option[B
     ("rows", codec::Json::Number(if rows_req > 0.0 { rows_req } else { 24.0 }, Option::None)),
     ("cwd", codec::Json::String(if fresh { fixture_terminal_made_cwd } else { "~/still.fail/station" })),
   ])
+  if failed {
+    state.set("message", codec::Json::String("runner exited before the terminal opened: spawn /bin/zsh ENOENT (the login shell set in the station's config is not installed on this machine; set another in 设置 › Station › 终端)"))
+  }
   state.set("typing", if others { codec::Json::String("左子健") } else if types { codec::Json::String("Ann") } else { codec::Json::Null })
   on_value(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("state", codec::Json::Object(state))]; collections::ordered_map_from_array(pairs) })), Option::None)
   on_value(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("screen", codec::Json::True)]; collections::ordered_map_from_array(pairs) })), Some(utf16::encode_utf8(if fresh { fixture_terminal_made_screen } else { fixture_terminal_screen })))

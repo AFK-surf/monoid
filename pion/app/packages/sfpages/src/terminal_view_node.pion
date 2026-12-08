@@ -1613,7 +1613,17 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
             .lines_up(.Is(Some(.Middle)), loc="src/sfpages/terminal_view_node.pion@stillfail")
             .lies_along(.Is(.Middle), loc="src/sfpages/terminal_view_node.pion@stillfail")
             |> ignore
-            sf::icon_node(badge, "terminal", 18.0, .By(fn() { sf::alpha(sf::theme().p.text, 0.85) }), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+            // (what ended it, by its mark: refused, the station too old, the link failed, the terminal gone, or ended)
+            sf::icon_node(badge, "terminal", 18.0, .By(fn() { sf::alpha(sf::theme().p.text, 0.85) }), name_now=fn() {
+              match settings::text(s(), "phase") {
+                "denied" => "eye-off"
+                "outdated" => "update"
+                "failed" => "unplug"
+                "gone" => "close"
+                _ => "terminal"
+              }
+            }, loc="src/sfpages/terminal_view_node.pion@stillfail")
+            |> ignore
           }, loc="src/sfpages/terminal_view_node.pion@stillfail")
           |> ignore
           head.box(fn(words) {
@@ -1621,7 +1631,15 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
             words.box(fn(ttl) {
               ttl
               .width_share(.Is(1.0), loc="src/sfpages/terminal_view_node.pion@stillfail")
-              .words(.By(fn() { sf::t("web-pages.terminal.ended") }), loc="src/sfpages/terminal_view_node.pion@stillfail")
+              .words(.By(fn() {
+                sf::t(match settings::text(s(), "phase") {
+                  "denied" => "web-pages.terminal.over.denied"
+                  "outdated" => "web-pages.terminal.over.outdated"
+                  "failed" => "web-pages.terminal.over.failed"
+                  "gone" => "web-pages.terminal.over.gone"
+                  _ => "web-pages.terminal.ended"
+                })
+              }), loc="src/sfpages/terminal_view_node.pion@stillfail")
               .words_look(.By(fn() {
                 let (px, line) = ui::tree_theme().text_size(.Title)
                 view::WordsLook::{
@@ -1649,14 +1667,16 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
               .words(.By(sub_text), loc="src/sfpages/terminal_view_node.pion@stillfail")
               .words_look(.By(fn() {
                 let (px, line) = ui::tree_theme().text_size(.Caption)
+                // (why it ended, in the station's words, on up to four lines; its folder alone, on one)
+                let said_why = settings::text(s(), "message") != ""
                 view::WordsLook::{
                   size: px,
                   weight: 400,
                   line: line,
-                  wrap: false,
+                  wrap: said_why,
                   tracking: view::letters_own,
                   balance: false,
-                  max_lines: 1, diagonal_fractions: false, tabular: Option::None
+                  max_lines: if said_why { 4 } else { 1 }, diagonal_fractions: false, tabular: Option::None
                 }
               }), loc="src/sfpages/terminal_view_node.pion@stillfail")
               .words_centered(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail")

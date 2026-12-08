@@ -614,7 +614,7 @@ test "profiles overview: wide defaults to 概览 with pool switching; narrow def
   if !(t_wide.find("更换 key") is Some(_)) { panic("assertion failed at desk_profile_wbtest.mbt:643: expected true") }
   // (alerts are virtualized one row per block: scroll down so the 3rd row enters the viewport, then return to top)
   t_wide.wheel(640.0, 400.0, 160.0)
-  // (why jiachen@cue.surf is there: its week's allowance mostly unused, gone when the week resets)
+  // (why jia@example.com is there: its week's allowance mostly unused, gone when the week resets)
   if !(t_wide.find("周额度剩 84% 未用 · 14h后重置清零") is Some(_)) { panic("assertion failed at desk_profile_wbtest.mbt:647: expected true") }
   t_wide.wheel(640.0, 400.0, -160.0)
   t_wide.run_for(ui::scrollbar_fade_ms)

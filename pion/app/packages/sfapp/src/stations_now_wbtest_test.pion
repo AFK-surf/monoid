@@ -667,18 +667,18 @@ test "the subscriptions' picture: 完全打码 over it keeps each name laid out 
   let src = fixture_app("share-accounts")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/stations_now_wbtest.mbt:663:11-663:100@stillfail")
   t.run_for(motion::presence_in_ms)
-  if !(picture_says(t, "af•••@proton.me")) { panic("assertion failed at stations_now_wbtest.mbt:665: expected true") }
-  if !(!picture_says(t, "afkdev1")) { panic("assertion failed at stations_now_wbtest.mbt:666: expected true") }
+  if !(picture_says(t, "an•••@example.com")) { panic("assertion failed at stations_now_wbtest.mbt:665: expected true") }
+  if !(!picture_says(t, "ana.dev")) { panic("assertion failed at stations_now_wbtest.mbt:666: expected true") }
   t.click(.Tab, label="完全打码")
   t.run_for(motion::presence_in_ms)
   // (the name itself kept, its line as long, drawn none: tiles in its place, @sf masked_words_box)
-  if !(!picture_says(t, "afkdev1")) { panic("assertion failed at stations_now_wbtest.mbt:670: expected true") }
-  if !(!picture_says(t, "af•••")) { panic("assertion failed at stations_now_wbtest.mbt:671: expected true") }
+  if !(!picture_says(t, "ana.dev")) { panic("assertion failed at stations_now_wbtest.mbt:670: expected true") }
+  if !(!picture_says(t, "an•••")) { panic("assertion failed at stations_now_wbtest.mbt:671: expected true") }
   if !(t.squeeze_faults() == []) { panic("assert_eq failed at stations_now_wbtest.mbt:672") }
   if !(t.corner_faults() == []) { panic("assert_eq failed at stations_now_wbtest.mbt:673") }
   t.click(.Tab, label="部分打码")
   t.run_for(motion::presence_in_ms)
-  if !(picture_says(t, "af•••@proton.me")) { panic("assertion failed at stations_now_wbtest.mbt:676: expected true") }
+  if !(picture_says(t, "an•••@example.com")) { panic("assertion failed at stations_now_wbtest.mbt:676: expected true") }
   // Compact grouped micro-capsules: Chinese short mark `周` (not legacy `每周`) and zero corner/squeeze/contrast faults
   if !(picture_says(t, "周")) { panic("assertion failed at stations_now_wbtest.mbt:678: share-accounts uses compact Chinese short mark 周") }
   if !(!picture_says(t, "每周")) { panic("assertion failed at stations_now_wbtest.mbt:679: share-accounts drops legacy verbose 每周 label") }

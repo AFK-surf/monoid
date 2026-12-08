@@ -427,6 +427,8 @@ let quota_fields : Array[String] = ["state", "windows", "detail", "creditsText",
 
 // origin: fixture_stations.mbt:133:1:43:43
 let quota_window_fields : Array[String] = ["label", "scope", "mark", "left", "level", "refills", "refillShort"]
+/// A row's window (RowQuotaWindow): a chip's, with when it refills and what it is.
+let row_window_fields : Array[String] = ["label", "scope", "mark", "left", "level", "refills", "refillShort", "resetsAt", "kind"]
 
 // origin: fixture_stations.mbt:188:1:45:45
 let listed_profile_fields : Array[String] = ["id", "name", "email", "runtime", "access", "usedBy", "check", "checkText", "checkTone", "group", "quota", "usesText", "kindText", "planText", "providerMark"]

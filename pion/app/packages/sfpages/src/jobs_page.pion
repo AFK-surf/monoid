@@ -1,0 +1,120 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "view"
+
+// 后台任务: every job, watch and web service running on the workspace's stations, however long each has been up (the
+// core's `longJobs` with `every`: what 待处理 shows of them is only those up an hour, and never a watch, so a
+// stillfail-cron watch had no place to be seen or stopped). Each group under its heading (the core's: 网页服务, 定时监控,
+// 后台任务, then simulators, terminals and views left up long), the viewer's own first and the others' after under
+// 其他运行中 · N; each row its dot, its name, where it is and how long it has been up, its stop (gone at once, back where
+// it could not be done), and pressed, its chat, where its log is.
+
+///|
+fn jobs_page_asked(ws : String) -> collections::OrderedMap[String, codec::Json] {
+  ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws)), ("every", codec::Json::True)]; collections::ordered_map_from_array(pairs) })
+}
+
+///|
+/// One by its station and id: what a stop keeps it gone by.
+fn jobs_page_key(job : Option[codec::Json]) -> String {
+  settings::text(job, "station") + "/" + settings::text(job, "id")
+}
+
+///|
+/// Its line under its name: where it is, then how long it has been up.
+fn jobs_page_where(job : Option[codec::Json]) -> String {
+  settings::join([settings::text(job, "whereText"), settings::text(job, "age")], " · ")
+}
+
+///|
+/// The workspace's background jobs as a settings page (`.Jobs`).
+pub fn jobs_page_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
+  let topic = fn() { (core.topic)("longJobs", jobs_page_asked(here().workspace)).get() }
+  // (those stopped here: left out at once, back where the stop could not be done)
+  let gone : signals::Signal[Array[String]] = signals::signal([])
+  let groups_of = fn(of : String) -> Array[codec::Json] {
+    let out : Array[codec::Json] = []
+    let stopped = gone.get()
+    for g in settings::items(topic().value, of) {
+      let left = collections::arr_filter(settings::items(Some(g), "jobs"), fn(j) { !stopped.contains(jobs_page_key(Some(j))) })
+      if left.length() > 0 {
+        out.push(codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(of + "/" + settings::text(Some(g), "key"))), ("head", codec::Json::String(settings::text(Some(g), "head"))), ("jobs", codec::Json::Array(left))])))
+      }
+    }
+    out
+  }
+  let all = fn() { collections::arr_concat(groups_of("groups"), groups_of("otherGroups")) }
+  let read = fn() { topic().value is Some(_) }
+  let others_at = fn() {
+    match collections::arr_get(groups_of("otherGroups"), 0) {
+      Some(g) => settings::text(Some(g), "key")
+      None => ""
+    }
+  }
+  let stop = fn(job : Option[codec::Json]) {
+    let key = jobs_page_key(job)
+    let (call, params, _) = sfbase::long_stop(settings::text(job, "station"), job)
+    gone.set(collections::arr_concat(gone.untracked(), [key]))
+    settings::act(core, sf::t("web-main.jobs.stopWhat", args=[("name", settings::text(job, "name"))]), call, params, failed=fn() {
+      gone.set(collections::arr_filter(gone.untracked(), fn(k) { k != key }))
+    })
+  }
+  sf::page_node(v, fn() { sf::t("web-pages.jobs.title") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.jobs.lead") }, fn() { ["jobs"] }, fn(b, _) {
+    b.show(fn() { read() && all().is_empty() }, fn(n) {
+      sf::page_empty_room_node(n, fn(e) { sf::empty_state_node(e, "wait", fn() { sf::t("web-pages.jobs.none") }, loc="src/sfpages/jobs_page.pion@stillfail") |> ignore }, loc="src/sfpages/jobs_page.pion@stillfail")
+    }, loc="src/sfpages/jobs_page.pion@stillfail")
+    b.each(all, fn(g) { settings::text(Some(g), "key") }, fn(slot, g) {
+      let gv = fn() { Some(g.get()) }
+      let list = fn() { settings::items(gv(), "jobs") }
+      // (the others' first group under 其他运行中 · N, its own heading under it: theirs and the shared ones apart from
+      // the viewer's own)
+      let first_other = fn() { settings::text(gv(), "key") == others_at() }
+      let title = fn() { if first_other() { settings::text(topic().value, "otherText") } else { settings::text(gv(), "head") } }
+      let note = fn() { if first_other() { settings::text(gv(), "head") } else { "" } }
+      sf::section_node(slot, title, note=note, fn(sec) {
+        sf::group_node(sec, fn(rows) {
+          rows.each(list, fn(j) { jobs_page_key(Some(j)) }, fn(row, j) {
+            let jv = fn() { Some(j.get()) }
+            let chat = fn() { sfbase::job_chat(jv()) }
+            let stopping = fn() {
+              let (call, _, on) = sfbase::long_stop(settings::text(jv(), "station"), jv())
+              settings::is_doing(core, [call], on)
+            }
+            let body = fn(r : sf::RowScope) {
+              r.lead(icon_line=true, fn(l) {
+                sf::state_dot_node(l, size=job_dot_across, breathes=true, fn() { job_dot_tone(settings::text(jv(), "tone")) }, loc="src/sfpages/jobs_page.pion@stillfail")
+              })
+              r.title(cut=true)
+              r.note(fn() { jobs_page_where(jv()) }, cut=true)
+              r.tail(fn(t) {
+                sf::button_node(t, fn() {
+                  match settings::text(settings::field(jv(), "stop"), "word") {
+                    "" => sf::t("web-main.jobs.stop")
+                    w => w
+                  }
+                }, fn() { stop(signals::untracked(jv)) }, tone=.Ghost, busy=stopping, loc="src/sfpages/jobs_page.pion@stillfail")
+                |> ignore
+              })
+            }
+            row.pick(fn() { chat() is Some(_) }, fn(rp, goes) {
+              if goes {
+                sf::row_box_node(rp, fn() { settings::text(jv(), "name") }, press=fn() {
+                  match signals::untracked(chat) {
+                    Some(c) => (core.open_chat)(c.station, c.session, c.title)
+                    None => ()
+                  }
+                }, body, loc="src/sfpages/jobs_page.pion@stillfail")
+              } else {
+                sf::row_box_node(rp, fn() { settings::text(jv(), "name") }, body, loc="src/sfpages/jobs_page.pion@stillfail")
+              }
+            }, loc="src/sfpages/jobs_page.pion@stillfail")
+          }, loc="src/sfpages/jobs_page.pion@stillfail")
+        }, loc="src/sfpages/jobs_page.pion@stillfail")
+      }, loc="src/sfpages/jobs_page.pion@stillfail")
+    }, loc="src/sfpages/jobs_page.pion@stillfail")
+  })
+}

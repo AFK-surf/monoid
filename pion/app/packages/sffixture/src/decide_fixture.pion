@@ -268,7 +268,9 @@ pub fn decide_fixture_topic(f : Fixture, name : String, params : collections::Or
     Some(Some(codec::Json::Object(collections::ordered_map_from_array([("lines", codec::Json::Array(fix_job_lines())), ("said", codec::Json::String("最后输出 · 3 分钟前")), ("last", codec::Json::String("… waiting for deploy"))]))),)
     "longJobs" =>
     // (待处理 beside the rail's bell lists them over its chats: the panel as it was reported, 2026-11-12)
-    if f.mode == "home-jobs-screens" || f.mode == "home-attention" {
+    if f.mode == "settings-jobs" {
+      Some(Some(long_every_view()))
+    } else if f.mode == "home-jobs-screens" || f.mode == "home-attention" {
       Some(Some(long_screens_view()))
     } else if f.mode == "home-foot-many" {
       Some(Some(long_many_view()))
@@ -323,6 +325,43 @@ pub fn long_shared_view() -> codec::Json {
     codec::Json::Object(m)
   }
   codec::Json::Object(collections::ordered_map_from_array([("groups", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("services")), ("head", codec::Json::String("长时间运行的网页服务 · 1")), ("jobs", codec::Json::Array([job("j-web", "发布清单预览", "Willow · 整理发布清单", "3 小时", true, Some(("s-c1", "整理发布清单")))]))]))])), ("lit", codec::Json::True), ("ids", codec::Json::Array([codec::Json::String("ws1/st1/j-web")])), ("otherGroups", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("services")), ("head", codec::Json::String("长时间运行的网页服务 · 1")), ("jobs", codec::Json::Array([job("j-ana", "官网首页预览", "Willow · 新官网首页", "6 小时", true, Some(("s-ana", "新官网首页")))]))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("jobs")), ("head", codec::Json::String("长时间运行的后台任务 · 1")), ("jobs", codec::Json::Array([job("j-soak", "e2e soak", "Willow · 不属于任何对话", "9 小时", false, Option::None)]))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("simulators")), ("head", codec::Json::String("长时间开着的模拟器 · 2")), ("jobs", codec::Json::Array([long_screen("screen:simulator:A", "Demo iPhone · iOS 27.2", "Willow · iOS 模拟器", "5 小时", "screen.close", "simulator:A", "", "关闭"), long_screen("screen:android:emulator-5580", "fold · Android 16", "Willow · 安卓模拟器", "4 小时", "screen.close", "android:emulator-5580", "", "关闭")]))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("views")), ("head", codec::Json::String("长时间开着的远程连接 · 1")), ("jobs", codec::Json::Array([long_screen("view:desktop/v1", "Willow 的桌面", "Willow · Ana · iPhone", "2 小时", "screen.endView", "desktop", "v1", "断开")]))]))])), ("otherCount", codec::Json::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("otherText", codec::Json::String("其他运行中 · 5"))]))
+}
+
+///|
+/// The `longJobs` view with `every` (settings-jobs, the 后台任务 page): a service up three hours, two watches (one only
+/// minutes old, which 待处理 never lists), a build minutes in; another member's long job among the others'.
+pub fn long_every_view() -> codec::Json {
+  let job = fn(id : String, name : String, where_text : String, age : String, service : Bool, tone : String) {
+    let m = match long_job() {
+      codec::Json::Object(m) => m.copy()
+      _ => collections::ordered_map_new()
+    }
+    m.set("id", codec::Json::String(id))
+    m.set("name", codec::Json::String(name))
+    m.set("whereText", codec::Json::String(where_text))
+    m.set("age", codec::Json::String(age))
+    m.set("service", (if service { codec::Json::True } else { codec::Json::False }))
+    m.set("tone", codec::Json::String(tone))
+    if !service {
+      m.set("port", codec::Json::Null)
+    }
+    codec::Json::Object(m)
+  }
+  let group = fn(key : String, head : String, jobs : Array[codec::Json]) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(key)), ("head", codec::Json::String(head)), ("jobs", codec::Json::Array(jobs))]))
+  }
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("groups", codec::Json::Array([
+      group("services", "网页服务 · 1", [job("j-web", "发布清单预览", "Willow · 整理发布清单", "3 小时", true, "up")]),
+      group("watches", "定时监控 · 2", [job("j-ci", "盯 CI，绿了告诉我", "Willow · 整理发布清单", "12 分钟", false, "live"), job("j-daily", "每天 9 点汇总昨日用量", "Maple · 用量日报", "2 天", false, "live")]),
+      group("jobs", "后台任务 · 1", [job("j-build", "构建安装包", "Willow · 整理发布清单", "4 分钟", false, "live")]),
+    ])),
+    ("lit", codec::Json::False),
+    ("ids", codec::Json::Array([])),
+    ("otherGroups", codec::Json::Array([group("jobs", "后台任务 · 1", [job("j-soak", "e2e soak", "Willow · 不属于任何对话", "9 小时", false, "live")])])),
+    ("otherCount", codec::Json::Number(1.0, Option::None)),
+    ("otherText", codec::Json::String("其他运行中 · 1")),
+  ]))
 }
 
 ///|

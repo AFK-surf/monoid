@@ -128,7 +128,7 @@ test "Home's list scrolls by the keys under the pointer, a window narrowed with 
 
 ///|
 test "the settings' list scrolls by the keys where the finger last was, a phone's window" {
-  let t = wide_tester([], mode="settings", w=390.0, h=500.0, platform=2)
+  let t = wide_tester([], mode="settings", w=390.0, h=760.0, platform=2)
   t.click(.Button, label=sf::t("web-pages.settings.title"))
   t.run_for(ui::move_most_ms)
   let (x, y, w, _) = collections::opt_unwrap(t.rect_of("Station"))

@@ -133,7 +133,7 @@ fn each_made(v : codec::Json, f : (codec::Json) -> codec::Json) -> codec::Json {
 /// its times in words as `ago` alone.
 pub fn quota_said(q : codec::Json) -> codec::Json {
   fields_kept(q, quota_fields)
-  |> field_made("windows", fn(w) { each_made(w, fn(x) { fields_kept(x, quota_window_fields) }) })
+  |> field_made("windows", fn(w) { each_made(w, fn(x) { fields_kept(x, row_window_fields) }) })
   |> field_made("time", ago_said)
 }
 
