@@ -423,7 +423,7 @@ def main() -> int:
             return 1
         print("PASS 12/12: --save-testbin / --reuse-testbin reuse and fail-closed metadata checks")
 
-        # 13) prepare_isolated_cas shares sibling git cache and priv_obj/rt/usig/hstat while isolating testbin/testmeta
+        # 13) prepare_isolated_cas shares sibling git cache and obj/sig/rt/usig/hstat while keeping pins/priv_obj/testbin/testmeta real dirs
         pion_root = os.path.join(tmp, "pion_home")
         sibling_git = os.path.join(pion_root, "git")
         cas_root = os.path.join(pion_root, "cas")
@@ -435,9 +435,14 @@ def main() -> int:
         if os.path.realpath(os.path.join(iso_a, "git")) != os.path.realpath(sibling_git):
             sys.stderr.write(f"CASE 13-sibling-git FAILED: {os.path.realpath(os.path.join(iso_a, 'git'))} != {os.path.realpath(sibling_git)}\n")
             return 1
-        for sub in ("obj", "sig", "ccver", "ssa", "bin", "pins", "priv_obj", "rt", "usig", "hstat"):
+        for sub in ("obj", "sig", "ccver", "ssa", "bin", "rt", "usig", "hstat"):
             if os.path.realpath(os.path.join(iso_a, sub)) != os.path.realpath(os.path.join(cas_root, sub)):
                 sys.stderr.write(f"CASE 13-sub FAILED for {sub}\n")
+                return 1
+        for real_sub in ("pins", "priv_obj", "testbin", "testmeta"):
+            p = os.path.join(iso_a, real_sub)
+            if not os.path.isdir(p) or os.path.islink(p):
+                sys.stderr.write(f"CASE 13-real-dir FAILED: {real_sub} must be a real directory, not a symlink\n")
                 return 1
         if os.path.islink(tb_a) or os.path.islink(tm_a):
             sys.stderr.write("CASE 13-isolated FAILED: testbin/testmeta must not be symlinks\n")
@@ -451,7 +456,7 @@ def main() -> int:
         if os.path.realpath(os.path.join(iso_b, "git")) != os.path.realpath(os.path.join(cas_with_git, "git")):
             sys.stderr.write("CASE 13-cas-git FAILED: did not prefer cas_dir/git when present\n")
             return 1
-        print("PASS 13/13: prepare_isolated_cas symlinks git checkout cache and priv_obj/rt/usig/hstat while isolating testbin/testmeta")
+        print("PASS 13/13: prepare_isolated_cas symlinks git+artifact buckets and keeps pins/priv_obj/testbin/testmeta real dirs")
 
     print("OK: all 13 ci_run_sharded_tests.py self-tests passed")
     return 0

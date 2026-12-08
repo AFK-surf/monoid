@@ -196,10 +196,15 @@ def match_known_fail(spec: dict, returncode: int, full_detail: str) -> tuple[boo
 def prepare_isolated_cas(cas_dir: str, tmp_dir: str) -> tuple[str, str, str]:
     """Create an isolated `testbin/`+`testmeta/` CAS view sharing cached build artifacts and git checkouts.
 
-    When `PION_CACHE_DIR` is set to a custom directory, `pionc` resolves git dependency checkouts at
-    `$PION_CACHE_DIR/git` (instead of the default sibling `~/.cache/pion/git`) and stores private objects
-    under `$PION_CACHE_DIR/priv_obj`. Symlinking both avoids re-cloning and recompiling upstream git deps
-    on every sharded CI invocation.
+    CRITICAL invariants matching `AFK-surf/pion` `compiler/src/cli/main.pion`:
+    - `pins/` (and per-process staging dirs like `priv_obj/`, `testbin/`, `testmeta/`) MUST be real
+      directories (`lstat_kind == 2`), NEVER symlinks: `drv_cas_pin_open` refuses a symlinked `pins/`
+      and returns `lock_handle = -1`, which disables CAS object publication (`can_publish = false`) AND
+      triggers an infinite `chunk_evicted` retry loop in `reap_one_worker` whenever a worker compiles
+      a split package (`sfpages`, `sffixture`, etc.) that reuses any cached chunk `.o` from `obj/`.
+    - When `PION_CACHE_DIR` is set, `pionc` resolves git checkouts at `$PION_CACHE_DIR/git` (and
+      canonicalizes it via `drv_git_cache_root`), so symlinking `git` to `$CAS/git` or sibling
+      `~/.cache/pion/git` avoids re-cloning git deps while preserving a real `<git>/pins/` directory.
     """
     abs_cas = os.path.abspath(cas_dir)
     os.makedirs(abs_cas, exist_ok=True)
@@ -208,7 +213,9 @@ def prepare_isolated_cas(cas_dir: str, tmp_dir: str) -> tuple[str, str, str]:
     tm_dir = os.path.join(iso_cas, "testmeta")
     os.makedirs(tb_dir, exist_ok=True)
     os.makedirs(tm_dir, exist_ok=True)
-    for sub in ("obj", "sig", "ccver", "ssa", "bin", "pins", "priv_obj", "rt", "usig", "hstat"):
+    for local_sub in ("pins", "priv_obj"):
+        os.makedirs(os.path.join(iso_cas, local_sub), exist_ok=True)
+    for sub in ("obj", "sig", "ccver", "ssa", "bin", "rt", "usig", "hstat"):
         real_sub = os.path.join(abs_cas, sub)
         os.makedirs(real_sub, exist_ok=True)
         os.symlink(real_sub, os.path.join(iso_cas, sub))
