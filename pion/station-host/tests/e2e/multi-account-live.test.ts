@@ -387,10 +387,13 @@ test("live multi-station concurrent borrowed-account failover over real loopback
     await given("alpha turn completed", async () => (await saidTexts(alpha.door, aChat.json.thread.id)).some((t) => t.startsWith("claude-alpha-max-")), both);
     await idle(a.data, aChat.json.key, both);
 
+    let lastOpen = "";
+    const bothOpen = () => `lastOpen=${lastOpen}\n${both()}`;
     const bPinned = await given("beta opens pinned chat on max after slot release propagates", async () => {
       const r = await http(beta.door, "/admin-api/sessions", { body: { runtime: "claude", profile: "max", model: "opus", title: "beta-borrowed" } });
+      lastOpen = `${r.status} ${r.text}`;
       return r.status === 200 ? r : null;
-    }, both, 15_000);
+    }, bothOpen, 15_000);
     assert.equal((await http(beta.door, `/admin-api/threads/${bPinned.json.thread.id}/messages`, { body: { text: "borrow max now" } })).status < 300, true);
     await given("beta borrowed max over iroh after slot freed", async () => (await saidTexts(beta.door, bPinned.json.thread.id)).some((t) => t.startsWith("claude-beta-max-")), both, 25_000);
     await idle(b.data, bPinned.json.key, both);

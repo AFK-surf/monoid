@@ -549,6 +549,7 @@ fn Sharing::rosters_heard(self : Sharing, w : Option[World], result : Result[hos
   // No longer shared: each station told is told so, then it is forgotten.
   for id in self.state.hosted.keys() {
     if own.contains(id) || skill_of(skills,id).is_some() { continue }
+    self.slots.drop_share(id)
     let told = told_of(self.state.hosted[id])
     for peer in keys_of(told) {
       if !self.rosters.of.contains(peer) { remove_key(told,peer); continue }
@@ -639,12 +640,13 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
         Ok(a) => {
           let got = a.json()
           let epoch = jstr(got,"slotEpoch")
+          let seq = slot_seq_of(got)
           if epoch != "" { self.slots.host_epoch.set(host,epoch) }
           let mut any_opened = false
           match jget(got,"slots") {
             Obj(entries) => {
               for kv in entries {
-                if self.slots.apply_borrowed_snapshot(kv.0,jget(kv.1,"otherActive"),jget(kv.1,"cap")) { any_opened = true }
+                if self.slots.apply_borrowed_snapshot(kv.0,jget(kv.1,"otherActive"),jget(kv.1,"cap"),epoch~,seq~) { any_opened = true }
                 self.sync_borrowed_view(kv.0)
               }
             }
@@ -769,7 +771,7 @@ fn Sharing::place(self : Sharing, w : Option[World], id : String, host : String,
   base_codec::json_obj_set(had,"stale",base_codec::json_bool(false))
   let epoch = jstr(got,"slotEpoch")
   if epoch != "" { self.note_host_slot_epoch(host,epoch) }
-  let opened = self.slots.apply_borrowed_snapshot(id,jget(got,"otherActive"),jget(got,"hostCap"))
+  let opened = self.slots.apply_borrowed_snapshot(id,jget(got,"otherActive"),jget(got,"hostCap"),epoch~,seq=slot_seq_of(got))
   self.sync_borrowed_view(id)
   if opened { self.wake_slot_freed() }
   self.checked.set(id,true)
@@ -789,7 +791,7 @@ fn Sharing::forget_copy(self : Sharing, w : Option[World], id : String) -> Resul
       Ok(out)
     })
   },fn() -> Result[Unit,String] { self.state.save(w,self.data) })?
-  if changed { let _ = self.checked.remove(id); self.bump(id) }
+  if changed { let _ = self.checked.remove(id); let _ = self.slots.borrowed_slot_seq.remove(id); self.bump(id) }
   Ok(())
 }
 
