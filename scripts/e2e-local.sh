@@ -318,6 +318,9 @@ export HOME=$STATION/home
 export PATH=$E2E/fake:$E/station/test/fake:\$PATH
 export STILLFAIL_NO_DISCOVERY=1
 export STILLFAIL_TEST_HOST=1
+# (its stations take a chain's new `moved` from a device, which a station refuses `handover_disabled` otherwise: the
+# moved rounds, as the cloud's ALLOW_MOVED_FOR_TESTS above)
+export STILLFAIL_ALLOW_MOVED_FOR_TESTS=1
 export STILLFAIL_DATA=$STATION/data
 export STILLFAIL_MESH_NATIVE=$(native mesh)
 export STILLFAIL_RUNNER=$(native runner)

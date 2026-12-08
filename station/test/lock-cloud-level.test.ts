@@ -15,7 +15,7 @@ import { CLOUD_LEVEL, Cloud, lockPath, personChainsOf, writeState } from "../src
 import { answerLock, followLock, syncWith } from "../src/mesh/lock-sync.ts";
 import { answerPeerRequest } from "../src/mesh/peer.ts";
 import { bodiesSyncWith, followPersons, personSyncWith } from "../src/mesh/person-sync.ts";
-import { inLock } from "../src/mesh/serve.ts";
+import { inLock, lockRoute } from "../src/mesh/serve.ts";
 import { wall } from "../src/ops/fibers.ts";
 import { bases, key, signers } from "./lock-chains.ts";
 import { AT, SUB, WS, after, bobLog, bobPhone, evilLog, linearChain } from "./lock-linear.ts";
@@ -232,4 +232,49 @@ test("what the control plane brings instead: the log a pinned chain binds a memb
   const w = moved.world();
   assert.deepEqual(moved.station(w, 0).boundNeeded(), []);
   assert.deepEqual(stationOf(S0, null).boundNeeded(), []);
+});
+
+test("an owner's device brings a station of a pinned chain that did not move a new `moved` directly: refused 403 handover_disabled, its chain, aside, file and cloudLevel as they were; a chain that moved takes its own `moved` again", () => {
+  const chain = twoStations();
+  const target = stationOf(S0, chain, [bobLog(["phone"])]);
+  const endpoint = key(902).hex;
+  const owner = { sub: SUB.alice, email: "alice@x", name: "alice", role: "owner", workspace: WS, device: endpoint, lockDevice: { base: bases[0]!.hex, proof: bases[0]!.sign(endpointBytes(WS, endpoint)) } };
+  const post = (c: Cloud, entries: Entry[], v: unknown = owner, more: Record<string, unknown> = {}) => lockRoute(c, "POST", [], Buffer.from(JSON.stringify({ entries, ...more })), v as never);
+  const before = { disk: onDisk(target), kept: hashes(target.lockKept()), word: target.forceWord(null) };
+  let told = 0;
+  const unlisten = target.listen(() => void told++);
+  // (validly signed by the owner's own device: a modified app, or one of a release from before, going round the cloud)
+  const movedNow = after("moved", { root: entryHash(bobLog()[0]!) }, signers[0]!)(chain.at(-1)!);
+  for (const said of [[movedNow], [...chain, movedNow]]) {
+    for (const more of [{}, { keep: true }]) {
+      const out = post(target, said, owner, more);
+      assert.equal(out[0], 403, JSON.stringify(out[1]));
+      assert.equal((out[1] as { error: string; code: string }).code, "handover_disabled");
+      assert.equal((out[1] as { error: string }).error, "handover_disabled");
+    }
+  }
+  unlisten();
+  assert.equal(told, 0, "nobody told");
+  assert.deepEqual({ disk: onDisk(target), kept: hashes(target.lockKept()), word: target.forceWord(null) }, before);
+  assert.equal(target.chain()!.state!.moved, undefined);
+  assert.equal(target.cloudLevel(null), true, "still the control plane's to keep level");
+  assert.equal(target.cloudLevel(null, false), true);
+  // (an entry that is no `moved` is taken as before)
+  const dan = after("member", { sub: "dan", email: "dan@x", role: "member" }, signers[0]!)(chain.at(-1)!);
+  assert.equal(post(target, [dan])[0], 200);
+  // A chain that moved before: its own `moved` given again is taken as kept.
+  const w = moved.world();
+  const was = moved.station(w, 0);
+  const v = moved.viewerOf("alice", w.alice.app, "owner", w.ws);
+  const again = post(was, [w.first, w.moved], v);
+  assert.equal(again[0], 200, JSON.stringify(again[1]));
+  assert.equal(was.chain()!.state!.moved, w.alice.genesis);
+  // The tests' stations alone take one (scripts/e2e-local.sh's moved rounds).
+  process.env.STILLFAIL_ALLOW_MOVED_FOR_TESTS = "1";
+  try {
+    const open = stationOf(S0, chain);
+    assert.notEqual(post(open, [movedNow])[0], 403);
+  } finally {
+    delete process.env.STILLFAIL_ALLOW_MOVED_FOR_TESTS;
+  }
 });

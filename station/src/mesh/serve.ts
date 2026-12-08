@@ -444,6 +444,15 @@ export function lockRoute(cloud: Cloud, method: string, query: [string, string][
     return [400, { error: "invalid JSON" }];
   }
   if (entries.length === 0 || entries.some((e) => e === null)) return [400, { error: "entries: lock entries" }];
+  // No chain is handed over to its people's logs any more (cloud/src/directory/locks.ts `handover_disabled`): where a
+  // chain that did not move is pinned (`Cloud.cloudLevel`), a `moved` this station does not keep already, on the chain
+  // or aside, is refused before anything is read of it, whoever signed it. Taken, it would make the chain the
+  // stations' own to keep level again and part this station from the cloud, which refuses that entry.
+  // `STILLFAIL_ALLOW_MOVED_FOR_TESTS=1` is scripts/e2e-local.sh's stations' alone, for the moved rounds.
+  if (cloud.cloudLevel?.(ws, false) === true && process.env.STILLFAIL_ALLOW_MOVED_FOR_TESTS !== "1") {
+    const had = new Set(cloud.lockKept(ws).map(hashOf));
+    if ((entries as Entry[]).some((e) => e.kind === "moved" && !had.has(hashOf(e)))) return [403, { error: "handover_disabled", code: "handover_disabled", head: lockHead(cloud, ws) }];
+  }
   try {
     if (cloud.chain(ws) === null) {
       if (viewer.role !== "owner") return [403, { error: "only the workspace's owner turns its lock on" }];

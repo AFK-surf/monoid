@@ -226,3 +226,45 @@ test "the log a pinned chain binds a member by, not kept here: asked of the plan
   b.members_changed(secs)
   lcl_must(asks_of(b) == 1, "and not again on this socket")
 }
+
+test "an owner's device brings a station of a pinned chain that did not move a new moved directly: refused 403 handover_disabled, what it keeps, its file and cloud_level as they were; a chain that moved is given its own moved again" {
+  let st_a = lp_pub_hex(lp_seed(280))
+  let st_b = lp_pub_hex(lp_seed(281))
+  let ws = "ws-lcl-post"
+  let secs = 1700000200L
+  let owner = lp_seed(283)
+  let ep = lp_pub_hex(lp_seed(284))
+  let gen = match make_signed_genesis(ws, "alice", "alice@x", [st_a, st_b], owner) { Ok(g) => g; Err(_) => panic("gen") }
+  let (moved_hash, moved_raw) = match sign_lock_entry_json(ws, 1L, Some(gen.hash), "moved", "{\"root\":\"" + gen.hash + "\"}", owner) { Ok(p) => p; Err(_) => panic("moved") }
+  let viewer = Viewer::{ sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(lp_pub_hex(owner)), lock_proof: Some(lp_proof(ws, owner, ep)) }
+  let (fs_a, fs_b) = lcl_pair(ws, st_a, st_b)
+  // A: pinned, not moved.
+  let store_a = station_cloud::CloudStore::open("/a", fs_a.as_fs())
+  store_a.peers_current = true
+  lcl_must(store_a.keep_lock([lo_entry(gen.raw_json)], Some(1700000100.0), ws=None, fork=false).is_ok(), "A pins")
+  let a = lo_plane(store_a, 280, st_a, false)
+  let kept_before = lo_kept(store_a, None)
+  let file_before = fs_a.files.get("/a/mesh/lock.json")
+  for body in ["{\"entries\":[" + moved_raw + "]}", "{\"entries\":[" + gen.raw_json + "," + moved_raw + "]}", "{\"keep\":true,\"entries\":[" + moved_raw + "]}"] {
+    let (status, text) = a.lock_route(viewer, "POST", "", body, 1000L, secs)
+    lcl_must(status == 403 && text.contains("\"error\":\"handover_disabled\"") && text.contains("\"code\":\"handover_disabled\""), "refused: " + status.to_string() + " " + text)
+  }
+  let kept_after = lo_kept(store_a, None)
+  lcl_must(kept_after.length() == 1 && kept_before.length() == 1 && kept_after[0] == kept_before[0], "what it keeps as it was")
+  lcl_must(fs_a.files.get("/a/mesh/lock.json") == file_before, "lock.json as it was")
+  lcl_must(lock_cloud_level(store_a, ws) && lock_cloud_level(store_a, ws, off=false), "still the control plane's to keep level")
+  match store_a.chain(ws=None) { Some(kl) => match kl.state { Some(s) => lcl_must(s.moved is None && kl.aside.length() == 0, "not moved, nothing aside"); None => panic("no state") }; None => panic("unpinned") }
+  // (the tests' stations alone take one: scripts/e2e-local.sh's moved rounds)
+  a.members.allow_moved = true
+  let (allowed, _) = a.lock_route(viewer, "POST", "", "{\"entries\":[" + moved_raw + "]}", 1000L, secs)
+  lcl_must(allowed != 403, "taken where the tests' switch says so")
+  // B: a chain that moved before, given its own `moved` again: no refusal of it, and kept as it was.
+  let store_b = station_cloud::CloudStore::open("/b", fs_b.as_fs())
+  store_b.peers_current = true
+  lcl_must(store_b.keep_lock([lo_entry(gen.raw_json), lo_entry(moved_raw)], Some(1700000100.0), ws=None, fork=false).is_ok(), "B keeps the moved chain")
+  let b = lo_plane(store_b, 281, st_b, false)
+  let (again, again_text) = b.lock_route(viewer, "POST", "", "{\"entries\":[" + gen.raw_json + "," + moved_raw + "]}", 1000L, secs)
+  lcl_must(again != 403 && !again_text.contains("handover_disabled"), "its own moved again is not refused: " + again.to_string() + " " + again_text)
+  let kept_b = lo_kept(store_b, None)
+  lcl_must(kept_b.length() == 2 && kept_b.contains(moved_hash), "B keeps what it kept")
+}

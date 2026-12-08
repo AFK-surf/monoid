@@ -296,6 +296,8 @@ struct MemberAsked {
 fn viewer_key(v : Viewer) -> String { v.sub + "\u{0}" + v.workspace + "\u{0}" + v.role + "\u{0}" + v.email + "\u{0}" + (if v.home { "home" } else { "joined" }) }
 
 struct Members {
+  // `STILLFAIL_ALLOW_MOVED_FOR_TESTS=1` (scripts/e2e-local.sh's stations alone): POST /lock takes a new `moved`.
+  mut allow_moved : Bool
   doors : Map[Int64,Door]
   calls : Map[Int64,MemberCall]
   frames : Map[Int64,Frame]
@@ -341,7 +343,7 @@ struct Members {
   door_meta : Map[Int64,(String,Int64)]
 }
 
-fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),tool_asks:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,authority:[],quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new(),lock_events:LockEvents::new(),refusal_watching:Map::new(),refusal_stopped:Map::new(),door_meta:Map::new()} }
+fn Members::new() -> Members { Members::{allow_moved:false,doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),tool_asks:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,authority:[],quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new(),lock_events:LockEvents::new(),refusal_watching:Map::new(),refusal_stopped:Map::new(),door_meta:Map::new()} }
 
 fn Plane::conn_via(self : Plane, conn : Int64) -> String {
   let raw = self.conn_value(conn,"via")
