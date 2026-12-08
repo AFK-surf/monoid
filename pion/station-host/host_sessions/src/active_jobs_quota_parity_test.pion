@@ -465,6 +465,15 @@ test "parity(quota-dedup): background apply_quota_checked suppresses changed=tru
   let (ch3, _, _) = door.apply_quota_checked(db, "dedup-1", q3_diff, 3000L, t1, g1, Some(prof), None, words)
   debug_assert(ch3, "changed quota content must report changed=true")
 
+  // 4. Plan precedence flip: check=Pro@4000, quota=Max@3000 -> quota=Max@5000 reports changed=true; @6000 reports changed=false.
+  ajq_seed_status(db, "dedup-1", "{\"state\":\"ok\",\"plan\":\"Pro\",\"checkedAt\":4000}", "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":3000,\"windows\":[{\"key\":\"5h\",\"used\":35}]}")
+  let q_flip = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":5000,\"windows\":[{\"key\":\"5h\",\"used\":35}]}"
+  let q_after_flip = "{\"state\":\"ok\",\"plan\":\"Max\",\"checkedAt\":6000,\"windows\":[{\"key\":\"5h\",\"used\":35}]}"
+  let (ch4, _, _) = door.apply_quota_checked(db, "dedup-1", q_flip, 5000L, t1, g1, Some(prof), None, words)
+  debug_assert(ch4, "crossing quota.checkedAt > check.checkedAt must report changed=true")
+  let (ch5, _, _) = door.apply_quota_checked(db, "dedup-1", q_after_flip, 6000L, t1, g1, Some(prof), None, words)
+  debug_assert(!ch5, "subsequent tick with unchanged precedence must report changed=false")
+
   db.close()
   lrm_rm_dir(dir)
 }

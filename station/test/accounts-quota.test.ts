@@ -1575,7 +1575,7 @@ describe("what each window is and whose, beside its label for cores from before"
           check: { state: "ok", detail: "ok", models: null, checkedAt: time.clock.currentTimeMillisUnsafe() },
           quota: {
             state: "ok",
-            checkedAt: time.clock.currentTimeMillisUnsafe(),
+            checkedAt: time.clock.currentTimeMillisUnsafe() + 1000,
             plan: "Max",
             windows: [{ label: "5 小时", kind: "rolling", minutes: 300, usedPercent: borrowedUsedPercent, resetsAt: 1_800_018_000_000 }],
           },
@@ -1595,14 +1595,14 @@ describe("what each window is and whose, beside its label for cores from before"
       assert.equal((accounts as any).quotas.get("cc")?.checkedAt, 1_800_000_000_000);
       assert.equal(store.profileQuotaHours(0).filter((h) => h.profile === "cc").length, 1);
 
-      // 2. Second background poll in the same hour with identical quota content -> updates in-memory checkedAt, skips onChange, hub, and SQLite write.
+      // 2. Second background poll in the same hour with identical quota content -> updates in-memory checkedAt & persists fresh checkedAt to SQLite, while skipping onChange and hub.
       await time.adjust(10 * 60_000);
       await (accounts as any).askQuota("cc", true, false);
       (accounts as any).flushStatusWrites(true);
       assert.equal((accounts as any).quotas.get("cc")?.checkedAt, 1_800_000_600_000);
       assert.equal(changes, 1, "unchanged background poll must not emit onChange");
       assert.equal(hubQuotaUpdates, 1, "unchanged background poll must not notify hub");
-      assert.equal(keepWrites, 1, "unchanged background poll within same hour must skip redundant SQLite write");
+      assert.equal(keepWrites, 2, "unchanged background poll persists fresh checkedAt for restart durability");
 
       // 3. Background poll across an hour boundary with identical quota content -> records new hour bucket, still skips onChange and hub.
       await time.adjust(60 * 60_000);
@@ -1611,7 +1611,7 @@ describe("what each window is and whose, beside its label for cores from before"
       assert.equal((accounts as any).quotas.get("cc")?.checkedAt, 1_800_004_200_000);
       assert.equal(changes, 1, "unchanged hour-crossing poll must still not emit onChange");
       assert.equal(hubQuotaUpdates, 1, "unchanged hour-crossing poll must not notify hub");
-      assert.equal(keepWrites, 2, "hour-crossing poll writes profile_quota_hours");
+      assert.equal(keepWrites, 3, "hour-crossing poll writes profile_quota_hours");
       assert.equal(store.profileQuotaHours(0).filter((h) => h.profile === "cc").length, 2, "new hour bucket recorded");
 
       // 4. Manual refresh (manual=true) with identical content -> emits onChange & notifies hub.
@@ -1648,6 +1648,104 @@ describe("what each window is and whose, beside its label for cores from before"
     } finally {
       await accounts.close();
       store.close();
+    }
+  });
+
+  test("same-hour unchanged quota persists checkedAt across real SQLite restart and preserves quota.checkedAt > check.checkedAt plan precedence flip", async () => {
+    const data = temp("quota-restart");
+    writeFileSync(
+      join(data, "config.json"),
+      JSON.stringify({
+        profiles: [{ id: "cc", runtime: "claude", home: "homes/cc", access: { kind: "subscription" } }],
+        connects: [],
+      }),
+    );
+    const dbPath = join(data, "station.db");
+    const baseMs = 1_800_000_000_000; // 10:00:00
+    const time1 = testClock();
+    await time1.adjust(baseMs);
+    const config1 = new ConfigFile(data);
+    config1.check = checkConfig;
+    const store1 = Store.open(dbPath, null);
+    let changes1 = 0;
+    const accounts1 = new Accounts({
+      data,
+      store: store1,
+      config: config1,
+      machine: null,
+      clock: time1.clock,
+      quota: async () => ({
+        state: "ok" as const,
+        detail: null,
+        checkedAt: time1.clock.currentTimeMillisUnsafe(),
+        plan: "Max",
+        windows: [{ label: "5 小时", kind: "rolling", minutes: 300, usedPercent: 40, resetsAt: baseMs + 18_000_000 }],
+      }),
+    });
+    accounts1.onChange(() => {
+      changes1++;
+    });
+    try {
+      // 10:00 baseline ok.
+      await (accounts1 as any).askQuota("cc", true, false);
+      assert.equal(changes1, 1);
+
+      // 10:55 same-hour unchanged background poll: must not emit onChange, must persist checkedAt=10:55.
+      await time1.adjust(55 * 60_000);
+      await (accounts1 as any).askQuota("cc", true, false);
+      assert.equal(changes1, 1, "10:55 unchanged poll must not emit onChange");
+    } finally {
+      await accounts1.close();
+      store1.close();
+    }
+
+    // 10:56 restart on the same SQLite DB; 10:57 upstream returns unanswered=true -> must keep 10:55 standing ok (< 30m).
+    const time2 = testClock();
+    await time2.adjust(baseMs + 57 * 60_000);
+    const config2 = new ConfigFile(data);
+    config2.check = checkConfig;
+    const store2 = Store.open(dbPath, null);
+    let mode: "unanswered" | "ok" = "unanswered";
+    let changes2 = 0;
+    const accounts2 = new Accounts({
+      data,
+      store: store2,
+      config: config2,
+      machine: null,
+      clock: time2.clock,
+      quota: async () =>
+        mode === "unanswered"
+          ? { state: "unavailable" as const, detail: "upstream timeout", unanswered: true, checkedAt: time2.clock.currentTimeMillisUnsafe(), windows: [] }
+          : {
+              state: "ok" as const,
+              detail: null,
+              checkedAt: time2.clock.currentTimeMillisUnsafe(),
+              plan: "Max",
+              windows: [{ label: "5 小时", kind: "rolling", minutes: 300, usedPercent: 40, resetsAt: baseMs + 18_000_000 }],
+            },
+    });
+    accounts2.onChange(() => {
+      changes2++;
+    });
+    try {
+      const kept = await (accounts2 as any).askQuota("cc", true, false);
+      assert.equal(kept?.state, "ok", "restarted station must retain 10:55 standing quota on 10:57 unanswered");
+      assert.equal(kept?.checkedAt, baseMs + 55 * 60_000);
+
+      // Plan precedence flip: check=Pro at t+10m (newer than 10:55 quota), then quota=Max at t+15m crosses check.checkedAt -> emits once, then t+20m stays silent.
+      mode = "ok";
+      (accounts2 as any).checks.set("cc", { state: "ok", detail: "ok", models: null, plan: "Pro", checkedAt: baseMs + 60 * 60_000 });
+      const beforeFlip = changes2;
+      await time2.adjust(5 * 60_000); // 11:02 > check@11:00
+      await (accounts2 as any).askQuota("cc", true, false);
+      assert.equal(changes2, beforeFlip + 1, "crossing quota.checkedAt > check.checkedAt must emit onChange");
+
+      await time2.adjust(5 * 60_000); // 11:07 still > check@11:00
+      await (accounts2 as any).askQuota("cc", true, false);
+      assert.equal(changes2, beforeFlip + 1, "subsequent poll with unchanged precedence stays silent");
+    } finally {
+      await accounts2.close();
+      store2.close();
     }
   });
 });

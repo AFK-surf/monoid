@@ -398,7 +398,7 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
     let key = overview_key(c.ask.viewer,c.lang)
     match made[key] {
       Some(payload) => match self.told_overviews.get(key) {
-        Some(before) if before == payload => ()
+        Some(before) if overviews_comparable_equal(before, payload) => ()
         Some(before) if c.overview_patch => {
           match compute_overview_patch(before, payload, profile_patch=c.profile_patch) {
             Some(patch_json) => {

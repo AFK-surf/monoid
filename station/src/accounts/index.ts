@@ -155,9 +155,10 @@ function sameProfileCheck(before: ProfileCheck | undefined, next: ProfileCheck):
 }
 
 /// Whether two profile quota readings carry identical content apart from their `checkedAt` stamp (and `before` was
-/// already stamped and kept), so unchanged background quota polls skip redundant SQLite writes and overview pushes.
-function sameProfileQuota(before: ProfileQuota | undefined, next: ProfileQuota): boolean {
+/// already stamped and kept), and do not flip `quota.checkedAt > check.checkedAt` plan precedence (`present.ts`).
+function sameProfileQuota(before: ProfileQuota | undefined, next: ProfileQuota, checkAt?: number): boolean {
   if (before === undefined || before.checkedAt <= 0) return false;
+  if (typeof checkAt === "number" && (before.checkedAt > checkAt) !== (next.checkedAt > checkAt)) return false;
   return JSON.stringify({ ...before, checkedAt: 0 }) === JSON.stringify({ ...next, checkedAt: 0 });
 }
 
@@ -2502,10 +2503,9 @@ export class Accounts {
       const locallyRestricted = stands && mine?.state === "blocked" && mine?.restricted === true && !hostBlocked;
       if (isObject(got.quota) && !local?.codexRevoked && !completeHere && !same && !locallyRestricted && (hostBlocked || !(mine !== undefined && Number(got.quota.checkedAt ?? 0) < mine.checkedAt))) {
         const nextQuota = got.quota as ProfileQuota;
-        const quotaUnchanged = stands && sameProfileQuota(mine, nextQuota);
-        const sameHour = quotaUnchanged && mine !== undefined && Math.floor(mine.checkedAt / 3_600_000) === Math.floor(nextQuota.checkedAt / 3_600_000);
+        const quotaUnchanged = stands && sameProfileQuota(mine, nextQuota, local?.checkedAt);
         this.quotas.set(profile.id, nextQuota);
-        if (!sameHour) this.#keepQuota(profile.id, nextQuota, false, !quotaUnchanged);
+        this.#keepQuota(profile.id, nextQuota, false, !quotaUnchanged);
         if (!quotaUnchanged) quotaUpdated = true;
         if (mine?.state === "blocked" && nextQuota.state === "ok") this.deps.loginBack?.(profile.id);
       }
@@ -2767,10 +2767,9 @@ export class Accounts {
         const before = this.quotas.get(id);
         const { signedOut: _, ...asked } = own;
         const read = { ...asked, checkedAt: now };
-        const unchanged = stands && !manual && sameProfileQuota(before, read);
-        const sameHour = unchanged && before !== undefined && Math.floor(before.checkedAt / 3_600_000) === Math.floor(read.checkedAt / 3_600_000);
+        const unchanged = stands && !manual && sameProfileQuota(before, read, this.checks.get(id)?.checkedAt);
         this.quotas.set(id, read);
-        if (!sameHour) this.#keepQuota(id, read, !stands, !unchanged);
+        this.#keepQuota(id, read, !stands, !unchanged);
         if (profile.runtime === "codex") this.codexLogin(id, false);
         if (!unchanged) this.changed();
         // A plan its lent login reads otherwise: its host's check is asked again for the tier's models.
@@ -2781,10 +2780,9 @@ export class Accounts {
         const before = this.quotas.get(id);
         const { signedOut: _, ...asked } = own;
         const read = { ...asked, checkedAt: this.background.now() };
-        const unchanged = stands && !manual && sameProfileQuota(before, read);
-        const sameHour = unchanged && before !== undefined && Math.floor(before.checkedAt / 3_600_000) === Math.floor(read.checkedAt / 3_600_000);
+        const unchanged = stands && !manual && sameProfileQuota(before, read, this.checks.get(id)?.checkedAt);
         this.quotas.set(id, read);
-        if (!sameHour) this.#keepQuota(id, read, !stands, !unchanged);
+        this.#keepQuota(id, read, !stands, !unchanged);
         this.codexLogin(id, true);
         if (!unchanged) this.changed();
         return read;
@@ -2833,10 +2831,9 @@ export class Accounts {
       }
     }
     const read = { ...current, checkedAt: this.background.now() };
-    const unchanged = stands && !manual && sameProfileQuota(before, read);
-    const sameHour = unchanged && before !== undefined && Math.floor(before.checkedAt / 3_600_000) === Math.floor(read.checkedAt / 3_600_000);
+    const unchanged = stands && !manual && sameProfileQuota(before, read, this.checks.get(id)?.checkedAt);
     this.quotas.set(id, read);
-    if (!sameHour) this.#keepQuota(id, read, !stands, !unchanged);
+    this.#keepQuota(id, read, !stands, !unchanged);
     if ((read.state === "unavailable" || read.state === "blocked") && (before?.state !== read.state || before?.detail !== read.detail)) {
       log.warn("accounts", "allowance read failed", { profile: id, runtime: profile.runtime, state: read.state, detail: read.detail ?? "" });
     }

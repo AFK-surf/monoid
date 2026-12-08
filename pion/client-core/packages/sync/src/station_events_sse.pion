@@ -1124,35 +1124,6 @@ fn overview_edits_same(held : Array[(String, base_codec::Json)], edits : Map[Str
   true
 }
 
-/// Whether an `overview-patch` says only what the overview held already says (`data.ts` `patchOverview`): each field it
-/// sets held and equal (`util.ts` `equal`, the order of an object's keys not counting), each it deletes not held, and
-/// any `profilesPatch.set` item already equal in `held.profiles`.
-fn overview_patch_same(held : Array[(String, base_codec::Json)], payload : base_codec::Json) -> Bool {
-  let edits : Map[String, Option[base_codec::Json]] = Map::new()
-  overview_patch_edits(edits, payload)
-  let pp_items = match extract_profiles_patch_items(payload) {
-    Some(xs) => xs
-    None => return false
-  }
-  if pp_items.length() > 0 {
-    let base_profiles = match edits.get("profiles") {
-      Some(None) => return false
-      Some(Some(v)) => Some(v)
-      None => base_codec::json_obj_get(held, "profiles")
-    }
-    match base_profiles {
-      Some(base_codec::Json::Arr(arr)) => {
-        match apply_profiles_patch_array(arr, pp_items) {
-          Some(updated) => edits.set("profiles", Some(base_codec::json_arr(updated)))
-          None => return false
-        }
-      }
-      _ => return false
-    }
-  }
-  overview_edits_same(held, edits)
-}
-
 /// The overview read whole again after a write that changed it (`afterWrite`'s `overview`), as where a patch found
 /// none to patch.
 pub fn StationEvents::read_overview_again(self : StationEvents) -> Unit {

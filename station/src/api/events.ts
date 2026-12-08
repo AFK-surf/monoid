@@ -235,24 +235,47 @@ type NormalizedProfiles = {
   json: string | undefined;
   ids: string[] | null;
   norms: string[] | null;
-  raws: string[] | null;
+  vis: string[] | null;
 };
+
+function profileVisibilitySignature(p: unknown): string {
+  if (p === null || typeof p !== "object" || Array.isArray(p)) return "";
+  const rec = p as Record<string, unknown>;
+  const acc = rec.access !== null && typeof rec.access === "object" && !Array.isArray(rec.access) ? (rec.access as Record<string, unknown>) : null;
+  return JSON.stringify([
+    rec.runtime ?? null,
+    rec.runtimes ?? null,
+    rec.service ?? null,
+    acc?.kind ?? null,
+    acc?.service ?? null,
+    acc?.provider ?? null,
+  ]);
+}
 
 function normalizeProfileComparable(p: unknown): unknown {
   if (p === null || typeof p !== "object" || Array.isArray(p)) return p;
   const rec = p as Record<string, unknown>;
   let copy: Record<string, unknown> | null = null;
   const check = rec.check;
+  let checkAt: number | undefined;
   if (check !== null && typeof check === "object" && !Array.isArray(check) && Object.hasOwn(check, "checkedAt")) {
-    const { checkedAt: _, ...rest } = check as Record<string, unknown>;
+    const { checkedAt, ...rest } = check as Record<string, unknown>;
+    if (typeof checkedAt === "number") checkAt = checkedAt;
     copy ??= { ...rec };
     copy.check = rest;
   }
   const quota = rec.quota;
+  let quotaAt: number | undefined;
   if (quota !== null && typeof quota === "object" && !Array.isArray(quota) && Object.hasOwn(quota, "checkedAt")) {
-    const { checkedAt: _, ...rest } = quota as Record<string, unknown>;
+    const { checkedAt, ...rest } = quota as Record<string, unknown>;
+    if (typeof checkedAt === "number") quotaAt = checkedAt;
     copy ??= { ...rec };
     copy.quota = rest;
+  }
+  if (checkAt !== undefined && quotaAt !== undefined) {
+    copy ??= { ...rec };
+    // Preserve `present.ts` plan precedence flip (`quota.checkedAt > check.checkedAt`) without churning on every tick.
+    copy.__quotaNewer = quotaAt > checkAt;
   }
   return copy ?? p;
 }
@@ -353,13 +376,13 @@ function normalizeCopiesComparable(copies: unknown, cache?: OverviewJsonCache): 
 
 function normalizeProfilesComparable(profiles: unknown, cache?: OverviewJsonCache): NormalizedProfiles {
   if (!Array.isArray(profiles)) {
-    return { json: stringifyCached(profiles, cache?.raw), ids: null, norms: null, raws: null };
+    return { json: stringifyCached(profiles, cache?.raw), ids: null, norms: null, vis: null };
   }
   if (cache?.normProfiles.has(profiles)) return cache.normProfiles.get(profiles)!;
   const ids: string[] = [];
   const seenIds = new Set<string>();
   const norms: string[] = [];
-  const raws: string[] = [];
+  const vis: string[] = [];
   let valid = profiles.length > 0;
   for (const item of profiles) {
     const normJson = JSON.stringify(normalizeProfileComparable(item)) ?? "null";
@@ -370,7 +393,7 @@ function normalizeProfilesComparable(profiles: unknown, cache?: OverviewJsonCach
         if (typeof id === "string" && id !== "" && !seenIds.has(id)) {
           seenIds.add(id);
           ids.push(id);
-          raws.push(stringifyCached(item, cache?.raw) ?? "null");
+          vis.push(profileVisibilitySignature(item));
           continue;
         }
       }
@@ -378,7 +401,7 @@ function normalizeProfilesComparable(profiles: unknown, cache?: OverviewJsonCach
     }
   }
   const json = `[${norms.join(",")}]`;
-  const res: NormalizedProfiles = valid ? { json, ids, norms, raws } : { json, ids: null, norms: null, raws: null };
+  const res: NormalizedProfiles = valid ? { json, ids, norms, vis } : { json, ids: null, norms: null, vis: null };
   if (cache !== undefined) cache.normProfiles.set(profiles, res);
   return res;
 }
@@ -393,7 +416,7 @@ type OverviewKeyMemo = {
   hasMachine: boolean;
   profileIds: string[] | null;
   profileNorms: string[] | null;
-  profileRaws: string[] | null;
+  profileVis: string[] | null;
   at: number;
 };
 
@@ -403,12 +426,12 @@ const OVERVIEW_REFRESH_KEYS = ["machine", "disk", "processes", "copies"] as cons
 
 function buildOverviewKeyMemo(value: unknown, prevDisk: DiskBucket | null, cache: OverviewJsonCache, at: number): OverviewKeyMemo {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    return { keyValues: null, order: [], whole: JSON.stringify(value), disk: null, hasMachine: false, profileIds: null, profileNorms: null, profileRaws: null, at };
+    return { keyValues: null, order: [], whole: JSON.stringify(value), disk: null, hasMachine: false, profileIds: null, profileNorms: null, profileVis: null, at };
   }
   const src = value as Record<string, unknown>;
   if (typeof src.toJSON === "function") {
     const memo = overviewComparableMemo(value, prevDisk);
-    return { keyValues: null, order: [], whole: memo.text, disk: memo.disk, hasMachine: false, profileIds: null, profileNorms: null, profileRaws: null, at };
+    return { keyValues: null, order: [], whole: memo.text, disk: memo.disk, hasMachine: false, profileIds: null, profileNorms: null, profileVis: null, at };
   }
   const keyValues = new Map<string, string>();
   const order: string[] = [];
@@ -416,7 +439,7 @@ function buildOverviewKeyMemo(value: unknown, prevDisk: DiskBucket | null, cache
   let hasMachine = false;
   let profileIds: string[] | null = null;
   let profileNorms: string[] | null = null;
-  let profileRaws: string[] | null = null;
+  let profileVis: string[] | null = null;
   for (const key of Object.keys(src)) {
     if (key === "machine") {
       if (src.machine !== undefined && stringifyCached(src.machine, cache.raw) !== undefined) hasMachine = true;
@@ -436,7 +459,7 @@ function buildOverviewKeyMemo(value: unknown, prevDisk: DiskBucket | null, cache
       serialized = p.json;
       profileIds = p.ids;
       profileNorms = p.norms;
-      profileRaws = p.raws;
+      profileVis = p.vis;
     } else {
       serialized = stringifyCached(src[key], cache.raw);
     }
@@ -444,7 +467,7 @@ function buildOverviewKeyMemo(value: unknown, prevDisk: DiskBucket | null, cache
     keyValues.set(key, serialized);
     order.push(key);
   }
-  return { keyValues, order, whole: null, disk: told, hasMachine, profileIds, profileNorms, profileRaws, at };
+  return { keyValues, order, whole: null, disk: told, hasMachine, profileIds, profileNorms, profileVis, at };
 }
 
 function memoToText(memo: OverviewKeyMemo): string {
@@ -522,12 +545,15 @@ export function serializeOverviewPatch(
   if (
     profilePatch &&
     setKeySet.has("profiles") &&
+    Array.isArray(src.profiles) &&
     prevMemo.profileIds !== null &&
     nextMemo.profileIds !== null &&
     prevMemo.profileNorms !== null &&
     nextMemo.profileNorms !== null &&
-    nextMemo.profileRaws !== null &&
-    prevMemo.profileIds.length === nextMemo.profileIds.length
+    prevMemo.profileVis !== null &&
+    nextMemo.profileVis !== null &&
+    prevMemo.profileIds.length === nextMemo.profileIds.length &&
+    src.profiles.length === nextMemo.profileIds.length
   ) {
     let idsMatch = true;
     for (let i = 0; i < prevMemo.profileIds.length; i++) {
@@ -538,12 +564,19 @@ export function serializeOverviewPatch(
     }
     if (idsMatch) {
       const changedProfiles: string[] = [];
+      let visibilityStable = true;
       for (let i = 0; i < nextMemo.profileIds.length; i++) {
         if (prevMemo.profileNorms[i] !== nextMemo.profileNorms[i]) {
-          changedProfiles.push(nextMemo.profileRaws[i]!);
+          // If a profile's runtime/service/access visibility signature changed, fall back to full `set.profiles` so
+          // runtime-compat projection can cleanly remove profiles that became unsupported for older clients.
+          if (prevMemo.profileVis[i] !== nextMemo.profileVis[i]) {
+            visibilityStable = false;
+            break;
+          }
+          changedProfiles.push(stringifyCached(src.profiles[i], cache?.raw) ?? "null");
         }
       }
-      if (changedProfiles.length > 0 && changedProfiles.length < nextMemo.profileIds.length) {
+      if (visibilityStable && changedProfiles.length > 0 && changedProfiles.length < nextMemo.profileIds.length) {
         setKeySet.delete("profiles");
         profilesPatchJson = `{"set":[${changedProfiles.join(",")}]}`;
       }
