@@ -142,6 +142,7 @@ fn Plane::pool_inbound_closed(self : Plane, conn : Int64, reason : String) -> Un
     None => ()
   }
   if conn >= 0L {
+    self.release_accepted_conn(conn)
     let _ = self.issue(mesh_door::direct_conn_close(conn, 0, reason))
   }
 }

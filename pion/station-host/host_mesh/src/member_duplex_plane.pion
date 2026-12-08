@@ -592,6 +592,7 @@ fn Plane::peer_duplex_check(self : Plane, secs : Int64) -> Unit {
     if !still_member {
       let _ = self.forwards.conns.remove(conn)
       self.peer_duplex_conn_closed(conn)
+      self.release_accepted_conn(conn)
       let _ = self.issue(mesh_door::direct_conn_close(conn, 3, "not in the workspace"))
     }
   }

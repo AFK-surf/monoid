@@ -381,7 +381,7 @@ test "interactive login (console): in-process HTTP device flow, off-actor finish
   debug_assert(pl.on_interactive_started("login-oc-to", to_run, Ok((grant.device_code, grant.user_code, grant.url, grant.expires_in_ms, grant.interval_ms, ""))), "to started")
   debug_assert(pl.on_interactive_polled("login-oc-to", to_run, InteractivePollOutcome::Approved("st_late", "rt_late", exp_ms, org)), "to verifying")
   // Expire while verifying!
-  debug_assert(pl.tick(pl.pending["login-oc-to"].expires_at), "tick expires verifying login")
+  debug_assert(pl.tick_with(fn(_) { () }, pl.pending["login-oc-to"].expires_at).0, "tick expires verifying login")
   debug_assert(pl.pending["login-oc-to"].state == "failed", "state is failed after timeout")
   let (late_ch, late_res) = il_run_queued_finish(pool, box, door, base, http_fn, words_zh, updater, fn(_) -> Unit {})
   debug_assert(late_res.is_err() && !late_ch, "closed gate blocked disk write and actor ignored late finish")
@@ -631,7 +631,7 @@ test "interactive login R3: committed-before-timeout race, off-actor rm_rf, kimi
   }
   // Actor processes timeout BEFORE draining Mailbox!
   let race_exp = pl2.pending["login-race"].expires_at
-  debug_assert(pl2.tick(race_exp + 1L), "timeout ticked while LoginFinished already in mailbox")
+  debug_assert(pl2.tick_with(fn(_) { () }, race_exp + 1L).0, "timeout ticked while LoginFinished already in mailbox")
   // Now actor drains Mailbox and applies the already-committed receipt sent by production `ProfileJob::run_login_finish`.
   let race_notified : Array[String] = []
   let applied_race = match box2.receive() {
@@ -653,7 +653,7 @@ test "interactive login R3: committed-before-timeout race, off-actor rm_rf, kimi
   let rep_arm = pl2.launch_interactive_login_with("login-async-rm", "copilot", "copilot", home_async, true, curls, workspace="ws1", words=Some(words_zh))
   debug_assert(rep_arm.status == 200, "async-rm launch 200")
   let arm_exp = pl2.pending["login-async-rm"].expires_at
-  debug_assert(pl2.tick(arm_exp + 1L), "async-rm timeout ticked")
+  debug_assert(pl2.tick_with(fn(_) { () }, arm_exp + 1L).0, "async-rm timeout ticked")
   debug_assert(station_sys::lstat_raw(home_async + "/marker.txt").is_some(), "actor did NOT synchronously rm_rf home on timeout")
   let mut saw_rm_job = false
   while true {
@@ -708,7 +708,7 @@ test "interactive login R4: drop_login preserves already-committed fresh & exist
     while true {
       match pool.queue.try_recv() {
         Ok(Some(Job::Profile(pj))) => match pj.work {
-          CheckAny(pid, _, _, _, _) if pid == target_pid => found = true
+          CheckAny(pid, _, _, _, _, _) if pid == target_pid => found = true
           _ => ()
         }
         _ => break

@@ -59,7 +59,7 @@ fn run_project_manage(w : World, job : ProjectManageJob) -> Result[String,String
     "propose" => pm_propose_core(db,job.events,job.propose_locks,host_upkeep::config_lang(w,job.data),cloud,ws,job.session,args,now,fn(surf : String, conn : String, ch : String, tts : String, txt : String) -> ExternalSendOutcome {
       send_external_proposal_live(w,job.data,home_ws,ws,job.session,job.comma_bridge,job.group_bridge,surf,conn,ch,tts,txt)
     },fn(surf : String, conn : String, ch : String, tts : String, pid : String, since : Int64, cur : Option[String]) -> Result[HistoryNoticeMatch,String] {
-      find_external_proposal_history_live(w,job.data,home_ws,ws,job.group_bridge,surf,conn,ch,tts,pid,since,cur)
+      find_external_proposal_history_live(w,job.data,home_ws,ws,job.plane,cloud,job.group_bridge,surf,conn,ch,tts,pid,since,cur)
     })
     "set_info" => pm_set_info(db,job.events,home_dir,home_ws,job.plane,ws,self_id,args,now)
     "rename" | "merge" => pm_rename_or_merge(db,job.events,job.rename_locks,home_dir,home_ws,job.plane,ws,self_id,action,args,now)

@@ -19,10 +19,11 @@ struct EventSamples {
   mut cpu : Option[station_jobs::CpuSample]
   mut logs_at : Int64
   login_views : Map[String, String]
+  session_ws : Map[String, base_codec::Json]
 }
 
 fn EventSamples::new() -> EventSamples {
-  EventSamples::{ host_at: 0L, host_body: "", cpu: None, logs_at: 0L, login_views: Map::new() }
+  EventSamples::{ host_at: 0L, host_body: "", cpu: None, logs_at: 0L, login_views: Map::new(), session_ws: Map::new() }
 }
 
 fn visible_job(events : MemberEvents, ask : host_mesh::MemberAsk, id : String) -> Bool {

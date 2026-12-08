@@ -102,7 +102,7 @@ fn Remoting::ask_colab(self : Remoting, ws : Option[String], host : String, name
     self.ask(Some(workspace),host,plain,None,fn(result : Result[host_mesh::PeerAnswer,String]) -> Unit {
       match result {
         Ok(answer) => match colab_name(values(prop(answer.json(),"sandboxes")),name) {
-          Some(box) => done(Ok(host_mesh::PeerAnswer::of(colab_row(box,host,host),None)))
+          Some(box) => done(Ok(host_mesh::PeerAnswer::of(colab_row(box,host,optional(field(answer.json(),"name")).unwrap_or(host)),None)))
           None => done(Err("Colab sandbox "+name+" is not available on station "+host))
         }
         Err(e) => done(Err(e))
@@ -155,4 +155,51 @@ fn colab_command(data : String, assets : String, place : base_codec::Json, comma
   let args : Array[String] = []
   for arg in [node,assets+"/colab-sandbox.mjs","run",base_codec::json_stringify(spec)] { args.push(sh_quote(arg)) }
   Ok(args.join(" "))
+}
+
+// Convert `PlaneInbox::rosters_to` JSON (`{current, workspaces: [{workspace, stations}]}`) into
+// the `(rosters, current)` arguments `#remote` `revoke` expects (`[{workspace, peers}]`, Bool).
+fn remote_revoke_rosters_json(rosters_doc : base_codec::Json) -> (base_codec::Json, Bool) {
+  let current = prop(rosters_doc, "current") is Bool(true)
+  let out : Array[base_codec::Json] = []
+  for item in values(prop(rosters_doc, "workspaces")) {
+    let ws = field(item, "workspace")
+    if ws == "" { continue }
+    let peers : Array[base_codec::Json] = []
+    for st in values(prop(item, "stations")) {
+      match st {
+        Str(id) if id != "" => peers.push(base_codec::json_str(id))
+        Obj(_) => {
+          let id = field(st, "id")
+          if id != "" { peers.push(base_codec::json_str(id)) }
+        }
+        _ => ()
+      }
+    }
+    out.push(base_codec::json_obj([
+      ("workspace", base_codec::json_str(ws)),
+      ("peers", base_codec::json_arr(peers)),
+    ]))
+  }
+  (base_codec::json_arr(out), current)
+}
+
+fn Remoting::revoke_from_rosters(self : Remoting) -> Unit {
+  let plane = match self.plane { Some(p) => p; None => return }
+  let _ = plane.rosters_to(self.pending(fn(r : Result[host_mesh::PeerAnswer, String]) -> Unit {
+    let doc = match r { Ok(a) => a.json(); Err(_) => return }
+    let hosts = match self.hosts { Some(h) => h; None => return }
+    let (rosters, current) = remote_revoke_rosters_json(doc)
+    let _ = hosts.actors.call_raw("#remote", "revoke", [rosters, base_codec::json_bool(current)], None, fn(_ : Result[base_codec::Json, String]) -> Unit { () })
+  }))
+}
+
+fn Remoting::close_session(self : Remoting, session : String) -> Unit {
+  if session == "" { return }
+  match self.hosts {
+    Some(hosts) => {
+      let _ = hosts.actors.call_raw("#remote", "closeSession", [base_codec::json_str(session), base_codec::json_int64(remote_now())], None, fn(_ : Result[base_codec::Json, String]) -> Unit { () })
+    }
+    None => ()
+  }
 }

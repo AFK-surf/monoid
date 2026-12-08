@@ -103,6 +103,7 @@ test "parity(hub): trim_warm_runners_at enforces LRU cap oldest-first and warm_g
       told: Channel::new(1),
       idle_at: idle_at,
       no_local_tools: false,
+      lease: None,
     }
   }
   let r_old = mk("r-old", 1000L)

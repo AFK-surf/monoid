@@ -611,6 +611,10 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
       Some(base_codec::Json::Str("session")) => {
         let k = field(c, "key")
         if k != "" {
+          match base_codec::json_get(c, "ws") {
+            Some(ws) => self.samples.session_ws.set(k, ws)
+            None => ()
+          }
           if let Some(sp) = self.status_procs {
             sp.note_session(k)
           }
@@ -630,6 +634,7 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
       Some(base_codec::Json::Str("sessionRemoved")) => {
         let k = field(c, "key")
         if k != "" {
+          let _ = self.samples.session_ws.remove(k)
           if let Some(sp) = self.status_procs {
             sp.note_session_removed(k)
           }
@@ -656,6 +661,7 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
         self.tell("thread-removed", base_codec::json_obj([("id", str(c, "id"))]), sees("ws", str(c, "ws")), None)
       }
       Some(base_codec::Json::Str("moved")) => {
+        let _ = self.samples.session_ws.remove(field(c, "key"))
         whole = true
         self.tell("chat-moved", base_codec::json_obj([("session", str(c, "key")), ("station", str(c, "station")), ("thread", str(c, "thread")), ("there", str(c, "there"))]), sees("ws", str(c, "ws")), None)
       }

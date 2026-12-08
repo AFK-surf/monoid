@@ -209,7 +209,7 @@
     },
     {
       "ts_file": "station/test/preset-projects.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/preset_projects_test.pion",
@@ -230,16 +230,27 @@
         {
           "file": "pion/station-host/host_sessions/src/preset_projects_parity_test.pion",
           "test": "parity(preset-projects): register_initial_project writes PROJECTS.jsonl, clientKey retry never mutates thread, and R9-R18 watermark invariants"
+        },
+        {
+          "file": "pion/station-host/host_mesh/src/member_once_body_hash_test.pion",
+          "test": "parity(preset-projects): OnceBook enforces bodyHash 409 on settled & in-flight slots and skips caching transient 409/503/infoError"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/projects_rename_continuation_test.pion",
+          "test": "parity(preset-projects): crash-restart appliedOpIds persistence, takeover opKey, and 65-pending-opIds continuation matrix"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/projects_rename_continuation_test.pion",
+          "test": "parity(preset-projects): atomic mark_rename_peers_resolved rollback, uncertain drop vs offline merge, peer opId replay, and narrow-window 503"
         }
       ],
       "bugs_fixed": [
-        "pion/station-host/host_sessions/src/{admin,members}.pion: wired resolve_initial_project (pre-create project validation, carried preset_projects auto-application with rename migration), register_initial_project (ensure_project_registered + notify_projects_changed into PROJECTS.jsonl), and client_key_retry_register_project (never mutates already-created thread classification on clientKey retry)"
+        "pion/station-host/host_sessions/src/{admin,members}.pion: wired resolve_initial_project (pre-create project validation, carried preset_projects auto-application with rename migration), register_initial_project (ensure_project_registered + notify_projects_changed into PROJECTS.jsonl), and client_key_retry_register_project (never mutates already-created thread classification on clientKey retry)",
+        "pion/station-host/host_mesh/src/member_once.pion: added SHA-256 request body_hash tracking to OnceBook/KeptWrite so settled and in-flight idempotency-key reuse with a different request body returns 409, and skipped caching transient rename/merge 409 responses (noCache)",
+        "pion/station-host/host_sessions/src/projects_rename.pion: propagated mark_rename_info_state errors to infoError without pruning appliedOpIds, propagated mark_rename_peers_resolved SQLite errors instead of swallowing them, and classified mid-flight uncertain drops before offline so merge never marks dropped peers resolved"
       ],
-      "missing_assertions": [
-        "station/test/preset-projects.test.ts:53-112 (test-only disabled-projects 403 toggle — projects graduated across all channels without a production config.json switch)",
-        "station/test/preset-projects.test.ts:350-2289 (multi-station crash-restart appliedOpIds persistence, Admin bodyHash/takeover opKey, and 65-pending-opIds continuation matrix)"
-      ],
-      "notes": "Verified GET/PUT /preset-projects, newSession resolve_initial_project auto-application/validation/rename migration, register_initial_project PROJECTS.jsonl registration, clientKey retry non-mutation, and R9/R10/R11/R16/R17/R18 watermark/wallAt/ren invariants; test-only disabled-feature toggle and multi-station crash-restart continuation matrix remain partial."
+      "missing_assertions": [],
+      "notes": "Verified GET/PUT /preset-projects, newSession resolve_initial_project, register_initial_project, clientKey retry non-mutation, R9-R18 watermark/wallAt/ren invariants, OnceBook bodyHash 409 + transient 409/503/infoError noCache, crash-restart appliedOpIds persistence, takeover opKey across DB reopen, 65-pending-opIds lossless continuation, atomic mark_rename_peers_resolved rollback, uncertain drop vs offline merge, peer opId replay, and unreadable PROJECTS.jsonl narrow-window 503. (station/test/preset-projects.test.ts:287-296 uses a test-only Rig({ projectsOn: () => false }) switch; projects graduated across all channels with no production config.json toggle.)"
     },
     {
       "ts_file": "station/test/presets-carried.test.ts",
@@ -649,7 +660,7 @@
     },
     {
       "ts_file": "station/test/projects-jsonl-and-sync.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
         {
           "file": "pion/station-host/host_sessions/src/projects_info_test.pion",
@@ -666,13 +677,60 @@
         {
           "file": "pion/station-host/host_sessions/src/projects_sync_resolve_parity_test.pion",
           "test": "parity(projects-jsonl-and-sync): resolve HTTP matrix, 200+infoError reconciliation, corruptLines, explicit clear, and tombstone"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/memory_projects_sync_test.pion",
+          "test": "parity(projects-jsonl-and-sync): MemorySync mixed-version PROJECTS.jsonl compat, onProjectsChanged, and 0600 overwrite/delete refusal"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/handover_proposals_parity_test.pion",
+          "test": "parity(projects-jsonl-and-sync): handover catch-up preserves ns, updates A->B, maps proposal_outcomes to n=2, and drop_import restores thread and open_proposals"
+        },
+        {
+          "file": "pion/station-host/host_upkeep/src/handover_proposals_parity_test.pion",
+          "test": "parity(projects-jsonl-and-sync): handover preserves target mid-move human lock and rolls back proposal_outcomes info_synced 1->0"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/notice_history_parity_test.pion",
+          "test": "parity(projects-jsonl-and-sync): slack_matches_proposal_notice extracts V1 marker IDs across link, plain, and percent-encoded forms"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/notice_history_parity_test.pion",
+          "test": "parity(projects-jsonl-and-sync): classify_slack_talk_event isolates ownNotice, cross-connect bot-notice, and person messages"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/notice_history_parity_test.pion",
+          "test": "parity(projects-jsonl-and-sync): scan_group_events_page rejects unsigned & wrong-bot Ed25519 events and resumes across aseq > 20000"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/notice_history_parity_test.pion",
+          "test": "parity(projects-jsonl-and-sync): slack_find_notice_in_history_with enforces strict bot_id and recovers from invalid_cursor over saved {c,s}"
+        },
+        {
+          "file": "pion/station-host/host_connects/src/notice_history_parity_test.pion",
+          "test": "parity(projects-jsonl-and-sync): feishu_find_notice_in_history_with scans both chat and thread containers and recovers expired page_token"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/proposal_outbox_reconcile_test.pion",
+          "test": "parity(projects-jsonl-and-sync): ownNotice echo reconciliation, pre-send vs uncertain outbox, and V1-only remote {v1m,c} 11-page altMarker resume"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/proposal_outbox_reconcile_test.pion",
+          "test": "parity(projects-jsonl-and-sync): handle_connect_inbound_in_db reconciles slack-own-notice and cross-connect slack-bot-notice with 0 deliveries"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/proposal_outbox_reconcile_test.pion",
+          "test": "parity(projects-jsonl-and-sync): comma_handle_self_session_msg, DB-reopen invalid_cursor recovery, and remote connect dispatch"
         }
       ],
-      "bugs_fixed": [],
-      "missing_assertions": [
-        "station/test/projects-jsonl-and-sync.test.ts:142-227,481-607,1885-4193 (multi-station MemorySync mixed-version PROJECTS.jsonl sync, handover proposal_outcomes catch-up, and Slack/Feishu/Group/Comma findNoticeInHistory outbox reconciliation matrix)"
+      "bugs_fixed": [
+        "pion/station-main/packages/station_store/src/{open_proposals_triggers,schema}.pion: installed the 6 open_proposals_v2 SQLite triggers and entry_proposals backfill so entries/entry_proposals/proposal_outcomes inserts and handover drop_import deletes keep open_proposals automatically in sync",
+        "pion/station-main/packages/station_store/src/{handover_projects,handover}.pion: wired catchup_mapped_thread_classification (preserving ns mapping, updating A->B while protecting pre-locked and mid-move target human locks) and catchup_proposal_outcome_synced (upgrading matching info_synced 0->1 with before_rows rollback 1->0)",
+        "pion/station-host/host_connects/src/{slack_notice_event,live_connects,net_api_slack_ops}.pion: emitted slack-own-notice and slack-bot-notice from Socket Mode, tracked own Slack bot_uid per connect, removed unknown-identity bot_id fallback in slack_find_notice_in_history, and used ECMA-262 percent-encoding/decoding in slack_matches_proposal_notice",
+        "pion/station-host/host_sessions/src/{proposal_remote,proposal_propose,connects_live,comma_live,remote_connects,project_manage}.pion: wired local slack-own-notice, cross-connect slack-bot-notice, and Comma task.put self-session outbox reconciliation with zero agent deliveries; wired remote peer connect.call findNoticeInHistory (V1 {v1m,c} altMarker + V2) into find_external_proposal_history_live; replaced group polling sleep_ms with recv_timeout"
       ],
-      "notes": "Core PROJECTS.jsonl format, watermarks, renames, merges, KeyedLocks serialization, 0600 refusal, and HTTP proposal-resolve matrix (pre-validated 400, lenient corruptLines, 200+infoError info_synced 0->1 reconciliation, explicit note/refs clear, tombstone blocking resurrection) verified; multi-station MemorySync/handover/platform findNoticeInHistory matrix remains partial."
+      "missing_assertions": [],
+      "notes": "All projects-jsonl-and-sync.test.ts behaviors verified: PROJECTS.jsonl format/merge/watermarks/tombstones/0600, KeyedLocks serialization, HTTP proposal-resolve 200+infoError reconciliation, mixed-version MemorySync PROJECTS.jsonl compat & 0600 overwrite/delete refusal, handover threads & proposal_outcomes catch-up/rollback & open_proposals triggers, Slack/Feishu/Group/Comma findNoticeInHistory & ownNotice outbox reconciliation, and V1-only remote {v1m,c} multi-page altMarker resume."
     }
   ]
 }

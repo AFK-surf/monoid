@@ -1,48 +1,86 @@
 import "base_codec"
 import "host_runtime"
 import "host_shim"
+import "mesh_accept"
 import "mesh_door"
 import "station_cloud"
 import "station_common"
 import "station_mesh"
 import "station_sys"
 
+fn station_accept_loop() -> mesh_accept::AcceptLoop {
+  let lp = mesh_accept::AcceptLoop::new(mesh_accept::AcceptConfig::new("stopping"))
+  for pair in [
+    (station_mesh::ALPN, "member"),
+    (station_mesh::ENROLLMENT_ALPN, "enroll"),
+    (station_mesh::TOOLS_ALPN, "tools"),
+    (station_mesh::PEER_HTTP_ALPN, "peer_http"),
+    (station_mesh::PEER_BYTES_ALPN, "peer"),
+    (station_mesh::PEER_ALPN, "peer"),
+  ] {
+    lp.register_alpn(pair.0, pair.1)
+    lp.register_alpn(hex_of(pair.0), pair.1)
+  }
+  lp
+}
+
+fn Plane::close_accept_directives(self : Plane, dirs : Array[mesh_accept::CloseDirective]) -> Unit {
+  for dir in dirs {
+    let _ = self.issue(mesh_door::direct_conn_close(dir.conn_id, dir.code, dir.reason))
+  }
+}
+
+fn Plane::release_accepted_conn(self : Plane, handle : Int64) -> Unit {
+  self.net.accept_loop.mark_handler_closed(handle)
+  let _ = self.net.accept_loop.on_served(handle)
+}
+
 fn Plane::accepted(self : Plane,handle : Int64,now : Int64,secs : Int64) -> Unit {
   let n=self.net
   let id=self.conn_value(handle,"remoteId")
   let alpn=self.conn_value(handle,"alpn")
   if self.conn_value(handle,"via") == "relay" { self.note_relay_reach(now) }
-  if alpn==hex_of(station_mesh::ALPN) || alpn==station_mesh::ALPN { self.storms_watch(handle,id,now); self.member_accepted(handle,id); return }
-  if alpn==hex_of(station_mesh::ENROLLMENT_ALPN) || alpn==station_mesh::ENROLLMENT_ALPN { self.storms_watch(handle,id,now); self.enroll_accepted(handle,id,now); return }
-  if alpn==hex_of(station_mesh::TOOLS_ALPN) || alpn==station_mesh::TOOLS_ALPN { self.storms_watch(handle,id,now); self.tools_alpn_accepted(handle,id,now); return }
   // (bound as Node binds, so the launcher's front keeps one endpoint for both engines: what Node alone serves is closed)
   if unserved_alpn(alpn) { let _=self.issue(mesh_door::direct_conn_close(handle,1,"not served by this station")); return }
-  let is_peer_http=alpn==hex_of(station_mesh::PEER_HTTP_ALPN) || alpn==station_mesh::PEER_HTTP_ALPN
-  let mut allowed=false
-  if is_peer_http {
-    for m in self.client.store.memberships(secs.to_double()) {
-      if eligible_peer_http(self.client.store,m.workspace,id,secs).is_some() { allowed=true; break }
+  match n.accept_loop.on_accepted(mesh_accept::ConnMeta::{ conn_id: handle, remote_id: id, alpn: alpn, accepted_ms: now }) {
+    mesh_accept::AcceptAction::Reject(dir) => {
+      let _ = self.issue(mesh_door::direct_conn_close(dir.conn_id, dir.code, dir.reason))
+      return
     }
-  } else {
-    for m in self.client.store.full_memberships(secs.to_double()) {
-      if eligible(self.client.store,m.workspace,id,secs).is_some() || rig_peer(self.client.store,m.workspace,id,secs).is_some() { allowed=true; break }
-    }
-    if !allowed {
-      for m in self.client.store.memberships(secs.to_double()) {
-        if eligible_rig_peer(self.client.store,m.workspace,id,secs).is_some() || bootstrap_rig_peer(self.client.store,m.workspace,id,secs) { allowed=true; break }
+    mesh_accept::AcceptAction::Serve(tag, _) => {
+      if tag == "member" { self.storms_watch(handle,id,now); self.member_accepted(handle,id); return }
+      if tag == "enroll" { self.storms_watch(handle,id,now); self.enroll_accepted(handle,id,now); return }
+      if tag == "tools" { self.storms_watch(handle,id,now); self.tools_alpn_accepted(handle,id,now); return }
+      let is_peer_http = tag == "peer_http"
+      let mut allowed=false
+      if is_peer_http {
+        for m in self.client.store.memberships(secs.to_double()) {
+          if eligible_peer_http(self.client.store,m.workspace,id,secs).is_some() { allowed=true; break }
+        }
+      } else {
+        for m in self.client.store.full_memberships(secs.to_double()) {
+          if eligible(self.client.store,m.workspace,id,secs).is_some() || rig_peer(self.client.store,m.workspace,id,secs).is_some() { allowed=true; break }
+        }
+        if !allowed {
+          for m in self.client.store.memberships(secs.to_double()) {
+            if eligible_rig_peer(self.client.store,m.workspace,id,secs).is_some() || bootstrap_rig_peer(self.client.store,m.workspace,id,secs) { allowed=true; break }
+          }
+        }
+        if !allowed { allowed=peer_has_off_eligible(self.client.store,self.client.key.id,id) }
       }
+      let outsider=!allowed && !is_peer_http && n.outsiders()<MAX_OUTSIDERS
+      if (!allowed && !outsider) || (!is_peer_http && (!n.below_capacity(id,None) || !n.pool.below_inbound_conn_cap(id))) {
+        n.accept_loop.mark_handler_closed(handle)
+        let _ = n.accept_loop.on_served(handle)
+        let _=self.issue(mesh_door::direct_conn_close(handle,1,"peer unavailable"))
+        return
+      }
+      self.storms_watch(handle,id,now)
+      if allowed { self.peer_relays_arrived(id,secs); self.pool_peer_arrived(id,handle) }
+      if is_peer_http { self.serve_forwarded(handle,id,now); return }
+      self.pool_accept_inbound(handle,id,outsider,now)
     }
-    if !allowed { allowed=peer_has_off_eligible(self.client.store,self.client.key.id,id) }
   }
-  let outsider=!allowed && !is_peer_http && n.outsiders()<MAX_OUTSIDERS
-  if (!allowed && !outsider) || (!is_peer_http && (!n.below_capacity(id,None) || !n.pool.below_inbound_conn_cap(id))) {
-    let _=self.issue(mesh_door::direct_conn_close(handle,1,"peer unavailable"))
-    return
-  }
-  self.storms_watch(handle,id,now)
-  if allowed { self.peer_relays_arrived(id,secs); self.pool_peer_arrived(id,handle) }
-  if is_peer_http { self.serve_forwarded(handle,id,now); return }
-  self.pool_accept_inbound(handle,id,outsider,now)
 }
 
 fn hex_of(s : String) -> String {
@@ -97,6 +135,14 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
   if n.accepting!=0L && d.id==n.accepting {
     n.accepting=0L
     if handle<0L {
+      let dirs = if d.error != "" {
+        let (_, closed) = n.accept_loop.on_accept_error(d.error)
+        closed
+      } else {
+        n.accept_loop.on_eof(own_scope=true)
+      }
+      self.close_accept_directives(dirs)
+      n.accept_loop = station_accept_loop()
       let old = n.endpoint
       if old>=0L {
         self.said.push("mesh endpoint ended ("+(if d.error!="" { d.error } else { "no connection" })+"); binding again")
@@ -574,6 +620,7 @@ fn Plane::end_no_bytes(self : Plane, q : Exchange, why : String) -> Unit {
   q.let_go()
   self.on_outbound_freed(q)
   if q.connection >= 0L {
+    self.release_accepted_conn(q.connection)
     let _ = self.issue(mesh_door::direct_conn_close(q.connection, 0, "no bytes alpn"))
   }
 }

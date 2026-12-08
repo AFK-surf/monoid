@@ -1,4 +1,5 @@
 import "base_codec"
+import "crypto"
 import "host_http"
 import "http"
 import "sql_db"
@@ -21,6 +22,7 @@ pub struct KeptWrite {
   // Its type, or the JSON text of its headers (member.pion `told_headers`).
   kind : String
   body : String
+  body_hash : String
 }
 
 struct MemberOnce {
@@ -114,10 +116,10 @@ fn MemberOnce::kept_write(self : MemberOnce, slot : String, now : Int64) -> Opti
 
 // A message's answer is written for the next process at once, not only as this one stops: the process after a hand-over
 // takes the file up as soon as it holds the store, which may be before this one has ended.
-fn MemberOnce::keep(self : MemberOnce, slot : String, r : host_http::Reply, now : Int64, kind : String = "application/json") -> Unit {
+fn MemberOnce::keep(self : MemberOnce, slot : String, r : host_http::Reply, now : Int64, kind : String = "application/json", body_hash : String = "", no_cache : Bool = false) -> Unit {
   let partial_peers = r.body.contains("\"peers\":[") && (r.body.contains("\"status\":\"offline\"") || r.body.contains("\"status\":\"error\"") || r.body.contains("\"status\":\"unsupported\""))
-  if slot == "" || r.status >= 500 || (r.status == 200 && (r.body.contains("\"infoError\":") || r.body.contains("\"rosterError\":") || partial_peers)) { return }
-  self.slots.set(slot, KeptWrite::{ at: now, status: r.status, kind: kind, body: r.body })
+  if slot == "" || no_cache || r.status >= 500 || (r.status == 200 && (r.body.contains("\"infoError\":") || r.body.contains("\"rosterError\":") || partial_peers)) { return }
+  self.slots.set(slot, KeptWrite::{ at: now, status: r.status, kind: kind, body: r.body, body_hash: body_hash })
   let parts = slot.split("\u{0}")
   if self.data != "" && r.status >= 200 && r.status < 300 && parts.length() == 5 && parts[2] == "POST" && is_send_path(parts[3]) { self.hand_over(self.data, now) }
 }
@@ -140,7 +142,7 @@ fn MemberOnce::take_up(self : MemberOnce, data : String) -> Option[String] {
         let slot = once_field(s, "viewer") + "\u{0}" + once_field(s, "workspace") + "\u{0}POST\u{0}/threads/" + thread.to_string() + "/messages\u{0}" + once_field(s, "key")
         // (its headers as Node kept them: `told_headers` gives them again)
         let kind = match base_codec::json_get(s, "headers") { Some(Obj(h)) => base_codec::json_stringify(base_codec::json_obj(h)); _ => "application/json" }
-        if !self.slots.contains(slot) { self.slots.set(slot, KeptWrite::{ at: at, status: status, kind: kind, body: body }) }
+        if !self.slots.contains(slot) { self.slots.set(slot, KeptWrite::{ at: at, status: status, kind: kind, body: body, body_hash: "" }) }
       } }
       _ => ()
     }
@@ -249,7 +251,7 @@ pub struct OnceBook {
   // The data directory its kept messages go to the next process in.
   data : String
   slots : Mutex[Map[String, KeptWrite]]
-  under : Mutex[Map[String, Int]]
+  under : Mutex[Map[String, String]]
   // The requests waiting for a write under way: by their token, its slot and request headers (answered through the
   // inbox of the request that settles it, their door's).
   waiting : Mutex[Map[Int64, OnceWaiter]]
@@ -371,7 +373,7 @@ pub fn OnceBook::keep_sends(self : OnceBook, sends : Array[base_codec::Json], ws
       _ => ()
     }
     let kind = match base_codec::json_get(s, "headers") { Some(Obj(h)) => base_codec::json_stringify(base_codec::json_obj(h)); _ => "application/json" }
-    m.set(slot, KeptWrite::{ at: at, status: status, kind: kind, body: body })
+    m.set(slot, KeptWrite::{ at: at, status: status, kind: kind, body: body, body_hash: "" })
     changed = true
   }
   self.under.unlock()
@@ -390,26 +392,46 @@ pub fn OnceBook::take(
   path : String,
   project : Option[(String, String, String, Int, String, String) -> (Int, String, String)] = None,
 ) -> Option[MemberAsk] {
+  // Match Node `api/admin.ts:359-362`: enforce request bodyHash only on POST /projects/(rename|merge).
+  let req_hash = if ask.method == "POST" && (path == "/projects/rename" || path == "/projects/merge") {
+    crypto::sha256_hex(ask.body.to_bytes())
+  } else {
+    ""
+  }
   let m = self.slots.lock()
   let o = self.held(m)
   o.drop_old(clock_now_ms_host())
   let slot = o.slot(ask.viewer, ask.method, ask.headers, path)
   let kept = if slot == "" { None } else { o.slots.get(slot) }
   let mut waits = false
+  let mut body_mismatch = false
+  match kept {
+    Some(k) if req_hash != "" && k.body_hash != "" && k.body_hash != req_hash => body_mismatch = true
+    _ => ()
+  }
   if slot != "" && kept.is_none() {
     let u = self.under.lock()
-    waits = u.contains(slot)
-    if waits {
-      let w = self.waiting.lock()
-      w.set(ask.token, OnceWaiter::{ token: ask.token, slot: slot, path: ask.path, headers: ask.headers, body: ask.body })
-      self.waiting.unlock()
-    } else {
-      u.set(slot, 1)
+    match u.get(slot) {
+      Some(in_hash) => {
+        if req_hash != "" && in_hash != "" && in_hash != req_hash {
+          body_mismatch = true
+        } else {
+          waits = true
+          let w = self.waiting.lock()
+          w.set(ask.token, OnceWaiter::{ token: ask.token, slot: slot, path: ask.path, headers: ask.headers, body: ask.body })
+          self.waiting.unlock()
+        }
+      }
+      None => u.set(slot, req_hash)
     }
     self.under.unlock()
   }
   self.slots.unlock()
   if slot == "" { return Some(ask) }
+  if body_mismatch {
+    ask.answer(409, "application/json", "{\"error\":\"idempotency key already used with different request body\"}")
+    return None
+  }
   match kept {
     Some(k) => {
       let (ps, pk, pb) = project_once_reply(project, ask.path, ask.headers, ask.body, k.status, k.kind, k.body)
@@ -444,10 +466,11 @@ fn OnceBook::answered(
   body : String,
   inbox : PlaneInbox,
   project : Option[(String, String, String, Int, String, String) -> (Int, String, String)] = None,
+  no_cache : Bool = false,
 ) -> Unit {
   let m = self.slots.lock()
-  self.held(m).keep(slot, host_http::Reply::{ status: status, body: body }, clock_now_ms_host(), kind=kind)
-  let waiting = self.waiters_of(slot)
+  let (in_hash, waiting) = self.waiters_of_with_hash(slot)
+  self.held(m).keep(slot, host_http::Reply::{ status: status, body: body }, clock_now_ms_host(), kind=kind, body_hash=in_hash, no_cache=no_cache)
   self.slots.unlock()
   for waiter in waiting {
     let (ps, pk, pb) = project_once_reply(project, waiter.path, waiter.headers, waiter.body, status, kind, body)
@@ -460,13 +483,14 @@ fn OnceBook::answered(
 // and ask again).
 fn OnceBook::let_go(self : OnceBook, slot : String) -> Unit {
   let _ = self.slots.lock()
-  let _ = self.waiters_of(slot)
+  let _ = self.waiters_of_with_hash(slot)
   self.slots.unlock()
 }
 
 // `slot` no longer under way, and the requests that waited for it (the book's lock held).
-fn OnceBook::waiters_of(self : OnceBook, slot : String) -> Array[OnceWaiter] {
+fn OnceBook::waiters_of_with_hash(self : OnceBook, slot : String) -> (String, Array[OnceWaiter]) {
   let u = self.under.lock()
+  let h = u.get(slot).unwrap_or("")
   let _ = u.remove(slot)
   self.under.unlock()
   let out : Array[OnceWaiter] = []
@@ -477,5 +501,5 @@ fn OnceBook::waiters_of(self : OnceBook, slot : String) -> Array[OnceWaiter] {
   }
   for item in out { let _ = w.remove(item.token) }
   self.waiting.unlock()
-  out
+  (h, out)
 }

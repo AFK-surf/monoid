@@ -605,12 +605,36 @@ fn MemberEvents::sees(self : MemberEvents, viewer : host_mesh::Viewer, of : base
     }
     _ => ()
   }
-  let (sql,arg) = match (base_codec::json_get(of,"session"),base_codec::json_get(of,"job")) {
-    (Some(Str(key)),_) => ("SELECT ws FROM sessions WHERE key=?1",base_codec::json_str(key))
-    (_,Some(Str(id))) => ("SELECT s.ws FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id=?1",base_codec::json_str(id))
-    _ => return false
+  match base_codec::json_get(of,"session") {
+    Some(Str(key)) => {
+      match self.samples.session_ws.get(key) {
+        Some(ws) => return sees_ws(viewer, ws)
+        None => {
+          return match self.db.first("SELECT ws FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
+            Ok(Some(row)) => {
+              let ws = sql_db::row_val(row,"ws")
+              self.samples.session_ws.set(key, ws)
+              sees_ws(viewer, ws)
+            }
+            _ => false
+          }
+        }
+      }
+    }
+    _ => ()
   }
-  match self.db.first(sql,[arg]) { Ok(Some(row)) => sees_ws(viewer,sql_db::row_val(row,"ws")); _ => false }
+  match base_codec::json_get(of,"job") {
+    Some(Str(id)) => match self.db.first("SELECT s.ws FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id=?1",[base_codec::json_str(id)]) { Ok(Some(row)) => sees_ws(viewer,sql_db::row_val(row,"ws")); _ => false }
+    _ => false
+  }
+}
+
+fn MemberEvents::invalidate_session_ws(self : MemberEvents, key : String) -> Unit {
+  if key != "" { let _ = self.samples.session_ws.remove(key) }
+}
+
+fn MemberEvents::invalidate_all_session_ws(self : MemberEvents) -> Unit {
+  self.samples.session_ws.clear()
 }
 
 // Store change dispatch (`MemberEvents::changed`) lives in `member_events_shared.pion`.

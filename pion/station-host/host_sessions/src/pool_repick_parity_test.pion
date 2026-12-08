@@ -44,7 +44,7 @@ test "parity(pool-repick): configure(repick=true) preserves warm process and emi
   let warm_stop = host_runtime::CancelToken::new()
   let wbox_res : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(4)
   let wbox = match wbox_res { Ok(b) => b; Err(e) => panic(e) }
-  owner.warm.set("s1", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s1"), stamp: "st1", signature: "sig", box: wbox, stop: warm_stop, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: now, no_local_tools: false })
+  owner.warm.set("s1", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s1"), stamp: "st1", signature: "sig", box: wbox, stop: warm_stop, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: now, no_local_tools: false, lease: None })
 
   let set_status = fn(cc2_ok : Bool) -> Unit {
     let q_cc = base_codec::json_obj([

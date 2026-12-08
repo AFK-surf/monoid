@@ -217,7 +217,7 @@ test "domain2(profile-quota-hours): pace_spend_scopes, spend weight, and real ke
     prompt: "",
     steerable: true,
     input: steer,
-    unread: false,
+    unread: false, unread_threads: Map::new(),
     held: Map::new(),
     next_held: 0,
     stop: host_runtime::CancelToken::new(),

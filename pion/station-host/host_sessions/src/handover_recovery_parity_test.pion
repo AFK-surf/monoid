@@ -44,7 +44,7 @@ fn hr_mk_running(turn : String, thread_id : Int64, pending : Option[PendingInput
     prompt: "",
     steerable: false,
     input: inbox,
-    unread: false,
+    unread: false, unread_threads: Map::new(),
     held: Map::new(),
     next_held: 0,
     stop: host_runtime::CancelToken::new(),
@@ -99,7 +99,7 @@ test "parity(handover-recovery): settle_for_handover preserves aborted non-input
   let _ = wjoined.send(true)
   let wleave = host_runtime::CancelToken::new()
   let wstop = host_runtime::CancelToken::new()
-  owner.warm.set("s-idle", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-idle"), stamp: "st-idle", signature: "sig", box: wbox, stop: wstop, leave: wleave, joined: wjoined, told: Channel::new(1), idle_at: 0L, no_local_tools: false })
+  owner.warm.set("s-idle", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-idle"), stamp: "st-idle", signature: "sig", box: wbox, stop: wstop, leave: wleave, joined: wjoined, told: Channel::new(1), idle_at: 0L, no_local_tools: false, lease: None })
 
   let ticks = [2000L]
   let (handed, _) = settle_for_handover_at(None, engine, db, owner, box, fn() -> Int64 { ticks[0] = ticks[0] + 10L; ticks[0] }, wait_ms=20L)
@@ -176,7 +176,7 @@ test "parity(handover-recovery & kept-sends): abandoned/failed handover detaches
   let wleave = host_runtime::CancelToken::new()
   let wstop = host_runtime::CancelToken::new()
   let wjoined : Channel[Bool] = Channel::new(1)
-  owner.warm.set("s-live", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-live"), stamp: "st-live", signature: "sig", box: wbox, stop: wstop, leave: wleave, joined: wjoined, told: Channel::new(1), idle_at: 0L, no_local_tools: false })
+  owner.warm.set("s-live", WarmRunner::{ id: station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s-live"), stamp: "st-live", signature: "sig", box: wbox, stop: wstop, leave: wleave, joined: wjoined, told: Channel::new(1), idle_at: 0L, no_local_tools: false, lease: None })
 
   let (handed, _) = settle_for_handover_at(None, engine, db, owner, box, fn() -> Int64 { 2000L }, wait_ms=20L)
   // Live warm runner was detached (`leave` cancelled) without killing the active turn; running=1 preserved for both.

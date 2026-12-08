@@ -380,7 +380,7 @@ test "parity(fb44-auth-failover): multi-hop open/turn ProfileLoginOver & RenewRe
   debug_assert(bor_jobs.length() == 1, "borrowed 1st refusal enqueued AskHost")
   let bor_tok = bor_jobs[0].ask
   match bor_jobs[0].work {
-    AskHost(pid, as_c, _, _, is_rec) => debug_assert(pid == "bor-1" && as_c && is_rec, "AskHost carries recheck=true")
+    AskHost(pid, as_c, _, _, is_rec, _) => debug_assert(pid == "bor-1" && as_c && is_rec, "AskHost carries recheck=true")
     _ => panic("expected AskHost(recheck=true)")
   }
   debug_assert(door2.tokens.borrowed.recheck_prior.get(bor_tok) == Some(1000L), "P2-1: recheck_prior keyed by unique request token")

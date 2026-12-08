@@ -59,7 +59,7 @@ fn path_of(ask : host_mesh::MemberAsk) -> String {
 
 // None: answered later, by `pool` (the short waits', never the grants' commands'). A keyed write's answer is kept by
 // `member_once.pion` as it is given, whichever.
-fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, remoting : Remoting, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], ask : host_mesh::MemberAsk, passwords : Option[host_passwords::PasswordsService] = None, control_fd : Int = -1, app : String = "", updates : Option[host_upkeep::UpdatesDoor] = None, previews : Option[PreviewPool] = None, etag_out : Option[Array[String]] = None) -> Option[host_http::Reply] {
+fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, remoting : Remoting, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], ask : host_mesh::MemberAsk, passwords : Option[host_passwords::PasswordsService] = None, control_fd : Int = -1, app : String = "", updates : Option[host_upkeep::UpdatesDoor] = None, previews : Option[PreviewPool] = None, etag_out : Option[Array[String]] = None, lengths : Option[TranscriptLengthsGatherer] = None) -> Option[host_http::Reply] {
   let at = ask.path.index_of("?")
   let path = path_of(ask)
   let query = if at >= 0 { ask.path.slice(at+1,ask.path.length()) } else { "" }
@@ -240,8 +240,11 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
   if ask.method == "DELETE" && parts.length() == 3 && parts[1] == "sessions" {
     let key = http::url_decode(parts[2].replace("+","%2B"))
     if key != "" {
-      return match delete_session_deferred_at(Some(w), clock_now_ms(w), db, jobs, owner, key, connects, passwords, owner.copies, CloseWaiter::Member(ask), devices=devices) {
-        Some(r) => Some(if r.status == 200 { reply(200, "{\"ok\":true}") } else { r })
+      return match delete_session_deferred_at(Some(w), clock_now_ms(w), db, jobs, owner, key, connects, passwords, owner.copies, CloseWaiter::Member(ask), devices=devices, waits=Some(pool)) {
+        Some(r) => {
+          if r.status == 200 { remoting.close_session(key) }
+          Some(if r.status == 200 { reply(200, "{\"ok\":true}") } else { r })
+        }
         None => None
       }
     }
@@ -254,11 +257,11 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
       })
     }
   }
-  let rep = member_route(w,s,engine,db,jobs,owner,connects,remoting.events,ask,path,query,passwords=passwords,plane=remoting.plane,etag_out=etag_out)
+  let rep = member_route(w,s,engine,db,jobs,owner,connects,remoting.events,ask,path,query,passwords=passwords,plane=remoting.plane,etag_out=etag_out,lengths=lengths)
   defer_said_pending_reply(owner.data, owner.names, owner.stop, pool, ask, path, query, rep)
 }
 
-fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, connects : Option[host_connects::ConnectsHandle], events : MemberEvents, ask : host_mesh::MemberAsk, path : String, query : String, passwords : Option[host_passwords::PasswordsService] = None, plane : Option[host_mesh::PlaneInbox] = None, etag_out : Option[Array[String]] = None) -> host_http::Reply {
+fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, connects : Option[host_connects::ConnectsHandle], events : MemberEvents, ask : host_mesh::MemberAsk, path : String, query : String, passwords : Option[host_passwords::PasswordsService] = None, plane : Option[host_mesh::PlaneInbox] = None, etag_out : Option[Array[String]] = None, lengths : Option[TranscriptLengthsGatherer] = None) -> host_http::Reply {
   let viewer = ask.viewer
   let parts = path.split("/")
   let n = parts.length()
@@ -325,7 +328,13 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
       match warm_now(w,s,db,owner,key) { Err(e) => io_eprintln(w,"warming " + key + " failed: " + e); Ok(_) => () }
       reply(202,"{\"ok\":true}")
     }
-    ("POST",4) if key != "" && parts[3] == "clear" => match clear_session(w,db,owner,key,ask.body,ask_lang(ask)) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
+    ("POST",4) if key != "" && parts[3] == "clear" => match clear_session(w,db,owner,key,ask.body,ask_lang(ask)) {
+      Ok(_) => {
+        match lengths { Some(l) => { let _ = l.request_refresh(key) }; None => () }
+        reply(200,"{\"ok\":true}")
+      }
+      Err((code,e)) => said_refusal(code,e)
+    }
     ("POST",4) if key != "" && parts[3] == "evict" => { evict_idle(owner,key); reply(200,"{\"ok\":true}") }
     ("POST",4) if key != "" && parts[3] == "compact" => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e) }
     ("POST",4) if key != "" && parts[3] == "retry" => match retry_failed(w,s,engine,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
@@ -345,7 +354,18 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author,owner=Some(owner),role=viewer.role,ws=Some(viewer.workspace),hooks=Some(engine.hooks))
     ("GET",2) if parts[1] == "status" => member_status(w,db,owner.data,viewer,owner,connects,!engine.app.host.exited && !engine.app.host.flags.failed)
     _ => match member_read(w,db,owner.data,owner.names,ask,path,query,cancel=Some(host_runtime::CancelToken::any(ask.cancel, active_read_cancel())),etag_out=etag_out) {
-      Some(r) => r
+      Some(r) => {
+        if ask.method == "GET" && parts.length() == 4 && parts[1] == "sessions" && parts[3] == "timeline" && key != "" && r.status == 200 {
+          match (lengths, base_codec::json_parse(r.body)) {
+            (Some(l), Ok(j)) => match station_store::json_i64(prop(j, "end")) {
+              Some(n) if n >= 0L => l.note(db, key, n, owner.mono_ms(), w=Some(w))
+              _ => ()
+            }
+            _ => ()
+          }
+        }
+        r
+      }
       None => no_route(ask.method,path,"this station does not serve " + ask.method + " /admin/api" + path + " yet")
     }
   }

@@ -10,7 +10,9 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { Store } from "../../../../station/src/store/store.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 
@@ -210,6 +212,19 @@ done
   writeFileSync(join(b2.data, "mesh", "cloud.json"), JSON.stringify({ workspace: "w1", workspace_name: "Home", name: "b2", peers: peers2, grant_keys: gk2, joined: [], station: b2.id, origin: p2.origin, revocations: [] }));
   mkdirSync(join(b2.data, "share"), { recursive: true });
   writeFileSync(join(b2.data, "share", "state.json"), JSON.stringify({ hosted: { "remote-p1": { profile: "remote-p1", name: "Hosted Sub", version: 1, told: {} } }, borrowed: {} }));
+  // Host `share.status` now aligns with Node `lentHealth` by probing live quota when uncached (rather than
+  // returning cached nulls); seed a fresh ok status on b2 (which has no real credentials on disk) so b2
+  // reports healthy during startup sync before the test stops b2 to exercise unreachable failover.
+  const b2Store = Store.open(join(b2.data, "stillfail.db"), join(b2.data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
+  b2Store.close();
+  const b2Db = new DatabaseSync(join(b2.data, "stillfail.db"));
+  const nowB2 = Date.now();
+  b2Db.prepare("INSERT OR REPLACE INTO profile_status(profile, check_json, quota_json) VALUES(?, ?, ?)").run(
+    "remote-p1",
+    JSON.stringify({ state: "ok", detail: "", models: ["claude-haiku-5-5"], checkedAt: nowB2 }),
+    JSON.stringify({ state: "ok", windows: [], detail: null, checkedAt: nowB2 }),
+  );
+  b2Db.close();
 
   const envB2 = { PATH: binDir, FAKE_OUT: fakeOut, FAKE_STATION: "b2", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0" };
   const hostStation = await launch(b2.data, b2.app, envB2);

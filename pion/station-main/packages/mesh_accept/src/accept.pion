@@ -2,6 +2,7 @@
 // plus zero-payload storm detection and superseded-connection tracking.
 // Zero station business imports, zero product names, zero RC cycles.
 
+import "base_codec"
 import "mesh_wire"
 import "mesh_door"
 
@@ -40,6 +41,17 @@ struct ActiveConn {
   mut handler_closed : Bool
 }
 
+pub struct ServedFailure {
+  pub close : Option[CloseDirective]
+  pub log_line : Option[String]
+}
+
+/// Default log line for a served connection that ended with an error (mirrors `station/src/mesh/accept.ts:43`).
+pub fn format_connection_ended_log(error : String) -> String {
+  "mesh: connection ended " +
+  base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(error))]))
+}
+
 /// Pure connection accept & ALPN dispatch manager (mirrors `station/src/mesh/accept.ts`).
 /// Tracks active connections by ID and closes finished connections
 /// with code 0 + `closing_reason` unless the handler already closed them with its own refusal.
@@ -47,6 +59,8 @@ pub struct AcceptLoop {
   pub config : AcceptConfig
   mut routes : Map[String, String]
   mut active : Map[Int64, ActiveConn]
+  mut order : Array[Int64]
+  pub mut stopped : Bool
 }
 
 pub fn AcceptLoop::new(config : AcceptConfig) -> AcceptLoop {
@@ -54,6 +68,8 @@ pub fn AcceptLoop::new(config : AcceptConfig) -> AcceptLoop {
     config: config,
     routes: Map::new(),
     active: Map::new(),
+    order: [],
+    stopped: false,
   }
 }
 
@@ -62,6 +78,15 @@ pub fn AcceptLoop::register_alpn(self : AcceptLoop, alpn : String, handler_tag :
 }
 
 pub fn AcceptLoop::on_accepted(self : AcceptLoop, meta : ConnMeta) -> AcceptAction {
+  if self.stopped {
+    return AcceptAction::Reject(
+      CloseDirective::{
+        conn_id: meta.conn_id,
+        code: 0,
+        reason: self.config.closing_reason,
+      },
+    )
+  }
   let tag = match self.routes.get(meta.alpn) {
     Some(t) => t
     None => {
@@ -89,6 +114,7 @@ pub fn AcceptLoop::on_accepted(self : AcceptLoop, meta : ConnMeta) -> AcceptActi
     None => ()
   }
   self.active.set(meta.conn_id, ActiveConn::{ meta: meta, handler_closed: false })
+  self.order.push(meta.conn_id)
   AcceptAction::Serve(tag, meta)
 }
 
@@ -109,6 +135,11 @@ pub fn AcceptLoop::on_served(self : AcceptLoop, conn_id : Int64) -> Option[Close
     Some(ac) => {
       let already = ac.handler_closed
       self.active.remove(conn_id)
+      let kept : Array[Int64] = []
+      for id in self.order {
+        if id != conn_id { kept.push(id) }
+      }
+      self.order = kept
       if already {
         None
       } else {
@@ -122,6 +153,65 @@ pub fn AcceptLoop::on_served(self : AcceptLoop, conn_id : Int64) -> Option[Close
       }
     }
   }
+}
+
+/// Complete serving `conn_id` after its handler failed or threw: notifies caller's `on_failed` callback
+/// when supplied, otherwise formats the default `mesh: connection ended {"error":...}` log line, and
+/// closes the connection with code 0 + `closing_reason` unless the handler already closed it.
+pub fn AcceptLoop::on_served_failed(
+  self : AcceptLoop,
+  conn_id : Int64,
+  error : String,
+  on_failed~ : Option[(String, ConnMeta) -> Unit] = None,
+) -> ServedFailure {
+  let meta_opt = match self.active.get(conn_id) {
+    Some(ac) => Some(ac.meta)
+    None => None
+  }
+  let close = self.on_served(conn_id)
+  let log_line = match (on_failed, meta_opt) {
+    (Some(cb), Some(meta)) => {
+      cb(error, meta)
+      None
+    }
+    (Some(_), None) => None
+    (None, _) => Some(format_connection_ended_log(error))
+  }
+  ServedFailure::{ close: close, log_line: log_line }
+}
+
+/// Close all remaining active connections in arrival order with code 0 + `closing_reason`
+/// (used on shutdown or when a caller-supplied connection scope closes).
+pub fn AcceptLoop::close_all(self : AcceptLoop) -> Array[CloseDirective] {
+  self.stopped = true
+  let out : Array[CloseDirective] = []
+  for id in self.order {
+    match self.active.get(id) {
+      Some(ac) => {
+        self.active.remove(id)
+        if !ac.handler_closed {
+          out.push(CloseDirective::{ conn_id: id, code: 0, reason: self.config.closing_reason })
+        }
+      }
+      None => ()
+    }
+  }
+  self.order = []
+  out
+}
+
+/// Endpoint reached EOF (`accept` returned None): stops accepting further connections.
+/// With `own_scope=true` (default), closes all active connections immediately; with `own_scope=false`
+/// (caller-supplied connection scope), leaves active connections open until `close_all()`.
+pub fn AcceptLoop::on_eof(self : AcceptLoop, own_scope~ : Bool = true) -> Array[CloseDirective] {
+  self.stopped = true
+  if own_scope { self.close_all() } else { [] }
+}
+
+/// Endpoint `accept` failed with a non-recoverable error: stops accepting further connections,
+/// closes all active served connections with code 0 + `closing_reason`, and returns the error.
+pub fn AcceptLoop::on_accept_error(self : AcceptLoop, error : String) -> (String, Array[CloseDirective]) {
+  (error, self.close_all())
 }
 
 // ── A minute of connection looks summed (mirrors `station/src/mesh/storms.ts` `KeepaliveMinute`) ──

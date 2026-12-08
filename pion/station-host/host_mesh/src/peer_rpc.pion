@@ -1,12 +1,12 @@
 import "base_codec"
 import "host_runtime"
 import "host_shim"
+import "mesh_accept"
 import "mesh_door"
 import "station_cloud"
 import "station_common"
 import "station_mesh"
 import "station_sys"
-
 // `stillfail/station/2` (station/src/mesh/peer.ts): a JSON head line `{workspace, request, bytes?}` and, with
 // `bytes: true`, the request's bytes until the stream finishes; answered by `{result, bytes?}` or `{error}` and,
 // with `bytes: true`, the answer's bytes. Peers advertising `peerPool: true` in `describe` share a pooled
@@ -411,10 +411,10 @@ struct PeerTransport {
   bus : PeerBus
   storms : StormsState
   pool : PeerPool
+  mut accept_loop : mesh_accept::AcceptLoop
 }
-
 fn PeerTransport::new() -> PeerTransport {
-  PeerTransport::{endpoint:-1L,binding:0L,bind_asked:0L,bind_late:[],accepting:0L,retry:0L,bind_wait:BIND_AGAIN_FIRST_MS,active:Map::new(),waiting:Map::new(),sinks:[],spool_budget:SpoolBudget::new(),data:"",rig_ips:Map::new(),relay_sample:RelaySample::new(),outside:None,bus:PeerBus::new(),storms:StormsState::new(),pool:PeerPool::new()}
+  PeerTransport::{endpoint:-1L,binding:0L,bind_asked:0L,bind_late:[],accepting:0L,retry:0L,bind_wait:BIND_AGAIN_FIRST_MS,active:Map::new(),waiting:Map::new(),sinks:[],spool_budget:SpoolBudget::new(),data:"",rig_ips:Map::new(),relay_sample:RelaySample::new(),outside:None,bus:PeerBus::new(),storms:StormsState::new(),pool:PeerPool::new(),accept_loop:station_accept_loop()}
 }
 
 // What keeps the stations level by itself, asked again after a backoff when refused: never in the ordinary slots.
@@ -482,7 +482,7 @@ fn Plane::end_exchange(
     self.pool_release_outbound(q, now)
   } else if !self.pool_release_inbound(q, now) && q.connection >= 0L {
     self.inbox.peer_rtts.on_conn_close(q.connection, q.peer)
-    let _ = self.issue(mesh_door::direct_conn_close(q.connection, 0, "request complete"))
+    self.release_accepted_conn(q.connection); let _ = self.issue(mesh_door::direct_conn_close(q.connection, 0, "request complete"))
   }
   match q.answer {
     Some(reply) => {
@@ -522,7 +522,7 @@ fn Plane::end_unreached(
     }
   } else if !self.pool_release_inbound(q, now) && q.connection >= 0L {
     self.inbox.peer_rtts.on_conn_close(q.connection, q.peer)
-    let _ = self.issue(mesh_door::direct_conn_close(q.connection, 0, "request complete"))
+    self.release_accepted_conn(q.connection); let _ = self.issue(mesh_door::direct_conn_close(q.connection, 0, "request complete"))
   }
   match q.answer {
     Some(reply) => {

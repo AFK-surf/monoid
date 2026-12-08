@@ -34,6 +34,7 @@ fn pe_mk_running(turn : String) -> Running {
     steerable: false,
     input: inp,
     unread: false,
+    unread_threads: Map::new(),
     held: Map::new(),
     next_held: 0,
     stop: host_runtime::CancelToken::new(),
@@ -57,6 +58,7 @@ fn pe_mk_warm(id : String) -> WarmRunner {
     told: Channel::new(1),
     idle_at: 1L,
     no_local_tools: false,
+    lease: None,
   }
 }
 

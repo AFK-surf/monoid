@@ -222,15 +222,39 @@ test "parity(manual-archive-mention): manual unarchive follow-up, both connect a
   let db = store.db
 
   // 1) Manual unarchive follow-up delivery (station/test/manual-archive-mention.test.ts:112-125):
-  // message received while archived is NOT delivered; after manual unarchive, subsequent unmentioned message IS delivered.
+  // message received while archived is NOT delivered; after real production `show_again_at` unarchive,
+  // subsequent unmentioned message IS delivered once to the agent (and archived message is NOT delivered).
   mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 1000L, mam_ev("cl", "500.1", "500.1", "<@UBOT> hi", true)) == Ok(true), "initial")
   let k500 = "cl:C1:500.1"
+  let _ = db.run("DELETE FROM deliveries WHERE session=?1", [base_codec::json_str(k500)])
   let _ = db.run("UPDATE sessions SET archived_at=1500, archived_by='manual' WHERE key=?1", [base_codec::json_str(k500)])
   mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 2000L, mam_ev("cl", "500.1", "500.2", "while away", false)) == Ok(false), "while away not delivered")
-  mam_assert(mam_deliveries_count(db, k500) == 1L, "still 1 delivery")
-  let _ = db.run("UPDATE sessions SET archived_at=NULL, archived_by=NULL WHERE key=?1", [base_codec::json_str(k500)])
+  mam_assert(mam_deliveries_count(db, k500) == 0L, "archived message creates 0 deliveries")
+  let unarch_owner = tar_owner(dir)
+  let unarch_events = open_member_events(dir, db, None)
+  mam_assert(show_again_at(db, unarch_owner, unarch_events, k500, 2200L).is_ok(), "real production show_again_at unarchive")
+  mam_assert(!mam_is_archived(db, k500), "show_again_at cleared archived_at")
   mam_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 2500L, mam_ev("cl", "500.1", "500.3", "back now", false)) == Ok(true), "follow-up after manual unarchive delivered")
-  mam_assert(mam_deliveries_count(db, k500) == 2L, "2 deliveries total")
+  mam_assert(mam_deliveries_count(db, k500) == 1L, "exactly 1 delivery for post-unarchive message")
+  let mut delivered_prompt = ""
+  let mut delivered_turns = 0
+  let _ = deliver_pending_with(
+    db,
+    unarch_owner,
+    Some([k500]),
+    fn(_p, _s, _b) -> Unit { () },
+    fn(_k) -> Bool { true },
+    fn(_r) -> Option[String] { None },
+    fn(_r, _k, _rt, _p, _pin) -> Bool { true },
+    fn(_tids) -> Unit { () },
+    fn(_b, _r, _k, _ka, _th, prompt, _pe, _ne) -> Result[Bool, String] {
+      delivered_turns += 1
+      delivered_prompt = prompt
+      Ok(true)
+    },
+    2600L,
+  )
+  mam_assert(delivered_turns == 1 && delivered_prompt.contains("back now") && !delivered_prompt.contains("while away"), "agent receives only post-unarchive message once: " + delivered_prompt)
 
   // 2) Both connect arrival orders (station/test/manual-archive-mention.test.ts:127-152):
   // auto-archived gpt + manually-archived cl; whether cl or gpt receives first, gpt unarchives & receives, cl stays manually archived.
@@ -493,4 +517,145 @@ test "parity(manual-archive-mention): cold workspace restore barrier blocks chat
   legacy_db.close()
 
   store.close()
+}
+
+test "parity(manual-archive-mention): restore error is preserved across deferred pre-turn gates and corrupt config.json fails closed" {
+  // 1) Restore error in RESTORES is NOT prematurely consumed when deliver_pending_with defers on rooms.held.
+  let tmp = station_sys::tmpdir() + "/sf-mam-err-" + station_sys::random_hex(6).unwrap_or("0")
+  mam_assert(station_sys::mkdir_p(tmp + "/sessions/team/team_s1/workspace"), "mkdir room")
+  let room_dir = tmp + "/sessions/team/team_s1"
+  let ws_dir = room_dir + "/workspace"
+  mam_assert(station_sys::write_file_atomic(room_dir + "/cold", "1".to_bytes()), "mark cold")
+  let store = match station_store::Store::open(tmp + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let key = "chat:s1"
+  mam_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'chat','chat','claude','cc',?2,'tok',1000,1000,'ws1')", [base_codec::json_str(key), base_codec::json_str(ws_dir)]).is_ok(), "insert session")
+  let tid = match db.first("INSERT INTO threads(surface,channel,thread_ts,created_by,created_at) VALUES('chat','CHAT','1.1','lin@example.com',1000) RETURNING id", []) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "id")).unwrap_or(0L)
+    _ => panic("insert thread")
+  }
+  mam_assert(station_store::join_thread(db, tid, key, "chat", 1000L).is_ok(), "join")
+  mam_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(?1,1,'1.1','message','person','lin@example.com','hello',1001)", [sql_db::int64_to_json(tid)]).is_ok(), "insert entry")
+  mam_assert(db.run("INSERT INTO deliveries(session,thread,n) VALUES(?1,?2,1)", [base_codec::json_str(key), sql_db::int64_to_json(tid)]).is_ok(), "insert delivery")
+
+  let owner = tar_owner(tmp)
+  let _ = owner.rooms.start(key, true)
+  let held = RESTORES.lock()
+  held.set(key, "restoring the archived workspace: disk full")
+  RESTORES.unlock()
+
+  let mut consumed_err : Option[String] = None
+  let mut kick_calls = 0
+  let mut defer_cmft = true
+  let run_pass = fn() -> Unit {
+    let _ = deliver_pending_with(
+      db,
+      owner,
+      Some([key]),
+      fn(_p, _s, _b) -> Unit { () },
+      fn(_k) -> Bool { true },
+      fn(r) -> Option[String] {
+        let k = text_column(r, "key")
+        let h = RESTORES.lock()
+        let st = h.get(k)
+        RESTORES.unlock()
+        st
+      },
+      fn(_r, _k, _rt, _p, _pin) -> Bool { true },
+      fn(_tids) -> Unit { () },
+      fn(_b, _r, k, _ka, thawing, _pr, _pe, _ne) -> Result[Bool, String] {
+        if defer_cmft { return Ok(false) }
+        if thawing.is_some() { consume_restore_error(k) }
+        consumed_err = thawing
+        Ok(true)
+      },
+      2000L,
+      on_files_kick=Some(fn(r) -> Bool {
+        kick_calls += 1
+        let k = text_column(r, "key")
+        let h = RESTORES.lock()
+        let st = h.get(k)
+        RESTORES.unlock()
+        st == Some("")
+      }),
+    )
+  }
+  // Pass 1: room held -> kick runs, turn skipped, stored restore error MUST remain intact!
+  run_pass()
+  mam_assert(kick_calls == 1 && consumed_err.is_none(), "blocked pass must not consume restore error")
+  let chk = RESTORES.lock()
+  let still_there = chk.get(key)
+  RESTORES.unlock()
+  mam_assert(still_there == Some("restoring the archived workspace: disk full"), "restore error preserved while room held")
+  // Pass 2: release room, but CMFT prepare defers (`Ok(false)`) -> stored restore error MUST STILL remain intact!
+  owner.rooms.end(key)
+  run_pass()
+  mam_assert(consumed_err.is_none(), "CMFT deferral must not consume restore error")
+  let chk2 = RESTORES.lock()
+  let still_after_cmft = chk2.get(key)
+  RESTORES.unlock()
+  mam_assert(still_after_cmft == Some("restoring the archived workspace: disk full"), "restore error preserved across CMFT deferral")
+  // Pass 3: CMFT ready -> startTurnFor runs -> consume_restore_error delivers once and clears!
+  defer_cmft = false
+  run_pass()
+  mam_assert(consumed_err == Some("restoring the archived workspace: disk full"), "restore error delivered once startTurnFor succeeds")
+  let chk3 = RESTORES.lock()
+  let cleared_after = chk3.get(key)
+  RESTORES.unlock()
+  mam_assert(cleared_after.is_none(), "restore error cleared after consumption")
+
+  // 2) Corrupt / malformed config.json: without cached config fails closed (no unconstrained session created);
+  // with cached valid config preserves FULL routing config (including auto/bind/connects, never null!).
+  let empty_dir = tmp + "/no-cfg"
+  mam_assert(station_sys::mkdir_p(empty_dir), "mkdir empty_dir")
+  match read_local_connect_config(None, empty_dir, "team") {
+    Ok((c, d)) => mam_assert(c is Null && d is Null, "genuine ENOENT returns (Null, Null)")
+    Err(e) => panic("ENOENT should succeed: " + e)
+  }
+  let bad_dir = tmp + "/bad-cfg"
+  mam_assert(station_sys::mkdir_p(bad_dir), "mkdir bad_dir")
+  mam_assert(station_sys::write_file_atomic(bad_dir + "/config.json", "{corrupt".to_bytes()), "write corrupt config")
+  mam_assert(read_local_connect_config(None, bad_dir, "team").is_err(), "uncached corrupt config fails closed")
+  mam_assert(station_sys::write_file_atomic(bad_dir + "/config.json", "{\"connects\":\"not-an-array\"}".to_bytes()), "write malformed connects")
+  mam_assert(read_local_connect_config(None, bad_dir, "team").is_err(), "uncached malformed connects fails closed")
+  mam_assert(station_sys::write_file_atomic(bad_dir + "/config.json", "{\"connects\":null}".to_bytes()), "write null connects")
+  mam_assert(read_local_connect_config(None, bad_dir, "team").is_err(), "uncached explicit null connects fails closed")
+  mam_assert(station_sys::write_file_atomic(bad_dir + "/config.json", "{\"connects\":[\"bad\"]}".to_bytes()), "write malformed connects element")
+  mam_assert(read_local_connect_config(None, bad_dir, "team").is_err(), "uncached malformed connects element fails closed")
+  mam_assert(station_sys::write_file_atomic(bad_dir + "/config.json", "{\"connects\":[{\"id\":\"\"}]}".to_bytes()), "write empty id connects element")
+  mam_assert(read_local_connect_config(None, bad_dir, "team").is_err(), "uncached empty id connects element fails closed")
+  let ack_bad : Channel[Bool] = Channel::new(1)
+  let bad_owner = tar_owner(bad_dir)
+  let ev_bad = host_connects::ConnectInboundEvent::{ ..mam_ev("team", "2.1", "2.1", "hi", true), ack: Some(ack_bad) }
+  mam_assert(!handle_connect_inbound(None, db, bad_owner, ev_bad), "malformed config refuses inbound")
+  mam_assert(ack_bad.recv_timeout(0L) == Ok(Some(false)), "malformed config acks false")
+  let bad_sess = db.all("SELECT key FROM sessions WHERE connect='team'", []).unwrap_or([])
+  mam_assert(bad_sess.length() == 0, "refused inbound must not create unconstrained session")
+
+  let good_dir = tmp + "/good-then-bad"
+  mam_assert(station_sys::mkdir_p(good_dir), "mkdir good_dir")
+  let full_cfg_json = "{\"connects\":[{\"id\":\"team\",\"mode\":\"single-session\",\"bind\":{\"runtime\":\"claude\",\"profile\":\"cc\"}}],\"profiles\":[{\"id\":\"cc\"}]}"
+  mam_assert(station_sys::write_file_atomic(good_dir + "/config.json", full_cfg_json.to_bytes()), "write valid config")
+  match read_local_connect_config(None, good_dir, "team") {
+    Ok((cfg, d)) => mam_assert(cfg is Obj(_) && field(d, "mode") == "single-session", "valid config caches full config + single-session")
+    Err(e) => panic("expected valid config: " + e)
+  }
+  mam_assert(station_sys::write_file_atomic(good_dir + "/config.json", "{\"connects\":null}".to_bytes()), "null connects after valid load")
+  match read_local_connect_config(None, good_dir, "team") {
+    Ok((cfg, d)) => {
+      mam_assert(cfg is Obj(_) && prop(cfg, "profiles") is Arr(_), "null connects preserves FULL last-known-good config (never null)")
+      mam_assert(field(d, "mode") == "single-session" && field(prop(d, "bind"), "profile") == "cc", "null connects preserves single-session + bind constraints")
+    }
+    Err(e) => panic("expected cached full config fallback on null connects: " + e)
+  }
+  mam_assert(station_sys::write_file_atomic(good_dir + "/config.json", "{\"connects\":[\"bad\"]}".to_bytes()), "malformed element after valid load")
+  match read_local_connect_config(None, good_dir, "team") {
+    Ok((cfg, d)) => {
+      mam_assert(cfg is Obj(_) && prop(cfg, "profiles") is Arr(_), "malformed element preserves FULL last-known-good config")
+      mam_assert(field(d, "mode") == "single-session", "malformed element preserves single-session")
+    }
+    Err(e) => panic("expected cached full config fallback on malformed element: " + e)
+  }
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(tmp)
 }

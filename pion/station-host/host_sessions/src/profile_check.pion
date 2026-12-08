@@ -267,11 +267,19 @@ fn check_api_provider_core(
   http_fn : (String, String, Array[(String, String)], String, Int) -> Result[(Int, String), String],
   kimi_api_override : Option[String] = None,
 ) -> base_codec::Json {
-  let at = match station_drivers::resolve_endpoints(source, endpoint, protocol) {
+  let effective_endpoint = if source.served && endpoint.is_none() {
+    match active_model_servers() {
+      Some(ms) => ms.running(source.id)
+      None => None
+    }
+  } else {
+    endpoint
+  }
+  let at = match station_drivers::resolve_endpoints(source, effective_endpoint, protocol) {
     Some(e) => e
     None => return check_result_at(now, "failed", words.tr("station.profile.addressNeeded", []), None, None)
   }
-  if source.served && endpoint.is_none() {
+  if source.served && effective_endpoint.is_none() {
     return check_result_at(now, "ok", words.tr("station.profile.servedCold", [("provider", source.name)]), None, None)
   }
   if is_login && key == "" {
@@ -433,18 +441,46 @@ fn check_api_provider(w : World, stop : host_runtime::CancelToken, data : String
 }
 
 /// Checks any profile across all runtimes and access kinds (`station/src/accounts/profiles.ts` `checkProfile`).
-pub fn check_profile_full(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json, recheck : Bool) -> base_codec::Json {
-  check_profile_into(w, stop, data, profile, recheck, [])
+pub fn check_profile_full(
+  w : World,
+  stop : host_runtime::CancelToken,
+  data : String,
+  profile : base_codec::Json,
+  recheck : Bool,
+  share~ : Option[host_upkeep::ShareHandle] = None,
+  assets~ : String = "",
+  prior_models~ : Option[Array[String]] = None,
+) -> base_codec::Json {
+  check_profile_into(w, stop, data, profile, recheck, [], share=share, assets=assets, prior_models=prior_models)
 }
 
 // A check and the allowance it read on its way that is kept with it (`agy_check_quota`), if any.
-fn check_profile_with_quota(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json, recheck : Bool) -> (base_codec::Json, Option[base_codec::Json]) {
+fn check_profile_with_quota(
+  w : World,
+  stop : host_runtime::CancelToken,
+  data : String,
+  profile : base_codec::Json,
+  recheck : Bool,
+  share~ : Option[host_upkeep::ShareHandle] = None,
+  assets~ : String = "",
+  prior_models~ : Option[Array[String]] = None,
+) -> (base_codec::Json, Option[base_codec::Json]) {
   let quota : Array[base_codec::Json] = []
-  let check = check_profile_into(w, stop, data, profile, recheck, quota)
+  let check = check_profile_into(w, stop, data, profile, recheck, quota, share=share, assets=assets, prior_models=prior_models)
   (check, if quota.length() > 0 { Some(quota[0]) } else { None })
 }
 
-fn check_profile_into(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json, recheck : Bool, quota_out : Array[base_codec::Json]) -> base_codec::Json {
+fn check_profile_into(
+  w : World,
+  stop : host_runtime::CancelToken,
+  data : String,
+  profile : base_codec::Json,
+  recheck : Bool,
+  quota_out : Array[base_codec::Json],
+  share~ : Option[host_upkeep::ShareHandle] = None,
+  assets~ : String = "",
+  prior_models~ : Option[Array[String]] = None,
+) -> base_codec::Json {
   let words = host_upkeep::config_lang(w, data)
   let access = prop(profile, "access")
   let kind = { let k = field(access, "kind"); if k == "" { "env" } else { k } }
@@ -501,6 +537,49 @@ fn check_profile_into(w : World, stop : host_runtime::CancelToken, data : String
     let proto_raw = field(access, "protocol")
     let proto = if proto_raw == "" { None } else { Some(proto_raw) }
     return check_api_provider(w, stop, data, source, ep, proto, key, is_login, words)
+  }
+
+  if runtime == "copilot" && (kind == "subscription" || kind == "env") {
+    let p_obj = copilot_profile_struct(home, profile)
+    let api_ov = env_get(w, "STILLFAIL_COPILOT_API_URL")
+    let node_exec = env_get(w, "STILLFAIL_NODE").unwrap_or("node")
+    let sdk_dir = find_copilot_sdk(w, data)
+    let bridge_path = copilot_bridge_path(w, data, assets)
+    let lend_opt : Option[(station_drivers::Profile, Option[String]) -> Result[CopilotLease, String]] = match share {
+      Some(sh) => Some(fn(p : station_drivers::Profile, rejected : Option[String]) -> Result[CopilotLease, String] {
+        let ch : Channel[Result[host_upkeep::CopilotLease, String]] = Channel::new(1)
+        if !sh.send(host_upkeep::ShareMsg::CopilotLease(p.id, rejected.unwrap_or(""), ch)) {
+          return Err("station stopping")
+        }
+        match ch.recv().unwrap_or(Err("station stopping")) {
+          Ok(l) => Ok(CopilotLease::{ token: l.token, api: l.api })
+          Err(e) => Err(e)
+        }
+      })
+      None => None
+    }
+    let runner_fn = fn(ne : String, bp : String, cwd : String, env_p : Array[(String, String)], sin : String, tms : Int64) -> Result[(Int, String, String), String] {
+      copilot_run_bridge_proc(w, stop, ne, bp, cwd, env_p, sin, tms)
+    }
+    let get_fn = fn(u : String, h : Array[(String, String)]) -> Result[(Int, String), String] {
+      live_http("GET", u, h, "", 15000)
+    }
+    return check_copilot_profile_with(
+      clock_now_ms(w),
+      words,
+      data,
+      p_obj,
+      prior_models,
+      node_exec,
+      bridge_path,
+      sdk_dir,
+      api_ov,
+      station_environment(),
+      35000L,
+      lend_opt,
+      Some(runner_fn),
+      get_fn,
+    )
   }
 
   if kind == "subscription" {
@@ -624,6 +703,7 @@ fn check_profile_into(w : World, stop : host_runtime::CancelToken, data : String
         return check_result(w, "ok", detail, None, plan)
       }
       "kiro" => {
+        let _ = kiro_restore_if_idle(home)
         let env_set : Map[String, String] = Map::new()
         env_set.set("KIRO_HOME", home + "/kiro")
         env_set.set("XDG_DATA_HOME", home + "/kiro/data")
@@ -658,20 +738,6 @@ fn check_profile_into(w : World, stop : host_runtime::CancelToken, data : String
           }
         }
       }
-      "copilot" => {
-        let tok = match copilot_profile_token(w, home, profile) {
-          Some(t) => t
-          None => return check_result(w, "login", words.tr("station.profile.signedOut", []), None, None)
-        }
-        let hdrs = [("authorization", "token " + tok), ("accept", "application/json"), ("user-agent", "stillfail-station")]
-        let url = env_get(w, "STILLFAIL_COPILOT_USER_URL").unwrap_or("https://api.github.com/copilot_internal/user")
-        match host_connects::http_request_cancel(w, stop, "GET", url, hdrs, "", 15000) {
-          Ok((st, _, _)) if st == 401 || st == 403 => return check_result(w, "login", words.tr("station.profile.signedOut", []), None, None)
-          Ok((st, _, _)) if st >= 200 && st < 300 => return check_result(w, "ok", words.tr("station.profile.signedIn", []), None, None)
-          Ok((st, _, _)) => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", "HTTP " + st.to_string())]), None, None)
-          Err(e) => return check_result(w, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
-        }
-      }
       _ => ()
     }
   }
@@ -679,14 +745,23 @@ fn check_profile_into(w : World, stop : host_runtime::CancelToken, data : String
   check_result(w, "unknown", words.tr("station.profile.envUnchecked", []), None, None)
 }
 
-fn copilot_profile_token(w : World, home : String, profile : base_codec::Json) -> Option[String] {
+fn copilot_profile_struct(home : String, profile : base_codec::Json) -> station_drivers::Profile {
   let base = station_drivers::Profile::default(field(profile, "id"), Some(station_drivers::RuntimeKind::Copilot), home)
   let env_arr : Array[(String, String)] = []
   match prop(profile, "env") {
     Obj(fields) => { for kv in fields { match kv.1 { Str(s) => env_arr.push((kv.0, s)); _ => () } } }
     _ => ()
   }
-  let p = station_drivers::Profile::{ ..base, access_key: field(prop(profile, "access"), "key"), env: env_arr }
+  station_drivers::Profile::{
+    ..base,
+    borrowed: is_borrowed(profile),
+    access_key: field(prop(profile, "access"), "key"),
+    env: env_arr,
+  }
+}
+
+fn copilot_profile_token(w : World, home : String, profile : base_codec::Json) -> Option[String] {
+  let p = copilot_profile_struct(home, profile)
   let kept = match fs_read(w, home + "/copilot/github-token") { Ok(t) => Some(t); Err(_) => None }
   station_drivers::resolve_copilot_token(p, kept)
 }

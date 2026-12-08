@@ -217,7 +217,7 @@ pub fn VaultDoor::used(self : VaultDoor,w : World,remote : Remote) -> Option[Int
 
 // A grant's command run here with its secret given as its mode says, while `active` (incoming.ts `runWith`).
 // Holds automatic station updates for the entire lifetime of the command (updates/holds.ts).
-pub fn VaultDoor::execute(self : VaultDoor,w : World,grant : RunGrant,command : String,cwd : String,variable : String,seconds : Int64,base : Array[(String,String)],keep : Keep) -> Result[Ran,String] {
+pub fn VaultDoor::execute(self : VaultDoor,w : World,grant : RunGrant,command : String,cwd : String,variable : String,seconds : Int64,base : Array[(String,String)],keep : Keep,trust_file : String = "",used_hosts : Option[Channel[String]] = None) -> Result[Ran,String] {
   let hold = host_runtime::UpdateHold::acquire()
   let res = if grant.mode == "env" {
     let active = match keep {
@@ -231,7 +231,7 @@ pub fn VaultDoor::execute(self : VaultDoor,w : World,grant : RunGrant,command : 
     if grant.mode == "file" {
       file_command(w,grant,command,cwd,variable,vars,end,self.stop)
     } else if grant.mode == "ssh" || grant.mode == "proxy" {
-      self.socket_command(w,grant,command,cwd,variable,vars,end,keep)
+      self.socket_command(w,grant,command,cwd,variable,vars,end,keep,trust_file=trust_file,used_hosts=used_hosts)
     } else {
       Err("this grant cannot be used for a shell command")
     }

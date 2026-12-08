@@ -15,12 +15,14 @@ fn make_mock_probe(
     probe: fn(url : String, _timeout_ms : Int) -> Option[(Int, String)] { http.get(url) },
     exists: fn(path : String) -> Bool { files.get(path).unwrap_or(false) },
     read_text: fn(path : String) -> Option[String] { texts.get(path) },
+    readdir: fn(_path : String) -> Array[String] { [] },
     home: "/mock-home",
     dirs: ["/mock-bin", "/usr/local/bin"],
     os,
     arch,
     ollama_base: "http://127.0.0.1:11434",
     lmstudio_host: "http://127.0.0.1",
+    splash_data_dir: None,
   }
 }
 
@@ -169,12 +171,14 @@ test "model_servers: mock HTTP server real probe covers Ollama /api/version+/api
     read_text: fn(path : String) -> Option[String] {
       match station_sys::read_file_strict(path) { Ok(b) => Some(b.to_string()); Err(_) => None }
     },
+    readdir: fn(path : String) -> Array[String] { station_sys::read_dir(path).unwrap_or([]) },
     home,
     dirs: [],
     os: "linux",
     arch: "x64",
     ollama_base: base,
     lmstudio_host: "http://127.0.0.1",
+    splash_data_dir: None,
   }
 
   // 1) Healthy mock server: Ollama external probe + LM Studio greeting (with real config file read from disk).
