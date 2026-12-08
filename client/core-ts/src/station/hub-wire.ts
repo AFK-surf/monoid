@@ -1166,8 +1166,11 @@ export class HubStationWire implements StationWire {
   }
 
   /// Handles an `AuthGenTracker` boundary without disturbing unrelated accounts or connections:
-  /// - `workspace` boundary (role/lock/membership digest change): invalidates cached grants touching `workspace`,
-  ///   cancels in-flight fetches for `workspace` or its owner, and retires only live sockets that actually negotiated `workspace`.
+  /// - `workspace` boundary (role/lock/membership digest change): retires live links, invalidates cached grants, and
+  ///   cancels in-flight fetches for the owning account/session (since Cloud computes account-level `readOnly` and
+  ///   `admin_workspaces` across all Hub-enabled workspaces of that account) as well as any link that negotiated
+  ///   `workspace`; for other accounts sharing membership in `workspace` without negotiating it, only invalidates
+  ///   their cached grant while keeping their unrelated live socket usable.
   /// - `global` boundary (account added/removed/switched): reconciles active `(url, account, session)` keys via `syncOnDemand()`.
   authBoundary(workspace?: string): void {
     if (workspace !== undefined) {
@@ -1175,26 +1178,35 @@ export class HubStationWire implements StationWire {
       const inFlightAffected = new Set<string>();
       const cfg = this.#env.hubFor(workspace);
       const cfgUrl = cfg === null ? null : normalizeHubUrl(cfg.url);
-      if (cfgUrl !== null) {
-        const ownerKey = hubLinkKey(cfgUrl, cfg?.account, cfg?.session);
+      const ownerKey = cfgUrl === null ? null : hubLinkKey(cfgUrl, cfg?.account, cfg?.session);
+      const matchesOwner = (key: string, account: string | undefined, session: string | undefined): boolean => {
+        if (cfg === null) return false;
+        if (cfg.account !== undefined) return account === cfg.account && session === cfg.session;
+        return ownerKey !== null && key === ownerKey;
+      };
+      if (ownerKey !== null) {
         tokenAffected.add(ownerKey);
         inFlightAffected.add(ownerKey);
       }
       for (const [key, entry] of this.#tokens) {
         const granted = grantWorkspacesOf(entry.grant);
-        if (entry.sampleWorkspace === workspace || (granted !== null && granted.includes(workspace))) {
+        if (
+          matchesOwner(key, entry.account, entry.session) ||
+          entry.sampleWorkspace === workspace ||
+          (granted !== null && granted.includes(workspace))
+        ) {
           tokenAffected.add(key);
         }
       }
       for (const [key, entry] of this.#tokenInFlight) {
-        if (entry.sampleWorkspace === workspace) {
+        if (matchesOwner(key, entry.account, entry.session) || entry.sampleWorkspace === workspace) {
           tokenAffected.add(key);
           inFlightAffected.add(key);
         }
       }
       let linkChanged = false;
       for (const [key, link] of [...this.#links.entries()]) {
-        if (link.workspaces().includes(workspace)) {
+        if (matchesOwner(key, link.account(), link.session()) || link.workspaces().includes(workspace)) {
           tokenAffected.add(key);
           inFlightAffected.add(key);
           this.#links.delete(key);

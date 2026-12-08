@@ -2376,3 +2376,79 @@ test("shared-workspace authBoundary keeps unaffected account's live Hub link rea
   assert.equal(expired._tag, "Failure");
   assert.equal(expired.failure.code, "hub_down");
 });
+
+test("same-account authBoundary on unnegotiated sibling workspace retires account's live Hub link and fails closed on Cloud 503", async (t) => {
+  const runner = new Runner();
+  let nowMs = 1_700_000_000_000;
+  let cloudOnline = true;
+  let adminCalls = 0;
+  const host = {
+    nowMs: () => nowMs,
+    monotonicMs: () => 0,
+    websocketDuplex: () => Effect.gen(function* () {
+      const inbox = yield* Queue.unbounded<WsFrame | null>();
+      const say = (frame: object) => { Queue.offerUnsafe(inbox, JSON.stringify(frame)); };
+      say({ type: "challenge", nonce: "n-same-acct" });
+      return {
+        take: Queue.take(inbox),
+        send: (raw: WsFrame) => Effect.sync(() => {
+          if (typeof raw !== "string") return;
+          const frame = JSON.parse(raw);
+          if (frame.type === "hello") {
+            say({ type: "welcome", caps: ["streams-v1", "connectors"] });
+          } else if (frame.type === "client.stations") {
+            say({ type: "client.stations.ok", id: frame.id, workspace: frame.workspace, stations: [] });
+          } else if (frame.type === "connect.delete") {
+            adminCalls++;
+            say({ type: "connect.delete.ok", id: frame.id });
+          } else if (frame.type === "connect.list") {
+            say({ type: "connect.list.ok", id: frame.id, connects: [] });
+          }
+        }),
+      };
+    }),
+    storageGet: () => Effect.succeed(null),
+    storageSet: () => Effect.void,
+    randomBytes: (out: Uint8Array) => out.fill(30),
+  } as unknown as Host;
+
+  const makeJwt = (exp: number) => {
+    const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
+    return `${b64({ alg: "ML-DSA-87" })}.${b64({
+      role: "client", account: "acc-a", workspaces: ["ws-x", "ws-w"], admin_workspaces: ["ws-x"], readOnly: false, exp,
+    })}.sig`;
+  };
+
+  const viaIroh: StationWire = { request: () => Effect.succeed({ status: 204, headers: [], body: { take: Effect.succeed(null) }, via: "iroh" }) };
+  const wire = new HubStationWire(viaIroh, {
+    host,
+    runner,
+    pqKey: makeClientHubPqKey(new Uint8Array(32).fill(30)),
+    // Same account owns both ws-x (admin, negotiated) and ws-w (downgraded to viewer, NOT negotiated on the link).
+    hubFor: (ws) => ws === "ws-x" || ws === "ws-w" ? { url: URL, account: "acc-a", session: "s-a" } : null,
+    workspacesForUrl: () => ["ws-x"],
+    fetchHubToken: () => {
+      if (!cloudOnline) return Effect.fail(new CoreError("offline", "temporary 503", 503));
+      const exp = Math.floor(nowMs / 1000) + 3600;
+      return Effect.succeed({ token: makeJwt(exp), expiresAt: exp, workspaces: ["ws-x", "ws-w"], hubUrl: URL });
+    },
+  });
+  t.after(() => {
+    wire.closeAll();
+    runner.shutdown();
+  });
+
+  await Effect.runPromise(wire.connector("ws-x", "connect.list"));
+  assert.equal(wire.hubStatus("ws-x")?.online, true);
+
+  // Account A's role on sibling ws-w drops to viewer -> account-level readOnly/admin_workspaces narrow ->
+  // acc-a's live ws-x socket MUST retire immediately and fail closed during Cloud 503.
+  cloudOnline = false;
+  wire.authBoundary("ws-w");
+  assert.equal(wire.hubStatus("ws-x")?.online, false, "same-account sibling workspace boundary must retire live socket");
+
+  const denied = await Effect.runPromise(Effect.result(wire.connector("ws-x", "connect.delete", { connectId: "c1" })));
+  assert.equal(denied._tag, "Failure");
+  assert.equal(denied.failure.code, "hub_down");
+  assert.equal(adminCalls, 0, "stale pre-downgrade handshake must never send admin RPC during Cloud 503");
+});
