@@ -157,6 +157,7 @@ fn handle_command(
                 ph.alive.store(0)
                 host_runtime::cancel(ph.token)
                 ph.state_wake.stop()
+                match ph.reverse_handoff { Some(ch) => ch.close(); None => () }
                 ph.state_wake.release(w)
                 let _ = phones.remove(phone_key)
               }
@@ -440,14 +441,16 @@ fn handle_share_phone(
   let serial = "127.0.0.1:" + listen_port.to_string()
   let initial_state = adb_proto::AdbStateEvent::{ serial: serial, adb: "connected", message: "", screens: None }
   let initial_json = initial_state.to_json()
+  let clean_dev = sanitize_phone_text(ask.device.unwrap_or(""), 80)
+  let clean_android = sanitize_phone_text(ask.android.unwrap_or(""), 20)
   let entry = ActivePhone::{
     key: phone_key,
     offer_id: offer_id,
     workspace: workspace,
     owner_email: owner_email,
     owner_name: owner_name,
-    device_name: ask.device.unwrap_or("android"),
-    android: ask.android.unwrap_or(""),
+    device_name: if clean_dev != "" { clean_dev } else { "android" },
+    android: clean_android,
     package_name: ask.package_name.unwrap_or(""),
     pair_open: ask.pair.unwrap_or(false),
     serial: serial,

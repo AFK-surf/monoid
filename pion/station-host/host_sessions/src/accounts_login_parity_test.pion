@@ -1,0 +1,135 @@
+import "base_codec"
+import "host_connects"
+import "host_mesh"
+import "station_sys"
+
+// Parity tests for `station/test/accounts-login.test.ts`:
+// - ANSI CSI stripping, device code parsing (`XXXX-YYYY` / `XXXX-YYYYYY`), device URL & Claude authorize URL extraction
+// - `claude_code_of`: valid `code#state`, callback URL extraction, `/authorize` rejection, state mismatch refusal
+// - `slugify_profile_id`, `is_scrubbed_login_var`, `tail_utf8_bytes`
+// - `ProfileLogins` state machine: `overview_json` visibility, `submit_code` bad-code refusal preserving state,
+//   `drop_login` workspace isolation vs owner cancel, and `tick` expiry
+
+test "parity(accounts-login): ANSI stripping, device code/URL extraction, claude_code_of, slugify, and env scrubbing" {
+  let raw_dev = "\x1b[32mOpen https://auth.openai.com/codex/device and enter code \x1b[1mABCD-12345\x1b[0m\n"
+  let clean = strip_ansi_csi(raw_dev)
+  debug_assert(!clean.contains("\x1b"), "ANSI CSI stripped")
+  debug_assert(parse_device_code(clean) == Some("ABCD-12345"), "device code parsed")
+  debug_assert(parse_device_code("no code here abcd-1234") == None, "lowercase code ignored")
+  debug_assert(find_device_url(clean, "https://auth.openai.com") == Some("https://auth.openai.com/codex/device"), "device URL extracted")
+  debug_assert(find_device_url("visit https://auth.openai.com/home", "https://auth.openai.com") == None, "non-device URL ignored")
+
+  let auth_line = "\x1b[36mhttps://claude.ai/oauth/authorize?client_id=abc&state=st_xyz_99\x1b[0m"
+  let auth_url = find_claude_auth_url(strip_ansi_csi(auth_line))
+  debug_assert(auth_url == Some("https://claude.ai/oauth/authorize?client_id=abc&state=st_xyz_99"), "claude auth URL extracted")
+  debug_assert(find_claude_auth_url("https://claude.ai/oauth/authorize?") == None, "empty query authorize URL rejected")
+
+  debug_assert(claude_code_of("  mycode#st_xyz_99  ", auth_url) == Ok("mycode#st_xyz_99"), "valid code#state accepted")
+  debug_assert(
+    claude_code_of("https://console.anthropic.com/oauth/code/callback?code=cb123&state=st_xyz_99#frag", auth_url) == Ok("cb123#st_xyz_99"),
+    "callback URL parsed to code#state",
+  )
+  debug_assert(claude_code_of("", auth_url).is_err(), "empty code refused")
+  debug_assert(claude_code_of("onlycode_no_hash", auth_url).is_err(), "missing #state refused")
+  debug_assert(claude_code_of("mycode#wrong_state", auth_url).is_err(), "mismatched state refused")
+  debug_assert(
+    claude_code_of("https://claude.ai/oauth/authorize?code=fake&state=st_xyz_99", auth_url).is_err(),
+    "authorize URL refused as callback",
+  )
+
+  debug_assert(slugify_profile_id("  My Claude! Pro  ", 24) == "my-claude-pro", "slugify normalizes")
+  debug_assert(is_scrubbed_login_var("ANTHROPIC_API_KEY") && is_scrubbed_login_var("OPENAI_API_KEY"), "provider keys scrubbed")
+  debug_assert(!is_scrubbed_login_var("PATH"), "PATH not scrubbed")
+  let utf8_tail = tail_utf8_bytes("中文测试abc", 6)
+  debug_assert(utf8_tail.length() <= 6 && utf8_tail.ends_with("abc"), "UTF-8 safe tail")
+}
+
+test "parity(accounts-login): ProfileLogins submit_code validation, workspace isolation, overview_json, and tick expiry" {
+  let logins = open_profile_logins("/tmp/nonexistent-login-parity")
+  let now = 1800000000000L
+  let child = match station_sys::proc_spawn(1L, station_sys::SpawnOptions::{
+    program: "/bin/sh",
+    args: ["-c", "read line"],
+    env: None,
+    cwd: "/tmp",
+    new_pgid: false,
+    strip_malloc_space_efficient: false,
+    pipe_stdin: true,
+    pipe_stdout: true,
+    pipe_stderr: true,
+  }) {
+    Ok(ch) => ch
+    Err(e) => panic("proc_spawn failed: " + e)
+  }
+  let p = ProfileLogin::{
+    id: "lg-claude-1",
+    runtime: "claude",
+    service: "",
+    home: "/tmp/nonexistent-login-parity/homes/cc-sub",
+    fresh: true,
+    workspace: "ws-1",
+    state: "needs_code",
+    url: Some("https://claude.ai/oauth/authorize?client_id=c&state=good_state"),
+    user_code: None,
+    error: None,
+    started_at: now,
+    expires_at: now + 60000L,
+    created: None,
+    create_error: None,
+    child: Some(child),
+    event_id: 1L,
+    out_eof: false,
+    err_eof: false,
+    exited: false,
+    exit_code: None,
+    output: "",
+    opened: "",
+    page: host_connects::LoginPageLife::new(),
+    browser: false,
+    screen: None,
+  }
+  logins.pending.set(p.id, p)
+
+  // 1. `overview_json` exposes login to ws-1 owner, hides from read-only viewer and cross-workspace ws-2.
+  let v_w1 = host_mesh::Viewer::{ sub: "u1", email: "o@example.com", name: "O", role: "owner", workspace: "ws-1", home: true, device: "d1", lock_base: None, lock_proof: None }
+  let v_ro = host_mesh::Viewer::{ sub: "u2", email: "v@example.com", name: "V", role: "viewer", workspace: "ws-1", home: true, device: "d2", lock_base: None, lock_proof: None }
+  let v_w2 = host_mesh::Viewer::{ sub: "u3", email: "w2@example.com", name: "W2", role: "owner", workspace: "ws-2", home: false, device: "d3", lock_base: None, lock_proof: None }
+  debug_assert(logins.overview_json(viewer=Some(v_w1)).length() == 1, "ws-1 owner sees active login")
+  debug_assert(logins.overview_json(viewer=Some(v_ro)).length() == 0, "read-only viewer does not see active login")
+  debug_assert(logins.overview_json(viewer=Some(v_w2)).length() == 0, "ws-2 owner does not see ws-1 login")
+
+  // 2. Bad Claude code reaches claude_code_of, is refused 400 with state-mismatch error, and keeps state=needs_code.
+  let (bad_rep, bad_changed) = logins.submit_code("lg-claude-1", "{\"code\":\"wrong#bad_state\"}", workspace=Some("ws-1"))
+  debug_assert(bad_rep.status == 400 && !bad_changed, "mismatched state refused 400 without ending login")
+  debug_assert(bad_rep.body.contains("state") || bad_rep.body.contains("match"), "bad code error must come from claude_code_of, not not_waiting: " + bad_rep.body)
+  debug_assert(p.state == "needs_code", "login stays needs_code after bad code")
+
+  // 3. Cross-workspace submit_code (403/404) and drop_login (404) refused without mutating ws-1 login.
+  let (x_rep, _) = logins.submit_code("lg-claude-1", "{\"code\":\"ok#good_state\"}", workspace=Some("ws-2"))
+  debug_assert(x_rep.status == 403 || x_rep.status == 404, "cross-workspace submit_code refused: " + x_rep.status.to_string())
+  let drop_x = logins.drop_login("lg-claude-1", workspace=Some("ws-2"))
+  debug_assert(drop_x.status == 403 || drop_x.status == 404, "cross-workspace drop_login refused: " + drop_x.status.to_string())
+  debug_assert(logins.pending.contains("lg-claude-1"), "ws-1 login untouched by ws-2")
+
+  // 4. Positive control: valid Claude code `ok#good_state` is accepted (200, changed=true) and transitions to verifying.
+  let (ok_rep, ok_changed) = logins.submit_code("lg-claude-1", "{\"code\":\"ok#good_state\"}", workspace=Some("ws-1"))
+  debug_assert(ok_rep.status == 200 && ok_changed, "valid code#state accepted 200: " + ok_rep.body)
+  debug_assert(p.state == "verifying", "valid code transitions login to verifying")
+  child.close_stdin()
+  let _ = child.kill(station_sys::SIG_KILL, false)
+  logins.pending.remove("lg-claude-1")
+
+  // 5. `tick` past expires_at expires a stuck login cleanly.
+  let p_exp = ProfileLogin::{ ..p, id: "lg-claude-exp", state: "needs_code", child: None, expires_at: now + 60000L, error: None }
+  logins.pending.set(p_exp.id, p_exp)
+  debug_assert(!logins.tick(now + 1000L), "not expired before expires_at")
+  debug_assert(logins.tick(now + 60001L), "expired past expires_at")
+  debug_assert(p_exp.state == "failed" && p_exp.error.is_some(), "expired login transitions to failed")
+
+  // 6. Owner `drop_login` on an active login cancels and removes it.
+  let p2 = ProfileLogin::{ ..p_exp, id: "lg-codex-2", runtime: "codex", state: "needs_code", error: None }
+  logins.pending.set(p2.id, p2)
+  let drop_ok = logins.drop_login("lg-codex-2", workspace=Some("ws-1"))
+  debug_assert(drop_ok.status == 200, "owner drop_login succeeds 200")
+  debug_assert(!logins.pending.contains("lg-codex-2"), "dropped login removed from pending map")
+}
