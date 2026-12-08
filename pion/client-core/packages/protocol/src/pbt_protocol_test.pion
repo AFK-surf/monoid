@@ -414,12 +414,20 @@ fn kv_run_counting(cmds : Array[KvCmd], evicted : Array[Int]) -> Option[prop::Pr
         drop(t % 200)
         model.set(t % 200, (tok, v))
         order.push(t % 200)
+        // (the store bounded as it is now, before anything here takes from it)
+        if kv.length() > KEPT_VALUE_MOST || kv.length() > order.length() {
+          return Some(prop::failure("kept_values_bounded", "kept " + kv.length().to_string() + " of " + order.length().to_string() + " remembered", step_index=i))
+        }
         if order.length() > KEPT_VALUE_MOST {
-          // (the oldest let go of: taken with its token it must now be none)
+          // (the oldest let go of: taken with the very token it was kept under it must now be none)
           let gone = order[0]
+          let old_tok = match model.get(gone) { Some((tok, _)) => tok; None => "" }
           drop(gone)
           evicted[0] += 1
-          let (had, _) = kv.take(kv_topic(gone), None, 0L, 0L, base_codec::json_null())
+          if kv.length() != order.length() {
+            return Some(prop::failure("kept_values_bounded", "kept " + kv.length().to_string() + ", the bound lets " + order.length().to_string(), step_index=i))
+          }
+          let (had, _) = kv.take(kv_topic(gone), Some(old_tok), 0L, 0L, base_codec::json_null())
           if had.is_some() { return Some(prop::failure("kept_values_bounded", "the oldest kept past the bound", step_index=i)) }
         }
       }

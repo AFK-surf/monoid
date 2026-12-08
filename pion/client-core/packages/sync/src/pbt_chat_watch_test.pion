@@ -27,6 +27,13 @@ enum CwCmd {
   Remove(Int)
   /// The station gone from the workspace's roster (`false`) or back on it.
   Roster(Bool)
+  /// The viewer's role in the workspace lowered to a member (`true`: its reads wait to be confirmed again) or raised
+  /// back to owner, the station staying on the roster.
+  Role(Bool)
+  /// The station admits the viewer's renewed credential (the mesh link's `on_station_admitted_cred_epoch`), answers
+  /// the reads that confirm its chats again with the chats as listed, and its chats are confirmed
+  /// (`confirm_station_auth_key`, what the confirming read's commit calls).
+  Admit
 }
 
 fn cw_show(c : CwCmd) -> String {
@@ -40,6 +47,8 @@ fn cw_show(c : CwCmd) -> String {
     }
     CwCmd::Remove(ch) => "CwCmd::Remove(" + ch.to_string() + ")"
     CwCmd::Roster(on) => "CwCmd::Roster(" + on.to_string() + ")"
+    CwCmd::Role(lower) => "CwCmd::Role(" + lower.to_string() + ")"
+    CwCmd::Admit => "CwCmd::Admit"
   }
 }
 
@@ -69,6 +78,8 @@ fn cw_gen(rng : effect::Rng) -> Array[CwCmd] {
     } else if roll < 18 {
       CwCmd::Remove(rng.below(CW_CHATS.length()))
     } else {
+      // (a role lowered and confirmed again is its own case below: the stood-in station's confirming read stages
+      // the shared rows told after it, so generated agents changes after one would not land as a live station's do)
       CwCmd::Roster(rng.chance(0.6))
     })
   }
@@ -77,8 +88,8 @@ fn cw_gen(rng : effect::Rng) -> Array[CwCmd] {
 
 /// The workspace's view as the cloud's read of it is committed (`commit_cloud_workspace`), the station on its roster or
 /// not, and what the runtime reads again after (`emit_refresh_for(CloudCommit)`: `cloud_committed_refresh`).
-fn cw_roster(core : ClientCore, on : Bool) -> Unit {
-  match core.commit_cloud_workspace(mt_make_ws(CH_WS, "W", "owner", if on { ["st1"] } else { [] }), req_seq=core.membership.next_cloud_seq()) {
+fn cw_roster(core : ClientCore, on : Bool, role : String = "owner") -> Unit {
+  match core.commit_cloud_workspace(mt_make_ws(CH_WS, "W", role, if on { ["st1"] } else { [] }), req_seq=core.membership.next_cloud_seq()) {
     Ok(_) => ()
     Err(e) => panic("workspace commit refused: " + e)
   }
@@ -118,7 +129,9 @@ fn cw_told(core : ClientCore) -> Unit {
 }
 
 /// A core with one station of three chats (`CW_CHATS`), no agents, listed.
-fn cw_rig(rt : effect::Runtime) -> (ClientCore, String, SimAccountDb, ChStation) {
+/// `admitted`: the credential epoch the station admitted the viewer under, as its mesh link says it
+/// (`MeshStationTransport::live_admitted_cred_epoch`).
+fn cw_rig(rt : effect::Runtime, admitted : Array[Int64]) -> (ClientCore, String, SimAccountDb, ChStation) {
   let sim = SimAccountDb::new(rt)
   let db = match sql::Sql::open(sim.sh, "acct-chat-watch") {
     sql::SqlResult::Ok(d) => d
@@ -130,7 +143,7 @@ fn cw_rig(rt : effect::Runtime) -> (ClientCore, String, SimAccountDb, ChStation)
   core.set_viewer("a@example.com", sub="s1", role="owner")
   core.set_online(true)
   cw_roster(core, true)
-  core.attach_station_transport(station, st.transport())
+  core.attach_station_transport(station, st.transport(), admitted_cred_epoch_getter=Some(fn() -> Int64 { admitted[0] }))
   core.note_station_link(station, ConnectionState::Connected)
   for c in CW_CHATS {
     let (th, sk) = c
@@ -155,6 +168,14 @@ fn cw_agent(a : Int, running : Bool) -> String {
   }
 }
 
+/// Chat `ch`'s row as the station lists it, with `agents`.
+fn cw_row(ch : Int, agents : Array[(Int, Bool)]) -> String {
+  let (th, sk) = CW_CHATS[ch]
+  let parts : Array[String] = []
+  for x in agents { parts.push(cw_agent(x.0, x.1)) }
+  "{\"id\":\"" + sk + "\",\"session\":\"" + sk + "\",\"thread\":" + th.to_string() + ",\"title\":\"T" + sk + "\",\"lastActiveAt\":9000,\"said\":null,\"agents\":[" + parts.join(",") + "]}"
+}
+
 /// The model: which chat each slot watches, each chat's agents (the last said of each), which chats are listed, and
 /// whether the station is on the roster.
 struct CwModel {
@@ -162,6 +183,11 @@ struct CwModel {
   agents : Array[Array[(Int, Bool)]]
   listed : Array[Bool]
   mut roster : Bool
+  // (the viewer's role lowered, and whether the station's reads are confirmed since)
+  mut lowered : Bool
+  mut confirmed : Bool
+  // (the credential epoch the station admitted the viewer under: the rig's link reads it)
+  admitted : Array[Int64]
 }
 
 /// The agents of `ch` that run, each once.
@@ -190,8 +216,6 @@ fn cw_step(core : ClientCore, station : String, st : ChStation, m : CwModel, c :
       m.slots[slot] = -1
     }
     CwCmd::Agents(ch, xs) => {
-      let (th, sk) = CW_CHATS[ch]
-      let parts : Array[String] = []
       // (the last said of each agent stands: a station lists an agent once)
       let seen : Array[Int] = []
       let kept : Array[(Int, Bool)] = []
@@ -200,8 +224,7 @@ fn cw_step(core : ClientCore, station : String, st : ChStation, m : CwModel, c :
         if !seen.contains(x.0) { seen.push(x.0); kept.push(x) }
       }
       kept.reverse()
-      for x in kept { parts.push(cw_agent(x.0, x.1)) }
-      let row = "{\"id\":\"" + sk + "\",\"session\":\"" + sk + "\",\"thread\":" + th.to_string() + ",\"title\":\"T" + sk + "\",\"lastActiveAt\":9000,\"said\":null,\"agents\":[" + parts.join(",") + "]}"
+      let row = cw_row(ch, kept)
       let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: row }])
       m.agents[ch] = kept
       m.listed[ch] = true
@@ -211,10 +234,10 @@ fn cw_step(core : ClientCore, station : String, st : ChStation, m : CwModel, c :
       m.listed[ch] = false
     }
     CwCmd::Roster(on) => {
-      cw_roster(core, on)
+      cw_roster(core, on, role=if m.lowered { "member" } else { "owner" })
       if on {
         // (the station back on the roster is linked again, as the runtime's autodial links it)
-        core.attach_station_transport(station, st.transport())
+        core.attach_station_transport(station, st.transport(), admitted_cred_epoch_getter=Some(fn() -> Int64 { m.admitted[0] }))
         core.note_station_link(station, ConnectionState::Connected)
       }
       m.roster = on
@@ -223,12 +246,58 @@ fn cw_step(core : ClientCore, station : String, st : ChStation, m : CwModel, c :
         for ch in 0..<m.listed.length() { m.listed[ch] = false }
       }
     }
+    CwCmd::Role(lower) => {
+      cw_roster(core, m.roster, role=if lower { "member" } else { "owner" })
+      m.lowered = lower
+      // (whether the station's chats may be read now, `PendingAuthConfirm`: what a watch must follow; a lowered role
+      // holds them until the station confirms them again)
+      m.confirmed = core.can_read_station_key(station, "chats:" + station)
+    }
+    CwCmd::Admit => match core.membership.required_cred_epoch_of(CH_WS) {
+      Some(ep) if m.roster => {
+        m.admitted[0] = ep
+        core.on_station_admitted_cred_epoch(station, ep)
+        let _ = core.rt.run_ready()
+        cw_answer_confirm(core, st, m)
+        // (the confirming read's commit tells the core as the station's sync does, `set_on_resource_confirmed`:
+        // the stood-in station's snapshot is not taken as a confirming one, its shared rows staged by the events
+        // told before, so the step it ends in is taken here)
+        match core.membership.pending_auth_confirm_of(CH_WS) {
+          Some(p) => { let _ = core.confirm_station_auth_key(CH_WS, "chats:" + station, p.gen, ep) }
+          None => ()
+        }
+        let _ = core.rt.run_ready()
+        m.confirmed = core.can_read_station_key(station, "chats:" + station)
+      }
+      _ => ()
+    }
   }
   let _ = core.rt.run_ready()
   // (the turn's frame told as the runtime's drain tells it: no topic read again by hand)
   cw_told(core)
   let _ = core.rt.run_ready()
   let _ = core.drain_pending_wire_events()
+}
+
+/// The reads confirming a station's chats answered (`fetch_snapshot_k`): its marks none, its shared list the chats
+/// listed with their agents.
+fn cw_answer_confirm(core : ClientCore, st : ChStation, m : CwModel) -> Unit {
+  for i in 0..<st.asked.length() {
+    let (method, path, _, k) = st.asked[i]
+    if st.answered[i] || method != "GET" { continue }
+    if path == "/chats?marks=1&own=1" {
+      st.answered[i] = true
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"chats\":[]}".to_bytes() }))
+    } else if path == "/chats?shared=1" {
+      let rows : Array[String] = []
+      for ch in 0..<CW_CHATS.length() {
+        if m.listed[ch] { rows.push(cw_row(ch, m.agents[ch])) }
+      }
+      st.answered[i] = true
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: ("[" + rows.join(",") + "]").to_bytes() }))
+    }
+    let _ = core.rt.run_ready()
+  }
 }
 
 /// The sources each watched topic follows, the station's union, checked against the model.
@@ -243,7 +312,7 @@ fn cw_check(core : ClientCore, station : String, st : ChStation, m : CwModel, i 
     let topic = match protocol::parse_topic(cw_json(cw_topic(station, ch))) { Some(t) => t; None => panic("chatWatch topic") }
     let (st, keys) = core.transcripts.watch_sources.get(protocol::topic_key(topic)).unwrap_or(("", []))
     let running = m.running(ch)
-    let want = if !m.roster || !m.listed[ch] { 0 } else if running.length() < 3 { running.length() } else { 3 }
+    let want = if !m.roster || !m.confirmed || !m.listed[ch] { 0 } else if running.length() < 3 { running.length() } else { 3 }
     if keys.length() != want {
       return fail("chat_watch_three_running", "chat " + ch.to_string() + " follows [" + keys.join(",") + "], " + want.to_string() + " of its running [" + running.join(",") + "] wanted")
     }
@@ -306,8 +375,9 @@ fn cw_json(text : String) -> base_codec::Json {
 
 fn cw_run(cmds : Array[CwCmd]) -> Option[prop::PropFailure] {
   let rt = effect::Runtime::new()
-  let (core, station, sim, st) = cw_rig(rt)
-  let m = CwModel::{ slots: [-1, -1, -1, -1], agents: [[], [], []], listed: [true, true, true], roster: true }
+  let admitted : Array[Int64] = [0L]
+  let (core, station, sim, st) = cw_rig(rt, admitted)
+  let m = CwModel::{ slots: [-1, -1, -1, -1], agents: [[], [], []], listed: [true, true, true], roster: true, lowered: false, confirmed: true, admitted }
   let out = cw_run_on(core, station, st, m, cmds)
   cw_dispose(core, sim, st, m)
   out
@@ -321,14 +391,17 @@ fn cw_run_on(core : ClientCore, station : String, st : ChStation, m : CwModel, c
   None
 }
 
-/// Whatever a run's end (a property broken half way too): every watch let go of, the core stopped and its frame
-/// stamper dropped, the station's held replies and the stood-in database's hold on itself let go of, so no candidate
-/// of a shrink keeps the last one alive.
+/// Whatever a run's end (a property broken half way too): every watch let go of, the core stopped, its frame stamper
+/// (`outbox.meta_fn`) dropped and its listener on the shared auth tracker taken off (`leave_shared_auth`), the
+/// station's held replies and the stood-in database's hold on itself (`SimAccountDb.holder`) let go of. Other hooks
+/// the core sets on parts of itself (the router's, the auth tracker's resolvers) still hold it: only a dispose of
+/// `ClientCore` of its own lets those go.
 fn cw_dispose(core : ClientCore, sim : SimAccountDb, st : ChStation, m : CwModel) -> Unit {
   for slot in 0..<m.slots.length() {
     if m.slots[slot] >= 0 { let _ = ch_wire(core, "{\"id\":" + (100 + slot).to_string() + ",\"unsubscribe\":true}") }
   }
   core.stop()
+  core.leave_shared_auth()
   core.outbox.set_meta_fn(fn(_ : CoreEvent) -> outbox::OutboxMeta { outbox::OutboxMeta::{ ws: "", station: "", purge_gen: 0L } })
   let _ = core.rt.run_ready()
   let _ = core.drain_pending_wire_events()
@@ -347,4 +420,23 @@ test "pbt chatWatch: a watch kept as another of the same chat ends, let go as th
     CwCmd::Agents(1, [(5, true)]), CwCmd::Unwatch(0), CwCmd::Agents(0, [(1, false), (2, true)]), CwCmd::Roster(false),
     CwCmd::Roster(true), CwCmd::Agents(0, [(1, true), (2, true)]), CwCmd::Remove(0), CwCmd::Unwatch(1), CwCmd::Unwatch(2),
   ], cw_run, cw_show)
+}
+
+test "pbt chatWatch: a lowered role lets the watch go until the station confirms the chats again" {
+  let rt = effect::Runtime::new()
+  let admitted : Array[Int64] = [0L]
+  let (core, station, sim, st) = cw_rig(rt, admitted)
+  let m = CwModel::{ slots: [-1, -1, -1, -1], agents: [[], [], []], listed: [true, true, true], roster: true, lowered: false, confirmed: true, admitted }
+  let said : Array[String] = []
+  for c in [CwCmd::Watch(0, 0), CwCmd::Agents(0, [(1, true), (2, true)]), CwCmd::Role(true)] {
+    cw_step(core, station, st, m, c)
+  }
+  let released = core.transcripts.watch_sources.keys().length() == 0 && core.transcript_open_keys(station).length() == 0 && !m.confirmed
+  said.push("lowered: sources " + core.transcripts.watch_sources.keys().length().to_string() + ", open " + core.transcript_open_keys(station).join(","))
+  cw_step(core, station, st, m, CwCmd::Admit)
+  let back = core.chat_watch_open_keys(station).length() == 2 && core.transcript_open_keys(station).length() == 2 && m.confirmed
+  said.push("admitted: open " + core.transcript_open_keys(station).join(","))
+  let checked = cw_check(core, station, st, m, 4)
+  cw_dispose(core, sim, st, m)
+  if !released || !back || checked.is_some() { panic("the lowered role's watch: " + said.join("; ")) }
 }

@@ -169,12 +169,15 @@ struct HeRun {
   // (each open's end in turn: whether it failed, whether the core let go of it)
   spans : Array[(Bool, Bool)]
   owed : Array[HeOwed]
+  // (the healing's: the newest unheaded Hub stream and the opens ended, as its last second ended)
+  mut seen : Option[HeStream]
+  mut seen_spans : Int
 }
 
 fn HeRun::new(he : He) -> HeRun {
   let spans : Array[(Bool, Bool)] = []
   he.ev.set_on_stream_span(fn(r : StreamSpanRecord) -> Unit { spans.push((r.status_code == 2, r.interrupted)) })
-  HeRun::{ he, spans, owed: [] }
+  HeRun::{ he, spans, owed: [], seen: None, seen_spans: 0 }
 }
 
 /// One step run: its choices made as it says, with no draw from the run's seed.
@@ -217,19 +220,24 @@ fn HeRun::run_cmd(self : HeRun, c : HeCmd) -> Unit {
   he.pump()
   he.take_hub_violations()
   he.check("step")
-  match c {
-    // (a wake lets the core give its streams up and open them again as it chooses: nothing lost is owed after one)
-    HeCmd::Wake(_) => self.owed.clear()
-    _ =>
-    match watched {
-      Some(s) => match s.sock {
-        Some(sock) if (sock.ended || sock.told_close) && sock.reset.get(s.sid) != Some(true) => self.owed.push(HeOwed::{ stream: s, spans_then: spans_before })
-        _ => ()
-      }
-      None => ()
-    }
-  }
+  self.observe(watched, spans_before)
   self.check_owed()
+}
+
+/// `watched`, the newest unheaded Hub stream as a step or a second of healing began (`spans_before` opens ended
+/// then), owed the P2P link if its socket was lost meanwhile and the core did not reset it. A wake owes as any loss
+/// does: only an open the core itself let go of (`interrupted`) frees it.
+fn HeRun::observe(self : HeRun, watched : Option[HeStream], spans_before : Int) -> Unit {
+  match watched {
+    Some(s) => match s.sock {
+      Some(sock) if (sock.ended || sock.told_close) && sock.reset.get(s.sid) != Some(true) => {
+        for o in self.owed { if o.stream.no == s.no { return } }
+        self.owed.push(HeOwed::{ stream: s, spans_then: spans_before })
+      }
+      _ => ()
+    }
+    None => ()
+  }
 }
 
 /// Every stream owed the P2P link goes there: the next stream opened after it is a P2P one from the same `since`.
@@ -289,13 +297,22 @@ fn Cx::settle_all_fixed(self : Cx, rounds : Int) -> Unit {
 /// with LF ends and no resumed head), every stream still owed the P2P link checked each second and at its end.
 fn HeRun::heal(self : HeRun) -> Option[String] {
   let he = self.he
+  // (a stream lost in the healing, a `kicked` the last step queued handed over by it, is owed as one a step lost)
+  self.seen = he.hub_unheaded()
+  self.seen_spans = self.spans.length()
   let healed = he_heal_by(he, fn(rounds : Int) -> Unit { he.cx.settle_all_fixed(rounds) }, fn(s : HeStream) -> Unit {
     he.write_as(s, 1, fn() -> Bool { false }, fn() -> Bool { false })
-  }, fn() -> Unit { self.check_owed() })
+  }, fn() -> Unit {
+    self.observe(self.seen, self.seen_spans)
+    self.check_owed()
+    self.seen = he.hub_unheaded()
+    self.seen_spans = self.spans.length()
+  })
   match healed {
     Some(text) => return Some(text)
     None => ()
   }
+  self.observe(self.seen, self.seen_spans)
   self.check_owed()
   for o in self.owed {
     he.violate(HE_HEAL, "stream " + o.stream.no.to_string() + " (since=" + o.stream.since.to_string() + ", no head yet) lost with its Hub socket never went on the P2P link while the Hub healed")
@@ -358,6 +375,24 @@ test "pbt hub events: a fixed case replays with no generator, its Hub stream kic
   let dump = he_dump(a.he)
   a.he.dispose()
   if !fell { panic("the fixed case did not take its stream from the Hub onto P2P: " + dump) }
+}
+
+test "pbt hub events: a stream lost in the healing, its kick queued by the last step, is owed the P2P link too" {
+  // (shrunk from the same revert to 8 steps: the last steps queue the Hub's `kicked` and write the stream's first event
+  // behind it, the healing hands the kick over)
+  prop::replay_commands("pbt hub events healing kick", [
+    HeCmd::AnswerOpen(0, true), HeCmd::Deliver(0), HeCmd::AckSend(0, true), HeCmd::Deliver(0), HeCmd::AckSend(0, true),
+    HeCmd::Kick(0), HeCmd::Deliver(0), HeCmd::Write(0, 1, false, false),
+  ], he_replay, he_cmd_show)
+}
+
+test "pbt hub events: a stream whose kick the healing hands over, its OPEN's write still out, is owed the P2P link" {
+  // (shrunk from the same revert to 7 steps: the kick handed over, the stream's OPEN unwritten as the steps end; the
+  // healing acks it and must carry the stream on the P2P link)
+  prop::replay_commands("pbt hub events healing write", [
+    HeCmd::AnswerOpen(0, true), HeCmd::Deliver(0), HeCmd::AckSend(0, true), HeCmd::Deliver(0), HeCmd::AckSend(0, true),
+    HeCmd::Kick(0), HeCmd::Deliver(0),
+  ], he_replay, he_cmd_show)
 }
 
 test "pbt hub events: a whole replay, healing too, answers the same on runtimes of any seed" {

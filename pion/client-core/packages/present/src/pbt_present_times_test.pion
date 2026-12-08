@@ -2,8 +2,9 @@
 // its words beside a value without writing to it, keeps every field it does not decorate as it was, and said again
 // over what it said it says nothing new (idempotent): the times kept in `time` are not stamped twice. A quota's
 // windows are not idempotent in either core (`present.ts` `times` draws a window's `order` again from the label it
-// put, a group's order moving by 10): a quota's `windows` alone are left out of that comparison, every field beside
-// them (its own times, credits and resets, and any sibling of the quota) still compared.
+// put, a group's order moving by 10): of a quota's windows only the words drawn again (`order`, `label`, `mark`) and
+// their order are left out of that comparison; how many there are, every other field of each, every field beside them
+// and any sibling of the quota are still compared.
 import "base_codec"
 import "prop"
 
@@ -130,15 +131,16 @@ fn ppt_kept(before : base_codec::Json, after : base_codec::Json, path : String) 
   }
 }
 
-/// `v` with every quota's `windows` (and `scoped`, should one be left) as `null`: what may change as a quota is said
-/// again, and nothing else.
+/// `v` with each quota's windows as a set of what they hold but the words drawn for them again (`order`, `label`,
+/// `mark`): a quota said again may give a window another order, and so place and name it anew; how many windows it
+/// has and every other field of each (`usedPercent`, `resetsAt`, `kind`, `left`, `level`, refills) stay compared.
 fn ppt_mask_windows(v : base_codec::Json) -> base_codec::Json {
   match v {
     base_codec::Json::Obj(fs) => {
       let quota = cj_get(v, "windows").is_some() && cj_get(v, "state").is_some()
       let out : Array[(String, base_codec::Json)] = []
       for f in fs {
-        out.push((f.0, if quota && (f.0 == "windows" || f.0 == "scoped") { base_codec::Json::Null } else { ppt_mask_windows(f.1) }))
+        out.push((f.0, if quota && f.0 == "windows" { ppt_window_set(f.1) } else { ppt_mask_windows(f.1) }))
       }
       base_codec::json_obj(out)
     }
@@ -149,6 +151,32 @@ fn ppt_mask_windows(v : base_codec::Json) -> base_codec::Json {
     }
     _ => v
   }
+}
+
+/// A quota's windows without their drawn words, in an order of their own (sorted as written).
+fn ppt_window_set(ws : base_codec::Json) -> base_codec::Json {
+  let texts : Array[String] = []
+  match ws {
+    base_codec::Json::Arr(xs) => {
+      for x in xs {
+        let kept : Array[(String, base_codec::Json)] = []
+        match x {
+          base_codec::Json::Obj(fs) => {
+            for f in fs {
+              if f.0 != "order" && f.0 != "label" && f.0 != "mark" { kept.push(f) }
+            }
+          }
+          _ => ()
+        }
+        texts.push(base_codec::json_stringify(base_codec::json_obj(kept)))
+      }
+    }
+    _ => return ws
+  }
+  texts.sort()
+  let out : Array[base_codec::Json] = []
+  for t in texts { out.push(base_codec::json_str(t)) }
+  base_codec::json_arr(out)
 }
 
 test "pbt present_times: the same each time, the source unwritten, its fields kept, idempotent" {
@@ -182,5 +210,4 @@ test "pbt present_times: beside a quota, plain times are said once and kept so" 
   let twice = present_times(once, clock)
   if !cj_eq(ppt_mask_windows(twice), ppt_mask_windows(once)) { panic("said again: " + base_codec::json_stringify(twice)) }
   if cj_get(cj_at(once, "time"), "created_at").is_none() || cj_get(cj_at(once, "time"), "lastSeen").is_none() { panic("the plain times beside the quota not stamped: " + base_codec::json_stringify(once)) }
-  if cj_eq(twice, once) { panic("the case no longer shows the quota's windows said again differently") }
 }
