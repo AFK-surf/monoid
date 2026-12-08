@@ -106,7 +106,7 @@ let CLOUD_MANIFEST_MOST : Int = 33554432
 /// one request past its deadline, never the whole object held.
 let CLOUD_RANGE_BYTES : Int = 8388608
 /// A chat package's compressed piece decompressed at a time (its output well under `CLOUD_PUSH_MOST`).
-let CLOUD_CHAT_PIECE : Int = 262144
+let CLOUD_CHAT_PIECE : Int = 16384
 /// Each zstd push's piece and output bound.
 let CLOUD_PIECE : Int = 1048576
 let CLOUD_PUSH_MOST : Int = 67108864
@@ -700,6 +700,8 @@ fn cloud_blob_back(src : CloudSource, a : station_replica::CloudAttachment, rang
     made?
     if !closed { return Err("cannot write " + dir + "/" + a.name) }
     if whole.finalize_hex() != a.sha256 { return Err("a file in the cloud archive is not the one sent") }
+    // (on the disk before it is named: a power cut never leaves an empty file taken for brought back)
+    if upkeep_sync((dir + "/" + part).as_cstr()) != 0 { return Err("cannot sync " + dir + "/" + a.name) }
     if !station_sys::rename(dir + "/" + part, dir + "/" + a.name) { return Err("cannot put " + dir + "/" + a.name + " in place") }
     Ok(())
   }()
@@ -776,6 +778,11 @@ fn cloud_file_back(src : CloudSource, real_data : String, t : station_replica::C
   if err != "" {
     let _ = station_sys::unlink_under_nofollow(real_data, part_rel)
     return Err(err)
+  }
+  // (on the disk before it is named: a power cut never leaves an empty file taken for brought back)
+  if upkeep_sync((real_data + "/" + part_rel).as_cstr()) != 0 {
+    let _ = station_sys::unlink_under_nofollow(real_data, part_rel)
+    return Err("cannot sync " + path)
   }
   if !station_sys::rename(real_data + "/" + part_rel, path) { return Err("cannot put " + path + " in place") }
   Ok(())

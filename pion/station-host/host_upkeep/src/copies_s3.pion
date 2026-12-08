@@ -9,7 +9,6 @@ pub struct S3Backup {
   pending : Mutex[Array[String]]
   running : Mutex[Array[host_runtime::CancelToken]]
   status : Mutex[Map[String, station_replica::S3TargetStatus]]
-  rtts : Mutex[Map[String, Double]]
   wake : Channel[Bool]
   woken : AtomicInt
   closed : AtomicInt
@@ -31,36 +30,28 @@ struct S3Keeping {
 fn S3Backup::start(w : World, owners : Scope, data : String, exports : Channel[ExportAsk], history : CopyHistory) -> S3Backup {
   let h = S3Backup::{
     pending: Mutex::new([]), running: Mutex::new([host_runtime::CancelToken::new()]),
-    status: Mutex::new(Map::new()), rtts: Mutex::new(Map::new()), wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history,
+    status: Mutex::new(Map::new()), wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history,
   }
   let real = real_data(data)
   spawn(owners, fn() -> Unit { h.run(w, data, real, exports) })
   h
 }
 
+// (the round trips the backup's one rate gives way by are kept once, process-wide: `UPLOAD_RTTS`)
 fn S3Backup::record_peer_rtt(self : S3Backup, peer : String, rtt_ms : Double) -> Unit {
+  let _ = self
   if peer == "" || !(rtt_ms > 0.0) { return }
-  let m = self.rtts.lock()
-  m.set(peer, rtt_ms)
-  self.rtts.unlock()
   upload_rtt(peer, Some(rtt_ms))
 }
 
 fn S3Backup::forget_peer_rtt(self : S3Backup, peer : String) -> Unit {
-  let m = self.rtts.lock()
-  let _ = m.remove(peer)
-  self.rtts.unlock()
+  let _ = self
   upload_rtt(peer, None)
 }
 
 fn S3Backup::sample_rtts(self : S3Backup) -> Array[station_replica::RttSample] {
-  let out : Array[station_replica::RttSample] = []
-  let m = self.rtts.lock()
-  for k in m.keys() {
-    out.push(station_replica::RttSample::{ key: k, ms: m[k] })
-  }
-  self.rtts.unlock()
-  out
+  let _ = self
+  upload_rtts()
 }
 
 fn S3Backup::notify(self : S3Backup) -> Unit {

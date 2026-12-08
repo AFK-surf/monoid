@@ -66,7 +66,7 @@ test "phase3 replica-low-disk: disk_low_now fail-closed hysteresis on unreadable
   let history = CopyHistory::load(base)
   let s3 = S3Backup::{
     pending: Mutex::new([]), running: Mutex::new([host_runtime::CancelToken::new()]),
-    status: Mutex::new(Map::new()), rtts: Mutex::new(Map::new()), wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history,
+    status: Mutex::new(Map::new()), wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history,
   }
   let h = CopiesHandle::{
     s3: s3, wake: Channel::new(1), woken: AtomicInt::new(0), said: Mutex::new([]), replies: Mutex::new([]),

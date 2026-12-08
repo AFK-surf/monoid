@@ -43,7 +43,6 @@ fn rmp3_handle(base : String) -> CopiesHandle {
     pending: Mutex::new([]),
     running: Mutex::new([host_runtime::CancelToken::new()]),
     status: Mutex::new(Map::new()),
-    rtts: Mutex::new(Map::new()),
     wake: Channel::new(1),
     woken: AtomicInt::new(0),
     closed: AtomicInt::new(0),

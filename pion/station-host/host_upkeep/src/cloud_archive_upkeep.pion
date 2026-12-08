@@ -252,10 +252,10 @@ fn CloudArchive::recover_receipts_inner(self : CloudArchive, db : sql_db::Db) ->
     let target_scope = station_replica::cloud_target_scope(t)
     for ws in wss {
       // The newest archive of each conversation over every origin of this target and workspace (a station it took the
-      // place of later sealed one again: that one, never the older), taken only from listings read whole.
+      // place of later sealed one again: that one, never the older), written only where it holds what the conversation
+      // kept of itself and the target has no fresh receipt of it yet.
       let found : Map[String, station_store::CloudReceipt] = Map::new()
       let searched_now : Array[String] = []
-      let mut whole = true
       for origin in origins {
         (self.cfg.yield_asks)()
         if self.is_stopping() { return Ok(recovered) }
@@ -268,21 +268,22 @@ fn CloudArchive::recover_receipts_inner(self : CloudArchive, db : sql_db::Db) ->
           Ok(true) => searched_now.push(slot)
           Ok(false) => return Ok(recovered)
           Err(e) => {
-            // (not read whole now: asked again next time, the other targets and origins go on)
-            (self.cfg.log_warn)("cloud-archive: recover for " + t.id + " not read whole: " + e)
-            whole = false
+            // (its listing not read now: that origin asked again next time; the others' archives still stand)
+            (self.cfg.log_warn)("cloud-archive: recover for " + t.id + " not listed: " + e)
           }
         }
       }
-      if !whole { continue }
       for ckey in found.keys() {
         let rec = found[ckey]
         let conv = match station_store::cloud_conversation(db, ckey) { Ok(c) => c; Err(_) => continue }
         if !conv.evicted { continue }
+        // (only an archive that holds what the conversation kept of itself here: its last entry and letter, how far it
+        // was archived; an older one, sealed before it went on, is no archive of it)
+        if !station_store::receipt_fresh(rec, conv) { continue }
         let existing = match station_store::cloud_receipts(db, ckey) { Ok(rs) => rs; Err(_) => continue }
-        let mut newer = false
-        for e in existing { if e.target_id == t.id && e.uploaded_at >= rec.uploaded_at { newer = true } }
-        if newer { continue }
+        let mut held = false
+        for e in existing { if e.target_id == t.id && station_store::receipt_fresh(e, conv) { held = true } }
+        if held { continue }
         match station_store::put_cloud_receipt_if(db, rec, fn(c : station_store::CloudConversation) -> Bool { c.evicted }) {
           Ok(true) => {
             recovered = recovered + 1
@@ -300,8 +301,8 @@ fn CloudArchive::recover_receipts_inner(self : CloudArchive, db : sql_db::Db) ->
 }
 
 /// The manifests `origin` sealed into target `t` for workspace `ws`, each read and checked, the newest of a
-/// conversation kept in `found`, at most `CLOUD_RECOVER_MOST` read a listing page at a time. Ok(true): read whole;
-/// Ok(false): the station is stopping; an error: the listing or a manifest was not reached (one that does not open is
+/// conversation kept in `found`, at most `CLOUD_RECOVER_MOST` read a listing page at a time. Ok(true): listed whole;
+/// Ok(false): the station is stopping; an error: the listing was not reached (a manifest not read or not opening is
 /// passed over, said).
 fn CloudArchive::recover_origin(
   self : CloudArchive,
@@ -315,7 +316,7 @@ fn CloudArchive::recover_origin(
 ) -> Result[Bool, String] {
   let conv_prefix = station_replica::cloud_archive_base(key_bytes, t.prefix, ws, origin) + "/conv/"
   let suffix = "/manifest.json.enc"
-  let pass = CloudRecoverPass::{ read: 0, stopped: false, fault: "" }
+  let pass = CloudRecoverPass::{ read: 0, stopped: false }
   let listed = station_replica::s3_list_prefix_pages(client, conv_prefix, fn(page : Array[String]) -> Bool {
     for key in page {
       (self.cfg.yield_asks)()
@@ -328,12 +329,10 @@ fn CloudArchive::recover_origin(
       pass.read = pass.read + 1
       if pass.read > CLOUD_RECOVER_MOST { return false }
       let archive_id = key.slice(conv_prefix.length(), key.length() - suffix.length())
+      // (one manifest not read is passed over, said, as Node's `#recoverNow` does: the others of the listing still stand)
       let enc = match s3_get_capped(client, key, CLOUD_MANIFEST_MOST + 1048576) {
         Ok(b) => b
-        Err(e) => {
-          pass.fault = "manifest read failed (" + key + "): " + e
-          return false
-        }
+        Err(e) => { (self.cfg.log_warn)("cloud-archive: recover manifest read failed (" + key + "): " + e); continue }
       }
       let ctx = station_replica::Sfb1Context::{ ws: ws, origin: origin, logical_path: station_replica::cloud_manifest_logical(archive_id) }
       let plain = match station_replica::sfb1_open(key_bytes, ctx, enc) {
@@ -376,14 +375,12 @@ fn CloudArchive::recover_origin(
     Ok(_) => ()
     Err(e) => return Err("listPrefix failed: " + s3_error_text(e))
   }
-  if pass.fault != "" { return Err(pass.fault) }
   Ok(true)
 }
 
 struct CloudRecoverPass {
   mut read : Int
   mut stopped : Bool
-  mut fault : String
 }
 
 fn CloudArchive::needs_seal(self : CloudArchive, db : sql_db::Db, anchor : String) -> Bool {

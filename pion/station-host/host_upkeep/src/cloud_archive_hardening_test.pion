@@ -181,3 +181,39 @@ test "cloud hardening: uploads take the backup's one shared rate" {
   rig.db.close()
   ca_cleanup(rig.root)
 }
+
+test "cloud hardening: one manifest not read holds up no other receipt, and an archive older than what is kept is none" {
+  let rig = CaRig::new()
+  let _ = rig.add_archived("s1", 1L, 1000L, "rt-1")
+  let _ = rig.add_archived("s2", 2L, 1001L, "rt-2")
+  let cloud = rig.cloud(origin="st")
+  rig.now_ref[0] = 1001L + 16L * CLOUD_DAY_MS
+  let d = match cloud.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(d.evicted == 2, "both let go")
+  // (a manifest under the same prefix that answers 404 to its GET, and one that is no archive at all)
+  let key = base_codec::hex_decode(CB_KEY_HEX).unwrap_or(Bytes::new(0))
+  let base = station_replica::cloud_archive_base(key, "stillfail-backup", "ws", "st")
+  rig.bucket.objects.set(base + "/conv/gone/manifest.json.enc", "x".to_bytes())
+  rig.bucket.missing.set(base + "/conv/gone/manifest.json.enc", true)
+  rig.bucket.objects.set(base + "/conv/junk/manifest.json.enc", "not sealed".to_bytes())
+  cb_run(rig.db, "DELETE FROM cloud_archives")
+  let restored = rig.cloud(origin="st-new", formerly=["st"])
+  match restored.recover_receipts(rig.db) { Ok(n) => debug_assert(n == 2, "both found again past the bad ones: " + n.to_string()); Err(e) => panic(e) }
+  rig.db.close()
+  ca_cleanup(rig.root)
+
+  // (sealed by one station, gone on and sealed again by another that let it go; restored knowing only the first)
+  let rig2 = CaRig::new()
+  let _ = rig2.add_archived("s1", 1L, 1000L, "rt-3")
+  rig2.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+  match rig2.cloud(origin="st-old").seal(rig2.db, "s1", "r2") { Ok(_) => (); Err(e) => panic(e) }
+  cb_run(rig2.db, "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (1, 3, 'message', 'm3-s1', 'person', 'lin@example.com', 'more', 3)")
+  let newer = rig2.cloud(origin="st-new")
+  match newer.seal(rig2.db, "s1", "r2") { Ok(_) => (); Err(e) => panic(e) }
+  match newer.evict_now(rig2.db, "s1") { Ok(v) => debug_assert(v, "let go"); Err(e) => panic(e) }
+  cb_run(rig2.db, "DELETE FROM cloud_archives")
+  match rig2.cloud(origin="st-third", formerly=["st-old"]).recover_receipts(rig2.db) { Ok(n) => debug_assert(n == 0, "the older archive is not taken"); Err(e) => panic(e) }
+  debug_assert(cb_count(rig2.db, "SELECT COUNT(*) AS c FROM cloud_archives") == 0, "no receipt of an archive that lacks what is kept")
+  rig2.db.close()
+  ca_cleanup(rig2.root)
+}

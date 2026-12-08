@@ -4,37 +4,43 @@
 
 import "station_replica"
 
+fn rp_only(samples : Array[station_replica::RttSample], key : String) -> Array[station_replica::RttSample] {
+  let out : Array[station_replica::RttSample] = []
+  for x in samples { if x.key == key { out.push(x) } }
+  out
+}
+
 test "parity(replica-pace): S3Backup peer RTT samples drive real Pace LEDBAT backoff and forget clears stale peers" {
   let history = CopyHistory::load("/tmp/rp-pace-test")
   let s3 = S3Backup::{
     pending: Mutex::new([]),
     running: Mutex::new([host_runtime::CancelToken::new()]),
     status: Mutex::new(Map::new()),
-    rtts: Mutex::new(Map::new()),
     wake: Channel::new(1),
     woken: AtomicInt::new(0),
     closed: AtomicInt::new(0),
     history: history,
   }
-  debug_assert(s3.sample_rtts().length() == 0, "initially no peer RTTs")
+  // (the samples are process-wide: this test reads its own peer's alone)
+  debug_assert(rp_only(s3.sample_rtts(), "peer-a").length() == 0, "initially no peer RTTs")
   s3.record_peer_rtt("peer-a", 10.0)
-  let s1 = s3.sample_rtts()
+  let s1 = rp_only(s3.sample_rtts(), "peer-a")
   debug_assert(s1.length() == 1 && s1[0].key == "peer-a" && s1[0].ms == 10.0, "recorded baseline RTT 10ms")
 
   // Establish Pace baseline at 10ms, then spike peer RTT to 120ms -> Pace rate backs off via LEDBAT!
   let pace = station_replica::Pace::new()
   let ceiling = station_replica::bytes_per_second(8.0)
-  let r_base = pace.rate(ceiling, 1000.0, s3.sample_rtts())
+  let r_base = pace.rate(ceiling, 1000.0, rp_only(s3.sample_rtts(), "peer-a"))
   debug_assert(r_base > 0.0 && r_base < ceiling, "with real peer RTT sample, Pace enters LEDBAT control below ceiling")
 
   s3.record_peer_rtt("peer-a", 120.0)
-  let r_high = pace.rate(ceiling, 3000.0, s3.sample_rtts())
+  let r_high = pace.rate(ceiling, 3000.0, rp_only(s3.sample_rtts(), "peer-a"))
   debug_assert(r_high < r_base, "elevated peer RTT triggers LEDBAT backoff below baseline rate")
 
   // Forgetting unreachable peer clears its RTT sample and restores unpaced ceiling.
   s3.forget_peer_rtt("peer-a")
-  debug_assert(s3.sample_rtts().length() == 0, "unreached peer RTT forgotten")
-  let r_clear = pace.rate(ceiling, 5000.0, s3.sample_rtts())
+  debug_assert(rp_only(s3.sample_rtts(), "peer-a").length() == 0, "unreached peer RTT forgotten")
+  let r_clear = pace.rate(ceiling, 5000.0, rp_only(s3.sample_rtts(), "peer-a"))
   debug_assert(r_clear == ceiling, "with no peer RTT samples, rate returns to ceiling")
 }
 
@@ -46,7 +52,6 @@ test "parity(replica-pace): S3Backup::sync top-level wires self.sample_rtts() in
     pending: Mutex::new([]),
     running: Mutex::new([host_runtime::CancelToken::new()]),
     status: Mutex::new(Map::new()),
-    rtts: Mutex::new(Map::new()),
     wake: Channel::new(1),
     woken: AtomicInt::new(0),
     closed: AtomicInt::new(0),
@@ -101,5 +106,6 @@ test "parity(replica-pace): S3Backup::sync top-level wires self.sample_rtts() in
   s3.sync(None, dir, exports, stop, head, target, state, "slot1", 8.0, pace, send=Some(stub_send))
   // Verify S3Backup::sync wired self.sample_rtts() into s3_pace -> Pace recorded peer-live's RTT base!
   debug_assert(pace.bases.contains("peer-live"), "S3Backup::sync must pass self.sample_rtts() to s3_pace")
+  s3.forget_peer_rtt("peer-live")
   let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), dir.as_cstr(), -1, 30000)
 }
