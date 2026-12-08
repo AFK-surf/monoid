@@ -807,7 +807,11 @@ fn web_find_bar_node(parent : view::View, s : sfbase::WebSession, tips : sf::Tip
         }
       })
       |> ignore
-      ui::field(w, s.find_field, max_lines=1, enter_sends=true, label=sf::t("web-pages.webPage.find"), placeholder_by=fn() { sf::t("web-pages.webPage.findHint") }, size_by=fn() { sf::theme().t.ui }, submitted=fn(q) { view.find_in_page(q) })
+      ui::field(w, s.find_field, max_lines=1, enter_sends=true, label=sf::t("web-pages.webPage.find"), placeholder_by=fn() { sf::t("web-pages.webPage.findHint") }, size_by=fn() { sf::theme().t.ui }, colors_by=fn() {
+        // (the theme's words, placeholder and caret: a dark page's find bar is no dark text on dark)
+        let k = sf::theme().p
+        (k.text, k.subtle, k.accent)
+      }, submitted=fn(q) { view.find_in_page(q) })
       |> ignore
       w.reacts(fn() { s.find_field.text() }, fn(q) { view.find_in_page(q) }, at_start=false)
     })
