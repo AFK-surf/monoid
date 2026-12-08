@@ -1,5 +1,6 @@
-﻿# still.fail's command line on Windows (bin/stillfail is Unix's; stillfail.cmd beside this runs it), from a clone or from
-# an installed release (~\.stillfail\app, see cloud/src/install.ts's install.ps1):
+﻿# still.fail's command line on Windows (bin/stillfail is Unix's; stillfail.cmd beside this runs it for update, replace,
+# uninstall and screen-service install|uninstall, the ones here: the others are stillfail-cli.exe's, RunCli below), from a
+# clone or from an installed release (~\.stillfail\app, see cloud/src/install.ts's install.ps1):
 #   stillfail start [--port N]                    runs the station in this window (the installed one runs at logon)
 #   stillfail status                              where the station is: its workspace and cloud, whether it is online
 #   stillfail update [--beta|--stable]            updates this station to its cloud's latest release, on its channel
@@ -26,12 +27,37 @@ if ($release -and $userDir -and (Split-Path -Leaf $release) -eq 'app') {
 }
 $data = if ($env:STILLFAIL_DATA) { $env:STILLFAIL_DATA } else { $own }
 $station = if ($env:STILLFAIL_STATION_BIN) { $env:STILLFAIL_STATION_BIN } else { Join-Path $here 'mesh\target\release\stillfail-station.exe' }
-$usage = 'usage: stillfail start [--port N] | stillfail status | stillfail update [--beta|--stable] | stillfail station enroll <cloud-origin> <token> [--provider comma] | stillfail station id | stillfail lock status | stillfail lock reset [--workspace <id>] | stillfail screen-service install|uninstall|status | stillfail uninstall [--purge] | stillfail [-C <repo>] worktree <args> | stillfail admin <command>'
 $a = @($args)
 
 function Run([string[]] $more) {
   & $station @more
   exit $LASTEXITCODE
+}
+
+# Every command not below, the usage too, is stillfail-cli.exe's, one for every platform (pion/cli/packages/main_cli;
+# STILLFAIL_CLI names another, a clone's), told which release this is. stillfail.cmd runs it without PowerShell.
+# Started by .NET, not `&`: PowerShell 5.1 drops an empty argument and the quotes inside one, and under Stop makes a
+# redirected stderr an error. Each argument quoted as CommandLineToArgvW reads it back; the child has this process's
+# stdin, stdout and stderr, and its exit code is the command's.
+function QuoteArg([string] $s) {
+  if ($s -ne '' -and $s -notmatch '[\s"]') { return $s }
+  $s = [regex]::Replace($s, '(\\*)"', { param($m) $m.Groups[1].Value * 2 + '\"' })
+  $s = [regex]::Replace($s, '(\\+)\z', { param($m) $m.Groups[1].Value * 2 })
+  return '"' + $s + '"'
+}
+function RunCli {
+  $released = Join-Path $here 'station\stillfail-cli.exe'
+  $cli = @($env:STILLFAIL_CLI, $released) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
+  if (-not $cli) { [Console]::Error.WriteLine("stillfail: no $released; reinstall still.fail (in a clone, name one built by STILLFAIL_CLI)"); exit 1 }
+  $start = New-Object System.Diagnostics.ProcessStartInfo $cli
+  $start.UseShellExecute = $false
+  # (Set-Location moves PowerShell's location, not the process's: a relative --data is the person's location's)
+  $start.WorkingDirectory = $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath
+  $start.Arguments = (@($a) | ForEach-Object { QuoteArg $_ }) -join ' '
+  $env:STILLFAIL_CLI_APP = $here
+  try { $child = [System.Diagnostics.Process]::Start($start) } finally { $env:STILLFAIL_CLI_APP = $null }
+  $child.WaitForExit()
+  exit $child.ExitCode
 }
 
 # The station here taken away (the app's 卸载本机 Station does the same: pion/app/packages/stillfail_host/native/stillfail_station_win.c, and the app's
@@ -148,13 +174,6 @@ switch ("$($a[0]) $($a[1])".Trim()) {
     if ($a.Count -eq 2 -and $a[1] -eq '--purge') { Uninstall $true }
     [Console]::Error.WriteLine('usage: stillfail uninstall [--purge]'); exit 2
   }
-  { $a[0] -eq 'start' } { Run (@('run', '--app', $here, '--data', $data) + $(if ($a.Count -gt 1) { $a[1..($a.Count - 1)] } else { @() })) }
-  { $a[0] -eq 'status' } { Run (@('status') + $(if ($a.Count -gt 1) { $a[1..($a.Count - 1)] } else { @() }) + @('--data', $data)) }
-  'station status' { Run (@('status') + $(if ($a.Count -gt 2) { $a[2..($a.Count - 1)] } else { @() }) + @('--data', $data)) }
-  'station id' { Run (@('id') + $(if ($a.Count -gt 2) { $a[2..($a.Count - 1)] } else { @() }) + @('--data', $data)) }
-  { $a[0] -eq 'heap' } { Run (@('heap') + $(if ($a.Count -gt 1) { $a[1..($a.Count - 1)] } else { @() }) + @('--data', $data)) }
-  { $_ -eq 'lock status' -or $_ -eq 'lock reset' } { Run (@('lock', $a[1]) + $(if ($a.Count -gt 2) { $a[2..($a.Count - 1)] } else { @() }) + @('--data', $data)) }
-  { $_ -like 'station enroll*' } { Run (@('enroll') + $(if ($a.Count -gt 2) { $a[2..($a.Count - 1)] } else { @() }) + @('--data', $data)) }
   { $a[0] -eq 'replace' } {
     $rest = if ($a.Count -gt 1) { $a[1..($a.Count - 1)] } else { @() }
     $app = $here
@@ -345,19 +364,14 @@ switch ("$($a[0]) $($a[1])".Trim()) {
     & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script
     exit $LASTEXITCODE
   }
-  { $a[0] -eq 'screen-service' } {
-    $sub = if ($a.Count -ge 2) { $a[1] } else { '' }
-    if ($sub -notin 'install', 'uninstall', 'status') { [Console]::Error.WriteLine('usage: stillfail screen-service install|uninstall|status'); exit 2 }
+  { $a[0] -eq 'screen-service' -and $a[1] -in 'install', 'uninstall' } {
+    $sub = $a[1]
     $svcBin = @(
       (Join-Path $here 'station\stillfail-screen-svc.exe'),
       (Join-Path $here 'station\native\screen\target\release\stillfail-screen-svc.exe'),
       'C:\Program Files\still.fail\screen-service\stillfail-screen-svc.exe'
     ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     if (-not $svcBin) { [Console]::Error.WriteLine("stillfail screen-service: stillfail-screen-svc.exe not found in $here"); exit 1 }
-    if ($sub -eq 'status') {
-      & $svcBin status
-      exit $LASTEXITCODE
-    }
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     $svcArgs = if ($sub -eq 'install') { @('install', '--user-sid', $sid) } else { @('uninstall') }
@@ -370,79 +384,5 @@ switch ("$($a[0]) $($a[1])".Trim()) {
     & $svcBin status
     exit 0
   }
-  { $a[0] -eq 'worktree' -or ($a.Count -ge 3 -and $a[0] -eq '-C' -and $a[2] -eq 'worktree') -or ($a.Count -ge 2 -and $a[0].StartsWith('-C') -and $a[0].Length -gt 2 -and $a[1] -eq 'worktree') } {
-    $rest = if ($a[0] -eq '-C') {
-      @('-C', $a[1]) + @(if ($a.Count -gt 3) { $a[3..($a.Count - 1)] })
-    } elseif ($a[0].StartsWith('-C') -and $a[0].Length -gt 2) {
-      @('-C', $a[0].Substring(2)) + @(if ($a.Count -gt 2) { $a[2..($a.Count - 1)] })
-    } else {
-      @(if ($a.Count -gt 1) { $a[1..($a.Count - 1)] })
-    }
-    function QuoteArgW([string] $s) {
-      if ($s -ne '' -and $s -notmatch '[\s"]') { return $s }
-      $s = [regex]::Replace($s, '(\\*)"', { param($m) $m.Groups[1].Value * 2 + '\"' })
-      $s = [regex]::Replace($s, '(\\+)\z', { param($m) $m.Groups[1].Value * 2 })
-      return '"' + $s + '"'
-    }
-    $pionBin = if ($env:STILLFAIL_STATION_PION) { $env:STILLFAIL_STATION_PION } else { Join-Path $here 'station\stillfail-station-pion.exe' }
-    if ($env:STILLFAIL_STATION_ENGINE -cne 'node' -and (Test-Path -LiteralPath $pionBin -PathType Leaf)) {
-      $startP = New-Object System.Diagnostics.ProcessStartInfo $pionBin
-      $startP.UseShellExecute = $false
-      $startP.WorkingDirectory = $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath
-      $startP.Arguments = (@('worktree') + $rest | ForEach-Object { QuoteArgW $_ }) -join ' '
-      $childP = [System.Diagnostics.Process]::Start($startP)
-      $childP.WaitForExit()
-      exit $childP.ExitCode
-    }
-    $node = @($env:STILLFAIL_NODE, (Join-Path $here 'node\node.exe')) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
-    if (-not $node) { $found = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; $node = if ($found) { $found.Source } else { $null } }
-    $built = Join-Path $here 'station\main.js'
-    $src = Join-Path $here 'station\src\main.ts'
-    $entry = if (Test-Path -LiteralPath $built) { $built } elseif (Test-Path -LiteralPath $src) { $src } else { $null }
-    if (-not $node -or -not $entry) { [Console]::Error.WriteLine("stillfail worktree: neither $pionBin nor Node with station entry in $here\station is available; reinstall still.fail"); exit 1 }
-    $start = New-Object System.Diagnostics.ProcessStartInfo $node
-    $start.UseShellExecute = $false
-    $start.WorkingDirectory = $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath
-    $start.Arguments = (@($entry, 'worktree') + $rest | ForEach-Object { QuoteArgW $_ }) -join ' '
-    $child = [System.Diagnostics.Process]::Start($start)
-    $child.WaitForExit()
-    exit $child.ExitCode
-  }
-  { $a[0] -eq 'admin' } {
-    # As bin/stillfail's: Node's admin CLI (station\admin-cli.js in a release, bin\admin-cli.ts in a clone), told the
-    # data as STILLFAIL_DATA; a --data of the person's own, after it, wins.
-    $env:STILLFAIL_DATA = $data
-    if (-not $env:STILLFAIL_CMD) { $env:STILLFAIL_CMD = (Split-Path -Leaf $own).TrimStart('.') }
-    # (always an array: one argument alone would be splatted a character at a time)
-    $rest = @(if ($a.Count -gt 1) { $a[1..($a.Count - 1)] })
-    # Started by .NET, not `&`: PowerShell 5.1 drops an empty argument and the quotes inside one, and under Stop makes a
-    # redirected stderr an error. Each argument quoted as CommandLineToArgvW reads it back; the child has this
-    # process's stdin, stdout and stderr, and its exit code is the command's.
-    function QuoteArg([string] $s) {
-      if ($s -ne '' -and $s -notmatch '[\s"]') { return $s }
-      $s = [regex]::Replace($s, '(\\*)"', { param($m) $m.Groups[1].Value * 2 + '\"' })
-      $s = [regex]::Replace($s, '(\\+)\z', { param($m) $m.Groups[1].Value * 2 })
-      return '"' + $s + '"'
-    }
-    function RunNative([string] $file, [string[]] $argv) {
-      $start = New-Object System.Diagnostics.ProcessStartInfo $file
-      $start.UseShellExecute = $false
-      # (Set-Location moves PowerShell's location, not the process's: a relative --data is the person's location's)
-      $start.WorkingDirectory = $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath
-      $start.Arguments = (@($argv) | ForEach-Object { QuoteArg $_ }) -join ' '
-      $child = [System.Diagnostics.Process]::Start($start)
-      $child.WaitForExit()
-      exit $child.ExitCode
-    }
-    # Node: STILLFAIL_NODE, else the release's own, else the PATH's.
-    $node = @($env:STILLFAIL_NODE, (Join-Path $here 'node\node.exe')) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
-    if (-not $node) { $found = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; $node = if ($found) { $found.Source } else { $null } }
-    $built = Join-Path $here 'station\admin-cli.js'
-    $src = Join-Path $here 'bin\admin-cli.ts'
-    $entry = if (Test-Path -LiteralPath $built) { $built } elseif (Test-Path -LiteralPath $src) { $src } else { $null }
-    if ($node -and $entry) { RunNative $node (@($entry) + $rest) }
-    [Console]::Error.WriteLine("stillfail admin: no Node with admin-cli in $here\station or $here\bin; update ($($env:STILLFAIL_CMD) update) or reinstall still.fail")
-    exit 1
-  }
-  default { [Console]::Error.WriteLine($usage); exit 2 }
+  default { RunCli }
 }
