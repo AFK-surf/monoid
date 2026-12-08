@@ -35,11 +35,11 @@ fn s3_pace_sleep(w : World, stop : host_runtime::CancelToken, ms : Double) -> Bo
 }
 
 /// The one rate every upload of a backup shares (copies.ts `#pace`, given to the cloud archive as `s3.pace`): the S3
-/// worker's and the cloud archive's threads take from it under `UPLOAD_PACE_LOCK`, by the round trips to other stations
-/// the copies actor last measured (`UPLOAD_RTTS`).
+/// worker's and the cloud archive's threads take from it under `UPLOAD_PACE_LOCK`, by the round trips the station's
+/// backup worker samples (`UPLOAD_SAMPLER`, its one source of them).
 let UPLOAD_PACE : Mutex[Array[station_replica::Pace]] = Mutex::new([])
 let UPLOAD_PACE_LOCK : Mutex[Int] = Mutex::new(0)
-let UPLOAD_RTTS : Mutex[Map[String, Double]] = Mutex::new(Map::new())
+let UPLOAD_SAMPLER : Mutex[Array[S3Backup]] = Mutex::new([])
 
 pub fn upload_pace() -> station_replica::Pace {
   let held = UPLOAD_PACE.lock()
@@ -49,21 +49,15 @@ pub fn upload_pace() -> station_replica::Pace {
   pace
 }
 
-fn upload_rtt(peer : String, rtt_ms : Option[Double]) -> Unit {
-  let m = UPLOAD_RTTS.lock()
-  match rtt_ms {
-    Some(ms) => m.set(peer, ms)
-    None => { let _ = m.remove(peer) }
-  }
-  UPLOAD_RTTS.unlock()
-}
-
+/// The round trips the station's backup worker samples now (none before it started).
 pub fn upload_rtts() -> Array[station_replica::RttSample] {
-  let out : Array[station_replica::RttSample] = []
-  let m = UPLOAD_RTTS.lock()
-  for k in m.keys() { out.push(station_replica::RttSample::{ key: k, ms: m[k] }) }
-  UPLOAD_RTTS.unlock()
-  out
+  let kept = UPLOAD_SAMPLER.lock()
+  let backup = if kept.length() > 0 { Some(kept[0]) } else { None }
+  UPLOAD_SAMPLER.unlock()
+  match backup {
+    Some(b) => b.sample_rtts()
+    None => []
+  }
 }
 
 pub fn s3_pace(
@@ -72,6 +66,7 @@ pub fn s3_pace(
   pace : station_replica::Pace,
   mbps : Double,
   rtts : () -> Array[station_replica::RttSample],
+  now_ms : Option[() -> Double] = None,
 ) -> station_replica::S3Pace {
   station_replica::S3Pace::{
     take_wait: fn(n : Int, ceiling : Double, now : Double, samples : Array[station_replica::RttSample]) -> Double {
@@ -81,7 +76,7 @@ pub fn s3_pace(
       wait
     },
     rate: fn() -> Double { station_replica::bytes_per_second(mbps) },
-    now_ms: fn() -> Double { (clock_monotonic_us() / 1000L).to_double() },
+    now_ms: now_ms.unwrap_or(fn() -> Double { (clock_monotonic_us() / 1000L).to_double() }),
     rtts: rtts,
     sleep: fn(ms : Double) -> Bool {
       match w {
