@@ -88,7 +88,12 @@ fn handle_comma_call(sess : RuntimeSession, id : Int64, call_name : String, para
     _ => ()
   }
   // still.fail safe-mode enrollment and roster mutations do not apply to Comma's account provider.
-  match sync::ops_request(call_name, params) {
+  let with_lang = if call_name == "workspace.addMembers" || call_name == "workspace.enroll" {
+    json_with(params, "lang", base_codec::json_str(lang))
+  } else {
+    params
+  }
+  match sync::ops_request(call_name, with_lang) {
     sync::OpResult::Ok(req) => match req.target {
       sync::OpTarget::Cloud(sub) => {
         comma_cloud_op_k(sess, comma, sub, req.method, req.path, req.body, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {

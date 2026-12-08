@@ -336,8 +336,8 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
     Some(base_codec::Json::Str(_)) => params
     _ => j_set_field(params, "station", base_codec::json_str(self.station))
   }
-  // (people added are mailed in the language of the one who added them: `ops.ts` `lang: current()`)
-  let with_lang = if call_name == "workspace.addMembers" { j_set_field(enriched, "lang", base_codec::json_str(self.lang)) } else { enriched }
+  // (people added are mailed in the language of the one who added them, and enrollments produce install commands in it: `ops.ts` `lang: current()`)
+  let with_lang = if call_name == "workspace.addMembers" || call_name == "workspace.enroll" { j_set_field(enriched, "lang", base_codec::json_str(self.lang)) } else { enriched }
   if call_name == "chat.archive" {
     match self.archive_local_chat(id, with_lang) {
       Some(answer) => return Some(Some(answer))

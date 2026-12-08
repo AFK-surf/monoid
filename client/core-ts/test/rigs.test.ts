@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { Effect, Result } from "effect";
 import { CoreError, HostError } from "../src/error.ts";
-import { t } from "../src/i18n.ts";
+import { current, setCurrent, t } from "../src/i18n.ts";
 import type { Entry } from "../src/lock.ts";
 import { shortCode } from "../src/lock.ts";
 import { PersonalLock } from "../src/personal-lock.ts";
@@ -127,20 +127,23 @@ const call = (name: string, params: unknown) => parseRig(name, params)!;
 
 test("a rig is added by a command that names its person's own lock, begun with the first", async () => {
   const w = world();
+  const prevLang = current();
   try {
     // No lock of their own yet is no step of its own (as a phone's first grant): it is begun as the first is added.
     assert.equal(w.personal.root(SUB), null);
     const made: any = await w.run(w.rigs.run(call("rig.add", { workspace: WS, name: "build-box" })));
     const root = w.personal.root(SUB)!;
     assert.equal(w.personal.standing(SUB), "member");
-    assert.deepEqual(w.cloudAsked, [{ method: "POST", path: `/v1/workspaces/${WS}/rigs/enrollments`, body: { name: "build-box" } }]);
+    assert.deepEqual(w.cloudAsked, [{ method: "POST", path: `/v1/workspaces/${WS}/rigs/enrollments`, body: { name: "build-box", lang: prevLang } }]);
     assert.equal(made.install, `curl -fsSL https://x/install.sh | sh -s -- tok rig:${root}`);
     assert.equal(made.installWindows, `& (irm https://x/install.ps1) tok rig:${root}`);
     assert.equal(made.installDocker, `docker run x tok rig:${root}`);
     assert.equal(made.command, `stillfail station enroll https://x tok --rig ${root}`);
-    // Security mode: the workspace lock's hash first, as a station's command has it.
+    // Security mode: the workspace lock's hash first, as a station's command has it; also forwards active UI language.
     w.lock.locked = true;
+    setCurrent("en");
     const locked: any = await w.run(w.rigs.run(call("rig.add", { workspace: WS, name: "gpu" })));
+    assert.deepEqual(w.cloudAsked[1], { method: "POST", path: `/v1/workspaces/${WS}/rigs/enrollments`, body: { name: "gpu", lang: "en" } });
     assert.equal(locked.install, `curl -fsSL https://x/install.sh | sh -s -- tok LOCKHASH rig:${root}`);
     assert.equal(locked.installDocker, `docker run x tok LOCKHASH rig:${root}`);
     assert.equal(locked.command, `stillfail station enroll https://x tok --lock LOCKHASH --rig ${root}`);
@@ -149,6 +152,7 @@ test("a rig is added by a command that names its person's own lock, begun with t
     const web = await w.runner.run(Effect.result(w.rigs.run(call("rig.add", { workspace: WS, name: "x" }))));
     assert.ok(Result.isFailure(web) && web.failure.code === "rig_app_only");
   } finally {
+    setCurrent(prevLang);
     w.runner.shutdown();
   }
 });
