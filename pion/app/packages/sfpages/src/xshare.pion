@@ -4,6 +4,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "signals"
+import "ui"
 import "view"
 
 // A chat shared with the viewer's other workspaces (still.fail web/src/pages/ChatPage.tsx ShareOf,
@@ -105,12 +106,17 @@ fn xshare_done(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Double
   let copies = to.length() > 0 && link != ""
   // (on the clipboard in the press, as a browser needs it, but 已复制 said only once its station took the sharing: a
   // sharing refused said nothing was copied, and the link it would have named led those it was for nowhere)
-  if copies {
+  // (a browser alone needs it written in the press, `ui::platform() == 4`: there it is written unsaid now and said
+  // once taken; an app writes it only once taken, so a sharing refused leaves nothing on the clipboard at all)
+  let web = ui::platform() == 4
+  if copies && web {
     sfbase::copy_chat_link_unsaid(r.title, link)
   }
   sfbase::act(src, sf::t("web-pages.chat.xshare.verb"), xshare_key(r.station, session), "chat.xshare", codec::Json::Object(p), ok=fn(_) {
-    if copies {
+    if copies && web {
       sfbase::toast_later(sf::t("web-main.chat.linkCopied"))
+    } else if copies {
+      sfbase::copy_chat_link(r.title, link)
     }
   })
 }

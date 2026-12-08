@@ -8,22 +8,12 @@ import "sf"
 ///|
 /// Whether this device waits to be let in to the workspace's lock: to be confirmed (the lock's `me.waiting`), or, a web
 /// page nobody can approve there, for its person's first app to approve it (`me.needsAppText`): either way the
-/// workspace's place is the waiting page (sfpages' lock_wait_node.mbt), which says which. So is a workspace whose
-/// safe mode was reset and begun anew while this device kept the record of before (`lock_root_reset`): every station
-/// of it refuses the device, which the page says with the one step that lets it in again, where its chats would only
-/// say they are offline.
+/// workspace's place is the waiting page (sfpages' lock_wait_node.mbt), which says which. A workspace whose safe mode
+/// was reset under this device (`lock_root_reset`) is no such wait: what says so is its stations' word alone, which
+/// none of them signed for this device, so it never takes the workspace's place nor what the device kept of it.
 pub fn lock_waiting(core : Core, ws : String) -> Bool {
-  let lock = (core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", str(ws))]; collections::ordered_map_from_array(pairs) })).get().value
-  let me = field(lock, "me")
-  flag(me, "waiting") || text(me, "needsAppText") != "" || text(lock, "replacedGenesis") != ""
-}
-
-///|
-/// The workspace's safe mode reset and begun anew on its stations while this device holds the record of before (the
-/// core's `lock` `replacedGenesis`: the root its stations keep now, "" where it is not so): this device is trusted by
-/// nothing they keep, and is verified again by a code a trusted device of the workspace shows (`lock.adoptNewRoot`).
-pub fn lock_root_reset(core : Core, ws : String) -> String {
-  text((core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", str(ws))]; collections::ordered_map_from_array(pairs) })).get().value, "replacedGenesis")
+  let me = field((core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", str(ws))]; collections::ordered_map_from_array(pairs) })).get().value, "me")
+  flag(me, "waiting") || text(me, "needsAppText") != ""
 }
 
 ///|
@@ -31,6 +21,60 @@ pub fn lock_root_reset(core : Core, ws : String) -> String {
 /// "" where it is not one.
 pub fn lock_needs_app(core : Core, ws : String) -> String {
   text(field((core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", str(ws))]; collections::ordered_map_from_array(pairs) })).get().value, "me"), "needsAppText")
+}
+
+///|
+/// The workspace's safe mode reset and begun anew on its stations while this device holds the record of before (the
+/// core's `lock` `replacedGenesis`: the root its stations keep now, "" where it is not so): this device is verified
+/// again by a code a trusted device of the workspace shows (`lock.adoptNewRoot`).
+pub fn lock_root_reset(core : Core, ws : String) -> String {
+  text((core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", str(ws))]; collections::ordered_map_from_array(pairs) })).get().value, "replacedGenesis")
+}
+
+///|
+/// Where this device stands in a workspace's safe mode beyond asking to be approved, one at a time: what its page's
+/// title and words say and what its one action does are all read of this, so that they never say one thing and do
+/// another where the core says two of them at once. First what nothing here can change (a web page nobody can
+/// approve; made its person's only trusted device while the workspace binds the lock of before), then the workspace's
+/// root replaced under it (verified again before anything else of it means something), then its person's own lock
+/// begun anew elsewhere, else the ask.
+#derive(Eq)
+pub enum LockStand {
+  NeedsApp
+  Rebound
+  RootReset
+  Replaced
+  Asks
+}
+
+///|
+/// `LockStand` of the core's `lock` (`l`).
+pub fn lock_stand_of(l : Option[codec::Json]) -> LockStand {
+  let me = field(l, "me")
+  if text(me, "needsAppText") != "" {
+    LockStand::NeedsApp
+  } else if text(me, "reboundText") != "" {
+    LockStand::Rebound
+  } else if text(l, "replacedGenesis") != "" {
+    LockStand::RootReset
+  } else if text(me, "forgetText") != "" {
+    LockStand::Replaced
+  } else {
+    LockStand::Asks
+  }
+}
+
+///|
+/// `LockStand` of this device in workspace `ws` now.
+pub fn lock_stand(core : Core, ws : String) -> LockStand {
+  lock_stand_of((core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", str(ws))]; collections::ordered_map_from_array(pairs) })).get().value)
+}
+
+///|
+/// The command that resets safe mode on a station's own machine, as this product's is called (the core's words name
+/// the same: `core-misc.lock.rebound*`, `rootOnly*`, said in the product's name).
+pub fn lock_reset_command() -> String {
+  if sf::product() == "monoid" { "monoid lock reset" } else { "stillfail lock reset" }
 }
 
 ///|

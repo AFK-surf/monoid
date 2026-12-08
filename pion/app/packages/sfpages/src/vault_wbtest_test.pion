@@ -2671,5 +2671,8 @@ test "the recovery words as a person wrote them down: counted, a line each of ei
     if !(recovery_words_of(typed) == words) { panic("read as three words: " + typed + " -> " + recovery_words_of(typed).join("|")) }
   }
   if !(recovery_words_of(" 1. 2. \n").is_empty()) { panic("counts alone are no words") }
+  if !(recovery_words_of("1．abandon 2．ability") == ["abandon", "ability"]) { panic("a full-width stop after a count") }
+  // (read once, as the core reads it: what is left after a count is the word)
+  if !(recovery_words_of("1.2.abandon") == ["2.abandon"]) { panic("read once: " + recovery_words_of("1.2.abandon").join("|")) }
   if !(recovery_words_of("").is_empty()) { panic("nothing typed") }
 }

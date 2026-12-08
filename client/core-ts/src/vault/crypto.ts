@@ -551,14 +551,14 @@ export function toWords(entropy: Uint8Array): string {
 
 /// The recovery words as a person may have written them down or pasted them: between any white space (a tab, a line's
 /// end of either kind, an ideographic space), commas and semicolons of either width taken as that too; a count
-/// before a word let go of (`1.`, `1)`, `01:`, alone or joined to its word: a list copied from where it was kept; no
+/// before a word let go of (`1.`, `1)`, `01:`, their full-width forms, alone or joined to its word: a list copied from where it was kept; no
 /// recovery word has a digit); A–Z lowered. The app counts them the same way (pion/app `recovery_words_of`).
 export function wordsOf(words: string): string[] {
   return words
     .replace(/[,;\uFF0C\u3001\uFF1B]/g, " ")
     .trim()
     .split(/\s+/)
-    .map((w) => w.replace(/^[0-9]{1,2}[.):\uFF09\uFF1A]?/, "").replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32)))
+    .map((w) => w.replace(/^[0-9]{1,2}[.):\uFF0E\uFF09\uFF1A]?/, "").replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32)))
     .filter((w) => w !== "");
 }
 

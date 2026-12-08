@@ -571,7 +571,8 @@ pub fn vault_recover_dialog(core : settings::Core, ws : String) -> Unit {
       }
       busy.set(true)
       error.set("")
-      let words = list.join(" ")
+      // (what was typed, as it is: the core reads it once, the same way they were counted here)
+      let words = typed.text()
       (core.call)("vault.recover", settings::obj([("workspace", settings::str(ws)), ("words", settings::str(words))]), fn(r) {
         busy.set(false)
         match r {
@@ -659,7 +660,7 @@ fn recovery_uncounted(w : String) -> String {
   }
   if i < n {
     let u = utf16::code_unit_at(w, i)
-    if u == 46 || u == 41 || u == 58 || u == 0xFF09 || u == 0xFF1A {
+    if u == 46 || u == 41 || u == 58 || u == 0xFF0E || u == 0xFF09 || u == 0xFF1A {
       i += 1
     }
   }

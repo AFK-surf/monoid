@@ -360,14 +360,17 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
     })
   }
   let ready = fn() { !under() && !empty() && valid_time() }
-  // (kept in Bitwarden: said that the vault keeps it as well, which is what the agent that asked is given from; never
-  // a second copy made unsaid)
-  v.show(fn() { can_pick_save_vault() && chosen_save_target().0 == BITWARDEN_TARGET }, fn(s) {
-    sf::words_node(s, fn() { tr("web-pages.plugins.bitwarden.saveAlsoVault") }, fn() { sf::ask_note }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
-  }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
-  // where there is no answer to give here: a line saying so
-  v.show(fn() { vault_line_words(answer()) != "" }, fn(s) {
-    sf::words_node(s, fn() { vault_line_words(answer()) }, fn() { sf::ask_note }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
+  // where there is no answer to give here: a line saying so. The same line, where it is to be kept in Bitwarden (an
+  // answer to give then, so never both): that the vault keeps it as well, which is what the agent that asked is given
+  // from, never a second copy made unsaid. One node for either: a chat's card is made of no more than it was.
+  let card_line = fn() {
+    match vault_line_words(answer()) {
+      "" => if can_pick_save_vault() && chosen_save_target().0 == BITWARDEN_TARGET { tr("web-pages.plugins.bitwarden.saveAlsoVault") } else { "" }
+      words => words
+    }
+  }
+  v.show(fn() { card_line() != "" }, fn(s) {
+    sf::words_node(s, card_line, fn() { sf::ask_note }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
   }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
   // a secret the person types in: its fields over the buttons (a login's account first, where the agent named none),
   // its ends where theirs are on a card (out in its foot corners)

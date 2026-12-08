@@ -31,19 +31,15 @@ pub fn lock_wait_node(parent : view::View, core : settings::Core, here : setting
     // (waiting to be let in decides of the lock: its stations read while it shows)
     lock_live(core, here.workspace)
     // (its person's own lock begun anew on another device: what happened, the core's `me.replacedTitleText`)
-    if settings::lock_needs_app(core, here.workspace) != "" {
-      sf::t("web-pages.security.needsAppTitle")
-    } else if settings::lock_root_reset(core, here.workspace) != "" {
+    // (one stand decides the title, the words under it and the step's action alike: settings' LockStand)
+    match settings::lock_stand(core, here.workspace) {
+      .NeedsApp => sf::t("web-pages.security.needsAppTitle")
       // (its safe mode reset and begun anew while this device kept the record of before: said as what happened,
       // never as waiting for an approval nobody was asked for)
-      sf::t("web-pages.security.rootResetTitle")
-    } else if waits.get() is Some(_) {
-      sf::t("web-pages.security.confirmed")
-    } else {
-      match lock_me_text(core, here.workspace, "replacedTitleText") {
-        "" => sf::t("web-pages.security.waitingTitle")
-        title => title
-      }
+      .RootReset => sf::t("web-pages.security.rootResetTitle")
+      .Replaced => lock_me_text(core, here.workspace, "replacedTitleText")
+      .Rebound => sf::t("web-pages.security.waitingTitle")
+      .Asks => if waits.get() is Some(_) { sf::t("web-pages.security.confirmed") } else { sf::t("web-pages.security.waitingTitle") }
     }
   }, fn() {
     // (first of the core's words that it says: a web page nobody can approve; its person's lock begun anew elsewhere,
@@ -51,23 +47,20 @@ pub fn lock_wait_node(parent : view::View, core : settings::Core, here : setting
     // person taken out of an upgraded workspace, by whom and when, and whom to ask, asked again by the steps once
     // added back)
     let ws = here.workspace
-    match settings::lock_needs_app(core, ws) {
-      "" if settings::lock_root_reset(core, ws) != "" => sf::t("web-pages.security.rootResetLead", args=[("name", here.name)])
-      "" if waits.get() is Some(row) => pair_wait_text(Some(row))
-      "" =>
-      match lock_me_text(core, ws, "replacedNoteText") {
-        "" =>
-        match lock_me_text(core, ws, "reboundText") {
-          "" =>
-          match lock_me_text(core, ws, "outText") {
-            "" => sf::t("web-pages.security.waitingLead", args=[("name", here.name)])
-            out => out
-          }
-          rebound => rebound
+    match settings::lock_stand(core, ws) {
+      .NeedsApp => settings::lock_needs_app(core, ws)
+      .Rebound => lock_me_text(core, ws, "reboundText")
+      .RootReset => sf::t("web-pages.security.rootResetLead", args=[("name", here.name)])
+      .Replaced => lock_me_text(core, ws, "replacedNoteText")
+      .Asks =>
+      match waits.get() {
+        Some(row) => pair_wait_text(Some(row))
+        Option::None =>
+        match lock_me_text(core, ws, "outText") {
+          "" => sf::t("web-pages.security.waitingLead", args=[("name", here.name)])
+          out => out
         }
-        note => note
       }
-      words => words
     }
   }, fn(col) { pair_steps_node(col, core, fn() { here.workspace }, waits=waits) }, clear=clear, loc="src/sfpages/lock_wait_node.pion@stillfail")
 }
@@ -138,17 +131,20 @@ fn pair_steps_node(col : view::View, core : settings::Core, ws : () -> String, i
     }
   }
   let checking = fn() { settings::is_doing(core, ["lock.pairCode"], on()) || state() == "checking" }
-  let needs_app = fn() { settings::lock_needs_app(core, ws()) != "" || settings::text(me(), "reboundText") != "" }
+  // (which step, by the one stand the page's title and words go by, settings' LockStand: a root replaced under this
+  // device goes through its own code's steps and never to 是我做的，继续, which is of its person's own lock)
+  let stand = fn() { settings::lock_stand(core, ws()) }
   let shows = fn() {
-    match state() {
-      _ if needs_app() => PairShows::NeedsApp
-      _ if settings::text(me(), "forgetText") != "" => PairShows::Replaced
-      _ if waits.get() is Some(_) => PairShows::Waits
-      "code" | "wrong" | "checking" => PairShows::Typing
-      "finding" => PairShows::Finding
-      _ if asking() => PairShows::Finding
-      _ if reset() != "" => PairShows::RootReset
-      _ => PairShows::Asked
+    match (stand(), state()) {
+      (.NeedsApp, _) | (.Rebound, _) => PairShows::NeedsApp
+      (.Replaced, _) => PairShows::Replaced
+      (.RootReset, "code") | (.RootReset, "wrong") | (.RootReset, "checking") => PairShows::Typing
+      (.RootReset, "finding") => PairShows::Finding
+      (.RootReset, _) => if asking() { PairShows::Finding } else { PairShows::RootReset }
+      (.Asks, _) if waits.get() is Some(_) => PairShows::Waits
+      (.Asks, "code") | (.Asks, "wrong") | (.Asks, "checking") => PairShows::Typing
+      (.Asks, "finding") => PairShows::Finding
+      (.Asks, _) => if asking() { PairShows::Finding } else { PairShows::Asked }
     }
   }
   // (the devices it dials, the core's rows; typing, those showing the code alone)
@@ -239,14 +235,15 @@ fn pair_steps_node(col : view::View, core : settings::Core, ws : () -> String, i
       // given where the app is got and which machines it runs on; an owner made their only trusted device, the
       // command its words name, to copy)
       .NeedsApp =>
-      if settings::lock_needs_app(core, ws()) != "" {
-        lock_actions_node(v, in_card, fn() { [] }, below=fn() { true }, fn(a) {
+      if stand() == settings::LockStand::NeedsApp {
+        // (which machines it runs on over the button, the button last: on a card in its foot corner, concentric)
+        lock_note_node(v, fn() { sf::t("web-pages.security.needsAppPlatforms") }, in_card=in_card)
+        lock_actions_node(v, in_card, fn() { [] }, fn(a) {
           sf::button_node(a, fn() { sf::t("web-pages.security.needsAppDownload") }, fn() { sfbase::open_link(lock_download_url()) }, tone=.Primary, card_words=in_card, loc="src/sfpages/lock_wait_node.pion@stillfail")
           |> ignore
         })
-        lock_note_node(v, fn() { sf::t("web-pages.security.needsAppPlatforms") }, in_card=in_card)
       } else {
-        v.show(fn() { settings::text(me(), "reboundText").contains(lock_reset_command) }, fn(n) { lock_reset_copy_node(n, in_card) }, loc="src/sfpages/lock_wait_node.pion@stillfail")
+        v.show(fn() { settings::text(me(), "reboundText").contains(settings::lock_reset_command()) }, fn(n) { lock_reset_copy_node(n, in_card) }, loc="src/sfpages/lock_wait_node.pion@stillfail")
       }
       // (what happened is the page's title and lead; the one press that says it was them, `lock.forgetOwn`, after
       // which it asks to join the lock begun anew)
@@ -555,12 +552,8 @@ fn lock_download_url() -> String {
 }
 
 ///|
-/// The command the core's words name where only a station's own machine resets safe mode (`core-misc.lock.rebound*`,
-/// `rootOnly*`): what is looked for in them, and what is copied.
-// moved to 00_init_order.pion: lock_reset_command
-
-///|
-/// The reset's command where the core's words tell an owner to run it: where to run it, the command in the code's
+/// The reset's command (settings' lock_reset_command, in this product's name) where the core's words tell an owner
+/// to run it: where to run it, the command in the code's
 /// face, and 复制命令 beside it (said as it is copied), so that nobody types it from a sentence. `in_card`: from
 /// where the card's words start, else each line in the middle.
 pub fn lock_reset_copy_node(parent : view::View, in_card : Bool) -> Unit {
@@ -569,10 +562,10 @@ pub fn lock_reset_copy_node(parent : view::View, in_card : Bool) -> Unit {
     sf::style_node(row, fn() { if in_card { lock_actions() } else { lock_actions_centred() } }, loc="src/sfpages/lock_wait_node.pion@stillfail")
     row.wraps(.Is(Some(ui::Space::S2_5.px())), loc="src/sfpages/lock_wait_node.pion@stillfail") |> ignore
     row.box(fn(c) {
-      c.words_runs(.By(fn() { [text::span(lock_reset_command, mono=true, color=sf::theme().p.text)] }), look=ui::style_words(sf::meta.then(sf::full_words)), loc="src/sfpages/lock_wait_node.pion@stillfail") |> ignore
+      c.words_runs(.By(fn() { [text::span(settings::lock_reset_command(), mono=true, color=sf::theme().p.text)] }), look=ui::style_words(sf::meta.then(sf::full_words)), loc="src/sfpages/lock_wait_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/lock_wait_node.pion@stillfail")
     |> ignore
-    sf::tap_text_node(row, fn() { sf::t("web-pages.security.resetCopy") }, fn() { sfbase::copy_out(lock_reset_command, said=sf::t("web-pages.security.resetCopied")) }, loc="src/sfpages/lock_wait_node.pion@stillfail")
+    sf::tap_text_node(row, fn() { sf::t("web-pages.security.resetCopy") }, fn() { sfbase::copy_out(settings::lock_reset_command(), said=sf::t("web-pages.security.resetCopied")) }, loc="src/sfpages/lock_wait_node.pion@stillfail")
   }, loc="src/sfpages/lock_wait_node.pion@stillfail")
   |> ignore
 }

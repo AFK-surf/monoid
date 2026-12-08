@@ -91,10 +91,7 @@ pub fn link_shown(link : base_codec::Json, name : String, lang : String) -> Opti
   let state = cl_str(link, "state")
   let cause = cl_str(link, "cause")
   let old = cl_str(link, "old")
-  if state != Some("online") && cause == Some("updating") {
-    let text = if name == "" { i18n::tr(lang, "core-logic.looks.link.updating") } else { i18n::tr(lang, "core-logic.looks.link.updating.named", [("name", name)]) }
-    return Some(base_codec::json_obj([("tone", base_codec::json_str("busy")), ("text", base_codec::json_str(text))]))
-  }
+  // (a side too old before an update under way: the 426 is what the person acts on, and stands either way)
   if state == Some("error") && old == Some("app") {
     let text = if name == "" { i18n::tr(lang, "core-logic.looks.link.oldApp") } else { i18n::tr(lang, "core-logic.looks.link.oldApp.named", [("name", name)]) }
     return Some(base_codec::json_obj([("tone", base_codec::json_str("trouble")), ("text", base_codec::json_str(text))]))
@@ -102,6 +99,10 @@ pub fn link_shown(link : base_codec::Json, name : String, lang : String) -> Opti
   if state == Some("error") && old == Some("station") {
     let text = if name == "" { i18n::tr(lang, "core-logic.looks.link.oldStation") } else { i18n::tr(lang, "core-logic.looks.link.oldStation.named", [("name", name)]) }
     return Some(base_codec::json_obj([("tone", base_codec::json_str("trouble")), ("text", base_codec::json_str(text))]))
+  }
+  if state != Some("online") && cause == Some("updating") {
+    let text = if name == "" { i18n::tr(lang, "core-logic.looks.link.updating") } else { i18n::tr(lang, "core-logic.looks.link.updating.named", [("name", name)]) }
+    return Some(base_codec::json_obj([("tone", base_codec::json_str("busy")), ("text", base_codec::json_str(text))]))
   }
   if (state == Some("offline") || state == Some("error")) && cause == Some("lock") {
     let text = if name == "" { i18n::tr(lang, "core-logic.looks.link.lock") } else { i18n::tr(lang, "core-logic.looks.link.lock.named", [("name", name)]) }

@@ -41,6 +41,7 @@ test "chat looks: linkShown says an update, a side too old and safe mode's refus
   clt_must(said("{\"state\":\"online\",\"cause\":\"updating\"}", "S") == "none", "up")
   clt_must(said("{\"state\":\"error\",\"message\":\"x\",\"old\":\"app\"}", "S") == "{\"tone\":\"trouble\",\"text\":\"此 app 版本过旧，请更新后再连接「S」\"}", "the app too old")
   clt_must(said("{\"state\":\"error\",\"message\":\"x\",\"old\":\"station\"}", "") == "{\"tone\":\"trouble\",\"text\":\"station 版本过旧，请先更新 station\"}", "the station too old")
+  clt_must(said("{\"state\":\"error\",\"message\":\"x\",\"old\":\"app\",\"cause\":\"updating\"}", "S").contains("此 app 版本过旧"), "too old and updating at once: the one the person acts on")
   clt_must(said("{\"state\":\"offline\",\"message\":\"未获准\",\"cause\":\"lock\"}", "S") == "{\"tone\":\"trouble\",\"text\":\"安全模式未放行此设备访问「S」\",\"detail\":\"未获准\"}", "the lock's refusal, the station's words whole")
   clt_must(said("{\"state\":\"offline\",\"message\":\"无法连接此 station：超时\",\"cause\":\"network\"}", "S").contains("无法连接「S」"), "out of reach as before")
 }

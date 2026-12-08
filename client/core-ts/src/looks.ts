@@ -122,9 +122,11 @@ export function linkShown(link: J, name: string): J {
   const state = get(link, "state");
   const cause = get(link, "cause");
   const old = get(link, "old");
-  if (state !== "online" && cause === "updating") return { tone: "busy", text: said("core-logic.looks.link.updating", "core-logic.looks.link.updating.named") };
+  // (a side too old before an update under way: the update is the station's own and ends by itself, the 426 is what
+  // the person has to act on, and it stands whether or not the station is also updating)
   if (state === "error" && old === "app") return { tone: "trouble", text: said("core-logic.looks.link.oldApp", "core-logic.looks.link.oldApp.named"), detail: null };
   if (state === "error" && old === "station") return { tone: "trouble", text: said("core-logic.looks.link.oldStation", "core-logic.looks.link.oldStation.named"), detail: null };
+  if (state !== "online" && cause === "updating") return { tone: "busy", text: said("core-logic.looks.link.updating", "core-logic.looks.link.updating.named") };
   if ((state === "offline" || state === "error") && cause === "lock") {
     const m = strOf(link, "message");
     return { tone: "trouble", text: said("core-logic.looks.link.lock", "core-logic.looks.link.lock.named"), detail: m !== "" ? m : null };

@@ -1407,3 +1407,38 @@ test "安全: mixed-brand card shows on still.fail with guide button and on mono
   let big_faults = big.audit()
   if !(big_faults.is_empty()) { panic("assertion failed at security_wbtest.mbt:1480: " + big_faults.join(" | ")) }
 }
+
+///|
+test "a device's stand in safe mode is one at a time where the core says several at once: what cannot be changed here first, then the root replaced under it, then its person's own lock begun anew" {
+  let lock = fn(top : Array[(String, codec::Json)], me : Array[(String, codec::Json)]) -> Option[codec::Json] {
+    Some(settings::obj(collections::arr_concat(top, [("me", settings::obj(me))])))
+  }
+  let root = ("replacedGenesis", settings::str(utf16::str_repeat("ab", 32)))
+  let forget = ("forgetText", settings::str("是我做的，继续"))
+  let rebound = ("reboundText", settings::str("已将这台设备设为你唯一的受信任设备"))
+  let needs = ("needsAppText", settings::str("请先安装客户端"))
+  let cases : Array[(String, Option[codec::Json], settings::LockStand)] = [
+    ("nothing said", lock([], []), settings::LockStand::Asks),
+    ("the root replaced alone", lock([root], []), settings::LockStand::RootReset),
+    ("its person's lock begun anew alone", lock([], [forget]), settings::LockStand::Replaced),
+    // (the two at once: verified against the workspace's root first, never 是我做的，继续 under its title)
+    ("the root replaced and its person's lock begun anew", lock([root], [forget]), settings::LockStand::RootReset),
+    ("the root replaced, made their only trusted device", lock([root], [rebound]), settings::LockStand::Rebound),
+    ("the root replaced, a web page nobody can approve", lock([root], [needs]), settings::LockStand::NeedsApp),
+    ("a web page and made their only device", lock([], [needs, rebound, forget]), settings::LockStand::NeedsApp),
+    ("not read", Option::None, settings::LockStand::Asks),
+  ]
+  for c in cases {
+    if !(settings::lock_stand_of(c.1) == c.2) { panic("its stand: " + c.0) }
+  }
+}
+
+///|
+test "the reset's command is this product's: monoid lock reset on monoid, stillfail lock reset on still.fail" {
+  let was = sf::product()
+  sf::set_product("monoid")
+  if !(settings::lock_reset_command() == "monoid lock reset") { panic("on monoid: " + settings::lock_reset_command()) }
+  sf::set_product("still.fail")
+  if !(settings::lock_reset_command() == "stillfail lock reset") { panic("on still.fail: " + settings::lock_reset_command()) }
+  sf::set_product(was)
+}

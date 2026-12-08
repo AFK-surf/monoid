@@ -141,7 +141,9 @@ test("the formats: the core makes and checks the stations' vectors", () => {
   assert.deepEqual(fromWords(words.map((w: string, i: number) => `${i + 1})${w}`).join("，")), whole);
   assert.deepEqual(fromWords(words.map((w: string, i: number) => `${String(i + 1).padStart(2, "0")}：${w}`).join("\t")), whole);
   assert.deepEqual(fromWords(words.join("\u3000, ")), whole);
-  assert.deepEqual(wordsOf(" 1. Abandon\r\n2)ability，3：able "), ["abandon", "ability", "able"]);
+  assert.deepEqual(wordsOf(" 1. Abandon\r\n2)ability，3：able 4．about"), ["abandon", "ability", "able", "about"]);
+  // (read once: what is left after a count is the word, counted or not)
+  assert.deepEqual(wordsOf("1.2.abandon"), ["2.abandon"]);
   assert.deepEqual(readWords(words.slice(2).join(" ")), { count: 22 });
   assert.deepEqual(readWords(["zzzz", ...words.slice(1)].join(" ")), { stranger: "zzzz" });
   assert.deepEqual(readWords([...words.slice(0, 23), "abandon"].join(" ")), { sum: false });

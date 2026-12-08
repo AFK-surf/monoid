@@ -909,12 +909,33 @@ fn ClientCore::pair_with_unverified_text(self : ClientCore, ws : String, p : bas
   }
 }
 
+/// Whether a try of this device's to verify workspace `ws`' replaced root is under way (`pairs.adoptingRoot`).
+fn ClientCore::pair_adopting_root(self : ClientCore, ws : String) -> Bool {
+  match self.pair.trying {
+    Some(y) => y.epoch == self.account_epoch && (match y.adopt { Some(ad) => ad.ws == ws; None => false })
+    None => false
+  }
+}
+
 /// The `lock` topic's value with this device's try in its `me` (`lockView`'s `pair`), where it waits there (not in the
 /// lock, or an app in it that does not sign with this device's key).
 fn ClientCore::pair_in_lock_view(self : ClientCore, ws : String, v : base_codec::Json) -> base_codec::Json {
   let me = match base_codec::json_get(v, "me") {
     Some(base_codec::Json::Obj(fs)) => fs
     _ => return v
+  }
+  // A try to verify the workspace's replaced root (`lock.adoptNewRoot`) is this device's `pair` before all else, as
+  // `lockView` has it (`adoptingRoot ? pairs.mine(inner, ws) : …`): the device is confirmed by the root it kept, so
+  // nothing below would show its try, and the code it is to type would never be asked for.
+  if self.pair_adopting_root(ws) {
+    match self.pair_mine(ws) {
+      Some(p) => {
+        let fields = me.copy()
+        base_codec::json_obj_set(fields, "pair", self.pair_with_unverified_text(ws, p))
+        return with_field(v, "me", Some(base_codec::json_obj(fields)))
+      }
+      None => ()
+    }
   }
   let locked = base_codec::json_get(v, "locked") is Some(base_codec::Json::Bool(true))
   if !locked && self.device_kind == "app" && self.membership.effective_sub().length() > 0 {

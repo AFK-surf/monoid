@@ -309,8 +309,9 @@ pub fn personal_lock_node(b : view::View, core : Core, p : () -> Option[codec::J
             |> ignore
           }, loc="src/sfapp/settings/adb_node.pion@stillfail")
           // (no device of theirs to be found, once asked: never before an ask was tried, the page's first sight being
-          // the request alone; what it costs asked first, with the ask again beside it: restart_own_dialog)
-          col.show(fn() { state() == "none" || state() == "failed" || (state() == "" && asked.get() && !doing()) }, fn(s) {
+          // the request alone, nor after an ask that failed for a moment while there are devices to ask; what it
+          // costs asked first, with the ask again beside it: restart_own_dialog)
+          col.show(fn() { state() == "none" || state() == "failed" || (state() == "" && approvers().length() == 0 && asked.get() && !doing()) }, fn(s) {
             sf::button_node(s, fn() { tr("android-misc.personal.restart") }, fn() {
               restart_own_dialog(fn() { act(core, tr("android-misc.personal.restart"), "adb.personalRestart", signals::untracked(said)) }, fn() {
                 act(core, tr("web-pages.security.request"), "adb.personalJoin", signals::untracked(said))

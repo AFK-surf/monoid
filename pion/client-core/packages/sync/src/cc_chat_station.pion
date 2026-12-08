@@ -188,10 +188,17 @@ fn ClientCore::with_chat_station(
     None => {
       // (as the chat says it, with why it is down as its stream's state said: `link`'s `cause`)
       let said_link = match base_codec::json_get(v, "link") { Some(l) => l; None => base_codec::Json::Null }
+      // (and which side is too old for the other, as its stream's open was answered: `link`'s `old`, as the pill's)
       match self.station_links.get(station) {
-        Some(seen) => match seen.cause {
-          Some(c) => present::cj_with(said_link, "cause", base_codec::json_str(c))
-          None => said_link
+        Some(seen) => {
+          let caused = match seen.cause {
+            Some(c) => present::cj_with(said_link, "cause", base_codec::json_str(c))
+            None => said_link
+          }
+          match seen.old {
+            Some(o) => present::cj_with(caused, "old", base_codec::json_str(o))
+            None => caused
+          }
         }
         None => said_link
       }
