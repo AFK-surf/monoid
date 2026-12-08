@@ -235,6 +235,23 @@ test("a claim refused as asked under an older authorization goes again with the 
   assert.deepEqual(pending(s, NOW), { code: "ABCD2345", at: NOW, account: "s1" }, "kept for the next page");
 });
 
+test("an older authorization cannot retry a newer referral entry", () => {
+  const s = new Storage();
+  taken(at("?ref=ABCD2345"), s, NOW);
+  const posted: unknown[] = [];
+  const c = new ReferralClaimer(() => s, [{ sub: "s1" }], (call) => posted.push(call), () => NOW + 2);
+  c.heard(SNAPSHOT);
+  c.want();
+
+  taken(at("?ref=WXYZ6789"), s, NOW + 1);
+  c.heard({ id: 0, auth: { conn: 7, global: 5 } });
+  assert.equal(c.heard({ id: REFERRAL_CLAIM, error: { code: "auth_stale" } }), true);
+  c.heard({ id: 0, auth: { conn: 7, global: 6 } });
+
+  assert.equal(posted.length, 1);
+  assert.deepEqual(pending(s, NOW + 2), { code: "WXYZ6789", at: NOW + 1 });
+});
+
 test("a core another now (rejoin) is heard anew and the claim asked of it again", () => {
   const s = new Storage();
   taken(at("?ref=ABCD2345"), s, NOW);
