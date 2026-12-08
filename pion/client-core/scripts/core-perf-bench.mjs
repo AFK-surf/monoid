@@ -683,13 +683,19 @@ function markdown(report) {
 }
 
 /// Every failure of a report, by core and run.
+/// The platform a report was written on, as its `machine` names it (`…, <platform>-<arch>, Node …`), else this one's.
+function platformOf(report) {
+  return /, ([a-z0-9]+)-[a-z0-9_]+, Node /.exec(report.machine ?? "")?.[1] ?? process.platform;
+}
+
 function reportFailures(report) {
   const out = [];
+  const platform = platformOf(report);
   for (const k of ["ts", "pion"]) {
     const r = report[k];
     if (!r) continue;
     for (const f of r.seed?.failures ?? []) out.push(`${k} cold sync: ${f}`);
-    for (const x of r.runs ?? []) for (const f of x.failures ?? failuresOf(x, process.platform, true)) out.push(`${k} run ${x.run}: ${f}`);
+    for (const x of r.runs ?? []) for (const f of x.failures ?? failuresOf(x, platform, true)) out.push(`${k} run ${x.run}: ${f}`);
   }
   return out;
 }
@@ -805,6 +811,12 @@ async function selfTest() {
   assert(reportFailures({ pion: { runs: [older] } }).length === 0, `an older report fails: ${reportFailures({ pion: { runs: [older] } })}`);
   assert(reportFailures({ pion: { runs: [{ ...older, coldOpenMs: NaN }] } }).length === 1, "an older report's missing figure passes");
   assert(failuresOf(older, "linux").length === 2, "a run of this bench without its figures passes");
+  // (an older report judged by the platform it was written on: RSS is not taken on macOS, and is on Linux)
+  const unread = { ...older, memFirst: null, memOpened: null, memAfter: null, memEnd: null };
+  const mac = { machine: "Apple M4 ×10, 32 GB, darwin-arm64, Node v24.22.1", pion: { runs: [unread] } };
+  assert(reportFailures(mac).length === 0, `an older macOS report fails: ${reportFailures(mac)}`);
+  const linux = { machine: "AMD Ryzen ×16, 21 GB, linux-x64, Node v24.22.1", pion: { runs: [unread] } };
+  assert(reportFailures(linux).length === 4, `an older Linux report without RSS passes: ${reportFailures(linux)}`);
   // (the Pion runtime's mode: asked both ways whatever the environment says, and one it did not say fails the run)
   const st = spawnOf("pion", "d", "o", { bin: "b", mt: false, libDir: "l" }, { PION_CORE_MT: "1" });
   assert(st.args[0] === "--st" && st.env.PION_CORE_MT === "0", `--st under PION_CORE_MT=1: ${st.args} ${st.env.PION_CORE_MT}`);
