@@ -5,7 +5,7 @@
 // a job that must outlive something waits at a gate (a fifo) the test opens, and a service's pause is on a TestClock.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,7 +23,7 @@ import { jobTools } from "../src/tools/jobs.ts";
 import { JOB_AT_PORT, Store } from "../src/store/store.ts";
 import { remoteRunsSince } from "./reference/store.ts";
 import { WINDOWS } from "../src/platform/index.ts";
-import { installWinJobCommand } from "../src/platform/processes.ts";
+import { installJobCli, JOB_TRAMPOLINE, jobCliFound } from "../src/platform/processes.ts";
 
 const dirs: string[] = [];
 const all: Jobs[] = [];
@@ -252,54 +252,46 @@ describe("jobs", { concurrency: true }, () => {
     assert.equal(ended.state, "exited");
     const usage = "usage: stillfail-job notify <words> | stillfail-job screen <command>... | stillfail-job show <command>...";
     assert.equal(await tail(ended.log, 10), `${usage}\nset`);
-    const binEntries = readdirSync(join(r.dir, "jobs", "bin")).sort();
-    if (!WINDOWS) {
-      assert.deepEqual(binEntries, ["stillfail-job"]);
-    } else if (binEntries.includes("stillfail-job.exe")) {
-      // Native multi-call exe replaces `.cmd` while keeping extensionless POSIX `stillfail-job` for Git Bash
-      // (optional ARM64 ghostty-vt.dll beside it).
-      assert.ok(binEntries.includes("stillfail-job"), `expected POSIX stillfail-job script: ${binEntries}`);
-      assert.ok(!binEntries.includes("stillfail-job.cmd"), `unexpected legacy .cmd wrapper: ${binEntries}`);
-      assert.ok(binEntries.every((n) => n === "stillfail-job" || n === "stillfail-job.exe" || n === "ghostty-vt.dll"), `unexpected entries: ${binEntries}`);
-    } else {
-      assert.deepEqual(binEntries, ["stillfail-job", "stillfail-job.cmd"]);
-    }
+    // The station's stillfail-cli (pion/cli) itself; on Windows its .exe and the Git Bash trampoline.
+    assert.deepEqual(readdirSync(join(r.dir, "jobs", "bin")).sort(), WINDOWS ? ["stillfail-job", "stillfail-job.exe"] : ["stillfail-job"]);
   });
 
-  test("installWinJobCommand installs native exe, copies ghostty-vt.dll, upgrades cleanly, and removes only .cmd", () => {
-    const dir = mkdtempSync(join(tmpdir(), "stillfail-win-job-cmd-"));
+  test("installJobCli: the cli itself on POSIX; on Windows the .exe and the trampoline, what earlier stations left there gone", () => {
+    const dir = mkdtempSync(join(tmpdir(), "stillfail-job-cli-"));
     dirs.push(dir);
-    const srcDir = join(dir, "src");
-    const binDir = join(dir, "bin");
-    mkdirSync(srcDir, { recursive: true });
-    mkdirSync(binDir, { recursive: true });
-    const runner = join(srcDir, "stillfail-runner.exe");
-    writeFileSync(runner, "runner-v1");
-    writeFileSync(join(binDir, "stillfail-job"), "#!/bin/sh\n");
-    writeFileSync(join(binDir, "stillfail-job.cmd"), "@echo off\r\n");
-    writeFileSync(join(binDir, "stillfail-job.exe.123.old"), "stale");
-    writeFileSync(join(binDir, "stillfail-job.exe.123.tmp"), "stale");
+    const cli = join(dir, "stillfail-cli");
+    writeFileSync(cli, "cli-v1");
+    const posix = join(dir, "posix");
+    assert.equal(installJobCli(posix, cli, false), join(posix, "stillfail-job"));
+    assert.deepEqual(readdirSync(posix), ["stillfail-job"]);
+    assert.equal(readFileSync(join(posix, "stillfail-job"), "utf8"), "cli-v1");
+    if (!WINDOWS) assert.equal(statSync(join(posix, "stillfail-job")).mode & 0o777, 0o755);
 
-    assert.equal(installWinJobCommand(binDir, runner), true);
-    assert.deepEqual(readdirSync(binDir).sort(), ["stillfail-job", "stillfail-job.exe"]);
-    assert.equal(readFileSync(join(binDir, "stillfail-job.exe"), "utf8"), "runner-v1");
+    const win = join(dir, "win");
+    mkdirSync(win);
+    for (const [name, text] of [["stillfail-job", "#!/bin/sh\nold script\n"], ["stillfail-job.cmd", "@echo off\r\n"], ["ghostty-vt.dll", "dll"], ["stillfail-job.exe.123.old", "stale"], ["stillfail-job.exe.123.tmp", "stale"], ["other.tmp", "not ours"]]) {
+      writeFileSync(join(win, name!), text!);
+    }
+    assert.equal(installJobCli(win, cli, true), join(win, "stillfail-job.exe"));
+    assert.deepEqual(readdirSync(win).sort(), ["other.tmp", "stillfail-job", "stillfail-job.exe"]);
+    assert.equal(readFileSync(join(win, "stillfail-job.exe"), "utf8"), "cli-v1");
+    assert.equal(readFileSync(join(win, "stillfail-job"), "utf8"), JOB_TRAMPOLINE);
+    // An upgrade replaces it; the same bytes again leave it be.
+    writeFileSync(cli, "cli-v2");
+    installJobCli(win, cli, true);
+    assert.equal(readFileSync(join(win, "stillfail-job.exe"), "utf8"), "cli-v2");
+    assert.deepEqual(readdirSync(win).sort(), ["other.tmp", "stillfail-job", "stillfail-job.exe"]);
+  });
 
-    // Upgrade + ARM64 ghostty-vt.dll beside runner.
-    writeFileSync(runner, "runner-v2");
-    const dll = join(srcDir, "ghostty-vt.dll");
-    writeFileSync(dll, "dll-v1");
-    assert.equal(installWinJobCommand(binDir, runner), true);
-    assert.deepEqual(readdirSync(binDir).sort(), ["ghostty-vt.dll", "stillfail-job", "stillfail-job.exe"]);
-    assert.equal(readFileSync(join(binDir, "stillfail-job.exe"), "utf8"), "runner-v2");
-    assert.equal(readFileSync(join(binDir, "ghostty-vt.dll"), "utf8"), "dll-v1");
-
-    // Switching back to a static build cleans up ghostty-vt.dll.
-    rmSync(dll);
-    assert.equal(installWinJobCommand(binDir, runner), true);
-    assert.deepEqual(readdirSync(binDir).sort(), ["stillfail-job", "stillfail-job.exe"]);
-
-    // Missing source returns false so caller can fall back.
-    assert.equal(installWinJobCommand(binDir, join(srcDir, "missing.exe")), false);
+  test("the Git Bash trampoline runs the .exe with its words as typed, and gives the caller's MSYS2_ARG_CONV_EXCL back", { skip: WINDOWS && "a POSIX sh stands in for Git Bash" }, () => {
+    const dir = mkdtempSync(join(tmpdir(), "stillfail-job-trampoline-"));
+    dirs.push(dir);
+    writeFileSync(join(dir, "stillfail-job"), JOB_TRAMPOLINE, { mode: 0o755 });
+    // (the .exe stood in for: what it was given)
+    writeFileSync(join(dir, "stillfail-job.exe"), `#!/bin/sh\nprintf '[%s]' "$@"; printf ' %s|%s' "$MSYS2_ARG_CONV_EXCL" "\${STILLFAIL_JOB_MSYS2_ARG_CONV_EXCL-unset}"\n`, { mode: 0o755 });
+    const run = (env: Record<string, string>) => execFileSync(join(dir, "stillfail-job"), ["notify", "/tmp/out.log", "a b"], { env: { PATH: "/usr/bin:/bin", ...env }, encoding: "utf8" });
+    assert.equal(run({}), "[notify][/tmp/out.log][a b] *|");
+    assert.equal(run({ MSYS2_ARG_CONV_EXCL: "--x" }), "[notify][/tmp/out.log][a b] *|--x");
   });
 
   if (WINDOWS) {
@@ -336,10 +328,12 @@ describe("jobs", { concurrency: true }, () => {
   }
 
   test("stillfail-job screen: one job's command has the screen at a time; the next waits, and has it once it is given back", { skip: WINDOWS && "a fifo for the gate" }, async () => {
+    // (with none, `stillfail-job` is not found and the gate is waited on for ever: said at once instead)
+    assert.ok(jobCliFound() !== null, "STILLFAIL_CLI names the station's stillfail-cli (node scripts/native.ts run cli -- …)");
     const r = new Rig();
     sessionActive(r.store, "s1", 0);
     sessionActive(r.store, "s2", 0);
-    // The agents' door, as the station's: /jobs/screen to these jobs, asked by the real script and curl.
+    // The agents' door, as the station's: /jobs/screen to these jobs, asked by the real stillfail-cli.
     const door = await openAgentsDoor(
       { port: 0 }, new McpEndpoint(() => undefined, []), (auth, body) => notifyEndpoint(r.jobs, auth, body), () => null, () => [],
       (auth, body) => screenEndpoint(r.jobs, auth, body),
@@ -369,6 +363,8 @@ describe("jobs", { concurrency: true }, () => {
   });
 
   test("stillfail-job show: waits while another has the screen, then puts its window up holding nothing", { skip: WINDOWS && "a fifo for the gate" }, async () => {
+    // (with none, `stillfail-job` is not found and the gate is waited on for ever: said at once instead)
+    assert.ok(jobCliFound() !== null, "STILLFAIL_CLI names the station's stillfail-cli (node scripts/native.ts run cli -- …)");
     const r = new Rig();
     const door = await openAgentsDoor(
       { port: 0 }, new McpEndpoint(() => undefined, []), (auth, body) => notifyEndpoint(r.jobs, auth, body), () => null, () => [],

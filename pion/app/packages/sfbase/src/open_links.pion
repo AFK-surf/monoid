@@ -114,10 +114,13 @@ pub fn links_wait() -> Bool {
 }
 
 ///|
-/// Each frame signed in, the workspace `w` in view: the core and the workspace a link is opened against.
+/// Each frame signed in, the workspace `w` in view: the core and the workspace a link is opened against; and what a
+/// browser's page said of the desktop app said, once its link is opened (web_history.pion: links_follow has the frame
+/// built again then).
 pub fn links_frame(src : Source, w : Workspace) -> Unit {
   link_workspace.v = w.id
   link_src.v = Some(src)
+  web_handoff_said()
 }
 
 ///|
@@ -134,8 +137,9 @@ pub fn links_given(src : Source) -> Unit {
 }
 
 ///|
-/// Each frame signed out: the links the system opened the app with; an invitation's shows its sheet (to sign in first,
-/// as InviteLinkSheet does), any other waits until signed in.
+/// Signed out, or signed in with no workspace yet (sfapp's signed_out_tree, landing_tree): the links the system opened
+/// the app with; an invitation's shows its sheet (signed out, to sign in first, as InviteLinkSheet does), any other
+/// waits until signed in with a workspace.
 pub fn signed_out_links(src : Source) -> Unit {
   let given = link_later.copy()
   link_later.clear()
@@ -144,9 +148,15 @@ pub fn signed_out_links(src : Source) -> Unit {
     hostapi::log("link opens " + url + " (signed out)")
     (src.call)("link.parse", codec::Json::Object(collections::ordered_map_from_array([("url", codec::Json::String(url))])), fn(r) {
       match r {
-        Result::Ok(t) if (match t { .Object(_) => (settings::text(Some(t), "opens") == "invite" && settings::text(Some(t), "token") != ""), _ => false }) => (shell.v.open_invite)(settings::text(Some(t), "token"))
+        Result::Ok(t) if (match t { .Object(_) => (settings::text(Some(t), "opens") == "invite" && settings::text(Some(t), "token") != ""), _ => false }) => {
+          // (opened here, in no page's history: a browser's entry leads no act to come, and the desktop app is not
+          // offered an invitation shown already, web_history.pion)
+          web_place_led_dropped()
+          (shell.v.open_invite)(settings::text(Some(t), "token"))
+        }
+        // (any other of the app's waits for a workspace, the page's entry leading it still)
         Ok(codec::Json::Object(_)) => link_opened_with(url)
-        _ => ()
+        _ => web_place_led_dropped()
       }
     })
   }
@@ -164,9 +174,13 @@ pub fn open_link_in(src : Source, url : String, outside? : Bool, at? : Option[Do
   (src.call)("link.parse", codec::Json::Object(collections::ordered_map_from_array([("url", codec::Json::String(url))])), fn(r) {
     match r {
       Result::Ok(t) if (match t { .Object(_) => true, _ => false }) => if !open_target(src, link_target(t), outside, at, notice=notice) { or_else() }
-      Ok(_) => or_else()
+      Ok(_) => {
+        web_place_led_over()
+        or_else()
+      }
       Err(e) => {
         hostapi::log("link.parse failed: " + settings::text(Some(e), "message"))
+        web_place_led_over()
         or_else()
       }
     }

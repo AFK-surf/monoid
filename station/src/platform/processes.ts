@@ -1,8 +1,8 @@
 // What the platforms and the rest of the station both use and that is the same on every machine, in a module that
 // imports nothing of the station's (so platform/windows.ts can use it without importing platform/index.ts back).
 import type { ChildProcess } from "node:child_process";
-import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { access, copyFile, mkdir, readFile, rename, rm, unlink } from "node:fs/promises";
 import { cpus } from "node:os";
 import { dirname, join } from "node:path";
@@ -77,87 +77,87 @@ export function keepRunnerIn(dir: string) {
   } catch {}
 }
 
-/// Replaces `dst` with `src` if their bytes differ, tolerating a running executable or DLL on Windows by renaming the
-/// live file aside (`*.old`) before moving the staged `.tmp` copy into place.
-function installLockedFile(src: string, dst: string) {
-  const srcBytes = readFileSync(src); // sync: once at Jobs startup, before the station serves
-  if (existsSync(dst)) { // sync: once at Jobs startup, before the station serves
-    try {
-      if (readFileSync(dst).equals(srcBytes)) return; // sync: once at Jobs startup, before the station serves
-    } catch {}
-  }
-  const tag = `${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
-  const tmp = `${dst}.${tag}.tmp`;
-  copyFileSync(src, tmp); // sync: once at Jobs startup, before the station serves
+/// The station's `stillfail-cli` (pion/cli: what `jobs/bin/stillfail-job` is, on every platform): STILLFAIL_CLI, else
+/// beside the station's code in a release; null where there is none (a checkout that did not build it).
+export function jobCliFound(): string | null {
+  const name = process.platform === "win32" ? "stillfail-cli.exe" : "stillfail-cli";
+  const candidates = [process.env.STILLFAIL_CLI, fileURLToPath(new URL(`./${name}`, import.meta.url))];
+  return candidates.find((p) => p && existsSync(p)) ?? null; // sync: once, as Jobs is made, before the station serves
+}
+
+/// What Git Bash runs for `stillfail-job` on Windows (an extensionless file is found before the `.exe` there): the
+/// `.exe` with MSYS2's argument conversion off, so `/tmp/x` reaches it as typed. The caller's own setting goes along in
+/// STILLFAIL_JOB_MSYS2_ARG_CONV_EXCL and is given back to the commands it runs (pion/cli job_cli `restore_msys_env`).
+export const JOB_TRAMPOLINE = `#!/bin/sh
+STILLFAIL_JOB_MSYS2_ARG_CONV_EXCL="\${MSYS2_ARG_CONV_EXCL-}" MSYS2_ARG_CONV_EXCL='*' exec "\${0}.exe" "$@"
+`;
+
+/// Removes `path` if it can: on Windows a file a running process holds (`EBUSY`, `EPERM`) stays, to go next time.
+function removeIfFree(path: string) {
   try {
+    rmSync(path, { force: true }); // sync: once, as Jobs is made, before the station serves
+  } catch {}
+}
+
+/// `bytes` at `dst` unless they are there already: written beside and renamed into place, so a job running it
+/// meanwhile finds the one before or this one whole; on Windows, where a running `.exe` cannot be replaced, the one
+/// there is moved aside first (`*.old`, removed when it can be, else as the next install starts).
+function installBytes(bytes: Buffer, dst: string, mode: number) {
+  try {
+    if (readFileSync(dst).equals(bytes)) return; // sync: once, as Jobs is made, before the station serves
+  } catch {}
+  const tag = `${process.pid}.${randomBytes(4).toString("hex")}`;
+  const tmp = `${dst}.${tag}.tmp`;
+  writeFileSync(tmp, bytes, { mode }); // sync: once, as Jobs is made, before the station serves
+  try {
+    renameSync(tmp, dst); // sync: once, as Jobs is made, before the station serves
+  } catch (first) {
+    const old = `${dst}.${tag}.old`;
     try {
-      renameSync(tmp, dst); // sync: once at Jobs startup, before the station serves
-      return;
+      renameSync(dst, old); // sync: once, as Jobs is made, before the station serves
     } catch {
-      const old = `${dst}.${tag}.old`;
-      renameSync(dst, old); // sync: once at Jobs startup, before the station serves
-      try {
-        renameSync(tmp, dst); // sync: once at Jobs startup, before the station serves
-      } catch (error) {
-        try {
-          renameSync(old, dst); // sync: once at Jobs startup, before the station serves
-        } catch {}
-        throw error;
-      }
-      try {
-        unlinkSync(old); // sync: once at Jobs startup, before the station serves
-      } catch {}
+      removeIfFree(tmp);
+      throw first;
     }
-  } catch (error) {
     try {
-      unlinkSync(tmp); // sync: once at Jobs startup, before the station serves
-    } catch {}
-    throw error;
+      renameSync(tmp, dst); // sync: once, as Jobs is made, before the station serves
+    } catch (error) {
+      try {
+        renameSync(old, dst); // sync: once, as Jobs is made, before the station serves
+      } catch {}
+      removeIfFree(tmp);
+      throw error;
+    }
+    // (the one replaced, still running a job on Windows: left for the next install's sweep)
+    removeIfFree(old);
   }
 }
 
-/// Installs the native multi-call `stillfail-job.exe` (and `ghostty-vt.dll` beside it when present, e.g. Windows
-/// ARM64) into `binDir` from `stillfail-runner.exe`, removing the legacy `stillfail-job.cmd` wrapper while keeping the
-/// extensionless POSIX `stillfail-job` script so Git Bash still avoids MSYS2 path rewriting and non-shell runtimes
-/// (`execFileSync`, Python, Go, Rust), `cmd`, and PowerShell invoke the native `.exe` directly. Returns `false` if no
-/// runner binary is available so the caller can fall back to the script wrapper.
-export function installWinJobCommand(binDir: string, source?: string): boolean {
-  let runner = source;
-  if (runner === undefined) {
-    try {
-      runner = runnerFound();
-    } catch {
-      return false;
+/// Installs `stillfail-job` into `binDir` from `cli` (`jobCliFound`): the native command itself on macOS and Linux; on
+/// Windows `stillfail-job.exe` (what CreateProcess, cmd, PowerShell and every runtime's spawn find) and, for Git Bash,
+/// the trampoline `stillfail-job` (JOB_TRAMPOLINE). What earlier stations left there goes: the `.cmd` wrapper, the
+/// runner's `ghostty-vt.dll`, a move's leftovers. Returns the path a program is given.
+export function installJobCli(binDir: string, cli: string, windows: boolean): string {
+  const bytes = readFileSync(cli); // sync: once, as Jobs is made, before the station serves
+  mkdirSync(binDir, { recursive: true }); // sync: once, as Jobs is made, before the station serves
+  let names: string[] = [];
+  try {
+    names = readdirSync(binDir); // sync: once, as Jobs is made, before the station serves
+  } catch {}
+  for (const name of names) {
+    if (/^stillfail-job.*\.(old|tmp)$/.test(name) || (windows && (name === "stillfail-job.cmd" || name === RUNNER_DLL))) {
+      removeIfFree(join(binDir, name));
     }
   }
-  if (!runner || !existsSync(runner)) return false; // sync: once at Jobs startup, before the station serves
-  mkdirSync(binDir, { recursive: true }); // sync: once at Jobs startup, before the station serves
-  try {
-    for (const name of readdirSync(binDir)) { // sync: once at Jobs startup, before the station serves
-      if (/\.(old|tmp)$/.test(name)) {
-        try {
-          unlinkSync(join(binDir, name)); // sync: once at Jobs startup, before the station serves
-        } catch {}
-      }
-    }
-  } catch {}
-  const dll = join(dirname(runner), RUNNER_DLL);
-  const dstDll = join(binDir, RUNNER_DLL);
-  const hasDll = existsSync(dll); // sync: once at Jobs startup, before the station serves
-  // Stage the companion DLL before replacing the exe so a concurrent spawn never sees a new exe without its DLL.
-  if (hasDll) installLockedFile(dll, dstDll);
-  installLockedFile(runner, join(binDir, "stillfail-job.exe"));
-  if (!hasDll && existsSync(dstDll)) { // sync: once at Jobs startup, before the station serves
-    try {
-      unlinkSync(dstDll); // sync: once at Jobs startup, before the station serves
-    } catch {}
+  const path = join(binDir, "stillfail-job");
+  if (!windows) {
+    installBytes(bytes, path, 0o755);
+    chmodSync(path, 0o755); // sync: once, as Jobs is made, before the station serves (one an older station wrote)
+    return path;
   }
-  // Remove only `.cmd`: keep extensionless POSIX `stillfail-job` for Git Bash (avoids MSYS2 path rewriting on args);
-  // CreateProcess, cmd.exe, and PowerShell ignore extensionless files and resolve `stillfail-job.exe` directly.
-  try {
-    rmSync(join(binDir, "stillfail-job.cmd"), { force: true }); // sync: once at Jobs startup, before the station serves
-  } catch {}
-  return true;
+  installBytes(bytes, `${path}.exe`, 0o755);
+  installBytes(Buffer.from(JOB_TRAMPOLINE), path, 0o755);
+  return `${path}.exe`;
 }
 
 export class RunnerCopies {

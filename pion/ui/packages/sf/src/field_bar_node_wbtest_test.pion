@@ -109,3 +109,27 @@ test "field_bar_node flips below selection and clears 18pt teardrop handle when 
   if !(copy_y >= 16.0 + 20.0 + 18.0) { panic("assertion failed at field_bar_node_wbtest.mbt:117: flipped bar must clear the 18pt teardrop handle: y=\{dmath::format_double_shortest(copy_y)}") }
   if !(t.audit() == []) { panic("assert_eq failed at field_bar_node_wbtest.mbt:118: audit faults when flipped below") }
 }
+
+///|
+test "Enter (or ⌘Enter, as chosen) sends where keys are at hand: a computer's, and a keyboard connected to a tablet or a phone that points with a finger; never the screen's keyboard" {
+  // (platform, the native input, a keyboard connected: keys at hand)
+  let cases : Array[(Int, ui::Pointing, Bool, Bool)] = [
+    (0, .Mouse, true, true),
+    (4, .Mouse, true, true),
+    // an iPad or an Android tablet with a keyboard and no mouse: the native input is still the finger's
+    (1, .Finger, true, true),
+    (2, .Finger, true, true),
+    // a phone, or a phone's browser, with the screen's keyboard alone
+    (1, .Finger, false, false),
+    (4, .Finger, false, false),
+  ]
+  for case in cases {
+    let (platform, native, keyboard, at_hand) = case
+    let t = ui::Tester::new(fn(_c) { }, w=820.0, h=600.0, platform=platform, pointing=native, native=native, keyboard=keyboard, loc="src/controls/field_bar_node_wbtest_test.pion:keys@ui")
+    t.draw()
+    let at = "platform \{platform} keyboard \{keyboard}"
+    if !(keys_at_hand() == at_hand) { panic("keys at hand: " + at) }
+    if !(enter_sends() == at_hand && !enter_sends(command=true)) { panic("Enter sends: " + at) }
+    if !(command_sends(true) == at_hand && !command_sends(false)) { panic("⌘Enter sends: " + at) }
+  }
+}

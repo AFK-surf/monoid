@@ -14,3 +14,6 @@
   hand; `scripts/tokens.ts` holds every ink on its grounds to a contrast floor.
 - `scripts/check.sh` holds the styles' rules (type sizes, weights, corners, hovers, margins, motion reduced read from
   the root, colours mixed in sRGB, no hand-written prefixes); its message says the way to write it.
+- The page never goes to the desktop app's URL scheme by itself (`src/mbui/link-handoff.ts`): a browser cannot tell
+  whether that app is installed, and a scheme nothing takes shows the person an error. The app offers it, and only a
+  browser whose person took the offer hands later links over at once.
