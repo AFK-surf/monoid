@@ -22,7 +22,7 @@ import { Data, holds } from "./data.ts";
 import { chatDerive } from "./views/views.ts";
 import { Doing, FAILED_SHOWN_MS, heavy } from "./doing.ts";
 import { DriveKept } from "./drive-kept.ts";
-import { CoreError, HostError, asCoreError, failedIn } from "./error.ts";
+import { CoreError, HostError, asCoreError, failedIn, hostFailedLine } from "./error.ts";
 import { HEDGE, type Host } from "./host.ts";
 import { t } from "./i18n.ts";
 import { markdown } from "./markdown.ts";
@@ -369,8 +369,10 @@ export class Core {
       inner.runner.onIgnored = (what, error) => {
         const span = inner.tracer.root("ignored", Kind.Internal);
         span.set("stillfail.ignored", what);
-        failedIn(span, asCoreError(error));
+        const said = asCoreError(error);
+        failedIn(span, said);
         span.end();
+        logHostFailed(what, said);
       };
       inner.waited = new Waited(() => inner.host.nowMs());
       inner.status = new Status(inner.host, inner.runner, inner.waited);
@@ -1347,7 +1349,10 @@ export class Core {
           }
           const result: { ok: unknown } | { err: CoreError } =
             exit._tag === "Success" ? { ok: exit.value } : { err: failureOf(exit.cause) };
-          if ("err" in result) failedIn(span, result.err);
+          if ("err" in result) {
+            failedIn(span, result.err);
+            logHostFailed(name, result.err);
+          }
           if (loads && resource) {
             const said = "ok" in result ? (result.ok instanceof Beside ? result.ok.value : result.ok) : undefined;
             const status = isObject(said) ? said.status : undefined;
@@ -1414,6 +1419,13 @@ export class Core {
 function failureOf(cause: Cause.Cause<unknown>): CoreError {
   // The cause's failure: a CoreError (a defect said as one).
   return asCoreError(Cause.squash(cause));
+}
+
+/// `what` failed under the core: said in this device's log too (a trace goes only where the person lets it, and is not
+/// what their feedback carries), or 「此设备上的操作失败」 is all anyone has of it.
+function logHostFailed(what: string, error: CoreError): void {
+  const line = hostFailedLine(what, error);
+  if (line !== null) console.warn(line);
 }
 
 export function answer(id: RequestId, result: { ok: unknown } | { err: CoreError }, gen?: WireGen): CoreMessage {

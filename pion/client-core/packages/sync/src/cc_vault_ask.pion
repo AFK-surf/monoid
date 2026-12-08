@@ -148,7 +148,7 @@ fn ClientCore::vault_next_box_at_k(self : ClientCore, ws : String, device : Stri
         host.storage_set(key, vault_core::watermark_text(at).to_bytes(), fn(w : Result[Unit, String]) -> Unit {
           match w {
             Ok(_) => k(Ok(at))
-            Err(e) => k(Err(vault_err("storage", e)))
+            Err(e) => k(Err(host_failure(self.lang, e, what="vault box certificate's date written")))
           }
         })
       }
@@ -162,10 +162,10 @@ fn ClientCore::vault_next_box_at_k(self : ClientCore, ws : String, device : Stri
             Err(e) => k(Err(vault_err("storage", e.to_string())))
           }
           Err(e) =>
-          if legacy && vault_core::is_storage_key_too_long(e) {
+          if legacy && vault_core::is_storage_key_too_long(e, target) {
             then(-1L)
           } else {
-            k(Err(vault_err("storage", e)))
+            k(Err(host_failure(self.lang, e, what="vault box certificate's date read")))
           }
         }
       })

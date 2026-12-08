@@ -1540,9 +1540,12 @@ export const lastBoxAtAs = (ws: string, device: string, sub?: string): string =>
   return `vault-box-at-h-${hex(sha256(utf8(scope)))}`;
 };
 
-const isStorageKeyTooLong = (err: unknown): boolean => {
+/// Whether the host could not read `key` for its file name being too long: then nothing was ever kept under it. Windows
+/// says so of a name over 255 characters as `ERROR_INVALID_NAME` (123), in the system's language: only such a key's is
+/// taken so (on Linux 123 is `ENOMEDIUM`, a disk that cannot be read).
+const isStorageKeyTooLong = (err: unknown, key: string): boolean => {
   const msg = err instanceof Error ? `${err.message} ${err.cause ?? ""}` : String(err);
-  return /file name too long|filename or extension is too long|enametoolong|os error (36|63|206)\b/i.test(msg);
+  return /file name too long|filename or extension is too long|enametoolong|os error (36|63|206)\b/i.test(msg) || (key.length > 255 && /os error 123\b/i.test(msg));
 };
 
 const boxAtLock = (inner: Inner, ws: string, device: string, sub?: string): ReturnType<typeof Semaphore.makeUnsafe> => {
@@ -1575,7 +1578,7 @@ function allocateBoxCertAt(
           Effect.gen(function* () {
             const got = yield* Effect.result(inner.host.storageGet(key));
             if (got._tag === "Failure") {
-              if (legacy && isStorageKeyTooLong(got.failure)) return -1;
+              if (legacy && isStorageKeyTooLong(got.failure, key)) return -1;
               return yield* Effect.fail(asCoreError(got.failure));
             }
             const raw = got.success;
