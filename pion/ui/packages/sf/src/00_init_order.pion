@@ -7831,7 +7831,7 @@ fn one_of_row() -> ui::Style {
 }
 
 // origin: parts.mbt:725:1:31:31
-let choice_card : ui::Style = ui::css("w=Full bg=Surface border=B0_5 border_color=Line disabled{opacity=O55}").then(ui::style(radius=look_radius(row_radius)))
+let choice_card : ui::Style = ui::css("w=Full bg=Surface border=B0_5 border_color=Line disabled{opacity=O55}").then(ui::style(radius=row_radius))
 
 // origin: skeleton_node.mbt:113:1:33:33
 fn skeleton_card() -> ui::Style {
@@ -7919,7 +7919,7 @@ let options_card_radius : Double = list_card_corner
 pub let list_card_radius : ui::Radius = rounded(list_card_corner)
 
 // origin: page.mbt:547:5:33:33
-pub let desk_list : ui::Style = ui::style(w=.Full, p=list_room, gap=.S0_5, radius=look_radius(list_card_radius), bg=ui::Color::Card)
+pub let desk_list : ui::Style = ui::style(w=.Full, p=list_room, gap=.S0_5, radius=list_card_radius, bg=ui::Color::Card)
 
 // origin: tokens.mbt:1831:5:33:33
 pub let group_corner : Double = list_card_corner
@@ -7933,7 +7933,7 @@ fn said_line_row_narrow() -> ui::Style {
 }
 
 // origin: tokens.mbt:2116:5:39:39
-pub let share_look_tile : ui::Style = ui::style(w=.Fixed(share_look_tile_w), h=.Fixed(share_look_tile_h), radius=look_radius(small_radius), clip=true)
+pub let share_look_tile : ui::Style = ui::style(w=.Fixed(share_look_tile_w), h=.Fixed(share_look_tile_h), radius=small_radius, clip=true)
 
 // origin: tokens.mbt:2127:5:40:40
 pub let share_look_ring : ui::Radius = rounded(paint::concentric_out(small_corner, 3.0))
@@ -7983,9 +7983,9 @@ pub let touch_chat_list : ChatList = ChatList::{
   band_words: ui::text_style(size=.Ui, color=.Fg, wrap=false, w=.Full),
   // (in a side column as keyboard and mouse's are, their grounds in and rounded, a finger's height and words)
   side_list: ui::style(w=.Full, h=.Full, px=room(touch_band_in)),
-  side_row: ui::css("row w=Full py=S2_5 gap=S2 align=ACenter").then(ui::style(px=room(touch_band_pad), radius=look_radius(side_row_radius))),
+  side_row: ui::css("row w=Full py=S2_5 gap=S2 align=ACenter").then(ui::style(px=room(touch_band_pad), radius=side_row_radius)),
   side_hint: ui::css("row w=Full py=S2_5 gap=S2 align=ACenter").then(ui::style(px=room(touch_band_pad))),
-  side_drop: ui::css("w=Full").then(ui::style(radius=look_radius(side_row_radius))),
+  side_drop: ui::css("w=Full").then(ui::style(radius=side_row_radius)),
   heading: ui::css("w=Full pt=S3_5 pb=S1_5"),
   heading_in: touch_band_pad,
   heading_words: ui::text_style(size=.Body, weight=.Semibold, color=.Fg, wrap=false),
@@ -7998,7 +7998,7 @@ pub let touch_chat_list : ChatList = ChatList::{
 }
 
 // origin: chat_list.mbt:383:1:33:33
-let side_row_slot : ui::Style = ui::style(w=.Full, clip=true, radius=look_radius(side_row_radius))
+let side_row_slot : ui::Style = ui::style(w=.Full, clip=true, radius=side_row_radius)
 
 // origin: filter_pill_node.mbt:415:1:34:34
 fn count_chip_row() -> ui::Style {
@@ -8115,9 +8115,9 @@ pub let mouse_chat_list : ChatList = ChatList::{
   band_h: 32.0,
   band_words: ui::text_style(size=.Ui, color=.Fg, leading=.L6, wrap=false, w=.Full),
   side_list: ui::css("w=Full h=Full px=S2"),
-  side_row: ui::css("row w=Full min_h=S8 py=S1_5 gap=S2 align=ACenter").then(ui::style(px=room(mouse_band_pad), radius=look_radius(side_row_radius))),
+  side_row: ui::css("row w=Full min_h=S8 py=S1_5 gap=S2 align=ACenter").then(ui::style(px=room(mouse_band_pad), radius=side_row_radius)),
   side_hint: ui::css("row w=Full py=S1_5 gap=S2 align=ACenter").then(ui::style(px=room(mouse_band_pad))),
-  side_drop: ui::css("w=Full").then(ui::style(radius=look_radius(side_row_radius))),
+  side_drop: ui::css("w=Full").then(ui::style(radius=side_row_radius)),
   heading: ui::css("w=Full pt=S3_5 pb=S1"),
   heading_in: mouse_band_pad,
   heading_words: ui::text_style(size=.Meta, color=.Muted, leading=.L5, wrap=false),
@@ -8127,6 +8127,13 @@ pub let mouse_chat_list : ChatList = ChatList::{
   found: mouse_found,
   slide: motion::moved(),
   reorder: motion::move_damped,
+}
+
+/// The Comma look's chat list under a finger: its rows' ground round as Comma's controls.
+let comma_touch_chat_list : ChatList = ChatList::{
+  ..touch_chat_list,
+  side_row: ui::css("row w=Full py=S2_5 gap=S2 align=ACenter").then(ui::style(px=room(touch_band_pad), radius=.Exact(comma_control_corner))),
+  side_drop: ui::css("w=Full").then(ui::style(radius=.Exact(comma_control_corner))),
 }
 
 /// The Comma look's chat list with a mouse: its rows' ground round as Comma's controls, not a sidebar capsule's.

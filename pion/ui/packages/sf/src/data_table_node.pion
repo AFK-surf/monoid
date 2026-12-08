@@ -375,7 +375,7 @@ pub fn data_table_node(parent : view::View, build : (DataTableScope) -> Unit, su
       let (pad, corner) = list_card_in(outer)
       let ends = pad
       outer.radius(.Is(look_corner(corner)), loc="src/controls/data_table_node.pion@ui").ground(.By(fn() { ui::tree_theme().color(ui::Color::Card) }), loc="src/controls/data_table_node.pion@ui").clips(.Is(true), loc="src/controls/data_table_node.pion@ui") |> ignore
-      corner_card_node(outer, fn() { corner }, inset=fn() { pad })
+      corner_card_node(outer, fn() { look_corner(corner) }, inset=fn() { pad })
       (pad, ends)
     } else {
       (0.0, 0.0)

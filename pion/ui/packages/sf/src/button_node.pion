@@ -119,6 +119,8 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     refused_shake(v, fn() { disabled() && !busy() }, loc="src/controls/button_node.pion@ui")
     // (its ground, edge and words' ink as the tone has them, the hand's step as far as it has gone; pressed, that step
     // whole and one more: a solid one a shade darker, a quiet one the hover's ink once more over it)
+    // (made in Comma's look or not: its edge and shadow are bound only then, so its grounds are Comma's only then too)
+    let comma_made = comma_look_set.untracked()
     let looks_by = fn(h : Double) {
       let t = theme()
       let p = t.p
@@ -135,7 +137,7 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
           }
         }
       }
-      if comma_look() {
+      if comma_made && comma_look() {
         // (Comma's button surfaces: the primary its brand's with a darker edge, the plain ones the surface's own with
         // a hairline, lit a step towards the page's grey)
         let lit_ground = mix(if t.dark { p.raised } else { p.paper }, h, p.canvas)
@@ -195,7 +197,7 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     .radius(.Is(if comma_look_set.untracked() { comma_control_corner } else { height / 2.0 }), loc="src/controls/button_node.pion@ui")
     .alpha(.By(fn() { seen.shown(v) }), loc="src/controls/button_node.pion@ui")
     |> ignore
-    if !on_night && !glass_pill && comma_look_set.untracked() {
+    if !on_night && !glass_pill && comma_made {
       // (Comma's look, as the button is made: a raised button's hairline and its xs shadow; none on a ghost. Nothing
       // is bound in still.fail's own look)
       v

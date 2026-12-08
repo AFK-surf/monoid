@@ -67,7 +67,7 @@ pub fn choices_node(parent : view::View, value : () -> String, options : () -> A
       if in_panel {
         choice_card.then(panel_card_out_node(card)).then(ui::style(radius=rounded(dialog_card_corner)))
       } else {
-        choice_card
+        look_style(choice_card, row_corner)
       }
     }, loc="src/controls/choices_node.pion@ui")
     card

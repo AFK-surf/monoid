@@ -1359,7 +1359,7 @@ fn theme_of(dark : Bool, more : Bool) -> Theme {
     bars: bars_drawn,
     round: if touch { narrow_round } else { wide_round },
     items: if touch { narrow_items } else { wide_items },
-    chat_list: if touch { touch_chat_list } else if comma { comma_mouse_chat_list } else { mouse_chat_list },
+    chat_list: if touch && comma { comma_touch_chat_list } else if touch { touch_chat_list } else if comma { comma_mouse_chat_list } else { mouse_chat_list },
   }
   themes_made.set(ThemeCacheKey::{ dark, touch, accent, more, plain, comma }, t)
   t
@@ -1456,12 +1456,6 @@ pub fn theme() -> Theme {
 /// Comma's xs shadow under a raised control (blur, down, colour), light or dark as the theme.
 pub fn comma_shadow_xs() -> (Double, Double, Int64) {
   if theme().dark { (2.0, 1.0, 0x00000052L) } else { (2.0, 1.0, 0x1018280DL) }
-}
-
-///|
-/// Comma's lg shadow under what floats (a menu, a toast).
-pub fn comma_shadow_lg() -> (Double, Double, Int64) {
-  if theme().dark { (16.0, 12.0, 0x00000066L) } else { (16.0, 12.0, 0x10182814L) }
 }
 
 ///|

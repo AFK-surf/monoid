@@ -181,7 +181,7 @@ fn field_frame(parent : view::View, field : ui::Field, disabled : () -> Bool, ro
     |> ignore
     if comma_look_set.untracked() {
       // (Comma's look, as the field is made: its xs shadow. Nothing is bound in still.fail's own look)
-      f.shadow(.By(fn() { comma_shadow_xs() }), loc="src/controls/field_node.pion@ui") |> ignore
+      f.shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/field_node.pion@ui") |> ignore
     }
     // (pointed at as a whole, as the old frame's box is by its id: lit with the pointer on its padding too; a press
     // there its field's, as on the field: the caret, its menu to paste)

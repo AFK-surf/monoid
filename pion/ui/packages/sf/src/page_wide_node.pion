@@ -635,7 +635,7 @@ fn wide_group_node(parent : view::View, at : PartAt, rows : (view::View) -> Unit
         let ends = if in_pane_node(k) { card_pad - wide_row_over } else { pad }
         k.padding(.Is((pad, ends, pad, ends)), loc="src/controls/page_wide_node.pion@ui").gap(.Is(desk_list_gap), loc="src/controls/page_wide_node.pion@ui").radius(.Is(look_corner(corner)), loc="src/controls/page_wide_node.pion@ui")
         |> ignore
-        corner_card_node(k, fn() { corner }, inset=fn() { pad })
+        corner_card_node(k, fn() { look_corner(corner) }, inset=fn() { pad })
       }
       k.ground(.By(fn() { ui::tree_theme().color(ui::Color::Card) }), loc="src/controls/page_wide_node.pion@ui").lends(part_at, PartAt::{ ..at, list: !card, card: card }) |> ignore
       rows(k)
