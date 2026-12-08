@@ -139,7 +139,7 @@ fn pane_stack(v : view::View, src : sfbase::Source, tips : sf::TipLayer) -> Unit
     }
   })
   sfbase::configure_wide_kept_left_limits(src)
-  ui::nav_flat_view(v, sfbase::app.nav, fn(_c, _p) { }, fn(p) { (fold_goes.ready)(p) }, fold_goes.most, bg=fn() { sf::theme().p.bg }, stacks=fn() { false }, made=fn(p) { pane_made(src, p, tips) }, shown=fn(ks) {
+  ui::nav_flat_view(v, sfbase::app.nav, fn(_c, _p) { }, fn(p) { (fold_goes.ready)(p) }, fold_goes.most, bg=fn() { 0L }, stacks=fn() { false }, made=fn(p) { pane_made(src, p, tips) }, shown=fn(ks) {
     fold_goes.shown = ks
     shown_keys.set(ks)
   }, keeps_left=fn(p) { sfbase::wide_page_left_key(src, p) }, keeps_made=true)
