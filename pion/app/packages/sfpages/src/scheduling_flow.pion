@@ -2,14 +2,13 @@ import "codec"
 import "collections"
 import "settings"
 import "sf"
-import "ui"
 import "view"
 
 // What the scheduling policy's page and its flowchart (scheduling_chart.pion) read of a policy, as one who uses it
-// reads it: a station by its name and its dot (up or off); a pool by its stations, its labels or its condition (said
-// as chips only in the technical details); a rule's conditions in words; when the next tier is tried; whether a tier
-// only adds waking to the one before it; and where the live check went on a rule: whether it took one of its tiers,
-// which, and which stations (or accounts) it passed over and why.
+// reads it: a station by its name and its dot (up or off); a pool by its stations, its labels or its condition;
+// a rule's conditions in words; when the next tier is tried; whether a tier only adds waking to the one before it;
+// and where the live check went on a rule: whether it took one of its tiers, which, and which stations (or accounts)
+// it passed over and why.
 
 ///|
 /// A station of the workspace by its id: its name (else the id) and whether it is up ("up", else "off").
@@ -25,58 +24,6 @@ fn sched_station(core : settings::Core, here : settings::Here, id : String) -> (
     }
     _ => (id, "off")
   }
-}
-
-///|
-/// A station as a chip in `parent`: its dot (up green, else grey) and its name; on a node's tint where `on_tint`,
-/// else on the card's.
-fn sched_station_chip(parent : view::View, station : () -> (String, String), on_tint? : Bool) -> Unit {
-  let on_tint = match on_tint { Some(x) => x, None => false }
-  parent.box(fn(c) {
-    sf::style_node(c, fn() { if on_tint { sc_station_on_tint() } else { sc_station() } }, in_row=true, loc="src/sfpages/scheduling_flow.pion@stillfail")
-    sf::state_dot_node(c, fn() { station().1 }, loc="src/sfpages/scheduling_flow.pion@stillfail")
-    sf::words_node(c, fn() { station().0 }, fn() { sc_chip_words }, loc="src/sfpages/scheduling_flow.pion@stillfail") |> ignore
-  }, loc="src/sfpages/scheduling_flow.pion@stillfail")
-  |> ignore
-}
-
-///|
-/// A condition as a chip in `parent`: the filter's mark and its expression in monospace, cut to the room it has.
-fn sched_expr_chip(parent : view::View, expr : () -> String, on_tint? : Bool) -> Unit {
-  let on_tint = match on_tint { Some(x) => x, None => false }
-  parent.box(fn(c) {
-    sf::style_node(c, fn() { if on_tint { sc_expr_on_tint() } else { sc_expr() } }, in_row=true, loc="src/sfpages/scheduling_flow.pion@stillfail")
-    c.shrink(.Is(1.0), loc="src/sfpages/scheduling_flow.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/scheduling_flow.pion@stillfail") |> ignore
-    sf::first_line_node(c, .Meta, leading=.L5, fn(l) { sf::icon_node(l, "filter", sc_mark_side, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/scheduling_flow.pion@stillfail") |> ignore }, loc="src/sfpages/scheduling_flow.pion@stillfail") |> ignore
-    sf::mono_words_node(c, expr, sc_expr_words, loc="src/sfpages/scheduling_flow.pion@stillfail")
-  }, loc="src/sfpages/scheduling_flow.pion@stillfail")
-  |> ignore
-}
-
-///|
-/// What a pool takes, as chips in `parent` (in a row that goes on in rows): its stations with their dots, its labels,
-/// its condition; none of them: every station.
-fn sched_pool_chips(parent : view::View, core : settings::Core, here : () -> settings::Here, pool : () -> Option[codec::Json], on_tint? : Bool) -> Unit {
-  let on_tint = match on_tint { Some(x) => x, None => false }
-  let members = fn() { sched_strings(settings::field(pool(), "members")) }
-  let labels = fn() { sched_pool_parts(pool(), fn(id) { id }).1 }
-  let expr = fn() { settings::text(pool(), "expr") }
-  parent.box(fn(row) {
-    // (on a row of the pools' card: a little more under it, so none stands in that row's corner)
-    sf::style_node(row, fn() { if on_tint { sc_chips() } else { sc_pool_chips() } }, loc="src/sfpages/scheduling_flow.pion@stillfail")
-    row.wraps(.Is(Some(ui::Space::S1_5.px())), loc="src/sfpages/scheduling_flow.pion@stillfail") |> ignore
-    row.each(members, fn(m) { m }, fn(x, m) { sched_station_chip(x, fn() { sched_station(core, here(), m.get()) }, on_tint=on_tint) }, along_row=true, loc="src/sfpages/scheduling_flow.pion@stillfail")
-    row.each(labels, fn(l) { l }, fn(x, l) { sf::badge_node(x, fn() { l.get() }, loc="src/sfpages/scheduling_flow.pion@stillfail") |> ignore }, along_row=true, loc="src/sfpages/scheduling_flow.pion@stillfail")
-    row.show(fn() { expr() != "" }, fn(x) { sched_expr_chip(x, expr, on_tint=on_tint) }, along_row=true, loc="src/sfpages/scheduling_flow.pion@stillfail")
-    // (no members said, no labels, no condition: every station; members said as none: none)
-    row.show(fn() { pool() is Some(_) && !(settings::field(pool(), "members") is Some(codec::Json::Array(_))) && labels().is_empty() && expr() == "" }, fn(x) {
-      sf::words_node(x, fn() { sf::t("web-pages.stations.scheduling.pools.any") }, fn() { sc_sub }, loc="src/sfpages/scheduling_flow.pion@stillfail") |> ignore
-    }, along_row=true, loc="src/sfpages/scheduling_flow.pion@stillfail")
-    row.show(fn() { settings::field(pool(), "members") is Some(codec::Json::Array(ms)) && ms.is_empty() }, fn(x) {
-      sf::words_node(x, fn() { sf::t("web-pages.stations.scheduling.pools.empty") }, fn() { sc_sub }, loc="src/sfpages/scheduling_flow.pion@stillfail") |> ignore
-    }, along_row=true, loc="src/sfpages/scheduling_flow.pion@stillfail")
-  }, loc="src/sfpages/scheduling_flow.pion@stillfail")
-  |> ignore
 }
 
 ///|
