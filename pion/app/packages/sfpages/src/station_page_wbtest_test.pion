@@ -309,14 +309,17 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
     if !(t.find("仅更新下方修改的选项，未改动的保持各台原样。将应用到全部 2 台在线 Station（Willow · Maple）。") is Some(_)) { panic("assertion failed at station_page_wbtest.mbt:351: batch dialog description names online stations: \{at}") }
     if !(t.audit() == []) { panic("assert_eq failed at station_page_wbtest.mbt:355: audit batch dialog \{at}: \{repr_array(collections::arr_map(t.audit(), fn(e) { utf16::debug_quote(e) }))}") }
     if !(t.squeeze_faults() == []) { panic("assert_eq failed at station_page_wbtest.mbt:356: squeeze batch dialog \{at}: \{repr_array(collections::arr_map(t.squeeze_faults(), fn(e) { utf16::debug_quote(e) }))}") }
-    t.click(.Button, label="备份方式: 保持各台原样")
+    let pick_sep = if sf::look_for(w) is .Narrow { ", " } else { ": " }
+    t.click(.Button, label="备份方式" + pick_sep + "保持各台原样")
     t.run_for(ui::move_most_ms)
     t.tap_text("自动（2 台）")
     t.run_for(ui::move_most_ms)
-    t.click(.Button, label="上传限速: 保持各台原样")
+    if !(t.query(.Button, label="备份方式" + pick_sep + "自动（2 台）") is Some(_)) { panic("assertion failed: batch dialog stayed open with updated mode value: \{at}") }
+    t.click(.Button, label="上传限速" + pick_sep + "保持各台原样")
     t.run_for(ui::move_most_ms)
     t.tap_text("20 Mbps")
     t.run_for(ui::move_most_ms)
+    if !(t.query(.Button, label="上传限速" + pick_sep + "20 Mbps") is Some(_)) { panic("assertion failed: batch dialog stayed open with updated upload value: \{at}") }
     t.click(.Button, label="应用修改")
     presented_in(t)
     if !(calls.length() == 2) { panic("assert_eq failed at station_page_wbtest.mbt:367: batch edit updated both online stations: \{at}") }
@@ -331,7 +334,7 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
     calls.clear()
     t.click(.Button, label="批量设置")
     presented_in(t)
-    t.click(.Button, label="备份方式: 保持各台原样")
+    t.click(.Button, label="备份方式" + pick_sep + "保持各台原样")
     t.run_for(ui::move_most_ms)
     t.tap_text("手动选择")
     t.run_for(ui::move_most_ms)
@@ -340,7 +343,7 @@ test "backup tab and per-station backup page: sidebar row, unified apply with sh
     t.run_for(ui::move_most_ms)
     if !(t.query(.Button, label="应用修改") is Some(b) && b.disabled) { panic("assertion failed at station_page_wbtest.mbt:386: apply stays disabled when a station would lose all peers: \{at}") }
     t.click(.Switch, label="Maple")
-    t.click(.Button, label="允许替其他 Station 存备份: 保持各台原样")
+    t.click(.Button, label="允许替其他 Station 存备份" + pick_sep + "保持各台原样")
     t.run_for(ui::move_most_ms)
     t.tap_text("不允许")
     t.run_for(ui::move_most_ms)
@@ -2451,9 +2454,10 @@ test "归档后本地保留: shown only where the station says it, the steps wit
   if !(copies_evict_of(Some(settings::obj([]))) is Option::None) { panic("absent: none") }
   if !(copies_evict_of(bk(codec::Json::Number(0.0, Option::None))) == Some(0.0)) { panic("0: kept") }
   if !(copies_evict_of(bk(codec::Json::Number(1.5, Option::None))) is Option::None && copies_evict_of(bk(codec::Json::Number(-1.0, Option::None))) is Option::None && copies_evict_of(bk(codec::Json::String("15"))) is Option::None) { panic("not a whole number of days: none") }
-  // Per-station page, on a phone and a computer, at every frame rate the app is held to
-  for item in [(390.0, 2, 60.0), (1280.0, 0, 120.0), (390.0, 2, 24.0), (390.0, 2, 7.0)] { let (w, platform, fps) = item;
+  // Per-station page, on a phone (320 and 390) and a computer, at every frame rate the app is held to
+  for item in [(320.0, 2, 60.0), (390.0, 2, 60.0), (1280.0, 0, 120.0), (390.0, 2, 24.0), (390.0, 2, 7.0)] { let (w, platform, fps) = item;
     let at = "\{dmath::format_double_shortest(w)} platform \{platform} \{dmath::format_double_shortest(fps)} fps"
+    let pick_sep = if sf::look_for(w) is .Narrow { ", " } else { ": " }
     let calls : Array[codec::Json] = []
     let refuse : signals::Ref[Bool] = signals::ref_new(false)
     let t = setting_tester(.StationBackup("ws1/st1"), w, platform=platform, mode="settings-backup-station", h=2600.0, over=fn(s) {
@@ -2480,7 +2484,7 @@ test "归档后本地保留: shown only where the station says it, the steps wit
     if !(up_y < ev_y) { panic("evict under the upload limit: \{at}") }
     if !(t.audit() == []) { panic("audit evict \{at}: \{repr_array(collections::arr_map(t.audit(), fn(e) { utf16::debug_quote(e) }))}") }
     if !(t.squeeze_faults() == []) { panic("squeeze evict \{at}: \{repr_array(collections::arr_map(t.squeeze_faults(), fn(e) { utf16::debug_quote(e) }))}") }
-    t.click(.Button, label="归档后本地保留: 15 天（默认）")
+    t.click(.Button, label="归档后本地保留" + pick_sep + "15 天（默认）")
     t.run_for(ui::move_most_ms)
     if !(t.find("永久保留（不自动删除）") is Some(_)) { panic("never offered: \{at}") }
     t.tap_text("30 天")
@@ -2493,7 +2497,7 @@ test "归档后本地保留: shown only where the station says it, the steps wit
     if !(sfbase::toast_words() == "备份设置已保存") { panic("saved said: \{at}: \{sfbase::toast_words()}") }
     // (refused by the station, its words said whole: nothing swallowed)
     refuse.v = true
-    t.click(.Button, label="归档后本地保留: 15 天（默认）")
+    t.click(.Button, label="归档后本地保留" + pick_sep + "15 天（默认）")
     t.run_for(ui::move_most_ms)
     t.tap_text("永久保留（不自动删除）")
     t.run_for(ui::move_most_ms)
@@ -2519,35 +2523,38 @@ test "归档后本地保留: shown only where the station says it, the steps wit
     if !(audit == []) { panic("audit \{at}: \{repr_array(collections::arr_map(audit, fn(e) { utf16::debug_quote(e) }))}") }
     if !(squeeze == []) { panic("squeeze \{at}: \{repr_array(collections::arr_map(squeeze, fn(e) { utf16::debug_quote(e) }))}") }
   }
-  // Workspace 备份's batch dialog: 不修改 first, the days sent alone to every online station
-  let calls : Array[codec::Json] = []
-  let b = setting_tester(.Backup, 390.0, platform=2, mode="settings-backup", h=2600.0, over=fn(s) {
-    sfbase::Source::{ ..s, call: fn(name, params, done) {
-      if name == "copies.setSettings" {
-        calls.push(params)
-        done(Ok(settings::obj([])))
-        return
+  // Workspace 备份's batch dialog (390 and 320 narrow bottom sheets): tap row -> nested picker -> sheet stays open with updated value -> apply sends days alone
+  for bw in [390.0, 320.0] {
+    let calls : Array[codec::Json] = []
+    let b = setting_tester(.Backup, bw, platform=2, mode="settings-backup", h=2600.0, over=fn(s) {
+      sfbase::Source::{ ..s, call: fn(name, params, done) {
+        if name == "copies.setSettings" {
+          calls.push(params)
+          done(Ok(settings::obj([])))
+          return
+        }
+        (s.call)(name, params, done)
+      } }
+    })
+    b.run_for(ui::move_most_ms)
+    b.click(.Button, label="批量设置")
+    presented_in(b)
+    if !(b.query(.Button, label="应用修改") is Some(a) && a.disabled) { panic("nothing changed: apply off (\{dmath::format_double_shortest(bw)})") }
+    b.click(.Button, label="归档后本地保留, 保持各台原样")
+    b.run_for(ui::move_most_ms)
+    b.tap_text("90 天")
+    b.run_for(ui::move_most_ms)
+    if !(b.query(.Button, label="归档后本地保留, 90 天") is Some(_)) { panic("batch sheet stayed open with 90 天 (\{dmath::format_double_shortest(bw)})") }
+    if !(b.audit() == []) { panic("audit batch evict \{dmath::format_double_shortest(bw)}: \{repr_array(collections::arr_map(b.audit(), fn(e) { utf16::debug_quote(e) }))}") }
+    if !(b.squeeze_faults() == []) { panic("squeeze batch evict \{dmath::format_double_shortest(bw)}: \{repr_array(collections::arr_map(b.squeeze_faults(), fn(e) { utf16::debug_quote(e) }))}") }
+    b.click(.Button, label="应用修改")
+    presented_in(b)
+    if !(calls.length() == 2) { panic("both online stations (\{dmath::format_double_shortest(bw)})") }
+    for c in calls {
+      if !(settings::number(Some(c), "evictArchivedAfterDays") == 90.0) { panic("90 days sent") }
+      for f in ["mode", "stations", "acceptOthers", "uploadMbps", "s3"] {
+        if !(settings::field(Some(c), f) is Option::None) { panic("\{f} not sent with the days") }
       }
-      (s.call)(name, params, done)
-    } }
-  })
-  b.run_for(ui::move_most_ms)
-  b.click(.Button, label="批量设置")
-  presented_in(b)
-  if !(b.query(.Button, label="应用修改") is Some(a) && a.disabled) { panic("nothing changed: apply off") }
-  b.click(.Button, label="归档后本地保留: 保持各台原样")
-  b.run_for(ui::move_most_ms)
-  b.tap_text("90 天")
-  b.run_for(ui::move_most_ms)
-  if !(b.audit() == []) { panic("audit batch evict: \{repr_array(collections::arr_map(b.audit(), fn(e) { utf16::debug_quote(e) }))}") }
-  if !(b.squeeze_faults() == []) { panic("squeeze batch evict: \{repr_array(collections::arr_map(b.squeeze_faults(), fn(e) { utf16::debug_quote(e) }))}") }
-  b.click(.Button, label="应用修改")
-  presented_in(b)
-  if !(calls.length() == 2) { panic("both online stations") }
-  for c in calls {
-    if !(settings::number(Some(c), "evictArchivedAfterDays") == 90.0) { panic("90 days sent") }
-    for f in ["mode", "stations", "acceptOthers", "uploadMbps", "s3"] {
-      if !(settings::field(Some(c), f) is Option::None) { panic("\{f} not sent with the days") }
     }
   }
   // A station from before the cloud archive (Maple says no days) beside one that keeps them: the days sent to Willow
@@ -2584,7 +2591,7 @@ test "归档后本地保留: shown only where the station says it, the steps wit
   mixed.run_for(ui::move_most_ms)
   mixed.click(.Button, label="批量设置")
   presented_in(mixed)
-  mixed.click(.Button, label="归档后本地保留: 保持各台原样")
+  mixed.click(.Button, label="归档后本地保留, 保持各台原样")
   mixed.run_for(ui::move_most_ms)
   mixed.tap_text("30 天")
   mixed.run_for(ui::move_most_ms)

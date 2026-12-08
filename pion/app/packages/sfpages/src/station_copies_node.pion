@@ -505,11 +505,9 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
     }
     open_dialog_nodes(sf::t("web-pages.backup.batch.title"), description=desc, wide=true, fn(dv, _) {
       sf::group_node(dv, fn(g) {
-        sf::card_setting_node(g, fn() { sf::t("web-pages.stations.copies.modeLabel") }, note=fn() { sf::t("web-pages.stations.copies.modeNote") }, fn(c) {
-          sf::select_node(c, fn() { batch_mode.get() }, fn() {
-            [("keep", sf::t("web-pages.backup.batch.keep")), ("auto", sf::t("web-pages.stations.copies.modeAuto")), ("manual", sf::t("web-pages.stations.copies.modeManual")), ("off", sf::t("web-pages.stations.copies.modeOff"))]
-          }, fn(chosen) { batch_mode.set(chosen) }, label=fn() { sf::t("web-pages.stations.copies.modeLabel") }, whole=true, loc="src/sfpages/station_copies_node.pion@stillfail")
-        }, loc="src/sfpages/station_copies_node.pion@stillfail")
+        sf::card_select_node(g, fn() { sf::t("web-pages.stations.copies.modeLabel") }, fn() { batch_mode.get() }, fn() {
+          [("keep", sf::t("web-pages.backup.batch.keep")), ("auto", sf::t("web-pages.stations.copies.modeAuto")), ("manual", sf::t("web-pages.stations.copies.modeManual")), ("off", sf::t("web-pages.stations.copies.modeOff"))]
+        }, fn(chosen) { batch_mode.set(chosen) }, note=fn() { sf::t("web-pages.stations.copies.modeNote") }, loc="src/sfpages/station_copies_node.pion@stillfail")
         g.show(fn() { batch_mode.get() == "manual" }, fn(pm) {
           sf::card_rule_node(pm, loc="src/sfpages/station_copies_node.pion@stillfail")
           pm.box(fn(note_box) {
@@ -550,34 +548,28 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
         }, loc="src/sfpages/station_copies_node.pion@stillfail")
         if show_upload {
           sf::card_rule_node(g, loc="src/sfpages/station_copies_node.pion@stillfail")
-          sf::card_setting_node(g, fn() { sf::t("web-pages.stations.copies.uploadLabel") }, note=fn() { sf::t("web-pages.stations.copies.uploadNote") }, fn(c) {
-            sf::select_node(c, fn() { batch_upload.get() }, fn() {
-              let out : Array[(String, String)] = [("keep", sf::t("web-pages.backup.batch.keep"))]
-              for item in copies_upload_choices(copies_upload_default) {
-                out.push(item)
-              }
-              out
-            }, fn(chosen) { batch_upload.set(chosen) }, label=fn() { sf::t("web-pages.stations.copies.uploadLabel") }, whole=true, loc="src/sfpages/station_copies_node.pion@stillfail")
-          }, loc="src/sfpages/station_copies_node.pion@stillfail")
+          sf::card_select_node(g, fn() { sf::t("web-pages.stations.copies.uploadLabel") }, fn() { batch_upload.get() }, fn() {
+            let out : Array[(String, String)] = [("keep", sf::t("web-pages.backup.batch.keep"))]
+            for item in copies_upload_choices(copies_upload_default) {
+              out.push(item)
+            }
+            out
+          }, fn(chosen) { batch_upload.set(chosen) }, note=fn() { sf::t("web-pages.stations.copies.uploadNote") }, loc="src/sfpages/station_copies_node.pion@stillfail")
         }
         if show_evict {
           sf::card_rule_node(g, loc="src/sfpages/station_copies_node.pion@stillfail")
-          sf::card_setting_node(g, fn() { sf::t("web-pages.stations.copies.evictLabel") }, note=fn() { sf::t("web-pages.stations.copies.evictNote") }, fn(c) {
-            sf::select_node(c, fn() { batch_evict.get() }, fn() {
-              let out : Array[(String, String)] = [("keep", sf::t("web-pages.backup.batch.keep"))]
-              for item in copies_evict_choices(copies_evict_default) {
-                out.push(item)
-              }
-              out
-            }, fn(chosen) { batch_evict.set(chosen) }, label=fn() { sf::t("web-pages.stations.copies.evictLabel") }, whole=true, loc="src/sfpages/station_copies_node.pion@stillfail")
-          }, loc="src/sfpages/station_copies_node.pion@stillfail")
+          sf::card_select_node(g, fn() { sf::t("web-pages.stations.copies.evictLabel") }, fn() { batch_evict.get() }, fn() {
+            let out : Array[(String, String)] = [("keep", sf::t("web-pages.backup.batch.keep"))]
+            for item in copies_evict_choices(copies_evict_default) {
+              out.push(item)
+            }
+            out
+          }, fn(chosen) { batch_evict.set(chosen) }, note=fn() { sf::t("web-pages.stations.copies.evictNote") }, loc="src/sfpages/station_copies_node.pion@stillfail")
         }
         sf::card_rule_node(g, loc="src/sfpages/station_copies_node.pion@stillfail")
-        sf::card_setting_node(g, fn() { sf::t("web-pages.stations.copies.acceptOthers") }, note=fn() { sf::t("web-pages.stations.copies.acceptOthersNote") }, fn(c) {
-          sf::select_node(c, fn() { batch_accept.get() }, fn() {
-            [("keep", sf::t("web-pages.backup.batch.keep")), ("on", sf::t("web-pages.backup.batch.acceptOn")), ("off", sf::t("web-pages.backup.batch.acceptOff"))]
-          }, fn(chosen) { batch_accept.set(chosen) }, label=fn() { sf::t("web-pages.stations.copies.acceptOthers") }, whole=true, loc="src/sfpages/station_copies_node.pion@stillfail")
-        }, loc="src/sfpages/station_copies_node.pion@stillfail")
+        sf::card_select_node(g, fn() { sf::t("web-pages.stations.copies.acceptOthers") }, fn() { batch_accept.get() }, fn() {
+          [("keep", sf::t("web-pages.backup.batch.keep")), ("on", sf::t("web-pages.backup.batch.acceptOn")), ("off", sf::t("web-pages.backup.batch.acceptOff"))]
+        }, fn(chosen) { batch_accept.set(chosen) }, note=fn() { sf::t("web-pages.stations.copies.acceptOthersNote") }, loc="src/sfpages/station_copies_node.pion@stillfail")
       }, loc="src/sfpages/station_copies_node.pion@stillfail")
     }, fn(fv, shut) {
       sf::button_node(fv, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore
@@ -1079,39 +1071,41 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
       "targets" =>
       st_section_node(b, fn() { sf::t("web-pages.backup.station.targets") }, fn(sec) {
         sf::group_node(sec, fn(g) {
-          sf::setting_node(g, fn() { sf::t("web-pages.stations.copies.modeLabel") }, note=fn() { sf::t("web-pages.stations.copies.modeNote") }, in_card=true, fn(c) {
-            sf::select_node(c, ui_mode, fn() {
-              [("auto", sf::t("web-pages.stations.copies.modeAuto")), ("manual", sf::t("web-pages.stations.copies.modeManual")), ("off", sf::t("web-pages.stations.copies.modeOff"))]
-            }, fn(chosen) {
-              match chosen {
-                "auto" => {
-                  picked_manual.set(false)
-                  settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("mode", settings::str("auto"))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
-                }
-                "off" => {
-                  picked_manual.set(false)
-                  settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("mode", settings::str("manual")), ("stations", codec::Json::Array([]))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
-                }
-                _ => {
-                  picked_manual.set(true)
-                  let cur = signals::untracked(selected_stations)
-                  let next = if cur.length() > 0 {
-                    cur
-                  } else {
-
-                    let first_ok = collections::arr_iter(signals::untracked(peers))
-                    .find_first(fn(p) { settings::flag(Some(p), "acceptOthers") })
-                    match first_ok {
-                      Some(p) => [settings::text(Some(p), "station")]
-                      None => []
-                    }
-                  }
-                  settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("mode", settings::str("manual")), ("stations", codec::Json::Array(collections::arr_map(next, settings::str)))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
-                }
+          let narrow_card = sf::look_node(g) is .Narrow
+          sf::card_select_node(g, fn() { sf::t("web-pages.stations.copies.modeLabel") }, ui_mode, fn() {
+            [("auto", sf::t("web-pages.stations.copies.modeAuto")), ("manual", sf::t("web-pages.stations.copies.modeManual")), ("off", sf::t("web-pages.stations.copies.modeOff"))]
+          }, fn(chosen) {
+            match chosen {
+              "auto" => {
+                picked_manual.set(false)
+                settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("mode", settings::str("auto"))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
               }
-            }, label=fn() { sf::t("web-pages.stations.copies.modeLabel") }, disabled=saving, whole=true, loc="src/sfpages/station_copies_node.pion@stillfail")
-          }, loc="src/sfpages/station_copies_node.pion@stillfail")
+              "off" => {
+                picked_manual.set(false)
+                settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("mode", settings::str("manual")), ("stations", codec::Json::Array([]))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
+              }
+              _ => {
+                picked_manual.set(true)
+                let cur = signals::untracked(selected_stations)
+                let next = if cur.length() > 0 {
+                  cur
+                } else {
+
+                  let first_ok = collections::arr_iter(signals::untracked(peers))
+                  .find_first(fn(p) { settings::flag(Some(p), "acceptOthers") })
+                  match first_ok {
+                    Some(p) => [settings::text(Some(p), "station")]
+                    None => []
+                  }
+                }
+                settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("mode", settings::str("manual")), ("stations", codec::Json::Array(collections::arr_map(next, settings::str)))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
+              }
+            }
+          }, note=fn() { sf::t("web-pages.stations.copies.modeNote") }, disabled=saving, loc="src/sfpages/station_copies_node.pion@stillfail")
           g.show(fn() { ui_mode() == "manual" }, fn(pm) {
+            if narrow_card {
+              sf::card_rule_node(pm, loc="src/sfpages/station_copies_node.pion@stillfail")
+            }
             pm.show(fn() { peers().length() == 0 }, fn(empty_row) {
               said_row_node(empty_row, fn() { sf::t("web-pages.stations.copies.noPeers") })
             }, loc="src/sfpages/station_copies_node.pion@stillfail")
@@ -1137,42 +1131,47 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
               }, disabled=fn() { !settings::flag(pv(), "acceptOthers") }, busy=saving, loc="src/sfpages/station_copies_node.pion@stillfail")
             }, loc="src/sfpages/station_copies_node.pion@stillfail")
           }, loc="src/sfpages/station_copies_node.pion@stillfail")
+          if narrow_card {
+            sf::card_rule_node(g, loc="src/sfpages/station_copies_node.pion@stillfail")
+          }
           sf::switch_row_node(g, fn() { sf::t("web-pages.stations.copies.acceptOthers") }, fn() { settings::flag(backup(), "acceptOthers") }, fn(now) {
             settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("acceptOthers", (if now { codec::Json::True } else { codec::Json::False }))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
           }, note=fn() { sf::t("web-pages.stations.copies.acceptOthersNote") }, busy=saving, loc="src/sfpages/station_copies_node.pion@stillfail")
           g.show(fn() { copies_upload_of(backup()) is Some(_) }, fn(u) {
+            if narrow_card {
+              sf::card_rule_node(u, loc="src/sfpages/station_copies_node.pion@stillfail")
+            }
             let cur = fn() {
               match copies_upload_of(backup()) {
                 Some(n) => n
                 Option::None => copies_upload_default
               }
             }
-            sf::setting_node(u, fn() { sf::t("web-pages.stations.copies.uploadLabel") }, note=fn() { sf::t("web-pages.stations.copies.uploadNote") }, in_card=true, fn(c) {
-              sf::select_node(c, fn() { copies_upload_key(cur()) }, fn() { copies_upload_choices(cur()) }, fn(chosen) {
-                match copies_upload_chosen(chosen, signals::untracked(cur)) {
-                  Some(n) =>
-                  settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("uploadMbps", codec::Json::Number(n, Option::None))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
-                  Option::None => ()
-                }
-              }, label=fn() { sf::t("web-pages.stations.copies.uploadLabel") }, disabled=saving, whole=true, loc="src/sfpages/station_copies_node.pion@stillfail")
-            }, loc="src/sfpages/station_copies_node.pion@stillfail")
+            sf::card_select_node(u, fn() { sf::t("web-pages.stations.copies.uploadLabel") }, fn() { copies_upload_key(cur()) }, fn() { copies_upload_choices(cur()) }, fn(chosen) {
+              match copies_upload_chosen(chosen, signals::untracked(cur)) {
+                Some(n) =>
+                settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("uploadMbps", codec::Json::Number(n, Option::None))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
+                Option::None => ()
+              }
+            }, note=fn() { sf::t("web-pages.stations.copies.uploadNote") }, disabled=saving, loc="src/sfpages/station_copies_node.pion@stillfail")
           }, loc="src/sfpages/station_copies_node.pion@stillfail")
           g.show(fn() { copies_evict_of(backup()) is Some(_) }, fn(u) {
+            if narrow_card {
+              sf::card_rule_node(u, loc="src/sfpages/station_copies_node.pion@stillfail")
+            }
             let cur = fn() {
               match copies_evict_of(backup()) {
                 Some(n) => n
                 Option::None => copies_evict_default
               }
             }
-            sf::setting_node(u, fn() { sf::t("web-pages.stations.copies.evictLabel") }, note=fn() { sf::t("web-pages.stations.copies.evictNote") }, in_card=true, fn(c) {
-              sf::select_node(c, fn() { copies_upload_key(cur()) }, fn() { copies_evict_choices(cur()) }, fn(chosen) {
-                match copies_evict_chosen(chosen, signals::untracked(cur)) {
-                  Some(n) =>
-                  settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("evictArchivedAfterDays", codec::Json::Number(n, Option::None))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
-                  Option::None => ()
-                }
-              }, label=fn() { sf::t("web-pages.stations.copies.evictLabel") }, disabled=saving, whole=true, loc="src/sfpages/station_copies_node.pion@stillfail")
-            }, loc="src/sfpages/station_copies_node.pion@stillfail")
+            sf::card_select_node(u, fn() { sf::t("web-pages.stations.copies.evictLabel") }, fn() { copies_upload_key(cur()) }, fn() { copies_evict_choices(cur()) }, fn(chosen) {
+              match copies_evict_chosen(chosen, signals::untracked(cur)) {
+                Some(n) =>
+                settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("evictArchivedAfterDays", codec::Json::Number(n, Option::None))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
+                Option::None => ()
+              }
+            }, note=fn() { sf::t("web-pages.stations.copies.evictNote") }, disabled=saving, loc="src/sfpages/station_copies_node.pion@stillfail")
           }, loc="src/sfpages/station_copies_node.pion@stillfail")
         }, loc="src/sfpages/station_copies_node.pion@stillfail")
       })
