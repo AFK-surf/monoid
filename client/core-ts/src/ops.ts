@@ -1112,7 +1112,7 @@ function cloudOp(name: string, params: unknown): Request | null {
     case "workspace.removeMember":
       return op("DELETE", () => `${ws()}/members/${p.at("member")}`, null);
     case "workspace.enroll":
-      return op("POST", () => `${ws()}/enrollments`, p.pick(["name"]));
+      return op("POST", () => `${ws()}/enrollments`, { ...p.pick(["name"]), lang: current() });
     // A provisioning key for a console that enrolls the stations of machines it makes (web connect `mode=provision`):
     // in a locked workspace with the lock's head as this device holds it, as an enrollment's (core/execute.ts).
     case "workspace.createProvisionKey":
@@ -1173,7 +1173,7 @@ function cloudOp(name: string, params: unknown): Request | null {
     case "admin.removeAdded":
       return op("POST", () => `/v1/admin/workspaces/${p.at("workspace")}/added/remove`, p.pick(["email"]));
     case "admin.enroll":
-      return op("POST", () => `/v1/admin/workspaces/${p.at("workspace")}/enrollments`, p.pick(["name"]));
+      return op("POST", () => `/v1/admin/workspaces/${p.at("workspace")}/enrollments`, { ...p.pick(["name"]), lang: current() });
     case "admin.feedbackStatus":
       return op("POST", () => `/v1/admin/feedback/${p.at("id")}/status`, p.pick(["status"]));
     // The team's reply to the chat a report came from (shown to its people, never to a station or its agents).

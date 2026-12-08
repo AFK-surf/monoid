@@ -432,7 +432,7 @@ test "4H-25 rig.add: her own lock's root read, a rig's enrollment asked of the c
   rg_must(lw_call(core, 1, "rig.add", "{\"workspace\":\"" + LW_WS + "\",\"name\":\"Pi 2\"}").is_none(), "later")
   let _ = rt.run_ready()
   let _ = rg_person_reads(st, [g])
-  rg_must(cloud.asked.length() == 1 && cloud.asked[0] == "u-alice POST /v1/workspaces/" + LW_WS + "/rigs/enrollments {\"name\":\"Pi 2\"}", "enrolled as a rig: " + cloud.asked.join(" | "))
+  rg_must(cloud.asked.length() == 1 && cloud.asked[0] == "u-alice POST /v1/workspaces/" + LW_WS + "/rigs/enrollments {\"name\":\"Pi 2\",\"lang\":\"zh\"}", "enrolled as a rig: " + cloud.asked.join(" | "))
   rg_must(cloud.after == [false], "bare, as `env.cloud` sends a `POST`: nothing read after it")
   cloud.answer(rt, 0, Ok(rg_json("{\"token\":\"t\",\"install\":\"curl x | sh\",\"installWindows\":\"iwr x\",\"installDocker\":7,\"command\":\"stillfail join t\",\"person\":\"old\",\"other\":1}")))
   // (the workspace's lock read first, as `enrolled` reads it, for LOCK_ASKED_MS at most)
@@ -447,12 +447,15 @@ test "4H-25 rig.add: her own lock's root read, a rig's enrollment asked of the c
   rg_must(rg_s(rg_at(ok, "installDocker")) == "7" && rg_str(ok, "command") == "stillfail join t --lock " + head + " --rig " + root, "the command names it, what is no words left as it is: " + rg_s(ok))
   rg_must(rg_str(ok, "person") == root && rg_s(rg_at(ok, "other")) == "1", "the person her root: " + rg_s(ok))
   rg_must(h.asked.length() == 0, "nobody asked")
-  // the cloud's refusal said as it is
+  // the cloud's refusal said as it is, forwarding active UI language
+  core.lang = "en"
   let _ = lw_call(core, 2, "rig.add", "{\"workspace\":\"" + LW_WS + "\",\"name\":\"Pi 3\"}")
   let _ = rt.run_ready()
   let _ = rg_person_reads(st, [g])
+  rg_must(cloud.asked.length() == 2 && cloud.asked[1] == "u-alice POST /v1/workspaces/" + LW_WS + "/rigs/enrollments {\"name\":\"Pi 3\",\"lang\":\"en\"}", "rig enroll forwards active lang: " + cloud.asked.join(" | "))
   cloud.answer(rt, 1, Err(protocol::CoreError::{ code: "too_many_rigs", message: "too many" }))
   rg_must(rg_err(rg_frame(core, 2)) == ("too_many_rigs", "too many"), "its refusal")
+  core.lang = "zh"
   rg_must(ro_now(core, 3, "rig.add", "{\"workspace\":\"" + LW_WS + "\"}") == ro_missing("name"), "a name")
   rg_must(ro_now(core, 4, "rig.add", "{\"workspace\":\"nope\",\"name\":\"x\"}") == ("rig_unknown", i18n::tr("zh", "core-misc.rig.unknown")), "a workspace not hers")
   // its workspace confirmed again while the cloud is asked: its answer not taken
