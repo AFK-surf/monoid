@@ -9,6 +9,8 @@ import "host_mesh"
 let SLOT_LEASE_MS : Int64 = 300000L
 let SLOT_RENEW_MS : Int64 = 120000L
 let SLOT_CLAIM_WAIT_MS : Int64 = 3000L
+let SLOT_PUSH_RETRY_BASE_MS : Int64 = 500L
+let SLOT_PUSH_RETRY_MAX : Int = 4
 
 struct PendingSlotClaim {
   host : String
@@ -40,6 +42,8 @@ pub struct SlotBook {
   epoch : String
   hosted : Map[String, HostedSlot]
   last_told : Map[String, String]
+  slot_peers : Map[String, Bool]
+  slot_push_retries : Map[String, (Int, Int64)]
   borrowed_other_active : Map[String, Int]
   borrowed_host_cap : Map[String, Option[Int]]
   borrowed_held : Map[String, HeldSlot]
@@ -57,6 +61,8 @@ fn SlotBook::new() -> SlotBook {
     epoch: epoch,
     hosted: Map::new(),
     last_told: Map::new(),
+    slot_peers: Map::new(),
+    slot_push_retries: Map::new(),
     borrowed_other_active: Map::new(),
     borrowed_host_cap: Map::new(),
     borrowed_held: Map::new(),
@@ -142,7 +148,21 @@ fn SlotBook::delay(self : SlotBook, now : Int64) -> Int64 {
     let left = if p.deadline > now { p.deadline - now } else { 0L }
     if best < 0L || left < best { best = left }
   }
+  for k in self.slot_push_retries.keys() {
+    let (_, retry_at) = self.slot_push_retries[k]
+    if retry_at >= 0L {
+      let left = if retry_at > now { retry_at - now } else { 0L }
+      if best < 0L || left < best { best = left }
+    }
+  }
   best
+}
+
+fn SlotBook::note_slot_peer(self : SlotBook, share_id : String, peer : String, sig : String) -> Unit {
+  let tkey = share_id + "\x00" + peer
+  self.last_told.set(tkey, sig)
+  self.slot_peers.set(tkey, true)
+  let _ = self.slot_push_retries.remove(tkey)
 }
 
 fn SlotBook::hosted_remote_active(self : SlotBook, account_key : String, exclude_peer : String, now : Int64) -> Int {
@@ -322,18 +342,50 @@ fn Sharing::broadcast_slots_for_account(self : Sharing, now : Int64, account_key
   for id in own.keys() {
     let p = own[id]
     if resolve_account_key(self.data, p) != account_key { continue }
-    let hosted = match self.state.hosted.get(id) { Some(h) => h; None => continue }
     let cap = resolve_account_cap(self.data, p, self.slots)
     let remote_total = self.slots.hosted_remote_active(account_key, "", now)
     self.view_set(id, Some(remote_total.to_string() + ":" + match cap { Some(c) => c.to_string(); None => "0" }))
-    let told = told_of(hosted)
-    for peer in keys_of(told) {
+    let peers : Array[String] = []
+    match self.state.hosted.get(id) {
+      Some(hosted) => {
+        for peer in keys_of(told_of(hosted)) {
+          if !peers.contains(peer) { peers.push(peer) }
+        }
+      }
+      None => ()
+    }
+    let prefix = id + "\x00"
+    let stale_keys : Array[String] = []
+    for tkey in self.slots.slot_peers.keys() {
+      if !tkey.starts_with(prefix) { continue }
+      let peer = tkey.slice(prefix.length(), tkey.length())
+      if peer == "" { stale_keys.push(tkey); continue }
+      if !may_use(self.allow_now(p), peer) || (self.rosters.known && self.reach(p, peer).is_none()) {
+        stale_keys.push(tkey)
+        continue
+      }
+      if !peers.contains(peer) { peers.push(peer) }
+    }
+    for tkey in stale_keys {
+      let _ = self.slots.slot_peers.remove(tkey)
+      let _ = self.slots.last_told.remove(tkey)
+      let _ = self.slots.slot_push_retries.remove(tkey)
+    }
+    for peer in peers {
       if peer == skip_peer || peer == self.rosters.station { continue }
       let other_active = local_active + self.slots.hosted_remote_active(account_key, peer, now)
       let sig = slot_sig(other_active, cap)
       let tkey = id + "\x00" + peer
-      if self.slots.last_told.get(tkey) == Some(sig) { continue }
+      if self.slots.last_told.get(tkey) == Some(sig) {
+        let _ = self.slots.slot_push_retries.remove(tkey)
+        continue
+      }
+      match self.slots.slot_push_retries.get(tkey) {
+        Some((_, retry_at)) if retry_at >= 0L => { let _ = self.slots.slot_push_retries.remove(tkey) }
+        _ => ()
+      }
       self.slots.last_told.set(tkey, sig)
+      self.slots.slot_peers.set(tkey, true)
       let cap_j = match cap { Some(c) => base_codec::json_int(c); None => base_codec::json_null() }
       let req = base_codec::json_obj([
         ("method", base_codec::json_str("share.slots")),
@@ -343,6 +395,28 @@ fn Sharing::broadcast_slots_for_account(self : Sharing, now : Int64, account_key
         ("slotEpoch", base_codec::json_str(self.slots.epoch)),
       ])
       self.ask(peer, None, req, SlotPushed(tkey, sig))
+    }
+  }
+}
+
+fn Sharing::slot_push_answered(self : Sharing, now : Int64, tkey : String, sig : String, result : Result[host_mesh::PeerAnswer, String]) -> Unit {
+  if self.slots.last_told.get(tkey) != Some(sig) { return }
+  match result {
+    Ok(_) => { let _ = self.slots.slot_push_retries.remove(tkey) }
+    Err(e) => {
+      let _ = self.slots.last_told.remove(tkey)
+      if e.contains("unknown share request") || e.contains("unsupported peer request") {
+        let _ = self.slots.slot_push_retries.remove(tkey)
+      } else {
+        let prev = match self.slots.slot_push_retries.get(tkey) { Some((n, _)) => n; None => 0 }
+        if prev < SLOT_PUSH_RETRY_MAX {
+          let mut delay = SLOT_PUSH_RETRY_BASE_MS
+          for _ in 0..<prev { delay = delay * 2L }
+          self.slots.slot_push_retries.set(tkey, (prev + 1, now + delay))
+        } else {
+          let _ = self.slots.slot_push_retries.remove(tkey)
+        }
+      }
     }
   }
 }
@@ -381,7 +455,7 @@ fn Sharing::handle_slot_claim(self : Sharing, now : Int64, peer : String, share_
       existing.profile_id = jstr(p, "id")
       existing.expires_at = now + SLOT_LEASE_MS
       let other_active = self.host_other_active_for(account_key, peer, now)
-      self.slots.last_told.set(share_id + "\x00" + peer, slot_sig(other_active, cap))
+      self.slots.note_slot_peer(share_id, peer, slot_sig(other_active, cap))
       return Ok(base_codec::json_obj([
         ("ok", base_codec::json_bool(true)),
         ("otherActive", base_codec::json_int(other_active)),
@@ -396,7 +470,7 @@ fn Sharing::handle_slot_claim(self : Sharing, now : Int64, peer : String, share_
   match cap {
     Some(c) if !force && c > 0 && total_active >= c => {
       let other_active = self.host_other_active_for(account_key, peer, now)
-      self.slots.last_told.set(share_id + "\x00" + peer, slot_sig(other_active, cap))
+      self.slots.note_slot_peer(share_id, peer, slot_sig(other_active, cap))
       return Ok(base_codec::json_obj([
         ("ok", base_codec::json_bool(false)),
         ("capped", base_codec::json_bool(true)),
@@ -426,7 +500,7 @@ fn Sharing::handle_slot_claim(self : Sharing, now : Int64, peer : String, share_
     expires_at: now + SLOT_LEASE_MS,
   })
   let other_active = self.host_other_active_for(account_key, peer, now)
-  self.slots.last_told.set(share_id + "\x00" + peer, slot_sig(other_active, cap))
+  self.slots.note_slot_peer(share_id, peer, slot_sig(other_active, cap))
   self.broadcast_slots_for_account(now, account_key, peer)
   Ok(base_codec::json_obj([
     ("ok", base_codec::json_bool(true)),
@@ -513,7 +587,7 @@ fn Sharing::handle_slot_renew(self : Sharing, now : Int64, peer : String, reques
     let ak = resolve_account_key(self.data, p)
     let cap = resolve_account_cap(self.data, p, self.slots)
     let other_active = self.host_other_active_for(ak, peer, now)
-    self.slots.last_told.set(id + "\x00" + peer, slot_sig(other_active, cap))
+    self.slots.note_slot_peer(id, peer, slot_sig(other_active, cap))
     let cap_j = match cap { Some(c) => base_codec::json_int(c); None => base_codec::json_null() }
     slots_out.push((id, base_codec::json_obj([
       ("otherActive", base_codec::json_int(other_active)),
@@ -784,5 +858,31 @@ fn Sharing::slots_due(self : Sharing, now : Int64) -> Unit {
     let hosts : Map[String, Bool] = Map::new()
     for s in self.slots.borrowed_held.keys() { hosts.set(self.slots.borrowed_held[s].host, true) }
     for host in hosts.keys() { self.renew_borrowed_slots_for_host(host) }
+  }
+  let due_pushes : Array[(String, Int)] = []
+  for tkey in self.slots.slot_push_retries.keys() {
+    let (attempts, retry_at) = self.slots.slot_push_retries[tkey]
+    if retry_at >= 0L && retry_at <= now { due_pushes.push((tkey, attempts)) }
+  }
+  if due_pushes.length() > 0 {
+    let own = hosted_shares_disk(self.data)
+    let retried_accounts : Map[String, Bool] = Map::new()
+    for item in due_pushes {
+      let (tkey, attempts) = item
+      let sep = tkey.index_of("\x00")
+      let share_id = if sep > 0 { tkey.slice(0, sep) } else { "" }
+      match own.get(share_id) {
+        Some(p) => {
+          self.slots.slot_push_retries.set(tkey, (attempts, -1L))
+          retried_accounts.set(resolve_account_key(self.data, p), true)
+        }
+        None => {
+          let _ = self.slots.slot_push_retries.remove(tkey)
+          let _ = self.slots.slot_peers.remove(tkey)
+          let _ = self.slots.last_told.remove(tkey)
+        }
+      }
+    }
+    for ak in retried_accounts.keys() { self.broadcast_slots_for_account(now, ak, "") }
   }
 }

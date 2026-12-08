@@ -630,7 +630,7 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
     CopilotInvalidated => return
     SlotReleased => return
     SlotPushed(tkey,sig) => {
-      if result.is_err() && self.slots.last_told.get(tkey) == Some(sig) { let _ = self.slots.last_told.remove(tkey) }
+      self.slot_push_answered(sh_now(w), tkey, sig, result)
       return
     }
     SlotRenewed(host) => {

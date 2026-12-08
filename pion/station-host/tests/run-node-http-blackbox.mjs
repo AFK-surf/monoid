@@ -78,11 +78,13 @@ export function selectBlackboxShard(allSuites, shard, weights = BLACKBOX_HEAVY_W
     return a < b ? -1 : a > b ? 1 : 0;
   });
   if (!shard) return ranked;
-  const loads = new Array(shard.total).fill(0);
-  const bins = Array.from({ length: shard.total }, () => []);
+  const binCount = Math.min(shard.total, ranked.length);
+  if (shard.index >= binCount) return [];
+  const loads = new Array(binCount).fill(0);
+  const bins = Array.from({ length: binCount }, () => []);
   for (const suite of ranked) {
     let pick = 0;
-    for (let i = 1; i < shard.total; i++) {
+    for (let i = 1; i < binCount; i++) {
       if (loads[i] < loads[pick]) pick = i;
     }
     bins[pick].push(suite);

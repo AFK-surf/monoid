@@ -209,6 +209,14 @@ test("selectBlackboxShard partitions suites disjointly with LPT weight balance a
   const union3 = [0, 1, 2].flatMap((index) => selectBlackboxShard(suites, { index, total: 3 }, weights));
   assert.equal(union3.length, suites.length);
   assert.deepEqual([...new Set(union3)].sort(), [...suites].sort());
+
+  // Large shard.total > suites.length allocates O(suites.length) bins and preserves empty-shard behavior.
+  assert.deepEqual(
+    selectBlackboxShard(suites, { index: 0, total: 1_000_000 }, weights).map((p) => basename(p)),
+    ["blackbox-http-a.test.ts"],
+  );
+  assert.deepEqual(selectBlackboxShard(suites, { index: suites.length, total: 1_000_000 }, weights), []);
+  assert.deepEqual(selectBlackboxShard(suites, { index: 999_999, total: 1_000_000 }, weights), []);
 });
 
 test("selectBlackboxShard covers every blackbox-http-*.test.ts suite on disk once across 0/2 and 1/2", () => {
