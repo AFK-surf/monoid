@@ -20,6 +20,8 @@ struct RunnerInput {
   effort : String
   // The station's instructions, for a runtime given them with each prompt (Hermes Agent: acp_runtimes.pion).
   instructions : String
+  // Workspace shared skills directory for Antigravity CLI (None for project-cwd, terminal, or external sessions).
+  skills_dir : Option[String]
   data : String
   key : String
   turn : String
