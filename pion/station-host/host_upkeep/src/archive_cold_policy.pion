@@ -177,9 +177,24 @@ fn pack_archived_room_with(
   } else if stat(room + "/workspace.tar.zst").kind != 2 || station_sys::read_dir(ws).unwrap_or([]).length() > 0 {
     return Err("workspace has an unfinished retirement")
   }
-  pack_history()?
+  let mut history_deferred = false
+  match pack_history() {
+    Ok(_) => ()
+    Err(e) => {
+      if host_runtime::cancelled(t) { return Err(e) }
+      if e.starts_with("busy:") {
+        history_deferred = if workspace_deferred {
+          true
+        } else {
+          defer_busy_workspace(busy_retries, key, archived_at, now, archived_ms)
+        }
+      } else {
+        return Err(e)
+      }
+    }
+  }
   if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
-  if workspace_deferred { return Ok(()) }
+  if workspace_deferred || history_deferred { return Ok(()) }
   let _ = busy_retries.remove(key)
   fs_write_atomic_bytes(room + "/cold", "workspace and history may be compressed\n".to_bytes())
 }
