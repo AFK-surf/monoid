@@ -2,8 +2,11 @@
 // last first, and into the composer of the one picked (a chat's, or a new chat's).
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import type { Core } from "../src/core.ts";
 import { dbName } from "../src/data.ts";
+import { SqlError } from "../src/host.ts";
+import { NodeSql } from "../src/hosts/node-sql.ts";
 import { messageOf, siteOf, splitShared } from "../src/share-in.ts";
 import { flush, type FakeHost } from "../src/testing.ts";
 import { apply, call, subscribe, v } from "./helpers.ts";
@@ -159,6 +162,62 @@ test("a share reply lets the window close with the draft already committed", asy
       return { text, links };
     }), [{ text: "Some notes", links: [{ url, title: "Page", site: "example.org" }] }]);
     assert.equal(replied.committed, true);
+  } finally { core.close(); }
+});
+
+const sharedUrl = "https://example.org/shared";
+const sharedParams = { scope: "ws", station: "ws/st", id: "k7", source: `Some notes\n${sharedUrl}`, title: "Page" };
+const storedDrafts = (host: FakeHost) => host.rows(dbName("s1"), "SELECT chat, json FROM draft ORDER BY chat").map(([chat, json]) => {
+  const { text, links } = JSON.parse(json as string);
+  return { chat, text, links };
+});
+const sharedDraft = (chat: string) => ({ chat, text: "Some notes", links: [{ url: sharedUrl, title: "Page", site: "example.org" }] });
+
+test("sharing to a locally created chat commits the draft under its original key", async () => {
+  const { host, core } = await started(answers());
+  const local = core.inner.views.local;
+  const original = local.pendingNew("ws/st", { runtime: "claude" });
+  local.pendingMade(original, "k7", 7);
+  try {
+    const opened = await ask(host, core, core.connect(), 40, "shareIn.open", sharedParams);
+    assert.equal(opened.key, "ws/st:k7");
+    assert.deepEqual(storedDrafts(host), [sharedDraft(original)]);
+  } finally { core.close(); }
+});
+
+test("retrying a share commits its draft after SQLite recovers", async (t) => {
+  const { host, core } = await started(answers());
+  const ui = core.connect();
+  const sql = host.sqls.get(dbName("s1"))!;
+  const exec = sql.exec.bind(sql);
+  core.inner.data.verifiedOf("ws/st")!.commitNow();
+  let blocked = true;
+  t.mock.method(sql, "exec", (query: string) => {
+    if (blocked && query === "BEGIN IMMEDIATE") throw new SqlError("database is locked", "busy");
+    return exec(query);
+  });
+  try {
+    await assert.rejects(ask(host, core, ui, 40, "shareIn.open", sharedParams), { code: "storage" });
+    assert.deepEqual(storedDrafts(host), []);
+    blocked = false;
+    await ask(host, core, ui, 41, "shareIn.open", sharedParams);
+    assert.deepEqual(storedDrafts(host), [sharedDraft("k7")]);
+  } finally {
+    blocked = false;
+    core.close();
+  }
+});
+
+test("a share cannot report success if its workspace uses an in-memory database fallback", async () => {
+  const { host, core } = await started(answers(), 0, undefined, ({ host }) => {
+    host.openDbHook = (name) => name === dbName("s1") ? new SqlError("unable to open database file", "other") : null;
+    host.memoryDb = () => new NodeSql(new DatabaseSync(":memory:"));
+  });
+  try {
+    const db = core.inner.data.verifiedOf("ws/st");
+    assert.ok(db, "the workspace can still be read in memory");
+    assert.equal(core.inner.data.isPersistentDb(db), false);
+    await assert.rejects(ask(host, core, core.connect(), 40, "shareIn.open", sharedParams), { code: "storage" });
   } finally { core.close(); }
 });
 

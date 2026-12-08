@@ -1743,6 +1743,8 @@ export class Data {
       const station = s("station");
       const chat = s("chat");
       const key = `${station}${SEP}${chat}`;
+      // A direct write supersedes this draft's pending edit.
+      this.#soon.delete(key);
       const atSlash = station.indexOf("/");
       const ws = atSlash >= 0 ? station.slice(0, atSlash) : station;
       const db = this.verifiedOf(station);
@@ -1836,17 +1838,9 @@ export class Data {
     this.set(entry.topic, entry.value, false);
   }
 
-  /// Write a pending draft now, or all pending drafts when the app may leave before the delayed write runs.
-  flushSoon(topic?: Topic): void {
-    if (topic !== undefined) {
-      const key = `${String(topic.station)}${SEP}${String(topic.chat)}`;
-      const entry = this.#soon.get(key);
-      if (entry !== undefined) {
-        this.#soon.delete(key);
-        this.#writeSoonEntry(entry);
-      }
-      return;
-    }
+  /// What is held to be written a moment after its last change (setSoon), written now: the app's attention moved (a
+  /// chat left, the app put behind), and the app may be gone before the moment is.
+  flushSoon(): void {
     const soon = [...this.#soon.values()];
     this.#soon.clear();
     for (const entry of soon) this.#writeSoonEntry(entry);

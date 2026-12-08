@@ -221,7 +221,7 @@ export function install(inner: Inner): ShareIn {
     const c = call as Extract<Call, { kind: "shareIn" }>;
     return Effect.gen(function* () {
       const opened = yield* Effect.try({ try: () => share.open(c.scope, c.source, c.title, c.target, c.key), catch: asCoreError });
-      yield* Effect.mapError(core.composers.flushDraft(opened.key), (error) => new CoreError("storage", error.message));
+      yield* core.composers.persistDraft(opened.key);
       return opened;
     });
   };

@@ -404,13 +404,16 @@ export class Composers {
   }
 
   /// Commit this draft before a caller can close the window that owns it.
-  flushDraft(key: string) {
+  persistDraft(key: string): Effect.Effect<void, CoreError> {
+    key = this.#keys(key)[0]!;
     const at = this.#at(key);
     if (at === null) return Effect.void;
-    const [station, chat] = at;
     const data = this.#inner.data;
-    data.flushSoon({ topic: "draft", station, chat });
-    return data.verifiedOf(station)?.writtenDurable ?? Effect.void;
+    const db = data.verifiedOf(at[0]);
+    if (!data.isPersistentDb(db)) return Effect.fail(new CoreError("storage", "workspace account database is not on disk"));
+    // Save the current draft even when a retry added no new text or links.
+    this.#save(key, this.#state(key), true);
+    return Effect.mapError(db.writtenDurable, (error) => new CoreError("storage", error.message));
   }
 
   /// The creation reply arrived: join any live composers before their next edit or upload update.
