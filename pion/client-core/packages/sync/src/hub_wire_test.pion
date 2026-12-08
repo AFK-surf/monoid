@@ -2073,3 +2073,146 @@ test "file exchange span records actual per-request direct path while Hub is onl
   core.stop()
   h.stop()
 }
+
+test "hub wire 30s timeout after slow OPEN releases outgoing write permit for next Hub request" {
+  let h = FakeHub::new()
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/warm", warm)
+  h.welcome()
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  let link0 = match h.pool.link("a") { Some(l) => l; None => panic("link missing") }
+  hub_must(link0.outgoing.try_acquire(), "reserve outgoing for earlier traffic")
+  h.hold_sends = true
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/slow", out)
+  h.rt.advance(24000)
+  link0.outgoing.release()
+  h.drain()
+  hub_must(h.last_open_sid == 2L && h.held_sends.length() == 1, "second OPEN is the unacknowledged write")
+  h.rt.advance(6000)
+  h.drain()
+  hub_must(out.length() == 1 && h.fallback.contains("/slow"), "slow request handed to mesh")
+  let old = h.held_sends[0]
+  h.rt.advance(6000)
+  h.hold_sends = false
+  h.sh.answer(old, base_codec::json_obj([]))
+  h.drain()
+  let after : Array[effect::Exit[HttpReply]] = []
+  h.get("/after", after)
+  let link = match h.pool.link("a") { Some(l) => l; None => panic("link missing") }
+  hub_must(h.last_open_sid == 3L && link.outgoing.available() == 1,
+    "next Hub GET must proceed after delayed write ack: last OPEN=" + h.last_open_sid.to_string() + ", permits=" + link.outgoing.available().to_string())
+  h.stop()
+}
+
+test "hub wire head received before delayed write ack preserves station 201 result" {
+  let h = FakeHub::new()
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/warm", warm)
+  h.welcome()
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  let link0 = match h.pool.link("a") { Some(l) => l; None => panic("link missing") }
+  hub_must(link0.outgoing.try_acquire(), "reserve outgoing for earlier traffic")
+  h.hold_sends = true
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.request("POST", "/jobs", out)
+  h.rt.advance(24000)
+  link0.outgoing.release()
+  h.drain()
+  hub_must(h.last_open_sid == 2L && h.held_sends.length() == 1, "second OPEN is the unacknowledged write")
+  h.frame(hub_test_res(h.last_open_sid, HUB_FIN, "{\"status\":201,\"headers\":[]}", "ok".to_bytes()))
+  h.rt.advance(6000)
+  h.drain()
+  h.rt.advance(6000)
+  h.hold_sends = false
+  h.sh.answer(h.held_sends[0], base_codec::json_obj([]))
+  h.drain()
+  hub_must(hub_test_status(out, 0) == 201, "station sent 201 before deadline, got status " + hub_test_status(out, 0).to_string())
+  h.stop()
+}
+
+test "hub wire 30s timeout runs async P2P fallback on caller fiber and delivers delayed 202 reply" {
+  let h = FakeHub::new()
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/warm", warm)
+  h.welcome()
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  let mesh_reply : effect::Deferred[HttpReply] = effect::Deferred::new()
+  let started = [0]
+  let tr = StationTransport::{
+    request_k: fn(_m, _p, _hs, _b, k) { started[0] += 1; mesh_reply.wait_k(k) },
+    stream_k: h.station.mesh_transport.stream_k,
+  }
+  let wrap = HubWrappedStation::new(h.pool, "a", "station", fn() { true },
+    fn(_f, k) { k(effect::Exit::Succeeded("cred")) }, tr, h.station.mesh_streams, h.station.mesh_events)
+  let link0 = match h.pool.link("a") { Some(l) => l; None => panic("link missing") }
+  hub_must(link0.outgoing.try_acquire(), "reserve outgoing for earlier traffic")
+  h.hold_sends = true
+  let out : Array[effect::Exit[HttpReply]] = []
+  let _ = h.rt.fork_quiet_named("caller", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (wrap.transport().request_k)("GET", "/normal-read", [], Bytes::new(0), fn(ex) { out.push(ex); k(effect::Exit::Succeeded(())) })
+  })
+  h.drain()
+  h.rt.advance(24000)
+  link0.outgoing.release()
+  h.drain()
+  hub_must(h.last_open_sid == 2L && h.held_sends.length() == 1, "second OPEN is the unacknowledged write")
+  h.rt.advance(6000)
+  h.drain()
+  hub_must(started[0] == 1, "async fallback started")
+  h.rt.advance(6000)
+  h.hold_sends = false
+  h.sh.answer(h.held_sends[0], base_codec::json_obj([]))
+  h.drain()
+  let _ = mesh_reply.succeed(HttpReply::{ status: 202, headers: [], body: "mesh".to_bytes() })
+  h.drain()
+  hub_must(hub_test_status(out, 0) == 202, "async mesh reply delivered: callbacks=" + out.length().to_string())
+  h.stop()
+}
+
+test "cloud member credential: regular dial during fresh=true flight skips rejected disk cred while preserving other device cache" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "credentials") { sql::SqlResult::Ok(d) => d; _ => panic("db") }
+  let requests : Array[(Int64, String, base_codec::Json)] = []
+  let sh = ops_shell(rt, requests)
+  let cloud = CloudSync::new(sh, db, "https://cloud.example", token="access", bound_sub="u", bound_session="session")
+  let raw = "{\"device\":\"a\",\"credential\":\"old\",\"session\":\"session\",\"issued_at\":1000,\"expires_at\":300000,\"relay_url\":\"https://relay.example\",\"relay_token\":\"r\",\"relay_token_expires_at\":300000,\"others\":[{\"device\":\"b\",\"credential\":\"b-ok\",\"session\":\"session\",\"issued_at\":1000,\"expires_at\":300000,\"relay_url\":\"https://relay.example\",\"relay_token\":\"r\",\"relay_token_expires_at\":300000}]}"
+  sim.account_docs.set("cred:" + OPS_WS, raw)
+  let initial : Array[String] = []
+  credential_ask(rt, cloud, "a", 1001L, initial)
+  let _ = rt.run_ready()
+  hub_must(initial == ["old"], "preseeded old credential")
+  let _ = rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    cloud.fetch_member_credential_k(OPS_WS, "a", 1001L, fn(_) { k(effect::Exit::Succeeded(())) }, fresh=true)
+  })
+  let _ = rt.run_ready()
+  hub_must(requests.length() == 1, "fresh flight held")
+  // Regular dial for device a waits on the fresh flight instead of resurrecting disk "old".
+  let follower : Array[String] = []
+  credential_ask(rt, cloud, "a", 1001L, follower)
+  // Regular dial for device b keeps its independent persisted credential without a Cloud POST.
+  let other_dev : Array[String] = []
+  credential_ask(rt, cloud, "b", 1001L, other_dev)
+  let _ = rt.run_ready()
+  hub_must(other_dev == ["b-ok"] && requests.length() == 1, "other device b kept independent cache")
+  credential_reply(sh, requests[0], 200, "new")
+  let _ = rt.run_ready()
+  hub_must(follower == ["new"], "dial racing a 401 refresh received " + follower.join(","))
+}
+
+test "jobLog: late HTTP 500 error cannot erase newer SSE streamed log" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = mlc_core(rt, st)
+  let params = ",\"job\":\"j-retry\",\"lines\":10"
+  let _ = scd_sub(core, 50, "jobLog", params)
+  let _ = rt.run_ready()
+  core.job_log_told(OPS_WS + "/st1", scd_json("{\"id\":\"j-retry\",\"lines\":10,\"text\":\"fresh log\",\"outputAt\":22}"))
+  let before = scd_sub(core, 51, "jobLog", params)
+  hub_must(before.contains("fresh log"), "fresh SSE delivered")
+  rdc_answer(st, "GET /jobs/j-retry/log?lines=10", 0, 500, "{\"error\":\"boom\"}")
+  let _ = rt.run_ready()
+  let after = scd_sub(core, 52, "jobLog", params)
+  hub_must(after.contains("fresh log") && !after.contains("http_500"), "newer SSE must survive late HTTP 500: " + after)
+}
