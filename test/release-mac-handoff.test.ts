@@ -63,3 +63,64 @@ done
   assert.equal(existsSync(archive), false);
   assert.equal(existsSync(feed), true, "feed stays for --hand");
 });
+
+test("desktop-build routes main to Mini1 with R2 --hand and both signing jobs support --unhand or artifact fallback", (t) => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const workflow = readFileSync(join(root, ".github/workflows/pipeline.yml"), "utf8");
+  const desktopBuild = workflow.match(/^  desktop-build:\n([\s\S]*?)(?=^  desktop:\n)/m)?.[1];
+  const desktop = workflow.match(/^  desktop:\n([\s\S]*?)(?=^  [\w-]+:\n)/m)?.[1];
+  const monoidDesktop = workflow.match(/^  monoid-desktop:\n([\s\S]*?)(?=^  [\w-]+:\n)/m)?.[1];
+  const put = workflow.match(/^  put:\n([\s\S]*?)(?=^  release-prune:\n)/m)?.[1];
+  assert.ok(desktopBuild && desktop && monoidDesktop && put, "desktop-build, desktop, monoid-desktop, put jobs present");
+
+  assert.match(desktopBuild, /runs-on: \$\{\{ github\.ref == 'refs\/heads\/main' && vars\.MINI1 != 'off' && fromJSON\('\["self-hosted","macos-ci"\]'\) \|\| 'macos-26' \}\}/);
+  assert.match(desktopBuild, /outputs:\n\s+hand: \$\{\{ steps\.hand\.outputs\.key \}\}/);
+  assert.match(desktopBuild, /fetch-depth: \$\{\{ runner\.environment == 'self-hosted' && '0' \|\| '1' \}\}/);
+  assert.match(desktopBuild, /uses: \.\/\.github\/actions\/setup-mac/);
+  assert.match(desktopBuild, /sh scripts\/release-put\.sh --hand "\$RUNNER_TEMP\/mac-unsigned"/);
+
+  for (const [name, body] of [["desktop", desktop], ["monoid-desktop", monoidDesktop]] as const) {
+    assert.match(body, /if: needs\.desktop-build\.outputs\.hand != ''/, `${name} checks R2 handoff output`);
+    assert.match(body, /CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.CLOUDFLARE_API_TOKEN \}\}/, `${name} unhands from still.fail R2 bucket`);
+    assert.match(body, /sh scripts\/release-put\.sh --unhand \.ci\/mac-unsigned \$HANDED/, `${name} extracts bundle.zip into .ci/mac-unsigned`);
+    assert.match(body, /if: needs\.desktop-build\.outputs\.hand == ''/, `${name} keeps actions/download-artifact fallback`);
+  }
+
+  const putUnhand = put.match(/name: What macos-ci's jobs handed over[\s\S]*?(?=\n      - )/)?.[0] ?? "";
+  const putDrop = put.match(/name: Drop staged handovers[\s\S]*$/)?.[0] ?? "";
+  assert.ok(putUnhand && putDrop, "put unhand and drop steps present");
+  assert.equal(putUnhand.includes("desktop-build.outputs.hand"), false, "put must never unhand desktop-build bundle.zip into releases");
+  assert.match(putDrop, /vars\.MONOID_CI != 'on' && needs\.desktop-build\.outputs\.hand \|\| ''/, "put only drops desktop-build handoff when monoid-desktop is disabled");
+
+  // Round-trip bundle.zip via release-put.sh --hand -> --unhand and verify byte-identical recovery.
+  const tmp = mkdtempSync(join(tmpdir(), "release-mac-hand-roundtrip-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const bin = join(tmp, "bin"), src = join(tmp, "mac-unsigned"), dst = join(tmp, "unhanded"), bucket = join(tmp, "bucket");
+  mkdirSync(bin);
+  mkdirSync(src);
+  mkdirSync(bucket);
+  writeFileSync(join(src, "bundle.zip"), "PK\x03\x04unsigned-beta-mac-bundle");
+  writeFileSync(join(bin, "curl"), `#!/bin/sh
+out= upload= url=
+while [ "$#" -gt 0 ]; do
+  case "$1" in -o) shift; out=$1 ;; -T) shift; upload=$1 ;; https://*) url=$1 ;; esac
+  shift
+done
+object="$FAKE_BUCKET/$(printf %s "\${url#*/objects/}" | tr / _)"
+if [ -n "$upload" ]; then cp "$upload" "$object"
+elif [ -n "$out" ]; then [ -f "$object" ] || exit 22; cp "$object" "$out"
+fi
+`);
+  chmodSync(join(bin, "curl"), 0o755);
+  const env = {
+    ...process.env, PATH: `${bin}:${process.env.PATH}`,
+    CLOUDFLARE_API_TOKEN: "fake", CLOUDFLARE_ACCOUNT_ID: "fake", STILLFAIL_DIRECT_DNS: "", FAKE_BUCKET: bucket,
+  };
+  const handed = spawnSync("sh", [join(root, "scripts/release-put.sh"), "--hand", src], { cwd: root, encoding: "utf8", env });
+  assert.equal(handed.status, 0, handed.stderr);
+  const key = handed.stdout.trim().split("\n").at(-1)!;
+  assert.match(key, /^staged\/\d+-[0-9a-f]+\/hand-[0-9a-f]+\.tar$/);
+  const unhanded = spawnSync("sh", [join(root, "scripts/release-put.sh"), "--unhand", dst, key], { cwd: root, encoding: "utf8", env });
+  assert.equal(unhanded.status, 0, unhanded.stderr);
+  assert.equal(readFileSync(join(dst, "bundle.zip"), "utf8"), "PK\x03\x04unsigned-beta-mac-bundle");
+});

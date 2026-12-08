@@ -49,14 +49,15 @@
   `natives-readers-linux`, `natives-linux-readers`, `natives-win-reader`, and `natives-harness` take their static shell
   from stage 1 when rebuilt, keeping pionc's CAS via `actions/pion-cas`. Each Rust check shard uses its own runner
   and Cargo target; `plan.sh` selects Rust checks when inputs change.
-- Keep Apple natives, Xcode, and simulators on Mac pools. `check-mac` and `station-host-macos*` use `macos-26`
-  on branches (`macos-ci` on main unless `vars.MINI1 = 'off'`). A branch plans `natives-mac` only when used,
-  `natives-mac-reader` for `check-mac`/`mac-build`, `natives-mac-shell-station` for
-  `station`/`mac_build_macos`/`release_smoke`/`station_host_macos`, and `natives-mac-station-pion` for
-  `station`/`mac_build_macos`/`release_smoke`. On main, those four jobs — and `workflows/stable.yml`'s
-  `station-natives-mac` — on self-hosted Macs use `native.ts ensure --publish-store` (Cloudflare token, `production`
-  env), never `--publish` (Shanghai `gh release upload` timed out at 5m); `macos-26` or runs without the token use
-  `--publish`. Android release builds and `station-update` use Mini1; Mac app and station signing use `macos-26`.
+- Keep Apple natives, Xcode, and simulators on Mac pools. `check-mac`, `station-host-macos*`, and `desktop-build`
+  use `macos-26` on branches (`macos-ci` on main unless `vars.MINI1 = 'off'`, `desktop-build` via R2 `--hand`). A
+  branch plans `natives-mac` only when used, `natives-mac-reader` for `check-mac`/`mac-build`,
+  `natives-mac-shell-station` for `station`/`mac_build_macos`/`release_smoke`/`station_host_macos`, and
+  `natives-mac-station-pion` for `station`/`mac_build_macos`/`release_smoke`. On main, those four jobs — and
+  `workflows/stable.yml`'s `station-natives-mac` — on self-hosted Macs use `native.ts ensure --publish-store`
+  (Cloudflare token, `production` env), never `--publish` (Shanghai `gh release upload` timed out at 5m); `macos-26`
+  or runs without the token use `--publish`. Android builds and `station-update` use Mini1; Mac app/station signing
+  use `macos-26`.
 - A job that needs another job's output says that job's result in its `if:` (`contains(fromJSON('["success","skipped"]'),
   needs.natives.result)`): one cut at its `timeout-minutes` is `cancelled`, not `failure`, so `!cancelled() && !failure()`
   alone runs downstream jobs without the readers. A `skipped` upstream with `needs:` of its own may be skipped by their
@@ -106,17 +107,15 @@
   unsigned iOS app's CAS slot `preview-ios` seeds the TestFlight's `testflight-ios`). Their pionc, the lockfiles'
   checkouts and each job's CAS slot come from `actions/pion-ui` (a slot falls back to `pion-ui.yml`'s job building the
   same library; main saves).
-- `desktop-build` waits for `natives-mac` alone (it uses only the Apple parts, not the Mac's reader, which
-  `natives-mac-reader` builds beside it); `desktop` and `monoid-desktop` both wait for `desktop-build` alone and sign
-  `mac-unsigned-<sha>` in parallel (with `monoid-desktop-put` offloading monoid Mac deltas to `ubuntu-24.04`), never
-  waiting for `natives`' slower Linux build nor the reader's. On main, `api`, `static`, `monoid-*`, `put`, and
-  `changelog` deploy directly after their builds without waiting synchronously on `check*` (which already passed in the
-  PR `gate` and still run in parallel on main; `done` still waits for `check*` so `deployed/beta` never advances past a
-  red main check). The release's upload jobs (`deltas-*`, `desktop`,
-  `monoid-desktop`, `monoid-desktop-put`, `monoid-android`, `monoid-desktop-win*`, `put`, `changelog`) take Node
-  alone (`.github/actions/node`), no pnpm: `release-put.sh` and `changelog-put.sh` go through Cloudflare's API with the
-  token (wrangler only without it). `release-prune` deletes old files after `put` and `tui-put` in a job of its own, which neither
-  `done` nor `station-update` waits for.
+- `desktop-build` waits on `natives-mac` alone (Apple parts, not `natives-mac-reader`); `desktop` and
+  `monoid-desktop` wait on `desktop-build` alone and sign its unsigned bundle (R2 `--hand` on Mini1,
+  `mac-unsigned-<sha>` on `macos-26`) in parallel (`monoid-desktop-put` runs monoid Mac deltas on `ubuntu-24.04`),
+  never waiting on Linux `natives` or readers. On main, `api`, `static`, `monoid-*`, `put`, and `changelog` deploy
+  directly after their builds without waiting on `check*` (`done` still waits on `check*` so `deployed/beta` never
+  advances past red main checks). Upload jobs (`deltas-*`, `desktop`, `monoid-desktop`, `monoid-desktop-put`,
+  `monoid-android`, `monoid-desktop-win*`, `put`, `changelog`) take `.github/actions/node` alone (no pnpm; Cloudflare
+  API with token, wrangler only without). `release-prune` runs after `put`/`tui-put` without blocking `done` or
+  `station-update`.
 - No platform's beta holds back the others' (`put` publishes whatever `desktop`/`desktop-build`, `desktop-win`,
   `desktop-win-arm64`, `station`, and `android` finished): Apple notary, cold Windows builds, or cut uploads must not
   block sibling feeds. A failed or cancelled part leaves its feed unchanged, stays red on main, and `done` waits for it
