@@ -152,6 +152,8 @@ extern void stillfail_host_apple_init_env(void);
 #if !TARGET_OS_IPHONE
 /* `stillfail_station_apple.m` (pure-UTF-8 `local_station` / `local_station_act`). */
 extern void stillfail_host_station_apple_init(void);
+/* `stillfail_move_applications_mac.m`: prompt to move into /Applications before starting core/window. */
+extern void stillfail_host_mac_maybe_move_to_applications(void);
 #endif
 /* `stillfail_reports_apple.m` (pure-UTF-8 `host_tell`). */
 extern int64_t pion_sf_apple_tell(
@@ -427,6 +429,10 @@ __attribute__((constructor)) static void stillfail_host_pre_init(void) {
 #endif
 
 void pion_stillfail_host_attach(void) {
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+    /* Prompt to move into /Applications before entering MT mode, starting the core, or opening the window. */
+    stillfail_host_mac_maybe_move_to_applications();
+#endif
 #if defined(STILLFAIL_CORE_DUAL)
     /* (the core chosen as the app started: invar_main. Over Hermes, Pion stays single-threaded, as `ts` keeps it) */
     stillfail_host_android_init();
