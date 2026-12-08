@@ -70,9 +70,13 @@ fn LocalOutbox::owns_thread_slot(self : LocalOutbox, fk : String, epoch : Int64,
 }
 
 fn LocalOutbox::release_thread_slot(self : LocalOutbox, fk : String, epoch : Int64, st : String, client_key : String) -> Bool {
+  // (an answer from before its station's epoch moved never frees the lane: the same message sent again since holds it)
+  if self.station_epoch(st) != epoch {
+    return false
+  }
   if self.in_flight_threads.get(fk) == Some(client_key) {
     self.in_flight_threads.remove(fk)
-    self.station_epoch(st) == epoch
+    true
   } else {
     false
   }
