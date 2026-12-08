@@ -45,6 +45,15 @@ fn js_parse_int(s : String) -> Option[Int] {
   if !any { None } else { Some((if neg { -n } else { n }).to_int()) }
 }
 
+// PUT /copies/settings refused for a target that holds chats' only cloud archive (routes/copies.ts): its words, which
+// begin with how many, and `station.refused.copies.archiveHeld` with that count, as Node's `codedError`.
+fn copies_archive_held(words : String) -> host_http::Reply {
+  match js_parse_int(words) {
+    Some(n) if n > 0 => coded(409,words,"station.refused.copies.archiveHeld",args=[("n",base_codec::json_int(n))])
+    _ => said(409,words)
+  }
+}
+
 // Backup settings in config.json are station-wide (all workspaces), so only the home workspace's owners/admins may mutate or test them.
 fn manages_backup(viewer : host_mesh::Viewer) -> Bool { viewer.home && viewer.manages() }
 
@@ -66,6 +75,7 @@ fn MemberCopies::run(self : MemberCopies, w : World) -> Unit {
             if self.box.send(Request::PublishOverview) { wake() }
             reply(200,base_codec::json_stringify(v))
           }
+          Err((409,why)) => copies_archive_held(why)
           Err((status,why)) => said(status,why)
         }
       }

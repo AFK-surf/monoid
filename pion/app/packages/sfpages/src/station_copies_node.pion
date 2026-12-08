@@ -128,19 +128,37 @@ fn copies_upload_key(n : Double) -> String {
 }
 
 ///|
-/// The upload limits to choose from: the steps, and `cur` among them where a station's config holds another.
-fn copies_upload_values(cur : Double) -> Array[Double] {
-  if copies_upload_steps.contains(cur) {
-    return copies_upload_steps
+/// The values to choose from: the `steps` (0, none, last), and `cur` among them in order where a station's config holds
+/// another.
+fn copies_values_beside(steps : Array[Double], cur : Double) -> Array[Double] {
+  if steps.contains(cur) {
+    return steps
   }
-  let out = collections::arr_filter(copies_upload_steps, fn(n) { n != 0.0 && n < cur })
+  let out = collections::arr_filter(steps, fn(n) { n != 0.0 && n < cur })
   out.push(cur)
-  for n in copies_upload_steps {
+  for n in steps {
     if n == 0.0 || n > cur {
       out.push(n)
     }
   }
   out
+}
+
+///|
+/// The value a chosen key names, of `vals`.
+fn copies_value_chosen(key : String, vals : Array[Double]) -> Option[Double] {
+  for let mut i = 0; i < vals.length(); i = i + 1 {
+    if copies_upload_key(vals[i]) == key {
+      return Some(vals[i])
+    }
+  }
+  Option::None
+}
+
+///|
+/// The upload limits to choose from: the steps, and `cur` among them where a station's config holds another.
+fn copies_upload_values(cur : Double) -> Array[Double] {
+  copies_values_beside(copies_upload_steps, cur)
 }
 
 ///|
@@ -161,13 +179,45 @@ fn copies_upload_choices(cur : Double) -> Array[(String, String)] {
 ///|
 /// The upload limit a chosen key names, of those offered beside `cur`.
 fn copies_upload_chosen(key : String, cur : Double) -> Option[Double] {
-  let vals = copies_upload_values(cur)
-  for let mut i = 0; i < vals.length(); i = i + 1 {
-    if copies_upload_key(vals[i]) == key {
-      return Some(vals[i])
-    }
+  copies_value_chosen(key, copies_upload_values(cur))
+}
+
+///|
+/// The days a station's `backup` keeps an archived chat on disk once its cloud archive holds it (0: kept; None from a
+/// station before the cloud archive: nothing to set).
+fn copies_evict_of(backup : Option[codec::Json]) -> Option[Double] {
+  match settings::field(backup, "evictArchivedAfterDays") {
+    Some(codec::Json::Number(n, _)) if n >= 0.0 && n == n.floor() => Some(n)
+    _ => Option::None
   }
-  Option::None
+}
+
+///|
+/// The days to choose from: the steps, and `cur` among them where a station's config holds another.
+fn copies_evict_values(cur : Double) -> Array[Double] {
+  copies_values_beside(copies_evict_steps, cur)
+}
+
+///|
+/// The choices of `copies_evict_values`, as the select shows them.
+fn copies_evict_choices(cur : Double) -> Array[(String, String)] {
+  collections::arr_map(copies_evict_values(cur), fn(n) {
+    let key = copies_upload_key(n)
+    let words = if n == 0.0 {
+      sf::t("web-pages.stations.copies.evictNever")
+    } else if n == copies_evict_default {
+      sf::t("web-pages.stations.copies.evictDefault", args=[("n", key)])
+    } else {
+      sf::t("web-pages.stations.copies.evictDays", args=[("n", key)])
+    }
+    (key, words)
+  })
+}
+
+///|
+/// The days a chosen key names, of those offered beside `cur`.
+fn copies_evict_chosen(key : String, cur : Double) -> Option[Double] {
+  copies_value_chosen(key, copies_evict_values(cur))
 }
 
 ///|
@@ -309,6 +359,14 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
     }
     false
   }
+  let any_has_evict = fn() -> Bool {
+    for t in online_targets() {
+      if copies_evict_of(t.3) is Some(_) {
+        return true
+      }
+    }
+    false
+  }
   let unified_s3_items = fn() -> Array[(codec::Json, Int, String, Array[String])] {
     let out : Array[(codec::Json, Int, String, Array[String])] = []
     let idx_by_key : collections::OrderedMap[String, Int] = collections::ordered_map_new()
@@ -412,9 +470,11 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
       return
     }
     let show_upload = signals::untracked(any_has_upload)
+    let show_evict = signals::untracked(any_has_evict)
     let batch_mode : signals::Signal[String] = signals::signal("keep")
     let batch_peers : signals::Signal[Array[String]] = signals::signal([])
     let batch_upload : signals::Signal[String] = signals::signal("keep")
+    let batch_evict : signals::Signal[String] = signals::signal("keep")
     let batch_accept : signals::Signal[String] = signals::signal("keep")
     let manual_covers_all = fn(peers : Array[String]) -> Bool {
       if peers.is_empty() {
@@ -432,7 +492,7 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
       let peers = batch_peers.get()
       let mode_ready = m == "auto" || m == "off" || (m == "manual" && manual_covers_all(peers))
       let mode_blocked = m == "manual" && !manual_covers_all(peers)
-      !applying.get() && !mode_blocked && (mode_ready || batch_upload.get() != "keep" || batch_accept.get() != "keep")
+      !applying.get() && !mode_blocked && (mode_ready || batch_upload.get() != "keep" || batch_evict.get() != "keep" || batch_accept.get() != "keep")
     }
     let desc = if snap.length() <= 3 {
       let names = collections::arr_map(snap, fn(t) { t.2 }).join(" · ")
@@ -493,6 +553,17 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
           }, fn(chosen) { batch_upload.set(chosen) }, label=fn() { sf::t("web-pages.stations.copies.uploadLabel") }, whole=true, loc="src/sfpages/station_copies_node.pion@stillfail")
         }, loc="src/sfpages/station_copies_node.pion@stillfail")
       }
+      if show_evict {
+        sf::field_node(dv, fn() { sf::t("web-pages.stations.copies.evictLabel") }, hint=fn() { sf::t("web-pages.stations.copies.evictNote") }, fn(f) {
+          sf::select_node(f, fn() { batch_evict.get() }, fn() {
+            let out : Array[(String, String)] = [("keep", sf::t("web-pages.backup.batch.keep"))]
+            for item in copies_evict_choices(copies_evict_default) {
+              out.push(item)
+            }
+            out
+          }, fn(chosen) { batch_evict.set(chosen) }, label=fn() { sf::t("web-pages.stations.copies.evictLabel") }, whole=true, loc="src/sfpages/station_copies_node.pion@stillfail")
+        }, loc="src/sfpages/station_copies_node.pion@stillfail")
+      }
       sf::field_node(dv, fn() { sf::t("web-pages.stations.copies.acceptOthers") }, hint=fn() { sf::t("web-pages.stations.copies.acceptOthersNote") }, fn(f) {
         sf::select_node(f, fn() { batch_accept.get() }, fn() {
           [("keep", sf::t("web-pages.backup.batch.keep")), ("on", sf::t("web-pages.backup.batch.acceptOn")), ("off", sf::t("web-pages.backup.batch.acceptOff"))]
@@ -504,8 +575,10 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
         let m = batch_mode.untracked()
         let peers = batch_peers.untracked()
         let up = batch_upload.untracked()
+        let ev = batch_evict.untracked()
         let acc = batch_accept.untracked()
         let up_val = if up == "keep" { None } else { copies_upload_chosen(up, copies_upload_default) }
+        let ev_val = if ev == "keep" { None } else { copies_evict_chosen(ev, copies_evict_default) }
         let targets = signals::untracked(online_targets)
         shut()
         apply_fields(targets, fn(addr, self_id, _) {
@@ -525,6 +598,10 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
           }
           match up_val {
             Some(n) => params.push(("uploadMbps", codec::Json::Number(n, Option::None)))
+            Option::None => ()
+          }
+          match ev_val {
+            Some(n) => params.push(("evictArchivedAfterDays", codec::Json::Number(n, Option::None)))
             Option::None => ()
           }
           match acc {
@@ -1067,6 +1144,23 @@ pub fn station_backup_node(v : view::View, core : settings::Core, here : () -> s
                   Option::None => ()
                 }
               }, label=fn() { sf::t("web-pages.stations.copies.uploadLabel") }, disabled=saving, whole=true, loc="src/sfpages/station_copies_node.pion@stillfail")
+            }, loc="src/sfpages/station_copies_node.pion@stillfail")
+          }, loc="src/sfpages/station_copies_node.pion@stillfail")
+          g.show(fn() { copies_evict_of(backup()) is Some(_) }, fn(u) {
+            let cur = fn() {
+              match copies_evict_of(backup()) {
+                Some(n) => n
+                Option::None => copies_evict_default
+              }
+            }
+            sf::setting_node(u, fn() { sf::t("web-pages.stations.copies.evictLabel") }, note=fn() { sf::t("web-pages.stations.copies.evictNote") }, in_card=true, fn(c) {
+              sf::select_node(c, fn() { copies_upload_key(cur()) }, fn() { copies_evict_choices(cur()) }, fn(chosen) {
+                match copies_evict_chosen(chosen, signals::untracked(cur)) {
+                  Some(n) =>
+                  settings::act(core, sf::t("web-pages.stations.copies.saveWhat"), "copies.setSettings", settings::obj([("station", settings::str(station)), ("evictArchivedAfterDays", codec::Json::Number(n, Option::None))]), done=sf::t("web-pages.stations.copies.saved"), then=fn(_) { load_history() })
+                  Option::None => ()
+                }
+              }, label=fn() { sf::t("web-pages.stations.copies.evictLabel") }, disabled=saving, whole=true, loc="src/sfpages/station_copies_node.pion@stillfail")
             }, loc="src/sfpages/station_copies_node.pion@stillfail")
           }, loc="src/sfpages/station_copies_node.pion@stillfail")
         }, loc="src/sfpages/station_copies_node.pion@stillfail")
