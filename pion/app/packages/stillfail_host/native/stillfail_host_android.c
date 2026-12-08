@@ -795,6 +795,8 @@ static jlong host_android_acquire_alone_impl(JNIEnv *env, jstring cloud, jboolea
 #ifdef STILLFAIL_CORE_DUAL
         core_mode_rt_pion_started(0);
 #endif
+      } else if (g_host_core_running) {
+        host_android_core_stop_locked();
       }
     }
     free(origin);

@@ -1584,8 +1584,8 @@ int main(void) {
     dual_process(dd, 1);
     g_data_dir_val = dd;
     jstring cloud_d9b = fk_string("https://app.youdid.wtf");
-    assert(Java_dev_mbui_CoreHost_startAlone(&g_fake_env, NULL, cloud_d9b, JNI_TRUE) == JNI_TRUE);
-    assert(g_core_starts == 1 && g_h_start_alone == 0);
+    jlong tok_d9 = Java_dev_mbui_CoreHost_acquireAlone(&g_fake_env, NULL, cloud_d9b, JNI_TRUE);
+    assert(tok_d9 > 0 && g_core_starts == 1 && g_h_start_alone == 0);
     core_says("{\"id\":1000000002,\"value\":{\"on\":true,\"known\":true}}", NULL, 0);
     assert(dual_kept(dd).pending == 0);
     /* Entering foreground `invar_main` re-records `pending=1` on disk before core adoption so a crash before
@@ -1593,8 +1593,12 @@ int main(void) {
     char *d9_argv[] = {"stillfail", NULL};
     assert(invar_main(1, d9_argv) == 42);
     assert(dual_kept(dd).pending == 1);
-    /* Late background AdbCore reply after invar_main must NOT clear foreground pending. */
+    /* Late background AdbCore reply AND final background lease release after invar_main must NOT clear foreground
+     * pending before the foreground actually adopts the core. */
     core_says("{\"id\":1000000003,\"value\":{\"on\":true}}", NULL, 0);
+    assert(dual_kept(dd).pending == 1);
+    Java_dev_mbui_CoreHost_releaseAlone(&g_fake_env, NULL, tok_d9);
+    assert(Java_dev_mbui_CoreHost_running(&g_fake_env, NULL) == JNI_FALSE);
     assert(dual_kept(dd).pending == 1);
     fk_delete_local_ref(&g_fake_env, cloud_d9b);
     /* Simulate process death before foreground core adoption: next process falls back to Hermes. */

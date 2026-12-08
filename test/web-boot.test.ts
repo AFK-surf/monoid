@@ -130,8 +130,9 @@ test("web/src/mbui/boot.ts upgrades slow-load notice and restores mark opacity o
     (globalThis as Record<string, unknown>).requestAnimationFrame = () => 1;
 
     bootWaits();
-    assert.ok(deadline !== null);
-    deadline!();
+    const runDeadline = deadline as (() => void) | null;
+    assert.ok(runDeadline !== null);
+    runDeadline();
     assert.match(kids[0]!.textContent ?? "", /longer than usual/i);
     await bootMarkOut();
     assert.equal(mark.style.opacity, "0");

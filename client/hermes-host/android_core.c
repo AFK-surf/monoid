@@ -612,7 +612,9 @@ void MB_CORE_API(mb_core_stop)(void) {
 //  >0  -> monotonic core generation token whose background holder count was incremented
 static jlong hermes_acquire_alone_impl(JNIEnv *env, jstring cloud, jboolean beta) {
   pthread_mutex_lock(&A_lock);
-  if (A.engine && atomic_load_explicit(&A.dead, memory_order_acquire)) {
+  /* Only reclaim a dead background-owned engine here; a foreground-owned engine is torn down by the UI lifecycle. */
+  if (A.engine && !atomic_load_explicit(&A.on_message, memory_order_acquire) &&
+      atomic_load_explicit(&A.dead, memory_order_acquire)) {
     core_stop();
     A.alone = 0;
   }
@@ -625,6 +627,9 @@ static jlong hermes_acquire_alone_impl(JNIEnv *env, jstring cloud, jboolean beta
       if (A.engine != NULL && !atomic_load_explicit(&A.dead, memory_order_acquire)) {
         A.alone = 1;
         token = (jlong)A.gen;
+      } else if (A.engine != NULL && !atomic_load_explicit(&A.on_message, memory_order_acquire)) {
+        core_stop();
+        A.alone = 0;
       }
     }
     if (origin) (*env)->ReleaseStringUTFChars(env, cloud, origin);

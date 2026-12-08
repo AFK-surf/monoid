@@ -578,8 +578,11 @@ void core_mode_rt_fatal(void) {
 void core_mode_rt_stopped(void) {
   pthread_mutex_lock(&R.lock);
   if (core_mode_rt_tracked()) {
+    int was_armed = R.armed;
     R.armed = 0;
-    if (R.pending_on) {
+    /* Do not clear foreground's pending=1 when a background holder stops its engine after invar_main entered but before
+     * foreground adopted the core. */
+    if (R.pending_on && (!R.foreground_entered || was_armed)) {
       core_mode_state s;
       if (core_mode_rt_load(&s) == 0) {
         core_mode_unpend(&s);

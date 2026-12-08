@@ -611,12 +611,30 @@ pub fn split_cookies(header : String) -> Array[String] {
 /// Where a redirect goes, as a path of the service: relative to `path`
 /// (its dot segments taken out), or an address of the service itself (localhost, 127.0.0.1); anywhere else refused,
 /// as the Android app's.
+fn svc_has_ascii_prefix_ci(s : String, prefix : String) -> Bool {
+  let chars = utf16::scalars(s)
+  let pchars = utf16::scalars(prefix)
+  if chars.length() < pchars.length() {
+    return false
+  }
+  for i in 0..<pchars.length() {
+    let mut c = chars[i].to_int()
+    if c >= 65 && c <= 90 {
+      c += 32
+    }
+    if c != pchars[i].to_int() {
+      return false
+    }
+  }
+  true
+}
+
 pub fn service_redirect(path : String, location : String) -> Result[String, String] {
   let loc = location
   let (base_path, _) = split_query(path)
-  let scheme_len = if loc.length() >= 8 && ascii_lower(utf16::exact_view(loc, end=8)) == "https://" {
+  let scheme_len = if svc_has_ascii_prefix_ci(loc, "https://") {
     8
-  } else if loc.length() >= 7 && ascii_lower(utf16::exact_view(loc, end=7)) == "http://" {
+  } else if svc_has_ascii_prefix_ci(loc, "http://") {
     7
   } else {
     0
