@@ -24,11 +24,11 @@ const get = (v: unknown, k: string): J => getU(v, k);
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 
 /// A station's refusal that another chat of this agent is shared: taken by its code, else by its English.
-/// A 409 answer to a sharing, said in this core's words: the chat's own (not shared by its key: `notItself`) or another
-/// chat's (`otherShared`). A code of any other key (`updateApp`) is the station's own words, already in the reader's
-/// language: kept as it is. Without a code, the station's English picks the words as before.
+/// A 409 answer to a sharing. One with a code is the station's own words, already in the reader's language: kept as it
+/// is. One without (a station from before) is said in this core's words by its English: the chat's own (not shared by
+/// its key: `notItself`) or another chat's (`otherShared`).
 export const xshareConflict = (e: CoreError): CoreError =>
-  e.coded !== undefined && e.coded.key !== "station.refused.xshare.otherShared" && e.coded.key !== "station.refused.xshare.notItself"
+  e.coded !== undefined
     ? e
     : new CoreError("http_409", t(otherShared(e) ? "core-misc.xshare.otherShared" : "core-misc.xshare.notItself"), 409);
 

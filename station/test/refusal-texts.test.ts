@@ -125,6 +125,8 @@ test("a sign-in refusal's eight sentences, and the rest without a code", () => {
   for (const [text, key] of table) assert.deepEqual(taken(signinRefusalCode(text)), k(key), text);
   // (only an ended sign-in: an open one, `pending`, `filling`, `code`, `person` or `left`, never reaches this sentence)
   for (const text of ["the sign-in is pending already", "the sign-in is filling already", "the sign-in is left already"]) assert.equal(signinRefusalCode(text), undefined, text);
+  // the Farview words, changed in one word, no longer take their code
+  assert.equal(signinRefusalCode("Bitwarden autofill is not available in Farview yet: switch this chat's browser to Chrome, or sign in on the screen. Try later."), undefined);
   for (const text of ["the sign-in is done", "give site and rule: …", "a password manager's login gives its password", ""]) assert.equal(signinRefusalCode(text), undefined, text);
 });
 

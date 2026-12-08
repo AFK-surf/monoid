@@ -15,25 +15,26 @@ fn signin_refused(msg : String) -> host_http::Reply { signin_refused_as("signin_
 /// legacy code. Any other words have none.
 fn signin_refusal_code(code : String, msg : String) -> Option[base_codec::Json] {
   let key = if code == "signin_farview_unsupported" {
-    "farviewUnsupported"
+    if msg != "Bitwarden autofill is not available in Farview yet: switch this chat's browser to Chrome, or sign in on the screen." { return None }
+    "station.refused.signin.farviewUnsupported"
   } else if msg == "no such sign-in" {
-    "gone"
+    "station.refused.signin.gone"
   } else if msg == "only the person the chat's agent works for signs it in" {
-    "notYours"
+    "station.refused.signin.notYours"
   } else if msg == "the sign-in was let go (a day undecided)" {
-    "letGo"
+    "station.refused.signin.letGo"
   } else if msg == "the sign-in is being filled" {
-    "filling"
+    "station.refused.signin.filling"
   } else if msg == "nothing to fill: give username, password or code" {
-    "nothing"
+    "station.refused.signin.nothing"
   } else if msg == "the password manager's login is no longer held: pick it again on the card" {
-    "loginGone"
+    "station.refused.signin.loginGone"
   } else if msg == "the sign-in is done already" || msg == "the sign-in is denied already" || msg == "the sign-in is withdrawn already" || msg == "the sign-in is expired already" || msg == "the sign-in is ended already" {
-    "ended"
+    "station.refused.signin.ended"
   } else {
     return None
   }
-  Some(station_ops::notice_code("station.refused.signin." + key))
+  Some(station_ops::notice_code(key))
 }
 
 fn signin_refused_as(code : String, msg : String) -> host_http::Reply {

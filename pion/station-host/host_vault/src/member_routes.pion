@@ -190,7 +190,11 @@ fn VaultDoor::route_with(
         }
       }
       let res = decide_plain(db, m.workspace, home, m.email, rid, d, now_ms / 1000L, plain_fn)
-      return match res { Ok(_) => (200, "{\"ok\":true}"); Err(e) => said(409, "vault_refused", grant_error(e)) }
+      return match res {
+        Ok(_) => (200, "{\"ok\":true}")
+        Err(Gone(_, why)) => (409, vault_gone_body("vault_refused", why))
+        Err(e) => said(409, "vault_refused", grant_error(e))
+      }
     }
     ("POST", "/plain/denials") => {
       let rid = field(body, "request").trim()

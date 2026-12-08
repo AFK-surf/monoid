@@ -284,6 +284,10 @@ test("a decision, a changed lock and a sign-in that is being filled say their co
   assert.deepEqual([exists.status, exists.body], [409, bytes("vault.itemExists", "the item is there already", "vault_refused")]);
   const expired = await drive(decisions(() => "x", () => "the request is expired"), "POST", "/vault/grants");
   assert.deepEqual([expired.status, expired.body], [409, bytes("request.expired", "the request is expired", "vault_refused")]);
+  const withdrawn = await drive(decisions(() => "x", () => "the request is withdrawn"), "POST", "/vault/grants");
+  assert.deepEqual([withdrawn.status, withdrawn.body], [409, bytes("request.withdrawn", "the request is withdrawn", "vault_refused")]);
+  const pending = await drive(decisions(() => "x", () => "the request is pending"), "POST", "/vault/grants");
+  assert.deepEqual([pending.status, pending.body], [409, JSON.stringify({ error: "the request is pending", code: "vault_refused" })]);
   const filling = await drive(signinRoutes({ deny: () => "the sign-in is being filled" } as any), "POST", "/browser/sign-ins/x/deny");
   assert.deepEqual([filling.status, filling.body], [409, bytes("signin.filling", "the sign-in is being filled", "signin_refused")]);
 });

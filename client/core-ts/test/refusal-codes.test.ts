@@ -265,18 +265,19 @@ test("every matcher of a station's English refusal takes the code first", () => 
   setCurrent("zh");
 });
 
-test("a 409 to a sharing: another chat's, or the chat's own, in this core's words; a code of another key kept as the station said it", () => {
+test("a 409 to a sharing: a station from before is said in this core's words; a coded one is kept as the station said it", () => {
   const english = { error: "another chat of this agent is shared: stop sharing that one first" };
   for (const lang of LANGS) {
     setCurrent(lang);
-    const said = (key: string | null, error = "words of the station") => xshareConflict(httpError(409, key === null ? { error } : { error, errorCode: { key } }));
+    const said = (key: string | null, error = "words of the station") =>
+      xshareConflict(httpError(409, key === null ? { error } : { error, errorCode: { key, ...(key === "station.refused.conflict" ? { args: { status: 409 } } : {}) } }));
     assert.equal(xshareConflict(httpError(409, english)).message, t("core-misc.xshare.otherShared"), `${lang} english`);
-    assert.equal(said("station.refused.xshare.otherShared").message, t("core-misc.xshare.otherShared"), `${lang} otherShared`);
-    assert.equal(said("station.refused.xshare.notItself").message, t("core-misc.xshare.notItself"), `${lang} notItself`);
     assert.equal(said(null).message, t("core-misc.xshare.notItself"), `${lang} no code, other words`);
-    const kept = said("station.refused.xshare.updateApp");
-    assert.equal(kept.message, tr(lang, "station.refused.xshare.updateApp"), `${lang} updateApp`);
-    assert.equal(kept.code, "http_409");
+    for (const key of ["station.refused.xshare.otherShared", "station.refused.xshare.notItself", "station.refused.xshare.updateApp", "station.refused.conflict"]) {
+      const kept = said(key);
+      assert.equal(kept.message, tr(lang, key, { status: 409 }), `${lang} ${key}`);
+      assert.equal(kept.code, "http_409", `${lang} ${key} code`);
+    }
   }
   setCurrent("zh");
 });

@@ -27,25 +27,28 @@ fn wrc_arg(body : String, name : String) -> String {
 
 test "sign-in refusals say their code after main's words and legacy code" {
   let cases = [
-    ("no such sign-in", "gone"),
-    ("only the person the chat's agent works for signs it in", "notYours"),
-    ("the sign-in is done already", "ended"),
-    ("the sign-in is denied already", "ended"),
-    ("the sign-in is withdrawn already", "ended"),
-    ("the sign-in is expired already", "ended"),
-    ("the sign-in is ended already", "ended"),
-    ("the sign-in was let go (a day undecided)", "letGo"),
-    ("the sign-in is being filled", "filling"),
-    ("nothing to fill: give username, password or code", "nothing"),
-    ("the password manager's login is no longer held: pick it again on the card", "loginGone"),
+    ("no such sign-in", "station.refused.signin.gone"),
+    ("only the person the chat's agent works for signs it in", "station.refused.signin.notYours"),
+    ("the sign-in is done already", "station.refused.signin.ended"),
+    ("the sign-in is denied already", "station.refused.signin.ended"),
+    ("the sign-in is withdrawn already", "station.refused.signin.ended"),
+    ("the sign-in is expired already", "station.refused.signin.ended"),
+    ("the sign-in is ended already", "station.refused.signin.ended"),
+    ("the sign-in was let go (a day undecided)", "station.refused.signin.letGo"),
+    ("the sign-in is being filled", "station.refused.signin.filling"),
+    ("nothing to fill: give username, password or code", "station.refused.signin.nothing"),
+    ("the password manager's login is no longer held: pick it again on the card", "station.refused.signin.loginGone"),
   ]
   for c in cases {
     let r = signin_refused(c.0)
-    let want = "{\"code\":\"signin_refused\",\"error\":" + base_codec::json_stringify(base_codec::json_str(c.0)) + ",\"errorCode\":{\"key\":\"station.refused.signin." + c.1 + "\"}}"
+    let want = "{\"code\":\"signin_refused\",\"error\":" + base_codec::json_stringify(base_codec::json_str(c.0)) + ",\"errorCode\":{\"key\":\"" + c.1 + "\"}}"
     debug_assert(r.status == 409 && r.body == want, r.body)
   }
   let far = signin_refused_as("signin_farview_unsupported", "Bitwarden autofill is not available in Farview yet: switch this chat's browser to Chrome, or sign in on the screen.")
   debug_assert(wrc_key(far.body) == "station.refused.signin.farviewUnsupported" && far.body.starts_with("{\"code\":\"signin_farview_unsupported\",\"error\":"), far.body)
+  let far_text = "Bitwarden autofill is not available in Farview yet: switch this chat's browser to Chrome, or sign in on the screen."
+  debug_assert(!signin_refused_as("signin_farview_unsupported", far_text + " Try later.").body.contains("errorCode"), "the Farview code with other words has none")
+  debug_assert(!signin_refused_as("signin_refused", far_text).body.contains("errorCode"), "the Farview words under another code have none")
 }
 
 test "sign-in words no key names keep no code" {
@@ -57,16 +60,16 @@ test "sign-in words no key names keep no code" {
 
 test "xshare refusals say their code beside main's words and no other does" {
   let cases = [
-    (404, "no chat goes by k1 on this station: share the chat from its own page", "xshare.noChat"),
-    (403, "only a workspace owner or admin may stop this share", "xshare.stopManagersOnly"),
-    (409, "this conversation cannot be shared by itself: it goes by an agent of another chat; start a chat for this work and share it", "xshare.notItself"),
-    (409, "this chat's agent goes by more than one conversation: update the app to share it", "xshare.updateApp"),
-    (409, "another chat of this agent is shared: stop sharing that one first", "xshare.otherShared"),
-    (403, "only the chat's starter or a workspace owner or admin may share it", "share.starterOnly"),
+    (404, "no chat goes by k1 on this station: share the chat from its own page", "station.refused.xshare.noChat"),
+    (403, "only a workspace owner or admin may stop this share", "station.refused.xshare.stopManagersOnly"),
+    (409, "this conversation cannot be shared by itself: it goes by an agent of another chat; start a chat for this work and share it", "station.refused.xshare.notItself"),
+    (409, "this chat's agent goes by more than one conversation: update the app to share it", "station.refused.xshare.updateApp"),
+    (409, "another chat of this agent is shared: stop sharing that one first", "station.refused.xshare.otherShared"),
+    (403, "only the chat's starter or a workspace owner or admin may share it", "station.refused.share.starterOnly"),
   ]
   for c in cases {
     let (st, body) = xs_said(c.0, c.1)
-    let want = "{\"error\":" + base_codec::json_stringify(base_codec::json_str(c.1)) + ",\"errorCode\":{\"key\":\"station.refused." + c.2 + "\"}}"
+    let want = "{\"error\":" + base_codec::json_stringify(base_codec::json_str(c.1)) + ",\"errorCode\":{\"key\":\"" + c.2 + "\"}}"
     debug_assert(st == c.0 && body == want, body)
   }
   let (_, other) = xs_said(400, "to: [workspace ids]")

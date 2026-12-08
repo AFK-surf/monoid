@@ -587,16 +587,21 @@ test "chat.xshare: a station with no chat by the key says so, never that it is f
   xs_must(!said.contains(i18n::tr("zh", "core-misc.xshare.oldStation")) && said.contains("no chat goes by s-1"), "its own words: " + said)
 }
 
-test "chat.xshare: a 409 is taken by the key of its code, whatever its words, and by its English words only with no code" {
+test "chat.xshare: a 409 of a station from before is said in the core's words; a coded one is kept as the station said it" {
   let other = "{\"error\":\"another chat of this agent is shared: stop sharing that one first\"}"
+  let itself = "{\"error\":\"this conversation cannot be shared by itself: it goes by an agent of another chat; start a chat for this work and share it\"}"
   let coded_other = "{\"error\":\"words of the station\",\"errorCode\":{\"key\":\"station.refused.xshare.otherShared\"}}"
   let coded_not_itself = "{\"error\":\"words of the station\",\"errorCode\":{\"key\":\"station.refused.xshare.notItself\"}}"
+  let coded_update = "{\"error\":\"words of the station\",\"errorCode\":{\"key\":\"station.refused.xshare.updateApp\"}}"
+  let coded_conflict = "{\"error\":\"words of the station\",\"errorCode\":{\"key\":\"station.refused.conflict\",\"args\":{\"status\":409}}}"
   let shared_words = i18n::tr("zh", "core-misc.xshare.otherShared")
   let itself_words = i18n::tr("zh", "core-misc.xshare.notItself")
-  // (a code of another key is the station's own words in the reader's language: kept, neither of the core's two)
-  let coded_update = "{\"error\":\"words of the station\",\"errorCode\":{\"key\":\"station.refused.xshare.updateApp\"}}"
-  let update_words = i18n::tr("zh", "station.refused.xshare.updateApp")
-  let cases = [(other, shared_words, itself_words), (coded_other, shared_words, itself_words), (coded_not_itself, itself_words, shared_words), (coded_update, update_words, shared_words), (coded_update, update_words, itself_words)]
+  // (a coded answer is the station's own words in the reader's language: kept, neither of the core's two)
+  let station_other = i18n::code_said(base_codec::json_obj([("key", base_codec::json_str("station.refused.xshare.otherShared"))]), "zh", "")
+  let station_itself = i18n::code_said(base_codec::json_obj([("key", base_codec::json_str("station.refused.xshare.notItself"))]), "zh", "")
+  let update_words = i18n::code_said(base_codec::json_obj([("key", base_codec::json_str("station.refused.xshare.updateApp"))]), "zh", "")
+  let conflict_words = i18n::code_said(base_codec::json_obj([("key", base_codec::json_str("station.refused.conflict")), ("args", base_codec::json_obj([("status", base_codec::json_int(409))]))]), "zh", "")
+  let cases = [(other, shared_words, itself_words), (itself, itself_words, shared_words), (coded_other, station_other, itself_words), (coded_not_itself, station_itself, itself_words), (coded_not_itself, station_itself, shared_words), (coded_update, update_words, shared_words), (coded_update, update_words, itself_words), (coded_conflict, conflict_words, shared_words), (coded_conflict, conflict_words, itself_words)]
   let mut id = 1
   for c in cases {
     let rt = effect::Runtime::new()
