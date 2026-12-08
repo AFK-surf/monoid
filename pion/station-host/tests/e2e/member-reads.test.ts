@@ -14,6 +14,8 @@ import { DatabaseSync } from "node:sqlite";
 import { loadAddon, type Connection } from "../../../../station/src/mesh/endpoint.ts";
 import { LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
+import { conformTy } from "../../../../client/core-ts/src/conform.ts";
+import { host as shownHost } from "../../../../client/core-ts/src/present.ts";
 
 setupRetireHarness();
 
@@ -294,5 +296,67 @@ test("a message kept with no workspace is answered again to a joined workspace's
   } finally {
     await homeEp.close();
     await joinedEp.close();
+  }
+});
+
+/// A station of workspace w1 with one Claude account, ready, and its member door opened by an owner.
+async function oneStation() {
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const a = stationDir({ language: "en", profiles: [{ id: "p", name: "p", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }] });
+  const membership = { workspace: "w1", workspace_name: "Home", name: "a", peers: [{ id: a.id, name: "a", ips: [] }], grant_keys: grantKeys };
+  const p = await plane(() => ({ ...membership, workspaces: [] }));
+  mkdirSync(join(a.data, "mesh"), { recursive: true });
+  writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, relay_url: "", relay_urls: [], revocations: [] }));
+  const station = await launch(a.data, a.app, { PATH: binOf("r-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", STILLFAIL_SLACK_API: "http://127.0.0.1:9" });
+  const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
+  const ep = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const port = await given("mesh listening", () => station.meshPort(), station.err);
+  await given("online at the plane", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
+  const conn = (await openAdminConn(ep, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", ep.id()))).conn;
+  return { a, conn, ep };
+}
+
+// What a `host=1` stream says of the machine is the `Host` both cores read (station/src/api/host.ts `hostInfo`, the
+// cores' `hostFits`): a reading they cannot read has every core say the station 版本不兼容, its meters empty.
+test("a host=1 stream says the station's machine as the Host the cores read", { skip, timeout: 60000 }, async () => {
+  const { conn, ep } = await oneStation();
+  try {
+    const stream = await conn.openBi();
+    await writeLine(stream, { method: "GET", path: "/admin/api/events?host=1", headers: { accept: "text/event-stream" } });
+    await stream.finish();
+    const reader = new LineReader(stream);
+    const head = await reader.line();
+    assert.equal(head.status, 200, JSON.stringify(head));
+    let text = "";
+    while (!/event: host\ndata: .*\n/.test(text)) {
+      const chunk = await reader.chunk();
+      assert.ok(chunk !== null, `the stream said a host reading: ${text}`);
+      text += chunk.toString("utf8");
+    }
+    await stream.reset(0).catch(() => {});
+    const reading = JSON.parse(/event: host\ndata: (.*)\n/.exec(text)![1]!);
+    const fits = conformTy("Host", shownHost(reading));
+    assert.ok("ok" in fits, `the cores read it: ${JSON.stringify(fits)} of ${JSON.stringify(reading)}`);
+    assert.ok(typeof reading.hostname === "string" && reading.hostname !== "", JSON.stringify(reading));
+    assert.ok(reading.memory.usedBytes >= 0 && reading.memory.usedBytes <= reading.memory.totalBytes, JSON.stringify(reading.memory));
+  } finally {
+    await ep.close();
+  }
+});
+
+// A new chat on a station whose one account failed its check (a key refused) is made, as Node makes it (pool.ts
+// `pickProfile`: still one that runs its model, so the failure shows in the session), never refused with no chat.
+test("a new chat is made on a station whose one account failed its check", { skip, timeout: 60000 }, async () => {
+  const { a, conn, ep } = await oneStation();
+  try {
+    const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+    db.prepare("INSERT OR REPLACE INTO profile_status (profile, check_json, checked_at) VALUES ('p', ?, ?)").run(JSON.stringify({ state: "failed", detail: "Anthropic refused this key (401)", models: null, checkedAt: Date.now() }), Date.now());
+    db.close();
+    const made = await ask(conn, "POST", "/sessions", { "idempotency-key": "new-1" }, { runtime: "claude", model: "claude-opus-5-5", clientKey: "new-1" });
+    assert.equal(made.status, 200, `made: ${made.text}`);
+    assert.match(made.json?.key ?? "", /^chat:c-/, made.text);
+    assert.ok((await ask(conn, "GET", "/chats")).text.includes(made.json.key), "listed");
+  } finally {
+    await ep.close();
   }
 });

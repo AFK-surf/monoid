@@ -339,7 +339,7 @@ fn apply_open_local_options(
 // A chat opened (POST /sessions) by `creator` in workspace `ws` (None: the local admin, none named). `plane`: what
 // this station says of itself, for the workspace's policy to judge it by.
 fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, creator : String, ws : Option[String], lang : String = "", plane~ : Option[host_mesh::PlaneInbox] = None, creator_sub~ : String = "", events~ : Option[MemberEvents] = None) -> host_http::Reply {
-  let req = match SessionOpen::from_json(body) { Ok(v) => v; Err(e) => return reply(400,e) }
+  let req = match SessionOpen::from_json(body) { Ok(v) => v; Err(e) => return said(400,e) }
   let wanted = req.profiles.unwrap_or([])
   match req.profile { Some(id) if wanted.length()==0 => wanted.push(id); _ => () }
   let bad_rt = fn() -> host_http::Reply {
@@ -423,7 +423,9 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     Ok(p) => p
     // (an account out of quota is none a placement counts on, and its first turn would move to another)
     Err(e) if admit.is_some() => return if want_uf { said_coded(words_lazy(), 400, "station.speed.ultrafast_unavailable") } else { said(400,e) }
-    Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf) {
+    // (none healthy: as `pool.ts` `pickProfile` makes it, still one that runs its model, a check of it failed or
+    // not, so the chat is made and its first turn says why: never no chat for an account that only failed a check)
+    Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,failed_too=true) {
       Ok(p) => p
       Err(e) => match workspace_profile_refusal_code(cfg, owner.data, mode, wanted, ws, home_ws) {
         Some((key, args)) => return said_coded(words_lazy(), 400, key, args=args)

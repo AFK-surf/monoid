@@ -31,14 +31,14 @@ test "a host=1 stream's sample says the GPUs and the memory pressure the host sa
   let (load, _) = station_jobs::measure(probe, station_sys::tmpdir())
   // Before the sampler's first snapshot: the load as measured, no GPU known, no pressure said.
   let early = host_mesh::PlaneInbox::new()
-  let first = wire_event_data(host_event_body(load.to_json(), early.host_load(), early.host_pressure()))
+  let first = wire_event_data(host_event_body(load.to_json(), early.host_load(), early.host_pressure(), host_machine_now(), 1L))
   sched_must(prop(first, "gpus") is Null && base_codec::json_get(first, "pressure").is_none(), "nothing the sampler has not said: " + base_codec::json_stringify(first))
   // (what it measured itself is said, the jobs among it; the turns, which only the sampler counts, are not said as 0)
   sched_must(sched_num(prop(prop(first, "running"), "jobs")) == 1.0 && base_codec::json_get(prop(first, "running"), "turns").is_none(), "the load measured for the stream, with no count of turns nobody made: " + base_codec::json_stringify(prop(first, "running")))
   // The sampler found a GPU and the machine short of memory: both are in what the stream sends.
   let gpus = sched_j("[{\"name\":\"gpu-0\",\"memoryTotalBytes\":25769803776,\"memoryUsedBytes\":1073741824,\"busy\":0.25}]")
   let plane = wire_plane("", "high", 2, gpus=gpus)
-  let body = host_event_body(load.to_json(), plane.host_load(), plane.host_pressure())
+  let body = host_event_body(load.to_json(), plane.host_load(), plane.host_pressure(), host_machine_now(), 1L)
   let data = wire_event_data(body)
   sched_must(base_codec::json_stringify(prop(data, "gpus")) == base_codec::json_stringify(gpus), "the GPUs as the sampler keeps them: " + base_codec::json_stringify(prop(data, "gpus")))
   sched_must(field(data, "pressure") == "high", "the pressure as the sampler said it: " + body)
@@ -48,7 +48,7 @@ test "a host=1 stream's sample says the GPUs and the memory pressure the host sa
   sched_must(prop(prop(data, "memory"), "totalBytes") is Num(_, _) && prop(data, "cpus") is Num(_, _), "the rest of the load as before")
   // (a sampler that does not know the pressure yet says none, never "unknown")
   let unknown = wire_plane("", "unknown", 0)
-  sched_must(base_codec::json_get(wire_event_data(host_event_body(load.to_json(), unknown.host_load(), unknown.host_pressure())), "pressure").is_none(), "unknown is not said")
+  sched_must(base_codec::json_get(wire_event_data(host_event_body(load.to_json(), unknown.host_load(), unknown.host_pressure(), host_machine_now(), 1L)), "pressure").is_none(), "unknown is not said")
 }
 
 test "the hub's record is the kept policy's own bytes, and one the hub hands on is taken as a full station's sched.policy" {

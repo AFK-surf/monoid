@@ -266,6 +266,10 @@ fn select_profile_with_config(
   admit~ : Option[SessionAdmit] = None,
   only_paid~ : Bool = false,
   require_ultrafast~ : Bool = false,
+  // (with `allow_unhealthy_fallback`: one whose check failed or wants a login stays a candidate, `pool.ts`
+  // `pickProfile`'s last tier, "still one that runs its model, so the failure shows in the session": a new chat
+  // is made as Node makes it, its first turn saying why it cannot run)
+  failed_too~ : Bool = false,
 ) -> Result[station_drivers::Profile, String] {
   // (a runtime turned off on this station runs nothing: sessions/accounts.ts `runOn`)
   match w_opt {
@@ -328,7 +332,7 @@ fn select_profile_with_config(
       if !circuit.open() && station_drivers::quota_used_max(eff_quota, now_ms) >= 100 && !station_drivers::quota_overage_credits(eff_quota) { continue }
     } else {
       match health.check {
-        Some(check) if check.state == "login" || check.state == "failed" => continue
+        Some(check) if !failed_too && (check.state == "login" || check.state == "failed") => continue
         _ => ()
       }
       if live_check_omits_model(prof, runtime, health.check, model, force=strict || skip_known_missing) { continue }
